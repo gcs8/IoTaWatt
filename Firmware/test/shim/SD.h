@@ -8,12 +8,20 @@
 struct fspos_t { uint64_t position; uint32_t cluster; };
 class FatFile : public File {
  public:
+  uint32_t firstSector() const { return fileSector(); }
+  bool isDir() const { return isDirectory(); }
+  bool getError() const { return hostReadFail; }
+  bool openNext(FatFile* parent) {
+    static_cast<File&>(*this) = parent->openNextFile();
+    return bool(*this);
+  }
   bool open(const char* path, int flags) {
     if ((flags & O_EXCL) && SD.exists(path)) return false;
-    if (!(flags & O_CREAT) && !SD.exists(path)) return false;
+    // SD.open(FILE_READ) also resolves root and implicit parent directories.
+    if ((flags & O_RDWR) && !(flags & O_CREAT) && !SD.exists(path)) return false;
     static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
     _cluster = 0;
-    if (*this && seek(0)) return true;
+    if (*this && (isDir() || seek(0))) return true;
     File::close();
     return false;
   }
@@ -67,7 +75,7 @@ class FatFile : public File {
     restorePosition(p->position);
   }
   uint32_t fileSize() const { return size(); }
-  bool close() { bool ok = !*this || sync(); File::close(); return ok; }
+  bool close() { bool ok = !*this || isDir() || sync(); File::close(); return ok; }
  private:
   // IotaLog transfers one aligned record or header at a time. A bad cursor
   // must actually read or overwrite the wrong slot, not just increment stats.

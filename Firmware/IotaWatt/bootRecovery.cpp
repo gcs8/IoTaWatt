@@ -11,12 +11,6 @@ Progress progress;
 static int slot;
 static volatile bool restarting;
 
-// Word 64 is outside both CRC slots (32..63), eboot (0..31) and trace (96..127).
-// A single aligned marker survives warm resets, not removal of ESP power.
-static constexpr uint32_t lowMarker = 0x4c4f5701;
-bool rtcLow(){ return RTC_USER_MEM[64] == lowMarker; }
-void setRtcLow(bool low){ RTC_USER_MEM[64] = low ? lowMarker : 0; }
-
 static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
 
 // Also called in Ticker/SYS context. No allocation, logging, yielding or peripheral I/O.
@@ -32,6 +26,15 @@ static void save(){
   slot ^= 1;
   volatile uint32_t* dest = address(slot);
   for(int i = 0; i < 16; i++) dest[i] = words[i];    // CRC last; previous slot remains valid
+}
+
+// Use an existing CRC-covered spare. Cleared by Ledger::begin on power-on.
+static constexpr uint32_t lowMarker = 0x4c4f5701;
+bool rtcLow(){ return ledger.rtcLowMarker == lowMarker; }
+void setRtcLow(bool low){
+  if(restarting || low == rtcLow()) return;
+  ledger.rtcLowMarker = low ? lowMarker : 0;
+  save();
 }
 
 void begin(uint8_t reason, const char* build){

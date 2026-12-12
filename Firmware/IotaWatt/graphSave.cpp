@@ -5,6 +5,7 @@
 #endif
 
 #include <new>
+#include "sdDelete.h"
 #define graphDir "graphs"
 #define GRAPH_FILE_MAX 8192            // S32: bigger than any graph the pages save
 #define GRAPH_CHUNK    1024
@@ -15,7 +16,7 @@ void handleGraphCreate(){
   if(graphFile){
     if( ! graphFile.isDirectory()){
       graphFile.close();
-      SD.remove(graphDir);
+      if(!sdRemove(graphDir)) return returnFail(F("Unsafe SD delete"), 409);
       SD.mkdir(graphDir);
     }
   }
@@ -38,7 +39,7 @@ void handleGraphCreate(){
   String filePath = graphDir;
   String fileName = hashName(graph["name"].as<const char*>());
   filePath += "/" + fileName + ".txt";
-  SD.remove(filePath);
+  if(!sdRemove(filePath)) return returnFail(F("Unsafe SD delete"), 409);
   graphFile = SD.open(filePath, FILE_WRITE);
   if( ! graphFile){
     server.send(500, txtPlain_P, F("Couldn't create file."));
@@ -73,7 +74,7 @@ void handleGraphDelete(){
     return;
   }
   filePath += "/" + fileName;
-  SD.remove(filePath);
+  if(!sdRemove(filePath)) return returnFail(F("Unsafe SD delete"), 409);
   server.send(200, txtJson_P, F("{\"success\":true,\"message\":\"deleted\"}"));
 }
 

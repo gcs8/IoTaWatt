@@ -3,6 +3,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include "sdDelete.h"
  
     // The integrator Service is created at startup to synchronize the 
     // integration log with the datalog, including [re]creating.
@@ -43,13 +44,11 @@ uint32_t integrator::dispatch(struct serviceBlock *serviceBlock)
 }
 
 integrator::~integrator(){
-    if(_log) _log->end();
-    String filepath(FPSTR(intDirectory_P));
-    filepath += "/";
+    bool closed = !_log || _log->closeForRotation();
+    String filepath(FPSTR(intDirectory_P)); // includes trailing slash
     filepath += _name;
     filepath += ".log";
-    SD.remove(filepath.c_str());
-    log("%s: Integration log %s deleted.", _id, _name);
+    if(closed && sdRemove(filepath)) log("%s: Integration log %s deleted.", _id, _name);
     delete _log;
     delete[] _name;
     delete _oldRec;

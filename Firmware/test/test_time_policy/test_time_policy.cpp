@@ -100,7 +100,7 @@ static void interception_and_recovery(){
     Policy noRtc;
     TEST_ASSERT_EQUAL(Step, pair(noRtc,0,diff,false).action);
     Policy weak; weak.status.source = Ntp1;
-    TEST_ASSERT_EQUAL(Step, pair(weak,0,diff).action); // prior ntp1 has no veto
+    TEST_ASSERT_EQUAL(Hold, pair(weak,0,diff).action); // trust is not the displayed label
   }
 }
 static void dispute_lifecycle(){
@@ -113,6 +113,19 @@ static void dispute_lifecycle(){
   auto reset = pair(gap,8*hour,0);
   TEST_ASSERT_TRUE(reset.action == Slew && !gap.status.conflict && gap.status.source == Ntp2);
   TEST_ASSERT_EQUAL(Hold, pair(gap,9*hour,3600000).action);
+}
+static void weak_rtc_cannot_veto_its_own_correction(){
+  for(auto source : {Ntp1,RtcLow}){
+    Policy p; p.status.source = source;
+    for(unsigned i=0; i<=360; ++i){
+      int64_t utc = base+i*minute;
+      auto d = p.reply(i*minute,utc,utc,1,base-7200000,true);
+      TEST_ASSERT_EQUAL(i==360 ? Step : Hold,d.action);
+    }
+    Policy pool; pool.status.source = source;
+    pool.reply(0,base,base,1,base-7200000,true);
+    TEST_ASSERT_EQUAL(Step,pool.reply(5000,base+5000,base+5000,2,base-7200000,true).action);
+  }
 }
 static void single_takeover(){
   for(bool trusted : {false,true}){
@@ -128,6 +141,36 @@ static void single_takeover(){
   for(unsigned i=0; i<=420; i++)
     TEST_ASSERT_EQUAL(Hold,p.reply(i*minute,base+i*minute,0,1,base-10800000).action);
 }
+static void contested_single(){
+  Policy p; p.status.source = Rtc;
+  for(int i : {0,5,60,115,170,230}){
+    bool bad = i == 0 || i == 60 || i == 170;
+    int64_t now = i*1000;
+    auto d = p.reply(now,base+now,base+now,bad ? 1 : 2,base+(bad ? 600000 : 0));
+    TEST_ASSERT_TRUE(d.action == Hold && !d.writeRTC);
+  }
+  TEST_ASSERT_TRUE(p.status.conflict && p.status.source == Rtc);
+}
+static void lone_keeps_trust(){
+  for(auto label : {Rtc,Ntp2}){
+    Policy p; p.status.source = label;
+    for(int day=0; day<3; ++day) for(int i=0;i<3;++i){
+      uint64_t at = day*24*hour+i*minute;
+      auto d = p.reply(at,base+at,base+at,7,base);
+      if(i==2) TEST_ASSERT_EQUAL(Slew,d.action);
+    }
+    TEST_ASSERT_EQUAL(label,p.status.source);
+    TEST_ASSERT_EQUAL(Hold,pair(p,3*24*hour,7200000).action);
+    TEST_ASSERT_TRUE(p.status.conflict);
+  }
+}
+static void crowded_pool(){
+  Policy p;
+  for(int i : {0,1}) for(int ip=1;ip<=4;++ip)
+    p.reply(i*minute+ip,0,0,ip,base+ip*10000);
+  p.reply(2*minute,0,0,5,base);
+  TEST_ASSERT_EQUAL(Step,p.reply(2*minute+5000,0,0,6,base).action);
+}
 static void writeback_and_label(){
   Policy p; p.status.source = Rtc;
   for(unsigned i=0; i<3; i++){
@@ -135,7 +178,7 @@ static void writeback_and_label(){
     auto d = p.reply(i*minute,utc,utc,7,base-62000);
     if(i<2) TEST_ASSERT_EQUAL(Hold,d.action);
     else {
-      TEST_ASSERT_TRUE(d.action == Slew && d.writeRTC && p.status.source == Ntp1);
+      TEST_ASSERT_TRUE(d.action == Slew && d.writeRTC && !d.pair && p.status.source == Rtc);
       TEST_ASSERT_EQUAL_INT64(utc-62000,d.target);
     }
   }
@@ -231,6 +274,10 @@ int main(){
   RUN_TEST(interception_and_recovery);
   RUN_TEST(dispute_lifecycle);
   RUN_TEST(single_takeover);
+  RUN_TEST(weak_rtc_cannot_veto_its_own_correction);
+  RUN_TEST(contested_single);
+  RUN_TEST(lone_keeps_trust);
+  RUN_TEST(crowded_pool);
   RUN_TEST(writeback_and_label);
   RUN_TEST(fast_clocks_recover);
   RUN_TEST(no_forward_ratchet);

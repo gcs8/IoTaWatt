@@ -26,6 +26,7 @@ struct Decision {
   Action action = Hold;
   int64_t target = 0;
   bool writeRTC = false;
+  bool pair = false; // provenance of this correction, independent of the sticky label
 };
 
 // Piecewise-linear clock. Invert the active segment with ceiling division:
@@ -124,61 +125,70 @@ struct Policy {
   int64_t pairOffset = 0;
 
   Candidate* slot(uint32_t ip, uint64_t now){
-    Candidate* replace = nullptr;
+    Candidate *existing = nullptr, *replace = nullptr, *partial = nullptr;
     for(auto& c : table){
       if(!c.fresh(now)){
         if(c.ip == loneIP) loneIP = 0;
         c = {};
       }
-      if(c.ip == ip) return &c;
-      if(dispute.pending(now) && (c.ip == dispute.ip || (dispute.peer && c.ip == dispute.peer))) continue;
-      if(c.count == 2 || (loneIP && c.ip == loneIP)) continue;
-      if(!replace || !c.ip || (replace->ip && c.seen < replace->seen)) replace = &c;
+      if(c.ip == ip) existing = &c; // still expire later slots
+      if(c.ip && (c.ip == loneIP || (dispute.pending(now) && (c.ip == dispute.ip || c.ip == dispute.peer)))) continue;
+      // Prefer to retain a second sample, but don't let four partial
+      // streaks exclude a new agreeing pair. Pending disputes stay pinned.
+      auto& oldest = c.count == 2 ? partial : replace;
+      if(!oldest || !c.ip || (oldest->ip && c.seen < oldest->seen)) oldest = &c;
     }
+    if(existing) return existing;
+    if(!replace) replace = partial;
     if(replace){ *replace = {}; replace->ip = ip; }
     return replace;
   }
 
   // utc and rtc are projected to now, or zero if unavailable. The caller
   // supplies the offset at receipt, including half the measured round trip.
-  Decision reply(uint64_t now, int64_t utc, int64_t rtc, uint32_t ip, int64_t offset){
+  Decision reply(uint64_t now, int64_t utc, int64_t rtc, uint32_t ip, int64_t offset, bool rtcLow = false){
+    // Compare before replacement: even when just one slot is available,
+    // the next new IP can corroborate (or dispute) its previous occupant.
+    uint32_t peer = 0;
+    uint64_t latest = 0;
+    int64_t peerOffset = 0;
+    bool dissent = false;
+    for(auto& p : table){
+      if(p.ip == ip || !p.fresh(now)) continue;
+      if(magnitude(p.offset() - offset) <= 2000){
+        if(!peer || p.seen > latest){ peer = p.ip; latest = p.seen; peerOffset = p.offset(); }
+      } else dissent = true;
+    }
     Candidate* c = slot(ip, now);
     if(c){
       if(loneIP == ip && magnitude(c->offset() - offset) > 1000) loneIP = 0;
       c->observe(now, offset);
     }
-    const Candidate* peer = nullptr;
-    bool dissent = false, otherPair = false;
-    for(auto& p : table){
-      if(p.ip == ip || !p.fresh(now)) continue;
-      if(magnitude(p.offset() - offset) <= 2000){
-        if(!peer || p.seen > peer->seen) peer = &p;
-      } else dissent = true;
-      for(auto& q : table){
-        if(q.ip != ip && q.ip != p.ip && q.fresh(now) && magnitude(q.offset() - p.offset()) <= 2000) otherPair = true;
-      }
-    }
     if(dissent) loneIP = 0;
-    if(!peer && otherPair){
-      if(utc && magnitude(offset + int64_t(now) - utc) > large) status.conflict = true;
-      return {}; // don't count the same older pair again for this outlier
+    if(!peer && dissent){ status.conflict = true; return {}; }
+    if(peer){
+      offset = (offset + peerOffset) / 2;
+      // Retain the observation even during a veto: a disputed pair is
+      // positive evidence against automatic rotation, not a missing poll.
+      lastPair = now;
+      pairOffset = offset;
     }
-    if(!peer && !utc && dissent){ status.conflict = true; return {}; }
-    if(peer) offset = (offset + peer->offset()) / 2;
     int64_t target = offset + int64_t(now);
     int64_t delta = utc ? target - utc : 0;
     bool jump = magnitude(delta) > large;
     bool qualified = c && c->count >= 3;
-    bool rtcAgrees = rtc && magnitude(target - rtc) <= 2000;
+    bool trusted = rtc && !rtcLow;
+    bool rtcAgrees = trusted && magnitude(target - rtc) <= 2000;
     if(!peer){
       if(jump){
         status.conflict = true;
-        if(rtc || status.source != Ntp1 || dissent || (dispute.peer && dispute.pending(now))) return {};
+        if(trusted || (status.source != Ntp1 && status.source != RtcLow) ||
+           (dispute.peer && dispute.pending(now))) return {};
         if(!dispute.confirm(now, offset, ip, 0) || !qualified) return {};
       } else if(!qualified) return {};
-    } else if(jump && rtc && !rtcAgrees && status.source != Ntp1){
+    } else if(jump && trusted && !rtcAgrees){
       status.conflict = true;
-      if(!dispute.confirm(now, offset, ip, peer->ip)) return {};
+      if(!dispute.confirm(now, offset, ip, peer)) return {};
     }
 
     Source source = peer ? Ntp2 : Ntp1;
@@ -187,34 +197,35 @@ struct Policy {
       dispute = {};
       loneIP = 0;
     }
-    if(peer){
-      lastPair = now;
-      pairOffset = offset;
-    } else if(!dissent && loneIP != ip){
+    if(!peer && loneIP != ip){
       loneIP = ip;
       uncontestedSince = now;
     }
-    status.source = source;
+    if(!utc || peer || jump) status.source = source;
     if(jump) status.step = {uint32_t(target / 1000), int32_t(delta / 1000), source, now + week};
     bool step = !utc || jump || (peer && delta >= 2000);
     // Write the projected network calendar, never a partly slewed system clock.
     int64_t diff = magnitude(target / 1000 - rtc / 1000);
     bool sustained = loneIP == ip && now - uncontestedSince >= 15 * minute;
-    bool write = peer || (target < era1 && (rtc ? diff <= 900 : sustained));
-    return {step ? Step : Slew, target, write && diff >= 3};
+    bool write = peer || (target < era1 && ((rtc && diff <= 900) || (!trusted && sustained)));
+    return {step ? Step : Slew, target, write && diff >= 3, bool(peer)};
   }
 };
 
 // This observer is deliberately downstream of the clock decision.
 struct LogWatch {
   uint64_t since = 0;
-  bool tracking = false;
-  bool update(uint64_t now, uint32_t utc, uint32_t current, uint32_t history, bool agreed, Status& status){
+  bool tracking = false, rotated = false;
+  bool update(uint64_t now, uint32_t utc, uint32_t current, uint32_t history, bool agreed, Status& status,
+              bool missing = false){
     uint32_t key = current > history ? current : history;
     status.ahead = utc && key > utc && key - utc > 60;
-    if(!status.ahead || !agreed){ tracking = false; return false; }
+    if(!status.ahead){ tracking = rotated = false; return false; }
+    if(missing || rotated) return false; // keep elapsed time; require evidence to act
+    if(!agreed){ tracking = false; return false; }
     if(!tracking){ since = now; tracking = true; }
-    return now - since >= week;
+    rotated = now - since >= week;
+    return rotated;
   }
 };
 }

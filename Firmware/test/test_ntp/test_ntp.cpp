@@ -44,7 +44,8 @@ uint32_t local2UTC(uint32_t v){ return v; }
 // Capture the real lwIP callback registrations. Nothing advances until the test drives it.
 using ip_addr_t = uint32_t;
 constexpr int SNTP_MAX_SERVERS=1, ERR_OK=0, ERR_INPROGRESS=-5, PBUF_RAM=0, PBUF_TRANSPORT=0;
-static const ip_addr_t* sntp_getserver(int){ return nullptr; }
+static ip_addr_t dhcpServer;
+static const ip_addr_t* sntp_getserver(int){ return &dhcpServer; }
 #define IP_IS_V4(p) true
 #define ip4_addr_get_u32(p) (*(p))
 #define ip_2_ip4(p) (p)
@@ -293,6 +294,41 @@ static void test_dns_timeout_and_sync(){
   timeSync(nullptr); TEST_ASSERT_FALSE(timeStatus().ahead);
 }
 
+static void test_single_then_independent_probe(){
+  for(auto source : {ntpConfigured, ntpDHCP}){
+    ntp = {}; clocks = ClockState{}; hostMillis = 2000;
+    timeValid = RTCrunning = true; Boot::low = true;
+    ntpServers = source == ntpConfigured ? "router.lan" : nullptr;
+    dhcpServer = source == ntpDHCP ? 1 : 0;
+    clocks.policy.status.source = TP::RtcLow;
+    clocks.map.offset = 1800000000000LL;
+    Current_log.key = UTCtime()+900;
+    auto answer = [&](ip_addr_t ip){
+      dns(nullptr,&ip,cookie); timeSync(nullptr);
+      TEST_ASSERT_NOT_NULL(onPacket);
+      packet.data[0]=0x24; packet.data[1]=1;
+      memcpy(packet.data+24,packet.data+40,8);
+      uint32_t tx = htonl(ntpOf(UTCtime()));
+      memcpy(packet.data+40,&tx,4); memset(packet.data+44,0,4);
+      onPacket(nullptr,&pcb,&packet,&ip,123);
+      timeSync(nullptr);
+    };
+    for(int seconds : {2,7,62,117,122}){
+      hostMillis = seconds*1000;
+      rtcSampleMs = millis(); rtcSample = UTCtime();
+      TEST_ASSERT_EQUAL_UINT(10,timeSync(nullptr));
+      TEST_ASSERT_EQUAL(seconds==122 ? ntpDefault : source, ntp.source);
+      answer(seconds==122 ? 2 : 1);
+      if(seconds==117) TEST_ASSERT_TRUE(Boot::low && timeStatus().source==TP::RtcLow);
+    }
+    TEST_ASSERT_TRUE(!Boot::low && timeStatus().source==TP::Ntp2 && RTCrunning);
+    hostMillis += 5000;
+    TEST_ASSERT_EQUAL_UINT(1000,timeSync(nullptr)); // no third probe
+    TEST_ASSERT_EQUAL(Idle,ntp.phase);
+  }
+  ntpServers=nullptr; dhcpServer=0; Current_log.key=0;
+}
+
 static void test_auto_rotation(){
   clocks = ClockState{}; hostMillis = 0;
   timeValid = RTCrunning = true;
@@ -310,6 +346,32 @@ static void test_auto_rotation(){
   TEST_ASSERT_EQUAL_INT(notices + 1, alarms);
   TEST_ASSERT_EQUAL_INT(1, Boot::restarts);
   History_log.key = 0;
+}
+
+static void test_rotation_drift_and_outages(){
+  for(int ppm : {-20,20}){
+    clocks = ClockState{}; Boot::restarts = rotations = 0;
+    timeValid = RTCrunning = true; History_log.key = 1802000000;
+    clocks.map.offset = clocks.policy.pairOffset = 1800000000900LL;
+    clocks.policy.status.source = TP::Ntp2;
+    int drift = 0;
+    for(int h=0;h<=169;++h){
+      hostMillis = h*TP::hour;
+      bool online = h%24 != 10 && h%24 != 11;
+      WiFi.connected = online;
+      if(online) clocks.policy.lastPair = hostMillis;
+      if(h) drift += ppm*3600/1000;
+      rtcSampleMs = hostMillis;
+      rtcSample = (clocks.map.utc(hostMillis) + drift)/1000;
+      if(online && TP::magnitude(int64_t(rtcSample)-UTCtime())>=3){
+        rtcSample = UTCtime(); drift = 0;
+      }
+      checkLogs(hostMillis);
+      TEST_ASSERT_EQUAL_INT(h>=168, rotations);
+    }
+    TEST_ASSERT_EQUAL_INT(1,Boot::restarts);
+    History_log.key = 0;
+  }
 }
 
 static void test_low_provenance_and_offline_slew(){
@@ -348,7 +410,9 @@ int main(int, char**){
   RUN_TEST(test_calendar_integrity);
   RUN_TEST(test_pcf_holdover);
   RUN_TEST(test_dns_timeout_and_sync);
+  RUN_TEST(test_single_then_independent_probe);
   RUN_TEST(test_auto_rotation);
+  RUN_TEST(test_rotation_drift_and_outages);
   RUN_TEST(test_low_provenance_and_offline_slew);
   return UNITY_END();
 }

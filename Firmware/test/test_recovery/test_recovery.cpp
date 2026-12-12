@@ -106,6 +106,11 @@ static void test_rtc_slots(){
   setRtcLow(true);
   begin(Software, "test");
   TEST_ASSERT_TRUE(rtcLow() && previous.valid() && ledger.valid());
+  Ledger torn = ledger; torn.rtcLowMarker ^= 1;
+  TEST_ASSERT_FALSE(torn.valid());
+  begin(PowerOn,"test");
+  TEST_ASSERT_FALSE(rtcLow());
+  setRtcLow(true);
   setRtcLow(false);
   TEST_ASSERT_FALSE(rtcLow());
 }

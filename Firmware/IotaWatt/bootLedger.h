@@ -22,7 +22,7 @@ struct Ledger {
   uint8_t failures;
   uint8_t priorTrace;
   uint32_t uptimeMs, minHeap, minBlock;
-  uint32_t uptimeHigh, reserved[4];    // first spare word was zero in schema 1
+  uint32_t uptimeHigh, rtcLowMarker, reserved[3]; // zero-initialized spares in schema 1
   uint32_t crc;
 
   uint64_t uptime() const { return (uint64_t(uptimeHigh) << 32) | uptimeMs; }

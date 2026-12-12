@@ -54,11 +54,18 @@ class IotaLog
     {
     _cacheKey = new uint32_t[_cacheSize];
     _cacheSerial = new int32_t[_cacheSize];
-    setDays(days);     
-	  }
+    setDays(days);
+    _next = _logs;
+    _logs = this;
+  }
+  IotaLog(const IotaLog&) = delete;
+  IotaLog& operator=(const IotaLog&) = delete;
 	
 	~IotaLog(){
     end();
+    auto link = &_logs;
+    while(*link != this) link = &(*link)->_next;
+    *link = _next;
     delete[] _path;
     delete[] _cacheKey;
     delete[] _cacheSerial;
@@ -73,6 +80,13 @@ class IotaLog
     // isOpen() also tests logical health. Even a degraded reader may own a handle.
     bool closeForRotation(){ return !IotaFile || end() == OK; }
     static bool quarantine(const char* path, const char* backup);
+    // Also cover integrations and readers in degraded/recovery states.
+    static bool ownsSector(uint32_t sector, const IotaLog* except){
+      for(auto p = _logs; p; p = p->_next){
+        if(p != except && p->IotaFile && p->IotaFile.firstSector() == sector) return true;
+      }
+      return false;
+    }
 
 #ifdef IOTAWATT_HOST_TEST
     // Successful readAt: logical FAT steps (upper bound on flagged contiguous
@@ -133,6 +147,8 @@ class IotaLog
     void publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);
 
   private:
+    static inline IotaLog* _logs = nullptr;
+    IotaLog* _next;
     int reconcile();
     void invalidate();
     bool seekTo(uint32_t pos);

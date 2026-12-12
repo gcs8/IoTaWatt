@@ -190,6 +190,41 @@ static void test_status_uploaders_and_datalogs(void){
   delete integrations; integrations = new ScriptSet();
 }
 
+static void test_shared_chain_delete(){
+  Current_log.end(); History_log.end(); SD.reset();
+  Boot::begin(Boot::PowerOn, "cut");
+  auto file = SD.open(IOTA_CURRENT_LOG_PATH,FILE_WRITE); file.write("log"); file.close();
+  const char* twin = IOTA_CURRENT_LOG_PATH ".ahead-1";
+  SD.renameAcrossSectors(IOTA_CURRENT_LOG_PATH,twin,1); // power loss between sector writes
+  TEST_ASSERT_TRUE(SD.data(twin) == SD.data(IOTA_CURRENT_LOG_PATH));
+  request({{"path",twin}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  request({{"deletelog","current"}}); handleCommand();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.exists(twin) && SD.exists(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,ESP.restarts);
+  // Re-quarantine leaves two backups, neither of them the live name.
+  const char* second = IOTA_CURRENT_LOG_PATH ".damaged-2";
+  SD.rename(IOTA_CURRENT_LOG_PATH,second);
+  request({{"path",second}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.data(second)==SD.data(twin));
+  file = SD.open("/iotawatt/free",FILE_WRITE); file.write("other"); file.close();
+  request({{"path","/iotawatt/free"}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(200,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt/free"));
+  // An alias in a different directory has no sibling, but another open
+  // log owns the chain. Do not close either writer on a refused command.
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  IotaLogRecord rec; rec.UNIXtime = 1800000000;
+  TEST_ASSERT_EQUAL_INT(0,History_log.write(&rec));
+  SD.renameAcrossSectors(IOTA_HISTORY_LOG_PATH,"/alias",1);
+  request({{"path","/alias"}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(History_log.isOpen() && SD.exists("/alias"));
+}
+
 static void test_time_status_and_rotation(){
   Boot::begin(Boot::PowerOn, "clock");
   webGuard = {};
@@ -1142,6 +1177,7 @@ int main(int, char**){
   RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
+  RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_time_status_and_rotation);
   return UNITY_END();
 }

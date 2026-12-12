@@ -17,24 +17,28 @@ Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not 
 6. Acquire (invalid): ntp2 -> valid, step. Else one IP with 3 replies ≥ 55 s apart whose offsets agree within
    1 s (rejects frozen/stepping clocks) and no other fresh IP disagreeing > 2 s -> valid as ntp1.
 7. Discipline (valid). Target = best estimate: ntp2 consensus if present, else the single IP if it has 3 consistent
-   replies, else none. Slew = monotonic piecewise-linear map on millis64 at ≤ 1% (10 ms/s), target replaced on each
+   replies and no fresh IP dissenting by > 2 s, else none. Slew = monotonic piecewise-linear map on millis64 at ≤ 1% (10 ms/s), target replaced on each
    update, never runs backwards; UTCtime() and millisAtUTCTime() share the map.
    a. |delta| ≤ 15 min, single source (ntp1/rtc_low/rtc + one server): SLEW only (both directions). No steps.
    b. Forward 2 s-15 min with ntp2 or trusted-RTC agreement: step forward allowed (else slew).
    c. Backward > 15 min, or forward > 15 min: needs ntp2; if a trusted RTC disagrees, raise time_conflict and step only
       after conflict persists: ≥ 6 ntp2 confirmations spanning ≥ 6 h, no gap > 90 min (drops don't reset; an
-      RTC-agreeing ntp2 reply does). While source is ntp1, ntp2 replaces it at any delta without the RTC veto.
+      RTC-agreeing ntp2 reply does). Only a missing or low-confidence RTC waives the RTC veto, not the source label.
    d. A single IP disagreeing > 15 min with current time: raise time_conflict; if it persists 6 h (same definition)
-      and RTC is untrusted and source is ntp1, it replaces ntp1. Never otherwise.
+      and RTC is untrusted and source is ntp1 or rtc_low, it replaces that source. Never otherwise.
    e. Any step > 15 min records time_step {when, delta, source}, kept 7 days (RAM + one message-log line).
-   f. Upgrade label to ntp2 on any agreeing ntp2 confirmation; time_conflict clears on the first agreeing ntp2 or a
+   f. Upgrade to ntp2 on agreement. Lone polls never downgrade rtc/ntp2. Clear time_conflict on agreeing ntp2 or a
       completed takeover. Offline (no NTP), a trusted RTC may only slew system time (rule 7 rate), never step it back.
 8. RTC write-back: compare the RTC to CONFIRMED NTP time projected via millis64 (not slewing system time); write when
    |diff| ≥ 3 s (integer seconds, avoids quantization thrash): from ntp2 at any diff; from a single source only if
-   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC (never era 1), then label rtc_low.
+   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC (never era 1), then mark rtc_low.
+   An agreeing pair clears the marker even without a write. It survives warm restarts in a CRC-covered ledger
+   spare, not loss of ESP power. On ntp1 or log_ahead, seek one extra pool witness per sync interval at most.
 9. log_ahead when max(Current, History lastKey) > UTCtime() + 60 s: /status flag + one log line; dataLog keeps its
    wait. If log_ahead persists 7 days with ntp2 agreeing and a trusted RTC agreeing, rotate the logs automatically
-   (quarantine-rename, never delete) and log it. An authenticated admin command can rotate earlier.
+   (quarantine-rename, never delete) and log it. Agreement uses a 5 s tolerance. Missing samples pause authorization
+   without resetting the timer; fresh disagreement or the log catching up resets it. An authenticated admin can
+   rotate earlier. If an interrupted rename leaves shared chains, refuse deletion and recover the card offline.
 10. Missing/corrupt logs never affect time.
 11. /status?stats: time_valid, time_source, time_conflict, time_step, log_ahead, rtc_ok, rtc_lowbat.
 

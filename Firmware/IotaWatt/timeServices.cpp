@@ -17,8 +17,9 @@ struct ClockState {
   TP::Policy policy;
   TP::LogWatch logs;
   uint64_t retryAt = 0;
-  uint32_t lastSync = 0, lastNotice = 0, lastReply = 0;
+  uint32_t lastSync = 0, lastNotice = 0, lastReply = 0, lastExtra = 0;
   uint8_t collecting = 0;
+  bool extra = false, probeDue = false;
 };
 static_assert(sizeof(ClockState) <= 304, "time service heap budget");
 static ClockState& clocks = *new ClockState{};
@@ -145,14 +146,20 @@ static void disciplineRTC(uint32_t epoch, uint64_t now, bool low){
 static void checkLogs(uint64_t now){
   auto& p = clocks.policy;
   bool wasAhead = p.status.ahead;
-  uint32_t current = hasSD && Current_log.isOpen() ? Current_log.lastKey() : 0;
-  uint32_t history = hasSD && History_log.isOpen() ? History_log.lastKey() : 0;
+  if(!hasSD || (!Current_log.isOpen() && !History_log.isOpen())) return;
+  uint32_t current = Current_log.isOpen() ? Current_log.lastKey() : 0;
+  uint32_t history = History_log.isOpen() ? History_log.lastKey() : 0;
   uint32_t utc = timeValid ? UTCtime() : 0;
   int64_t confirmed = p.pairOffset + int64_t(now);
-  bool agreed = p.status.source == TP::Ntp2 && !p.status.conflict && RTCrunning &&
-                now - p.lastPair <= 90 * TP::minute && TP::magnitude(confirmed - rtcAt(now)) <= 2000 &&
-                TP::magnitude(confirmed - clocks.map.utc(now)) <= 2000;
-  if(clocks.logs.update(now, utc, current, history, agreed, p.status)){
+  // A stale pair, a missing RTC or an outage can't authorize a rotation,
+  // but neither is evidence against the agreement we have already seen.
+  bool missing = !WiFi.isConnected() || !RTCrunning || Boot::rtcLow() || !p.pairOffset ||
+                 now - p.lastPair > 90 * TP::minute;
+  bool agreed = TP::magnitude(confirmed - rtcAt(now)) <= 5000 &&
+                TP::magnitude(confirmed - clocks.map.utc(now)) <= 5000;
+  // A conflict alone can't erase a week of evidence, or authorize a
+  // rotation while the new observation is still being resolved.
+  if(clocks.logs.update(now, utc, current, history, agreed, p.status, missing || (agreed && p.status.conflict))){
     if(!rotateLogs(utc)) log("Clock recovery: automatic log rotation failed");
     Boot::restart(Boot::Admin);
   }
@@ -252,7 +259,7 @@ static bool consume(uint64_t now, uint32_t elapsed){
   auto& p = clocks.policy;
   bool conflict = p.status.conflict;
   auto d = p.reply(received, timeValid ? clocks.map.utc(received) : 0, rtcAt(received),
-                   ip4_addr_get_u32(ip_2_ip4(&ntp.server)), offset);
+                   ip4_addr_get_u32(ip_2_ip4(&ntp.server)), offset, Boot::rtcLow());
   if(!conflict && p.status.conflict) log("timeSync: conflicting time sources");
   if(d.action == TP::Hold) return false;
   d.target += now - received;
@@ -263,7 +270,10 @@ static bool consume(uint64_t now, uint32_t elapsed){
   applyClock(now, d);
   ntpSynced = true;
   clocks.lastNotice = clocks.lastSync = now / 1000;
-  if(d.writeRTC) disciplineRTC(d.target / 1000, now, p.status.source == TP::Ntp1);
+  if(d.writeRTC) disciplineRTC(d.target / 1000, now, !d.pair);
+  else if(d.pair && RTCrunning) Boot::setRtcLow(false); // confirmed without a write
+  clocks.probeDue = !d.pair && !clocks.extra && (p.status.source == TP::Ntp1 || p.status.ahead) &&
+                    ntpSyncDue(clocks.lastSync, clocks.lastExtra, timeSynchInterval);
   return true;
 }
 
@@ -288,14 +298,24 @@ uint32_t timeSync(serviceBlock*){
     }
     checkLogs(now);
     uint32_t interval = timeSynchInterval;
-    if(timeStatus().source == TP::Ntp1 && !RTCrunning && interval > 60) interval = 60;
+    // Revisit the single-IP write-back once it is eligible; don't poll
+    // a permanently failed RTC every minute after the 15-minute window.
+    if(clocks.policy.loneIP && !RTCrunning && interval > 60 &&
+       now - clocks.policy.uncontestedSince < 16 * TP::minute) interval = 60;
     if(timeStatus().ahead && interval > 3600) interval = 3600;
-    if(!WiFi.isConnected() || now < clocks.retryAt || !ntpSyncDue(seconds, clocks.lastSync, interval)) return 1000;
+    if(!WiFi.isConnected() || now < clocks.retryAt) return 1000;
+    clocks.extra = clocks.probeDue;
+    if(clocks.extra){
+      clocks.probeDue = false;
+      clocks.lastExtra = seconds;
+      ntp.from = ntpDefault; // bypass a configured/DHCP server, even if both name the router
+    } else if(!ntpSyncDue(seconds, clocks.lastSync, interval)) return 1000;
     resolve();
     return 10;
   }
   if(!WiFi.isConnected()){
     finish(); // link loss isn't a failure of the selected server
+    if(clocks.extra) ntp.from = ntpConfigured;
     return 1000;
   }
   uint32_t elapsed = uint32_t(now - ntp.started);
@@ -307,8 +327,10 @@ uint32_t timeSync(serviceBlock*){
       if(consume(now, elapsed)){
         ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, true);
         clocks.collecting = 0;
+        if(clocks.probeDue) clocks.retryAt = now + 5000;
         return 1000;
       }
+      if(clocks.extra){ ntp.from = ntpConfigured; return 1000; }
       // Try another address promptly, then leave enough time for a lone
       // source's next observation. A pending vote is not a socket failure.
       ntp.failures = 0;
@@ -318,11 +340,13 @@ uint32_t timeSync(serviceBlock*){
       if(clocks.collecting == 4){
         ntp.from = ntp.source < ntpDefault ? ntp.source + 1 : ntpConfigured;
         clocks.collecting = 0;
+        if(timeStatus().conflict) clocks.retryAt = now + 5 * TP::minute;
       }
       return 1000;
     }
   }
   finish();
+  if(clocks.extra){ ntp.from = ntpConfigured; return 1000; }
   ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, false);
   if(!ntp.failures) clocks.collecting = 0;
   clocks.retryAt = now + (timeValid ? 55000 : 5000);
