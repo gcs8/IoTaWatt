@@ -64,9 +64,12 @@ inline bool compact(uint32_t tag){
   copy[Offset/4] = tag;
   copy[Offset/4 + 1] = check(tag, 0);
   // The record first: only the erase itself can leave the log blank. The
-  // calibration bytes are unprotected from the erase until rewritten.
-  return ESP.flashEraseSector(sector) && ESP.flashWrite(base(), copy.get() + Offset/4, 8) &&
-         ESP.flashWrite(sector * 4096, copy.get(), Offset);
+  // calibration bytes are unprotected from the erase until rewritten, so
+  // rewrite them from the copy in RAM even if the record write failed.
+  if(!ESP.flashEraseSector(sector)) return false;
+  bool record = ESP.flashWrite(base(), copy.get() + Offset/4, 8);
+  bool calibration = ESP.flashWrite(sector * 4096, copy.get(), Offset);
+  return record && calibration;
 }
 
 // A damaged last record reads as set but is rewritten: self-heal appends a
