@@ -71,12 +71,14 @@ class IotaLog
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
     int end();
 
+#ifdef IOTAWATT_HOST_TEST
     // Successful readAt: logical FAT steps (upper bound on flagged contiguous
     // files), not sector fetches. Counters wrap and never drive correctness.
     struct SeekStats {
-      uint32_t lastLinks = 0, restores = 0, slices = 0, hits = 0;
+      uint32_t lastLinks = 0, restores = 0, slices = 0;
     };
     const SeekStats& seekStats() const { return _stats; }
+#endif
     
     boolean  isOpen();
     uint32_t firstKey();
@@ -130,7 +132,7 @@ class IotaLog
   private:
     int reconcile();
     void invalidate();
-    bool seekTo(uint32_t pos, uint32_t* links = nullptr);
+    bool seekTo(uint32_t pos);
     void remember();
     int ioError();
 
@@ -141,7 +143,6 @@ class IotaLog
     struct DatalogIndex {
       bool claimed;
       uint32_t extra[fullSlots - smallSlots];
-      IotaLogRecord hot;
     };
     static DatalogIndex _tables[2];
     DatalogIndex* _index = nullptr;
@@ -150,7 +151,11 @@ class IotaLog
     }
     uint32_t slotCount() const { return _index ? fullSlots : smallSlots; }
     uint32_t _count = 0, _stride = 0, _clusterBytes = 0;
+    fspos_t _origin;  // zero cursor observed when opening this handle
+    bool _cursorTrusted = false;
+#ifdef IOTAWATT_HOST_TEST
     SeekStats _stats;
+#endif
     bool _writerSaved = false;
 };
 

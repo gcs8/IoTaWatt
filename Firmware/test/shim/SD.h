@@ -12,38 +12,67 @@ class FatFile : public File {
     if ((flags & O_EXCL) && SD.exists(path)) return false;
     if (!(flags & O_CREAT) && !SD.exists(path)) return false;
     static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
+    _cluster = 0;
     if (*this && seek(0)) return true;
     File::close();
     return false;
   }
-  // ESP8266SdFat 46151c90 FatFile.cpp:1132. Even a consecutive chain is
-  // unflagged after open. At a boundary the cursor owns the preceding cluster.
+  // ESP8266SdFat 46151c90: a boundary cursor owns the PRECEDING cluster.
+  // Keep the FAT cursor independent of the byte position. Use a deterministic
+  // chain (step 1 or 129) so multi-GB sparse logs need no per-cluster map.
   static inline uint32_t first = 128, step = 1;
   static inline uint64_t links = 0;
   static inline uint32_t maxSeek = 0, stale = 0, seekMs = 0;
+  static inline bool failNextBoundaryRead = false;
   static uint32_t index(uint32_t pos) { return pos ? (pos - 1) / SD.clusterSize() : 0; }
-  static uint32_t cluster(uint32_t pos) { return pos ? first + step * index(pos) : 0; }
   uint32_t curPosition() const { return position(); }
   bool seekSet(uint32_t pos) {
-    uint32_t from = index(position()), to = index(pos);
+    uint32_t here = position(), from = index(here), to = index(pos);
     if (pos > size() || !seek(pos)) return false;
-    uint32_t n = to < from ? to : to - from;
-    links += n;
-    if (n) hostMillis += seekMs;
-    maxSeek = std::max(maxSeek, n);
+    if (pos == here) return true;
+    if (!pos) { _cluster = 0; return true; }
+    if (!here || to < from) { _cluster = first; from = 0; }
+    _cluster += (to - from) * step;
+    links += to - from;
+    if (to != from) hostMillis += seekMs;
+    maxSeek = std::max(maxSeek, to - from);
     return true;
   }
   int read(uint8_t* buf, size_t len) {
-    uint32_t from = index(position());
+    uint32_t pos = position();
+    if (pos >= size()) return 0;
+    if (pos % SD.clusterSize() == 0) {
+      if (pos) ++links;
+      _cluster = pos ? _cluster + step : first;
+      // FatFile.cpp:726 advances the cluster before the sector I/O.
+      if (failNextBoundaryRead) { failNextBoundaryRead = false; return -1; }
+    }
+    restorePosition(physical(pos));
     int n = File::read(buf, len);
-    links += index(position()) - from;
+    restorePosition(pos + (n > 0 ? n : 0));
     return n;
   }
-  void fgetpos(fspos_t* p) const { *p = {position(), cluster(position())}; }
+  size_t write(const uint8_t* buf, size_t len) {
+    uint32_t pos = position();
+    if (pos % SD.clusterSize() == 0) _cluster = _cluster ? _cluster + step : first;
+    restorePosition(physical(pos));
+    size_t n = File::write(buf, len);
+    restorePosition(pos + n);
+    return n;
+  }
+  void fgetpos(fspos_t* p) const { p->position = position(); p->cluster = _cluster; }
   void fsetpos(const fspos_t* p) {
-    if (p->position > size() || p->cluster != cluster(p->position)) ++stale;
+    if (p->position > size() || p->cluster != (p->position ? first + step * index(p->position) : 0)) ++stale;
+    _cluster = p->cluster;
     restorePosition(p->position);
   }
   uint32_t fileSize() const { return size(); }
   bool close() { bool ok = !*this || sync(); File::close(); return ok; }
+ private:
+  // IotaLog transfers one aligned record or header at a time. A bad cursor
+  // must actually read or overwrite the wrong slot, not just increment stats.
+  uint32_t physical(uint32_t pos) const {
+    return ((_cluster - first) / step) * SD.clusterSize() + pos % SD.clusterSize();
+  }
+  uint32_t _cluster = 0;
 };

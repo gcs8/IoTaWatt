@@ -685,6 +685,56 @@ static void test_quarantine_preserves_unrecoverable_log(void){
   TEST_ASSERT_TRUE(d->pages == original);
 }
 
+// A failed boundary read advances SdFat's cluster but not its byte offset.
+// Cover the next read, a direct write, and a write at the exact failed offset
+// (including zero, where seekSet(0) can take the same-position shortcut).
+static void test_half_advanced_cursor(){
+  SD.clusterBytes = 1024;
+  for(int n : {1000, 720}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    log.end();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    IotaLogRecord r;
+    auto fault = [&](int serial){
+      FatFile::failNextBoundaryRead = true;
+      TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.readSerial(&r, serial));
+      TEST_ASSERT_FALSE(FatFile::failNextBoundaryRead);
+    };
+    if(n == 1000){
+      TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 799));
+      fault(800);
+      TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 805));
+      TEST_ASSERT_EQUAL_INT(805, r.serial);
+    }
+    fault(n - 720);
+    auto file = SD.data(PATH);
+    for(int i = n; i < n + 12; ++i){
+      TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+      file->readAt((i % 720) * 256, (uint8_t*)&r, sizeof r);
+      TEST_ASSERT_EQUAL_INT(i, r.serial);
+    }
+    log.end();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_EQUAL_INT(n + 11, log.lastSerial());
+  }
+  SD.clusterBytes = 32768;
+}
+
+static void test_transient_oldest_probe(){
+  SD.clusterBytes = 1024;
+  IotaLog log(256, 5, 0, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  for(int i = 0; i < 723; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  FatFile::failNextBoundaryRead = true;  // writer probes slot 4 next
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * 723));
+  TEST_ASSERT_FALSE(FatFile::failNextBoundaryRead);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * 4, log.firstKey());
+  SD.clusterBytes = 32768;
+}
+
 // Synthetic noon poll. Current's six-record lookback straddles a cluster;
 // History serves minute-aligned anchors. Compare every payload byte against
 // a plain FatFile. Reopen on a different chain without changing logical data.
@@ -713,10 +763,11 @@ static void test_fat_seek_budget(){
     for(uint32_t step : {1u, 129u}){
       FatFile::step = step;
       FatFile::maxSeek = FatFile::links = 0;
+      unsigned slices = log.seekStats().slices;
       TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
       unsigned boot = FatFile::links, longest = FatFile::maxSeek;
       TEST_ASSERT_TRUE(boot <= 2 * file->size / bytes);
-      TEST_ASSERT_TRUE(log.seekStats().slices >= boot / 128);
+      TEST_ASSERT_TRUE(log.seekStats().slices - slices >= boot / 128);
       for(uint32_t key : {history ? 1797033600u : now - 30, 1767225600u}){
         if(!history && key == 1767225600u) continue;
         uint32_t end = (oldest + n - 1) % n;
@@ -734,7 +785,6 @@ static void test_fat_seek_budget(){
             actual.UNIXtime = log.lastKey();
             TEST_ASSERT_EQUAL_INT(0, log.readKey(&actual));
           } else TEST_ASSERT_EQUAL_INT(0, log.readSerial(&actual, log.lastSerial()));
-          uint32_t hits = log.seekStats().hits;
           FatFile::links = 0;
           actual.UNIXtime = key;
           TEST_ASSERT_EQUAL_INT(0, log.readKey(&actual));
@@ -742,11 +792,17 @@ static void test_fat_seek_budget(){
           printf("FAT %u step=%u key=%u boot=%u max=%u poll=%d %u -> %u\n",
                  bytes, step, key, boot, longest, poll, before, unsigned(FatFile::links));
           TEST_ASSERT_TRUE(FatFile::links <= 1 + file->size / bytes / 128);
-          if(history && poll){
-            TEST_ASSERT_EQUAL_UINT32(0, FatFile::links);
-            TEST_ASSERT_EQUAL_UINT32(hits + 1, log.seekStats().hits);
-          } else TEST_ASSERT_EQUAL_UINT32(FatFile::links, log.seekStats().lastLinks);
+          TEST_ASSERT_EQUAL_UINT32(FatFile::links, log.seekStats().lastLinks);
         }
+      }
+      if(!history && bytes == 32768 && step == 129){
+        // The entire last cluster goes unreadable after begin. The writer's
+        // oldest-slot probe must not walk from cluster zero for every hole.
+        for(uint32_t i = 1; i <= bytes / 512; ++i) file->badSectors.insert(file->size / 512 - i);
+        FatFile::links = 0;
+        TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, now + 5));
+        printf("unreadable cluster: %u links\n", unsigned(FatFile::links));
+        TEST_ASSERT_TRUE(FatFile::links <= 2 * 65 * (1 + file->size / bytes / 128));
       }
       TEST_ASSERT_TRUE(longest <= 8);
       TEST_ASSERT_EQUAL_UINT32(0, FatFile::stale);
@@ -757,9 +813,7 @@ static void test_fat_seek_budget(){
   FatFile::step = 1;
 }
 
-// Force multiple stride doublings from empty. The next poll's start is the
-// previous endpoint. After each fault change the chain under the fake so a
-// single stale fsetpos (including a writer restore) is detectable.
+// Force multiple stride doublings from empty, then exercise fault recovery.
 static void test_checkpoint_lifetime(){
   SD.clusterBytes = 4096;
   FatFile::step = 129;
@@ -767,17 +821,8 @@ static void test_checkpoint_lifetime(){
   TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
   auto file = SD.data(PATH);
   const int n = 17280;
-  for(int i = 0; i < n - 6; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-  IotaLogRecord start, r;
-  start.UNIXtime = log.lastKey();
-  TEST_ASSERT_EQUAL_INT(0, log.readKey(&start));
-  for(int i = n - 6; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-  unsigned reads = file->reads;
-  r.UNIXtime = log.lastKey() - 30;
-  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
-  TEST_ASSERT_EQUAL_MEMORY(&start, &r, sizeof r);
-  TEST_ASSERT_EQUAL_UINT32(reads, file->reads);
-
+  for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  IotaLogRecord r;
   auto check = [&](int serial){
     IotaLogRecord expected;
     expected.serial = serial;
@@ -796,12 +841,9 @@ static void test_checkpoint_lifetime(){
     file->shortRead = !seek;
     TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.readSerial(&r, n / 2));
     file->failSeek = file->shortRead = false;
-    ++FatFile::first;
-    FatFile::seekMs = 4;
-    unsigned slices = log.seekStats().slices;
+    FatFile::links = 0;
     check(n - 1);
-    TEST_ASSERT_TRUE(log.seekStats().slices - slices >= 128);
-    FatFile::seekMs = 0;
+    TEST_ASSERT_TRUE(FatFile::links <= 16);
     check(n / 2);
   }
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
@@ -810,8 +852,12 @@ static void test_checkpoint_lifetime(){
   file->failSync = true;
   TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, log.lastKey() + 60));
   file->failSync = false;
-  ++FatFile::first;
+  ++FatFile::first;  // old checkpoints must not survive resync
+  FatFile::seekMs = 4;
+  unsigned slices = log.seekStats().slices;
   check(n - 1);  // forces reconcile and recovery
+  TEST_ASSERT_TRUE(log.seekStats().slices - slices >= 128);
+  FatFile::seekMs = 0;
   TEST_ASSERT_EQUAL_INT(n + 1, log.lastSerial());
   file->size -= 256;
   TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.readSerial(&r, n - 1));
@@ -855,6 +901,8 @@ int main(int, char**){
   RUN_TEST(test_huge_wrapped_log_over_2GB);
   RUN_TEST(test_setDays_clamps);
   RUN_TEST(test_reopen_does_not_leak_path);
+  RUN_TEST(test_half_advanced_cursor);
+  RUN_TEST(test_transient_oldest_probe);
   RUN_TEST(test_fat_seek_budget);
   RUN_TEST(test_checkpoint_lifetime);
   return UNITY_END();
