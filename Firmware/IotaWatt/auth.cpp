@@ -313,13 +313,15 @@ static bool noLegacyPassword(){
 
 static bool readPasswords(){
   Settings::Slots slots(Settings::Auth);
-  if(slots.ioError) return false;
+  // An older password may have been revoked, including a legacy file.
+  if(slots.ioError || slots.lostNewest()) return false;
   String contents;
   int current = slots.newest();
   if(current >= 0){
     if(!slots.read(current, contents)) return false;
     if(contents == F("disabled\n")) return true;
   } else {
+    if(slots.hasRecord) return false;
     File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
     if(!file) return noLegacyPassword();
     if(file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return false;

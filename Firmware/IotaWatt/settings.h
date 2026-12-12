@@ -37,6 +37,10 @@ class Slots {
     return i ? "config.b" : "config.a";
   }
   uint32_t generation[2] = {};
+  uint32_t damaged = 0;
+  // A single-byte staging tag distinguishes an interrupted write from
+  // a committed record that later failed its checksum.
+  static constexpr uint8_t Staging = 0xa5;
   bool allocated[2] = {};
 
   // Complete interrupted initial allocation by extending only. Never
@@ -78,8 +82,12 @@ class Slots {
     if(file.fileSize() != capacity() + sizeof h) return 0;
     allocated[i] = true;
     if(file.read((uint8_t*)&h, sizeof h) != sizeof h){ ioError = true; return 0; }
-    if(h.magic) hasRecord = true;
-    if(h.magic != magic() || !h.generation || !h.length || h.length > capacity()) return 0;
+    if((h.magic & 255) == Staging || !(h.magic | h.generation | h.length | h.crc)) return 0;
+    hasRecord = true;
+    if(h.magic != magic() || !h.generation || !h.length || h.length > capacity()){
+      damaged = UINT32_MAX;
+      return 0;
+    }
     uint32_t crc = crc32(~0u, &h, offsetof(Header, crc));
     uint8_t buf[256];
     for(size_t left=h.length; left; ){
@@ -91,13 +99,18 @@ class Slots {
       crc = crc32(crc, buf, n);
       left -= n;
     }
-    return ~crc == h.crc ? h.generation : 0;
+    if(~crc == h.crc) return h.generation;
+    if(h.generation > damaged) damaged = h.generation;
+    return 0;
   }
 
 public:
   bool ioError = false, hasRecord = false;
   explicit Slots(Kind kind) : auth(kind == Auth){
     for(int i=0; i<2; ++i) generation[i] = check(i, nullptr);
+  }
+  bool lostNewest() const {
+    return damaged && damaged >= generation[0] && damaged >= generation[1];
   }
   int newest() const {
     if(!generation[0] && !generation[1]) return -1;
@@ -128,10 +141,12 @@ public:
     NoTimestamp guard;
     // Publish the header last. A cut before this sync can only damage the
     // inactive generation, including when the old and new lengths differ.
-    Header empty{};
+    Header empty{Staging,0,0,0};
+    const uint8_t* bytes = (const uint8_t*)&h;
     bool ok = file.write((const uint8_t*)&empty, sizeof empty) == sizeof empty &&
               file.write((const uint8_t*)text.c_str(), h.length) == h.length && file.sync() &&
-              file.seekSet(0) && file.write((const uint8_t*)&h, sizeof h) == sizeof h && file.sync();
+              file.seekSet(1) && file.write(bytes+1, sizeof h-1) == sizeof h-1 &&
+              file.seekSet(0) && file.write(bytes,1) == 1 && file.sync();
     if(!file.close() || !ok || check(target, nullptr) != next) return false;
     generation[target] = next;
     return true;

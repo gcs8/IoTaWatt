@@ -322,6 +322,32 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.reset(); authLoadPwds();
 }
 
+static void corruptPasswords(bool migrated, bool both){
+  SD.mkdir("/iotawatt");
+  if(migrated){
+    String old = bin2hex(adminH1,16);
+    File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE);
+    f.write(old.c_str()); f.close();
+    authLoadPwds();
+  }
+  TEST_ASSERT_TRUE(authSavePwds());
+  adminH1[0] ^= 1;
+  TEST_ASSERT_TRUE(authSavePwds());
+  int latest = Settings::Slots(Settings::Auth).newest();
+  for(int i : {0,1}) if(both || i == latest){
+    auto file = SD.data(i ? "/iotawatt/auth.b" : "/iotawatt/auth.a");
+    file->writeAt(sizeof(Settings::Header), (const uint8_t*)"!", 1);
+  }
+  server.reset(); hostLog.clear(); authLoadPwds();
+  TEST_ASSERT_TRUE(authUnavailable);
+  TEST_ASSERT_NULL(adminH1);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_EQUAL_INT(1, hostLog.size());
+}
+static void test_corrupt_pair_locks(){ corruptPasswords(false,true); }
+static void test_corrupt_pair_ignores_legacy(){ corruptPasswords(true,true); }
+static void test_corrupt_newest_cannot_revive_password(){ corruptPasswords(false,false); }
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
@@ -338,6 +364,9 @@ int main(int, char**){
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
+  RUN_TEST(test_corrupt_pair_locks);
+  RUN_TEST(test_corrupt_pair_ignores_legacy);
+  RUN_TEST(test_corrupt_newest_cannot_revive_password);
   RUN_TEST(test_missing_or_corrupt_password_denies_admin);
   return UNITY_END();
 }
