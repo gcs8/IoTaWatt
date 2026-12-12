@@ -28,7 +28,5 @@ jobs:
         run: pio test -e native                    # every build checks dependencies.lock first
       - name: Build device firmware (core 3.1.2)
         run: pio run -e core3
-      - name: Build device firmware (original core 2.6)
-        run: pio run -e iotawatt
-      - name: Report image sizes
-        run: ls -l .pio/build/core3/firmware.bin .pio/build/iotawatt/firmware.bin
+      - name: Report image size
+        run: ls -l .pio/build/core3/firmware.bin

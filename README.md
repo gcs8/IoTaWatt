@@ -35,7 +35,7 @@ Compared with the original firmware's last state (02_08_04, master of March 2026
 
 | Area | IoTaWatt Reimagined |
 |---|---|
-| Build | PlatformIO with the current ESP8266 Arduino core (3.1.2) and libraries (ArduinoJson 7). The original core-2.4 build still compiles. The build fails if the firmware gets close to the device's flash or RAM limits. CI on every push. |
+| Build | PlatformIO with the current ESP8266 Arduino core (3.1.2) and libraries (ArduinoJson 7). The build fails if the firmware gets close to the device's flash or RAM limits. CI on every push. |
 | Bugs | About 100 bugs in the original firmware fixed. Among them: time sync stopping for good on 1 Jan 2028, data log errors for logs over 2 GB, memory leaks and crashes in the uploaders, queries that could run until the watchdog restarted the device, and crashes or boot loops from unusual configurations. Each one is recorded with the upstream commit that introduced it. |
 | Configuration checks | A value the firmware can't use safely is refused and logged instead of applied: a phase correction beyond ±90° (measurement then uses 0 — no normal CT or VT needs more), an ADC reference channel over 15, a multiplier that isn't a number. |
 | Tests | A host test suite (more than 20 programs and 200 test cases, listed in `Firmware/test/README.md`) runs the firmware's own code on a PC under AddressSanitizer and UndefinedBehaviorSanitizer. Covered: the data log, scripts, DST rules, configuration, queries, release files, uploaders, the web server and more. |

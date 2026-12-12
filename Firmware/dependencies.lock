@@ -46,52 +46,6 @@
         }
       }
     },
-    "iotawatt": {
-      "libraries": {
-        "ArduinoJson": {
-          "sha256": "5a4d8af4f0c4ba8d72077855986e9e0aa23582b64368cf3cb98037612b334c6a",
-          "version": "7.4.3"
-        },
-        "Crypto": {
-          "sha256": "76f1ee626f39cb3c56d0f7acbbdad7daf41bd502d415a553afeb4a05315bd30d",
-          "version": "0.4.0"
-        },
-        "ESPAsyncTCP": {
-          "sha256": "3317a9b9806430de0712f60fc59bef7678d02e5a649aa07463f418dc38b7342f",
-          "version": "1.2.2"
-        },
-        "Unity": {
-          "sha256": "8a94c0d8c34fd558dd47db0a2f768d32316136d3f3544bf3b907e041dfcea61c",
-          "version": "2.6.1"
-        },
-        "WiFiManager": {
-          "sha256": "dcfd2621ff95c177b1c4c002071a493e6d79b759a67e1e84403ed8f414bf2f7d",
-          "version": "0.16.0"
-        },
-        "asyncHTTPrequest": {
-          "sha256": "e7a907d642b1032f5b6af50de3e542c717136624dcecb24d1e24fd63c71846be",
-          "version": "1.2.2"
-        }
-      },
-      "packages": {
-        "framework-arduinoespressif8266": {
-          "sha256": "79abcb1b5f5d100e658a7b1ac08ffc874279d1337d2146c9d075109c6a37c6d9",
-          "version": "3.20603.200130"
-        },
-        "tool-esptool": {
-          "sha256": "7bdfb335a1b376c127a36d440242d2d30296d49bd7feca60e59585ff74dcb64b",
-          "version": "1.413.0"
-        },
-        "tool-esptoolpy": {
-          "sha256": "988627a33203c00dbdd08768b824a014b49e4aa83d4b28e499abf693084a536f",
-          "version": "1.20800.0"
-        },
-        "toolchain-xtensa": {
-          "sha256": "93241788a539af029b7cfdcea7220aebba028deb3d77e518b3acd3e7d82969c0",
-          "version": "2.40802.200502"
-        }
-      }
-    },
     "native": {
       "libraries": {
         "ArduinoJson": {
