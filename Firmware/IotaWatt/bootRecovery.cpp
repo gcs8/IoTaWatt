@@ -6,7 +6,7 @@
 namespace Boot {
 Ledger ledger;
 Ledger previous;
-static Progress progress;
+Progress progress;
 static int slot;
 static volatile bool restarting;
 
@@ -40,7 +40,7 @@ void begin(uint8_t reason, const char* build){
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
   ledger.begin(reason, known);
-  if(known && strncmp(previous.build, build, sizeof previous.build) != 0){
+  if(known && strncmp(previous.build, build, sizeof previous.build - 1) != 0){
     // A replacement image gets a fresh trial, but keep the reset reason and consumed tag.
     ledger.tier = Normal;
     ledger.failures = ledger.streak = 0;

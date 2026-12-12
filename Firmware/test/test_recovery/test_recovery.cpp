@@ -113,6 +113,14 @@ static void healthy(uint32_t minutes){
   }
 }
 
+static void test_long_build_keeps_streak(){
+  const char* build = "a1b2c3d-dirty";
+  begin(PowerOn, build);
+  for(int i = 0; i < 3; i++) begin(Exception, build);
+  TEST_ASSERT_EQUAL_UINT(3, ledger.streak);
+  TEST_ASSERT_EQUAL_UINT(Restricted, ledger.tier);
+}
+
 static void test_new_build_clears_backoff(){
   begin(PowerOn, "old");
   for(int i = 0; i < 3; i++) begin(Exception, "old");
@@ -181,6 +189,7 @@ int main(int, char**){
   RUN_TEST(test_no_input_dispatch);
   RUN_TEST(test_rtc_slots);
   RUN_TEST(test_reset_classes);
+  RUN_TEST(test_long_build_keeps_streak);
   RUN_TEST(test_new_build_clears_backoff);
   RUN_TEST(test_dispatch_supervisor);
   RUN_TEST(test_progress_and_trials);

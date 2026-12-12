@@ -974,6 +974,9 @@ void handleStatus(){
       stats[F("lowbat")] = RTClowBat;
       stats[F("sd_ok")] = hasSD;
       stats[F("log_failed")] = logFailed;
+      stats[F("log_pending")] = Boot::progress.logPending;
+      if(Boot::progress.haveRecord) stats[F("log_age_s")] = uint32_t(millis() - Boot::progress.written) / 1000;
+      else stats[F("log_age_s")] = nullptr;
       stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
       stats[F("tier")] = uint8_t(Boot::ledger.tier);
       stats[F("crash_streak")] = Boot::ledger.streak;

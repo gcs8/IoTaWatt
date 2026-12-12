@@ -239,6 +239,10 @@ declare_uploaders();
 
 static void startSDServices(){
   // This runs once, whether the card mounted at boot or during a later probe.
+  const auto& boot = Boot::ledger;
+  log("Current boot: reason=%u, tag=%u%s, streak=%u, tier=%u%s", boot.reason, boot.lastTag,
+      boot.lastTag == Boot::DataStall ? " (DataStall)" : boot.lastTag == Boot::Supervisor ? " (Supervisor)" : "",
+      boot.streak, boot.tier, boot.tier == Boot::Normal ? "" : " (safe mode)");
   const auto& prior = Boot::previous;
   if(prior.magic){
     log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",

@@ -94,6 +94,11 @@ static void test_previous_boot_stats(){
   Boot::begin(Boot::PowerOn, "test");
   request({{"stats", ""}}); handleStatus();
   TEST_ASSERT_TRUE(lastJson()["stats"]["previous_boot"].isNull());
+  Boot::progress.logPending = true;       // first write failed, no successful record yet
+  request({{"stats", ""}}); handleStatus();
+  auto first = lastJson();
+  TEST_ASSERT_TRUE(first["stats"]["log_pending"] == true);
+  TEST_ASSERT_TRUE(first["stats"]["log_age_s"].isNull());
   Boot::restart(Boot::Admin);
   Boot::begin(Boot::Software, "test");
   hostMillis = 12000; ESP.freeHeap = 23456;
@@ -112,6 +117,10 @@ static void test_previous_boot_stats(){
   TEST_ASSERT_TRUE(prior["prior_trace"] == trace);
   TEST_ASSERT_TRUE(d["stats"]["min_heap"] == 40000);
   TEST_ASSERT_TRUE(d["stats"]["reset_reason"] == int(Boot::Exception));
+  Boot::recorded();
+  hostMillis += 45000; Boot::dispatched();  // stale for recovery, still useful for diagnostics
+  request({{"stats", ""}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["log_age_s"] == 45);
 }
 
 static void test_recovery_routes(){

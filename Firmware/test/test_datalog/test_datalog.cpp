@@ -143,12 +143,14 @@ static void test_failed_write_retries_same_interval(void){
   TEST_ASSERT_TRUE(retry > hostUTC);
   TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
   TEST_ASSERT_EQUAL_UINT32(lastProgress, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute - 60, History_log.lastKey());
   simMs += uint64_t(retry - hostUTC) * 1000;
   syncClock();
   sb->service(sb);
   TEST_ASSERT_EQUAL_UINT32(arms + 1, hostLogWDT->armedAt.size());
+  TEST_ASSERT_FALSE(Boot::progress.logPending);
   TEST_ASSERT_EQUAL_UINT32(hostMillis, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute, Current_log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(minute, History_log.lastKey());

@@ -68,7 +68,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static double accum2Then [MAXINPUTS];
   static uint32_t msThen = 0;
   static bool clockBehind = false;
-  static bool pending = false;
+  bool& pending = Boot::progress.logPending;
   static bool openFailed = false;
   static IotaLogRecord* oldRecord = nullptr;
 #ifdef IOTAWATT_HOST_TEST

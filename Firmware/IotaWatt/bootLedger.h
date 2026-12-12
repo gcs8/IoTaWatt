@@ -79,7 +79,7 @@ inline int newest(const Ledger& a, const Ledger& b){
 // Advance only on completed dispatches. A gap in either stream starts a new interval.
 struct Progress {
   uint32_t since, dispatched, written;
-  bool tracking, haveRecord;
+  bool tracking, haveRecord, logPending;
   static constexpr uint32_t minute = 60000;
   static constexpr uint32_t recent = 30000;     // normally one record every five seconds
 
@@ -104,7 +104,7 @@ struct Progress {
     if(now - dispatched > recent) tracking = false;
     dispatched = now;
     if(!haveRecord || now - written > recent){
-      tracking = haveRecord = false;
+      tracking = false;                  // retain the last write for status even when stale
       return false;
     }
     if(!tracking){
@@ -127,6 +127,7 @@ struct Progress {
   }
 };
 
+extern Progress progress;
 extern Ledger ledger;
 extern Ledger previous;                   // zero if no valid warm-boot snapshot
 void begin(uint8_t reason, const char* build);
