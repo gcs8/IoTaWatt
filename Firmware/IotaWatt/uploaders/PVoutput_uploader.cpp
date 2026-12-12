@@ -302,8 +302,9 @@ uint32_t PVoutput_uploader::postBatch(){
 
 uint32_t PVoutput_uploader::readFailed(){
     if(uint32_t wait = _readRetry.delaySeconds(_lastReqTime)) return UTCtime() + wait;
-    log("%s: unreadable history at %u, skipping gap", _id, _lastReqTime);
+    _readRetry.skip(_id, _lastReqTime);
     _lastReqTime += _interval;
+    if(!_reqEntries) _lastPostTime = _lastReqTime;
     return postBatch();
 }
 
@@ -369,17 +370,23 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
 
             // Insure base energy values for the current day are set.
 
-    if(_baseTime != (_lastReqTime - _lastReqTime % UNIX_DAY)){
+    uint32_t dayStart = _lastReqTime - _lastReqTime % UNIX_DAY;
+    if(_baseTime != dayStart){
         trace(T_PVoutput,83);
         if( ! oldRecord){
             oldRecord = new IotaLogRecord;
         }
-        oldRecord->UNIXtime = local2UTC(_lastReqTime - _lastReqTime % UNIX_DAY);
+        oldRecord->UNIXtime = local2UTC(dayStart);
         // The first retained day may start after midnight.
         oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
         if(History_log.readKey(oldRecord)){
             oldRecord->UNIXtime = 0;
-            return readFailed();
+            if(uint32_t wait = _readRetry.delaySeconds(_lastReqTime)) return UTCtime() + wait;
+            // Only the daily energy needs midnight. Retry this interval without it.
+            log("%s: midnight unreadable, omitting energy for %u", _id, dayStart);
+            _baseGeneration = _baseConsumption = NAN;
+            _baseTime = dayStart;
+            return 1;
         }
         bool validBase = true;
         Script* script = _outputs->first();
@@ -394,7 +401,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             }
             script = script->next();
         }
-        if(validBase) _baseTime = _lastReqTime - _lastReqTime % UNIX_DAY;
+        if(validBase) _baseTime = dayStart;
     }
 
             // Get the bracketing history log records (careful to convert to UTC)
@@ -426,7 +433,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         newRecord->UNIXtime = 0;
         return readFailed();
     }
-    _readRetry.reset();
+    _readRetry.success(_id, _lastReqTime);
 
             // See if there was any measurement during this interval
             // Skip ahead if not.
@@ -495,16 +502,13 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Add the collected data to the status
 
     trace(T_PVoutput,88);
-    if(isfinite(powerGeneration) && powerGeneration >= 0 && isfinite(energyGeneration)){
-        reqData.printf(",%.0f,%.0f", energyGeneration, powerGeneration);
-    } else {
-        reqData.print(",,");
-    }
-    if(isfinite(powerConsumption) && powerConsumption >= 0 && isfinite(energyConsumption)){
-        reqData.printf(",%.0f,%.0f", energyConsumption, powerConsumption);
-    } else {
-        reqData.print(",,");
-    }
+    auto addPower = [this](double energy, double power){
+        if(!isfinite(power) || power < 0) reqData.print(",,");
+        else if(!isfinite(energy)) reqData.printf(",,%.0f", power);
+        else reqData.printf(",%.0f,%.0f", energy, power);
+    };
+    addPower(energyGeneration, powerGeneration);
+    addPower(energyConsumption, powerConsumption);
     if(isfinite(voltage) && voltage >= 0){
         reqData.printf(",,%.1f", voltage);
     } else {

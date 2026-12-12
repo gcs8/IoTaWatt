@@ -1,6 +1,5 @@
 #ifndef PVoutput_h
 #define PVoutput_h
-#include "logReadRetry.h"
 #ifdef IOTAWATT_HOST_TEST
 #include "host_uploader_deps.h"         // host unit tests (Firmware/test/shim)
 bool delete_uploader(const char *ID);
@@ -8,6 +7,7 @@ bool delete_uploader(const char *ID);
 #include "IotaWatt.h"
 #include "Uploader_Registry.h"
 #endif
+#include "logReadRetry.h"
 
 //********************************************************************************************************
 // PVoutput class

@@ -991,18 +991,31 @@ static void test_ha_poll_during_log_write(){
     TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
   };
   check("[Main.watts]", "s-30s", "s", "30s", "[[500]]");
+  check("[Main.watts]", "s-60s", "s", "30s", "[[500],[500]]");
   check("[time.iso,Main.wh]", "d", "s", "all", "[[\"2026-11-23T00:00:00\",1500]]");
   check("[time.iso,Main.wh.d3]", "2026-11-23T02:59:30Z", "2026-11-23T03:00:05Z", "all", "[[\"2026-11-23T02:59:30\",4.167]]");
 }
 
+static void test_partial_groups_ending_after_device_clock(){
+  request({{"select", "[time.iso,Main.wh.d3]"}, {"begin", "2026-11-23T02:59:30Z"},
+           {"end", "2026-11-23T03:00:05Z"}, {"group", "all"}});
+  handleQuery();
+  TEST_ASSERT_EQUAL_STRING("[[\"2026-11-23T02:59:30\",4.167]]", server.content.c_str());
+  request({{"select", "[Main.wh]"}, {"begin", "d"}, {"end", "d+1d"}, {"group", "all"}});
+  handleQuery();
+  TEST_ASSERT_EQUAL_STRING("[[1500]]", server.content.c_str());
+}
+
 static void test_future_groups_complete(){
   auto last = Current_log.lastKey();
-  for(auto missing : {"null", "zero"}){
+  for(auto missing : {"null", "zero", "skip"}){
     request({{"select", "[Main.watts]"}, {"begin", std::to_string(last-10)}, {"end", std::to_string(last+40)},
              {"group", "10s"}, {"missing", missing}});
     handleQuery();
     TEST_ASSERT_FALSE(server.client().stopped);
-    TEST_ASSERT_EQUAL_STRING(*missing == 'n' ? "[[500],[null],[null],[null],[null]]" : "[[500],[0],[0],[0],[0]]", server.content.c_str());
+    const char* expected = *missing == 'n' ? "[[500],[null],[null],[null],[null]]" :
+                           *missing == 'z' ? "[[500],[0],[0],[0],[0]]" : "[[500]]";
+    TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
   }
 }
 
@@ -1024,6 +1037,7 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
   RUN_TEST(test_ha_poll_during_log_write);
+  RUN_TEST(test_partial_groups_ending_after_device_clock);
   RUN_TEST(test_future_groups_complete);
   RUN_TEST(test_query_readiness_and_single_group);
   RUN_TEST(test_query_damaged_midnight);

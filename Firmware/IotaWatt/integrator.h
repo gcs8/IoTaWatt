@@ -62,6 +62,7 @@ class integrator {
         LogReadRetry _readRetry;
         int32_t _baseline = -1;
         bool _gap = false;
+        bool _starting = false;
         bool _skipStart = false;
         uint32_t readFailed(uint32_t key);
         bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);

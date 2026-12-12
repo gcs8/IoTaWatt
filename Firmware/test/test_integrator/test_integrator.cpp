@@ -10,6 +10,8 @@
 #include "utilities.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "integrator.cpp"
+#define IOTAWATT_HOST_WEB
+#include "CSVquery.cpp"
 
 static long arrays = 0;                          // live new[] allocations
 void* operator new[](size_t n){ arrays++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
@@ -97,10 +99,34 @@ static void test_integral_resumes_after_nonfinite_or_unreadable_sector(){
   inputChannel = nullptr; maxInputs = 0;
 }
 
+static void test_integration_selected_in_write_window(){
+  setenv("TZ", "UTC", 1); tzset();
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r;
+  for(int i=0; i<8; i++){
+    r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+    Current_log.write(&r);
+  }
+  JsonDocument cfg;
+  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  integrations = new ScriptSet(cfg.as<JsonArray>());
+  integrator in; in.config(integrations->first()); integrations->first()->setParm(&in);
+  auto sb = hostServices.back(); sb->service(sb); sb->service(sb); delete sb; hostServices.clear();
+  deserializeJson(cfg, R"([{"name":"Grid","units":"Watts","script":"!Net"}])");
+  delete outputs; outputs = new ScriptSet(cfg.as<JsonArray>());
+  hostLocalTime = hostUTC = Current_log.lastKey() + 5;
+  server.argv = {{"select","[Grid.wh]"}, {"begin","s-30s"}, {"end","s"}, {"group","all"}};
+  CSVquery q; TEST_ASSERT_TRUE(q.setup());
+  uint8_t buf[64] = {}; q.readResult(buf, sizeof buf - 1);
+  delete integrations; integrations = nullptr;
+  TEST_ASSERT_EQUAL_STRING("[[10]]", (char*)buf); // five logged intervals, two Wh each
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
+  RUN_TEST(test_integration_selected_in_write_window);
   return UNITY_END();
 }

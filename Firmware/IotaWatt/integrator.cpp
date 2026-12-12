@@ -63,13 +63,15 @@ uint32_t integrator::handle_initialize_s(){
         return UTCtime() + 5;
     }
 
-    if(!_log) log("%s: Started", _id);
+    bool firstTry = !_starting;
+    _starting = true;
+    if(firstTry) log("%s: Started", _id);
 
     // Insure /iotawatt/integrations exists.
 
     if( ! SD.exists(FPSTR(intDirectory_P))){
         if(!SD.mkdir(FPSTR(intDirectory_P))){
-            log("%s: could not create integration directory.", _id);
+            if(firstTry) log("%s: could not create integration directory.", _id);
             return UTCtime() + 5;
         } 
     }
@@ -84,7 +86,7 @@ uint32_t integrator::handle_initialize_s(){
     if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
     trace(T_integrator,10);
     if(_log->begin(filepath.c_str())){
-        log("%s: Couldn't open integration file %s.", _id, filepath.c_str());
+        if(firstTry) log("%s: Couldn't open integration file %s.", _id, filepath.c_str());
         delete _log;
         _log = nullptr;
         return UTCtime() + 5;
@@ -155,7 +157,7 @@ uint32_t integrator::handle_integrate_s(){
             _newRec = swapRec;
         }
 
-        _readRetry.reset();
+        _readRetry.success(_id, _newRec->UNIXtime);
         if(!append(_oldRec, _newRec)) return UTCtime() + 5;
 
         if((micros() + 2500) >= bingoTime){
@@ -173,8 +175,7 @@ uint32_t integrator::handle_integrate_s(){
 
 uint32_t integrator::readFailed(uint32_t key){
     if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
-    if(!_gap) log("%s: unreadable log boundary %u, skipping gap", _id, key);
-    _gap = true;
+    _readRetry.skip(_id, key);
     if(!append(nullptr, nullptr)) return UTCtime() + 5;
     _skipStart = key == _intRec.UNIXtime; // don't use a failed end as the next baseline
     delete _oldRec;
@@ -190,7 +191,9 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
     next.UNIXtime += _interval;
     if(oldRecord && oldRecord->UNIXtime && newRecord->UNIXtime == next.UNIXtime){
         double hours = newRecord->logHours - oldRecord->logHours;
-        double value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
+        // Equal hours are normal during datalog catch-up: carry the sums silently.
+        double value = 0;
+        if(hours != 0) value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
         if(value >= 0) next.sumPositive += value;
         else next.sumNegative += value;
         next.sumNet += value;
@@ -305,7 +308,9 @@ double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units
         *slot = rec;
         return true;
     };
-    if(!load(oldInt, MAX(oldRecord->UNIXtime, _log->firstKey())) || !load(newInt, newRecord->UNIXtime)) return NAN;
+    // CSVquery preserves the requested timestamp even when its end sample was clamped.
+    if(!load(oldInt, MAX(oldRecord->UNIXtime, _log->firstKey())) ||
+       !load(newInt, MIN(newRecord->UNIXtime, _log->lastKey()))) return NAN;
 
     trace(T_integrator, 11);
 

@@ -86,7 +86,9 @@ bool    CSVquery::setup(){
     if(_begin < _end && (_limit == 1 || end == _end)){
         // The web handler can run just before the next datalog dispatch.
         uint32_t last = Current_log.lastKey();
-        bool stalled = !_timeOnly && end > last && end <= UTCtime() && end - last > 2 * Current_log.interval();
+        uint32_t now = UTCtime();
+        uint32_t required = MIN(end, now);
+        bool stalled = !_timeOnly && required > last && required - last > 2 * Current_log.interval();
         if(stalled || !_newValid || !readEndpoint(_oldRec, end)){
             _unavailable = true;
             return false;
@@ -685,7 +687,6 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     bool oldValid = _newValid;
                     trace(T_CSVquery,51);
                     _newValid = _prefetched || readEndpoint(_newRec, nextGroup(_oldRec->UNIXtime, _groupUnits, _groupMult));
-                    bool beyond = _newRec->UNIXtime > Current_log.lastKey() && (!_prefetched || _newRec->UNIXtime > UTCtime());
                     _prefetched = false;
                     // A lost boundary invalidates both adjacent groups. Allow
                     // that pair to recover, but stop on a third bad group.
@@ -707,7 +708,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         // If there is data or not skipping missing data, 
                         // Generate a line.             
 
-                    double hours = valid && !beyond ? _newRec->logHours - _oldRec->logHours : 0;
+                    double hours = valid ? _newRec->logHours - _oldRec->logHours : 0;
                     if(_timeOnly || !valid || !_missingSkip || hours != 0){
                         _skipped = 0;
                         trace(T_CSVquery,53);    

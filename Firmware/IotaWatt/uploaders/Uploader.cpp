@@ -442,7 +442,7 @@ uint32_t Uploader::readFailed(uint32_t key){
     uint32_t after = reqData.available() ? _lastPost : _lastSent;
     if(_resume != key + _interval || _resumeAfter != after){
         if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
-        log("%s: unreadable log boundary %u, skipping gap", _id, key);
+        _readRetry.skip(_id, key);
         _resumeAfter = after;
         _resume = key + _interval;
     }
@@ -463,7 +463,7 @@ uint32_t Uploader::openRecords(){
         // There is no prefix when opening a batch.
         return readFailed(key);
     }
-    _readRetry.reset();
+    _readRetry.success(_id, key);
     return 0;
 }
 
@@ -472,7 +472,7 @@ bool Uploader::nextRecord(){
     // the partial request together, so the same interval is retried.
     oldRecord->UNIXtime = newRecord->UNIXtime + _interval;
     if(Current_log.readKey(oldRecord)) return false;
-    _readRetry.reset();
+    _readRetry.success(_id, oldRecord->UNIXtime);
     IotaLogRecord *swap = oldRecord;
     oldRecord = newRecord;
     newRecord = swap;
