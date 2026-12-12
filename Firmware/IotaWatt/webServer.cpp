@@ -474,20 +474,26 @@ bool loadFromSdCard(String path){
 
   if(lowerPath == F(IOTA_CONFIG_PATH)){
     if(!authenticate(authAdmin)) return true;
-    String data;
-    uint8_t hash[32];
-    if(!readConfig(configSource(), data)){
+    ConfigFile config;
+    if(!config.open(configSource())){
       returnFail(F("Config unavailable"), 503);
       return true;
     }
-    configHash(data, hash);
-    if(memcmp(hash, configSHA256, sizeof hash)){
+    if(memcmp(config.hash, configSHA256, sizeof config.hash)){
       returnFail(F("Config not current"), 409);
       return true;
     }
     if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");
-    server.sendHeader(F("X-configSHA256"), base64encode(hash, 32));
-    server.send(200, dataType, data);
+    server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
+    server.setContentLength(config.size());
+    server.send(200, dataType.c_str(), "");
+    uint8_t buf[512];
+    for(size_t left=config.size(); left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(!config.read(buf,n)){ server.client().stop(); break; }
+      server.sendContent((const char*)buf,n);
+      left -= n;
+    }
     return true;
   }
 
@@ -591,8 +597,12 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
-static void finishConfigUpload(String& data){
-  ConfigFile parsed(data);
+static void finishConfigUpload(Settings::Slots& slots){
+  ConfigFile parsed;
+  if(!slots.finish() || !parsed.open(slots.staging(),slots.length())){
+    uploadFailed = true;
+    return;
+  }
   if(!parsed.parse()){
     uploadAccepted = false;
     return returnFail(F("Invalid settings file"), 400);
@@ -601,7 +611,8 @@ static void finishConfigUpload(String& data){
   JsonArray device = parsed.top[F("device")];
   if(adminH1 && deviceName && !device.isNull()){
     JsonDocument doc;
-    auto invalid = deserializeJson(doc, data.c_str()+device[0].as<unsigned>(), device[1].as<unsigned>());
+    const char* text = parsed.take(device);
+    bool invalid = !text || deserializeJson(doc,text);
     String name = jStr(doc[F("name")]);
     if(invalid || (name.length() && !name.equals(deviceName))){
       log("Restore refused: passwords bind the device name.");
@@ -609,13 +620,13 @@ static void finishConfigUpload(String& data){
       return returnFail(F("Remove passwords before changing the device name."), 409);
     }
   }
-  Settings::Slots slots(Settings::Config);
-  if(!slots.save(data, configSource())){
+  parsed.close();
+  if(!slots.publish()){
     uploadFailed = true;
     return;
   }
   configSource() = slots.newest();
-  configHash(data, configSHA256);
+  memcpy(configSHA256,parsed.hash,sizeof parsed.hash);
   server.sendHeader(F("X-configSHA256"), base64encode(configSHA256, 32));
   getNewConfig = true;
 }
@@ -623,11 +634,12 @@ static void finishConfigUpload(String& data){
 void handleFileUpload(){
   trace(T_WEB, 11);
   static File uploadFile;
-  static std::unique_ptr<String> pendingConfig;
+  static std::unique_ptr<Settings::Slots> pendingConfig;
   static String partPath;
   HTTPUpload& upload = server.upload();
   trace(T_WEB, 11, upload.status);
   if(upload.status == UPLOAD_FILE_START){
+    if(pendingConfig) pendingConfig->abandon();
     pendingConfig.reset();
     uploadFile.close();
     uploadStarted = true;                 // uploadFailed stays: a failed earlier file of this POST counts
@@ -667,9 +679,9 @@ void handleFileUpload(){
       }
       // config+1.txt is the wire name only. Never create a FAT staging
       // file: deleting it later could free a chain reused by the datalog.
-      pendingConfig.reset(new(std::nothrow) String);
+      pendingConfig.reset(new(std::nothrow) Settings::Slots(Settings::Config));
       uploadAccepted = true;
-      if(!pendingConfig) uploadFailed = true;
+      if(!pendingConfig || !pendingConfig->begin(configSource())) uploadFailed = true;
       return;
     }
     partPath = upload.filename + F(".part");
@@ -683,8 +695,7 @@ void handleFileUpload(){
 
   else if(upload.status == UPLOAD_FILE_WRITE){
     if(pendingConfig){
-      if(upload.currentSize > Settings::ConfigMax - pendingConfig->length() ||
-         !pendingConfig->concat((const char*)upload.buf, upload.currentSize)) uploadFailed = true;
+      if(!uploadFailed && !pendingConfig->append(upload.buf, upload.currentSize)) uploadFailed = true;
     } else if(uploadFile) {
       if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
     }
@@ -692,6 +703,7 @@ void handleFileUpload(){
 
   else if(upload.status == UPLOAD_FILE_END && pendingConfig){
     if(!uploadFailed) finishConfigUpload(*pendingConfig);
+    pendingConfig->abandon();
     pendingConfig.reset();
   }
   else if(upload.status == UPLOAD_FILE_END){
@@ -719,6 +731,7 @@ void handleFileUpload(){
       }
     }
   } else if(upload.status == UPLOAD_FILE_ABORTED){
+    if(pendingConfig) pendingConfig->abandon();
     pendingConfig.reset();
     if(uploadFile){
       uploadFile.close();

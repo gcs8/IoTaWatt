@@ -89,17 +89,106 @@ static String summarize(Reader& file, int depth, bool raw){
 
 String JsonSummary(File file, int depth){ return summarize(file, depth, false); }
 
-// The memory reader records raw spans: validate them before applying any
-// section, then terminate them in place instead of holding a second copy.
-String configSummary(const String& text){
+// Limit the parser to the published payload (never the unused slot tail).
+// Locations are absolute file offsets so callers can seek one section at a time.
+String configSummary(File& file, size_t end){
     struct Reader {
-        const String& text;
-        unsigned pos = 0;
-        bool available() const { return pos < text.length(); }
-        int read(){ return (unsigned char)text[pos++]; }
-        unsigned position() const { return pos; }
-    } reader{text};
+        File& file;
+        size_t end;
+        bool available() const { return file.position() < end; }
+        int read(){ return file.read(); }
+        unsigned position() const { return file.position(); }
+    } reader{file,end};
     return summarize(reader, 1, true);
+}
+
+// A filter that skips values in ArduinoJson also skips validation of their
+// escapes and numbers. Instead walk the containers without building a tree,
+// and pass scalar tokens to ArduinoJson. One lookahead, bounded nesting.
+namespace {
+struct SectionReader {
+    File& file;
+    size_t end;
+    int c;
+    void advance(){ c = file.position() < end ? file.read() : -1; }
+    bool space(){
+        while(c >= 0){
+            if(isspace(c)){ advance(); continue; }
+            if(c != '/') return true;
+            advance();
+            if(c == '/'){
+                while(c >= 0 && c != '\n') advance();
+            } else if(c == '*'){
+                advance();
+                do {
+                    if(c < 0) return false;
+                    int prev = c; advance();
+                    if(prev == '*' && c == '/') break;
+                } while(true);
+                advance();
+            } else return false;
+        }
+        return false;
+    }
+    bool quoted(){
+        if(c != '"') return false;
+        advance();
+        while(c != '"'){
+            if(c < 32) return false;
+            if(c == '\\'){
+                advance();
+                if(c == 'u'){
+                    for(int i=0;i<4;++i){ advance(); if(c < 0 || !isxdigit(c)) return false; }
+                } else if(c <= 0 || !strchr("\"\\/bfnrt", c)) return false;
+            }
+            advance();
+        }
+        advance();
+        return true;
+    }
+    bool scalar(){
+        if(c == '"') return quoted();
+        char token[64]; unsigned n=0;
+        while(c > 0 && !isspace(c) && c != ',' && c != ']' && c != '}' && c != '/'){
+            if(n == sizeof(token)-1) return false;
+            token[n++] = c; advance();
+        }
+        token[n] = 0;
+        JsonDocument value;
+        return n && !deserializeJson(value, token);
+    }
+    bool container(unsigned depth){
+        if(depth >= ARDUINOJSON_DEFAULT_NESTING_LIMIT) return false;
+        bool object = c == '{';
+        int close = object ? '}' : ']';
+        advance();
+        if(!space()) return false;
+        if(c != close){
+            for(;;){
+                if(object){
+                    if(!quoted() || !space() || c != ':') return false;
+                    advance(); if(!space()) return false;
+                }
+                if(c == '{' || c == '['){ if(!container(depth+1)) return false; }
+                else if(!scalar()) return false;
+                if(!space()) return false;
+                if(c == close) break;
+                if(c != ',') return false;
+                advance(); if(!space()) return false;
+            }
+        }
+        advance();
+        return true;
+    }
+};
+}
+
+bool validSection(File& file, size_t start, size_t n, bool array, bool object){
+    if(!file.seek(start)) return false;
+    SectionReader reader{file, start+n, -1};
+    reader.advance();
+    if((reader.c != '[' && reader.c != '{') || (array && reader.c != '[') || (object && reader.c != '{')) return false;
+    return reader.container(0) && file.position() == start+n && reader.c == -1;
 }
 
 char*  JsonDetail(File file, JsonArray locator){

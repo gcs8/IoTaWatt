@@ -29,23 +29,48 @@ bool configSimSolar(const char *);
 static float factoryVref;
 static bool applyConfig(ConfigFile& config);
 
+static bool migrateConfig(ConfigFile& config, int& source){
+  Settings::Slots slots(Settings::Config);
+  if(slots.hasRecord || !config.rewind() || !slots.begin()) return false;
+  uint8_t buf[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || !slots.append(buf,n)){ slots.abandon(); return false; }
+    left -= n;
+  }
+  if(!slots.finish() || !slots.publish()) return false;
+  source = slots.newest();
+  return true;
+}
+
+static bool mirrorConfig(ConfigFile& config){
+  const char tmp[] = IOTA_CONFIG_PATH ".tmp";
+  if(!config.rewind()) return false;
+  uint8_t buf[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || spiffsWrite(tmp,buf,n,left != config.size()) != n) return false;
+    left -= n;
+  }
+  File mirror = spiffsOpenRead(tmp);
+  if(!mirror || mirror.size() != config.size() || !config.rewind()) return false;
+  uint8_t check[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || (size_t)mirror.read(check,n) != n || memcmp(buf,check,n)) return false;
+    left -= n;
+  }
+  mirror.close();
+  return spiffsRename(tmp, IOTA_CONFIG_PATH);
+}
+
 static bool activate(int source, bool migrate, bool mirror){
-  String data;
-  if(!readConfig(source, data) && !readConfig(source, data)) return false; // retry a transient read once
-  ConfigFile config(data);
-  if(!config.parse()) return false;
-  if(migrate){
-    Settings::Slots slots(Settings::Config);
-    if(!slots.hasRecord && slots.save(data)) source = slots.newest();
-    else log("Config: using fallback read-only.");
-  }
-  if(mirror){
-    const char tmp[] = IOTA_CONFIG_PATH ".tmp";
-    if(spiffsWrite(tmp, data) != data.length() || spiffsRead(tmp) != data ||
-       !spiffsRename(tmp, IOTA_CONFIG_PATH)) log("Config: flash mirror not updated.");
-  }
+  ConfigFile config;
+  if(!config.open(source) || !config.parse()) return false;
+  if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
+  if(mirror && !mirrorConfig(config)) log("Config: flash mirror not updated.");
   configSource() = source;
-  configHash(data, configSHA256);
+  memcpy(configSHA256, config.hash, sizeof config.hash);
   return applyConfig(config);
 }
 
@@ -112,6 +137,7 @@ static bool applyConfig(ConfigFile& config){
   JsonArray deviceArray = Config[F("device")];
   if( ! deviceArray.isNull()){
     const char* deviceStr = config.take(deviceArray);
+    if(!deviceStr) return false;
     configDevice(deviceStr);
   }
   else {
@@ -126,6 +152,7 @@ static bool applyConfig(ConfigFile& config){
   JsonArray dstruleArray = Config[F("dstrule")];
   if( ! dstruleArray.isNull()){
     const char* dstruleStr = config.take(dstruleArray);
+    if(!dstruleStr) return false;
     configDST(dstruleStr);
   }  
 
@@ -135,6 +162,7 @@ static bool applyConfig(ConfigFile& config){
   JsonArray inputsArray = Config[F("inputs")];
   if( ! inputsArray.isNull()){
     const char* inputsStr = config.take(inputsArray);
+    if(!inputsStr) return false;
     configInputs(inputsStr);
   }
 
@@ -151,6 +179,7 @@ static bool applyConfig(ConfigFile& config){
     const char* integratorsStr;
     if( ! integratorsArray.isNull()){
       integratorsStr = config.take(integratorsArray);
+      if(!integratorsStr) return false;
     } else {
       integratorsStr = "[]";
     }
@@ -161,17 +190,18 @@ static bool applyConfig(ConfigFile& config){
 
   {      
     trace(T_CONFIG,30);
-    delete outputs;
-    outputs = nullptr;
     trace(T_CONFIG,30,1);
     JsonArray outputsArray = Config[F("outputs")];
     const char* outputsStr;
     if( ! outputsArray.isNull()){
       outputsStr = config.take(outputsArray);
+      if(!outputsStr) return false;
     } else {
       outputsStr = "[]";
     }
     trace(T_CONFIG,30,2);
+    delete outputs;
+    outputs = nullptr;
     configOutputs(outputsStr);
     if( ! outputs){                           // parse failed: never leave outputs null (status/query/feed use it)
       outputs = new ScriptSet();
@@ -194,6 +224,7 @@ static bool applyConfig(ConfigFile& config){
       if( ! uploader_array.isNull()){
         trace(T_CONFIG,35,1);
         const char* config_json = config.take(uploader_array);
+        if(!config_json) return false;
         trace(T_CONFIG,35,2);
         Uploader * uploader = new_uploader(uploader_names[i]);
         trace(T_CONFIG,35,3);
@@ -217,6 +248,7 @@ static bool applyConfig(ConfigFile& config){
     JsonArray PVoutputArray = Config[F("pvoutput")];
     if( ! PVoutputArray.isNull()){
       const char* PVoutputStr = config.take(PVoutputArray);
+      if(!PVoutputStr) return false;
       if(! PVoutput){
         PVoutput = new PVoutput_uploader();
       }
@@ -235,6 +267,7 @@ static bool applyConfig(ConfigFile& config){
     JsonArray simSolarArray = Config[F("simsolar")];
     if( ! simSolarArray.isNull()){
       const char* simSolarStr = config.take(simSolarArray);
+      if(!simSolarStr) return false;
       configSimSolar(simSolarStr);
     } 
     else {

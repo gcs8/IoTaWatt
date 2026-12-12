@@ -166,7 +166,7 @@ static void test_unquoted_value_is_rejected_and_kept(void){
   TEST_ASSERT_TRUE(loadConfig());
   TEST_ASSERT_EQUAL_STRING(bad.c_str(), getFile("/config.txt").c_str()); // B14: left untouched
   String active;
-  TEST_ASSERT_TRUE(readConfig(configSource(), active));
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(configSource(), active));
   TEST_ASSERT_EQUAL_STRING(FULL, active.c_str());
 }
 
@@ -441,7 +441,7 @@ static void test_config_commit_cuts(){
     TEST_ASSERT_EQUAL_STRING("house", deviceName);
     TEST_ASSERT_TRUE(loadConfig());
     String active;
-    TEST_ASSERT_TRUE(readConfig(configSource(), active));
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(configSource(), active));
     TEST_ASSERT_TRUE(active == FULL || active == next);
   }
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));

@@ -40,12 +40,18 @@ String JsonSummary(File file, int depth);
 char*  JsonDetail(File file, JsonArray locator);
 // SPIFFS in memory
 inline std::map<std::string, std::string> hostSpiffs;
+#include "host_flash.h"
 inline bool   spiffsFileExists(const char* p) { return hostSpiffs.count(p); }
 inline bool spiffsRename(const char* from, const char* to) {
   if(!hostSpiffs.count(from)) return false;
   hostSpiffs[to] = hostSpiffs[from]; hostSpiffs.erase(from); return true;
 }
 inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
+inline size_t spiffsWrite(const char* p, uint8_t* bytes, size_t n, bool append = false) {
+  if(!append) hostSpiffs[p].clear();
+  hostSpiffs[p].append((char*)bytes,n);
+  return n;
+}
 inline size_t spiffsWrite(const char* p, String c, bool append = false) {
   if (append) hostSpiffs[p] += c.str(); else hostSpiffs[p] = c.str(); return c.length();
 }

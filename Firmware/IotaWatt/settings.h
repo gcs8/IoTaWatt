@@ -6,6 +6,7 @@
 // All names are 8.3 inside the protected system directory.
 namespace Settings {
 enum Kind { Config, Auth };
+constexpr uint32_t ConfigMagic = 0x31435749;
 constexpr size_t ConfigMax = 16384, AuthMax = 1024;
 struct Header { uint32_t magic, generation, length, crc; };
 static_assert(sizeof(Header) == 16, "slot format");
@@ -29,8 +30,11 @@ struct NoTimestamp {
 };
 
 class Slots {
+  FatFile out;
+  int target = -1;
+  uint32_t written = 0, payloadCRC = ~0u;
   bool auth;
-  uint32_t magic() const { return auth ? 0x31415749 : 0x31435749; } // IWA1 / IWC1, little endian
+  uint32_t magic() const { return auth ? 0x31415749 : ConfigMagic; } // IWA1 / IWC1, little endian
   size_t capacity() const { return auth ? AuthMax : ConfigMax; }
   const char* name(int i) const {
     if(auth) return i ? "auth.b" : "auth.a";
@@ -120,8 +124,10 @@ public:
     text = String();
     return i >= 0 && i <= 1 && generation[i] && check(i, &text) == generation[i];
   }
-  bool save(const String& text, int keep = -1){
-    if(ioError || !text.length() || text.length() > capacity()) return false;
+  int staging() const { return target; }
+  size_t length() const { return written; }
+  bool begin(int keep = -1){
+    if(ioError || target >= 0) return false;
     if(!allocated[0] || !allocated[1]){
       if(!SD.exists(F("/iotawatt")) && !SD.mkdir("/iotawatt")) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
@@ -132,24 +138,56 @@ public:
     // Config can reject the newest CRC-valid record on JSON validation.
     // In that case keep the older usable record, not the rejected one.
     if(keep >= 0 && (keep > 1 || !generation[keep])) return false;
-    int target = (keep < 0 ? current : keep) == 0 ? 1 : 0;
-    Header h{magic(), next, (uint32_t)text.length(), 0};
-    h.crc = ~crc32(crc32(~0u, &h, offsetof(Header, crc)), text.c_str(), h.length);
-    FatFile file;
-    if(!open(file, target, O_RDWR) || file.fileSize() != capacity()+sizeof h ||
-       !file.seekSet(file.fileSize()) || !file.seekSet(0)) return false;
+    target = (keep < 0 ? current : keep) == 0 ? 1 : 0;
+    if(!open(out, target, O_RDWR) || out.fileSize() != capacity()+sizeof(Header) ||
+       !out.seekSet(out.fileSize()) || !out.seekSet(0)) return false;
     NoTimestamp guard;
-    // Publish the header last. A cut before this sync can only damage the
-    // inactive generation, including when the old and new lengths differ.
     Header empty{Staging,0,0,0};
-    const uint8_t* bytes = (const uint8_t*)&h;
-    bool ok = file.write((const uint8_t*)&empty, sizeof empty) == sizeof empty &&
-              file.write((const uint8_t*)text.c_str(), h.length) == h.length && file.sync() &&
-              file.seekSet(1) && file.write(bytes+1, sizeof h-1) == sizeof h-1 &&
-              file.seekSet(0) && file.write(bytes,1) == 1 && file.sync();
-    if(!file.close() || !ok || check(target, nullptr) != next) return false;
-    generation[target] = next;
+    return out.write((const uint8_t*)&empty, sizeof empty) == sizeof empty;
+  }
+  bool append(const uint8_t* data, size_t n){
+    NoTimestamp guard;
+    if(n > capacity()-written || out.write(data,n) != n) return false;
+    written += n;
+    payloadCRC = crc32(payloadCRC, data, n);
     return true;
+  }
+  bool finish(){
+    bool ok = out.sync();
+    return out.close() && ok && written;
+  }
+  void abandon(){ if(out) out.close(); }
+
+  // No commit until the staged file has passed the caller's validation.
+  // Recheck the received bytes, not just the checksum of the SD readback.
+  bool publish(){
+    if(!written || target < 0 || out || !open(out, target, O_RDWR)) return false;
+    int current = newest();
+    Header h{magic(), current < 0 ? 1u : generation[current]+1, written, 0};
+    uint32_t crc = crc32(~0u, &h, offsetof(Header, crc)), received = ~0u;
+    if(out.fileSize() != capacity()+sizeof h || !out.seekSet(sizeof h)) return false;
+    uint8_t buf[256];
+    for(size_t left=written; left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(out.read(buf,n) != (int)n) return false;
+      crc = crc32(crc, buf, n);
+      received = crc32(received, buf, n);
+      left -= n;
+    }
+    if(received != payloadCRC) return false;
+    h.crc = ~crc;
+    const uint8_t* bytes = (const uint8_t*)&h;
+    NoTimestamp guard;
+    bool ok = out.seekSet(1) && out.write(bytes+1, sizeof h-1) == sizeof h-1 &&
+              out.seekSet(0) && out.write(bytes,1) == 1 && out.sync();
+    if(!out.close() || !ok || check(target, nullptr) != h.generation) return false;
+    generation[target] = h.generation;
+    return true;
+  }
+  bool save(const String& text, int keep = -1){
+    if(!text.length() || text.length() > capacity() || !begin(keep)) return false;
+    if(!append((const uint8_t*)text.c_str(), text.length())){ abandon(); return false; }
+    return finish() && publish();
   }
 };
 }

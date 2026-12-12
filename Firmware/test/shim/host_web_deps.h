@@ -145,6 +145,7 @@ inline String wifiScanJson() { return hostWifiScan; }
 inline bool getNewConfig = false;
 inline uint8_t configSHA256[32];
 inline std::map<std::string, std::string> hostSpiffs;
+#include "host_flash.h"
 inline String spiffsRead(const char* p) { return hostSpiffs.count(p) ? String(hostSpiffs[p]) : String(); }
 inline bool   spiffsRemove(const char* p) { return hostSpiffs.erase(p); }
 inline String spiffsDirectory(String) { return String("[]"); }

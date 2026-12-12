@@ -833,8 +833,22 @@ static void test_config_upload_needs_the_hash(void){
   server.reset();
   TEST_ASSERT_TRUE(loadFromSdCard("/CONFIG.TXT"));
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
-  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", server.responses.back().body.c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", server.content.c_str());
   TEST_ASSERT_EQUAL_STRING(hash.c_str(), server.sentHeaders["X-configSHA256"].c_str());
+  // Bytes land in the inactive slot before END. A bad section may not
+  // publish even when a complete, valid first sector has already synced.
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  HTTPUpload& u = server.upload();
+  u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+  u.status = UPLOAD_FILE_WRITE;
+  std::string head = "{\"inputs\":[" + std::string(600,' ');
+  memcpy(u.buf,head.data(),head.size()); u.currentSize = head.size(); handleFileUpload();
+  TEST_ASSERT_EQUAL_UINT8('{', SD.data("/iotawatt/config.b")->byteAt(sizeof(Settings::Header)));
+  memcpy(u.buf,"oops]}",6); u.currentSize = 6; handleFileUpload();
+  u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+  TEST_ASSERT_EQUAL_INT(400,server.responses.back().code);
+  TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
 }
 
 // B145: with passwords set, a configuration naming another device is refused at the upload, not kept

@@ -2,35 +2,59 @@
 #include "settings.h"
 #include <SHA256.h>
 
-String configSummary(const String& text);
+String configSummary(File& file, size_t end);
+bool validSection(File& file, size_t start, size_t n, bool array, bool object);
 
 // A source is pinned only after successful validation. Negative values
 // denote a read-only fallback, including when migration could not allocate.
 enum ConfigSource { Legacy = -1, Older = -2, Flash = -3, FlashPrev = -4 };
 inline int& configSource(){ static int source = Legacy; return source; }
 
-inline bool readConfig(int source, String& data){
-  if(source >= 0) return Settings::Slots(Settings::Config).read(source, data);
-  if(source == Flash || source == FlashPrev){
-    data = spiffsRead(source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
-    return data.length() != 0;
-  }
-  File file = SD.open(source == Legacy ? IOTA_CONFIG_PATH : IOTA_CONFIG_OLD_PATH);
-  if(!file || file.isDirectory() || !file.size() || file.size() > Settings::ConfigMax) return false;
-  data = file.readString();
-  return data.length() == file.size();
-}
-
-// Keep the raw JSON for the header hash, slot write and browser. Once
-// validated, split this same buffer into NUL-terminated sections in place.
+// Logical view of a legacy file, a flash backup or one bounded slot.
+// Zero stagedLength means the header must already be committed.
 class ConfigFile {
-  String& data;
+  File file;
+  size_t offset = 0, length = 0;
+  std::unique_ptr<char[]> section;
 public:
   JsonDocument top;
-  explicit ConfigFile(String& text) : data(text) {}
+  uint8_t hash[32];
+  size_t size() const { return length; }
+  void close(){ file.close(); }
+  bool rewind(){ return file.seek(offset); }
+  bool read(uint8_t* buf, size_t n){ return (size_t)file.read(buf,n) == n; }
+  bool open(int source, size_t stagedLength = 0){
+    Settings::Header h{};
+    if(source >= 0){
+      file = SD.open(source ? F("/iotawatt/config.b") : F("/iotawatt/config.a"));
+      offset = sizeof h;
+      if(!file || file.size() != offset + Settings::ConfigMax || !read((uint8_t*)&h, sizeof h)) return false;
+      if(!stagedLength && (h.magic != Settings::ConfigMagic || !h.generation)) return false;
+      length = stagedLength ? stagedLength : h.length;
+      if(!length || length > Settings::ConfigMax) return false;
+    } else {
+      if(source == Flash || source == FlashPrev)
+        file = spiffsOpenRead(source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
+      else file = SD.open(source == Legacy ? IOTA_CONFIG_PATH : IOTA_CONFIG_OLD_PATH);
+      if(!file || file.isDirectory()) return false;
+      length = file.size();
+    }
+    SHA256 sha;
+    sha.reset();
+    uint32_t crc = Settings::crc32(~0u, &h, offsetof(Settings::Header, crc));
+    uint8_t buf[256];
+    for(size_t left=length; left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(!read(buf,n)) return false;
+      sha.update(buf,n);
+      if(source >= 0 && !stagedLength) crc = Settings::crc32(crc,buf,n);
+      left -= n;
+    }
+    sha.finalize(hash, sizeof hash);
+    return (source < 0 || stagedLength || ~crc == h.crc) && rewind();
+  }
   bool parse(){
-    if(!data.length() || data.length() > Settings::ConfigMax ||
-       deserializeJson(top, configSummary(data)) || !top.is<JsonObject>()) return false;
+    if(!length || deserializeJson(top, configSummary(file, offset+length)) || !top.is<JsonObject>()) return false;
     for(JsonPair item : top.as<JsonObject>()){
       const char* name = item.key().c_str();
       bool array = !strcmp_P(name,PSTR("inputs")) || !strcmp_P(name,PSTR("outputs")) ||
@@ -42,24 +66,21 @@ public:
         if((array || object) && !item.value().isNull()) return false;
         continue;
       }
-      unsigned start = location[0], length = location[1];
-      JsonDocument check;
-      if(start >= data.length() || length < 2 || length >= data.length() - start ||
-         deserializeJson(check, data.c_str()+start, length)) return false;
-      if((array && !check.is<JsonArray>()) || (object && !check.is<JsonObject>())) return false;
+      unsigned start = location[0], n = location[1];
+      if(start < offset || start >= offset+length || n < 2 || n >= offset+length-start ||
+         !validSection(file,start,n,array,object)) return false;
     }
     return true;
   }
+  // The existing consumers accept a NUL-terminated section. Release the
+  // previous one before allocating the next, never a whole config String.
   const char* take(JsonArray location){
-    unsigned start = location[0], length = location[1];
-    data.setCharAt(start + length, 0);
-    return data.c_str() + start;
+    section.reset();
+    unsigned start = location[0], n = location[1];
+    if(!file.seek(start)) return nullptr;
+    section.reset(new(std::nothrow) char[n+1]);
+    if(!section || !read((uint8_t*)section.get(),n)) return nullptr;
+    section[n] = 0;
+    return section.get();
   }
 };
-
-inline void configHash(const String& data, uint8_t* hash){
-  SHA256 sha;
-  sha.reset();
-  sha.update(data.c_str(), data.length());
-  sha.finalize(hash, 32);
-}
