@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -40,6 +41,9 @@ inline void log(const char* fmt, ...) {
 }
 
 struct HostSerial {
+  std::string input;                    // bytes typed on the USB console, consumed by read()
+  int available() { return (int)input.size(); }
+  int read() { if (input.empty()) return -1; int c = (uint8_t)input[0]; input.erase(0, 1); return c; }
   int printf(const char*, ...) { return 0; }
   int printf_P(const char*, ...) { return 0; }
   template <class... A> void print(A&&...) {}
@@ -59,7 +63,20 @@ struct IPAddress {
   operator uint32_t() const { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 };
 
+// One 4 KiB flash sector (the EEPROM sector): NOR semantics, a write only clears bits.
+// hostFlashCut stops after that many 4-byte words have been programmed (PowerCut), the
+// last one torn (some of its bits cleared); an erase counts as one step that blanks the sector.
+inline uint8_t* const hostFlash = [] { static uint8_t b[4096]; memset(b, 0xff, sizeof b); return b; }();
+inline int hostFlashCut = -1;
+inline bool hostFlashReadFail = false;
+inline unsigned hostFlashErases = 0, hostFlashWrites = 0;
+inline void hostFlashReset() { memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashErases = hostFlashWrites = 0; }
+#define EEPROM_start (0x40200000u + 0x3fb000u)
 struct HostESP {
+  static bool flashInRange(uint32_t a, size_t n) { return a >= 0x3fb000u && a + n <= 0x3fb000u + 4096 && !(a % 4) && !(n % 4); }
+  bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || !flashInRange(a, n)) return false; memcpy(d, hostFlash + a - 0x3fb000u, n); return true; }
+  bool flashWrite(uint32_t a, const uint32_t* d, size_t n);
+  bool flashEraseSector(uint32_t sector);
   void wdtFeed() {}
   uint32_t getMaxFreeBlockSize() { return freeHeap; }
   int restarts = 0;
@@ -68,6 +85,25 @@ struct HostESP {
   uint32_t getFreeHeap() { return freeHeap; }
 };
 inline HostESP ESP;
+inline bool HostESP::flashWrite(uint32_t a, const uint32_t* d, size_t n) {
+  if (!flashInRange(a, n)) return false;
+  for (size_t i = 0; i < n; i += 4) {
+    uint32_t w; memcpy(&w, (const uint8_t*)d + i, 4);
+    uint8_t* at = hostFlash + a - 0x3fb000u + i;
+    uint32_t old; memcpy(&old, at, 4);
+    if (hostFlashCut == 0) { hostFlashCut = -1; old &= w | 0x0f0f0f0fu; memcpy(at, &old, 4); throw PowerCut{}; }   // torn
+    if (hostFlashCut > 0) hostFlashCut--;
+    old &= w; memcpy(at, &old, 4); hostFlashWrites++;
+  }
+  return true;
+}
+inline bool HostESP::flashEraseSector(uint32_t sector) {
+  if (sector != 0x3fbu) return false;
+  if (hostFlashCut == 0) { hostFlashCut = -1; throw PowerCut{}; }   // cut before the erase
+  if (hostFlashCut > 0) hostFlashCut--;
+  memset(hostFlash, 0xff, 4096); hostFlashErases++;
+  return true;
+}
 
 #define LED_DUMPING_LOG 0
 inline void setLedCycle(int) {}

@@ -1,4 +1,4 @@
-// setConfig(): config.txt -> device, inputs, outputs, integrations, uploaders, DST, phase tables.
+// Config -> device, inputs, outputs, integrations, uploaders, DST, phase tables.
 // Real setConfig.cpp, IotaScript, IotaLog and JSON splitter; fakes only for uploaders/PVOutput/integrators.
 #include <unity.h>
 #include <atomic>
@@ -11,14 +11,15 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+  void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p;
+}
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 #include <sstream>
 #include "host_config_deps.h"
-bool setConfig(const char*);
-bool recoverConfig();
 #include "jsonSplit.cpp"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -35,7 +36,7 @@ static std::string getFile(const char* path){
 }
 
 void setUp(void){
-  SD.reset(); hostLog.clear(); hostSpiffs.clear(); ESP.restarts = 0;
+  SD.reset(); hostLog.clear(); hostSpiffs.clear(); ESP.restarts = 0; factoryVref = VrefVolts = 2.5f;
   for(auto& u : hostUploaders) delete u.second;
   hostUploaders.clear(); hostUploaderAccept = true;
   maxInputs = 0; inputChannel = nullptr;                  // first config after "boot"
@@ -66,7 +67,7 @@ static const char* FULL = R"({
 
 static void test_full_config(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   TEST_ASSERT_EQUAL_STRING("house", deviceName);
   TEST_ASSERT_EQUAL_STRING("MAJOR", updateClass);
@@ -103,7 +104,7 @@ static void test_full_config(void){
 // Phase arrays come from tables.txt; values are stored x100.
 static void test_phase_tables(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   IotaInputChannel* c1 = inputChannel[1];                             // SCT013-000
   TEST_ASSERT_NOT_NULL(c1->_p50); TEST_ASSERT_NOT_NULL(c1->_p60);
   TEST_ASSERT_EQUAL_INT16(310, c1->_p50[0]); TEST_ASSERT_EQUAL_INT16(400, c1->_p50[1]);
@@ -117,7 +118,7 @@ static void test_phase_tables(void){
 // getPhase(): pick the phase-correction segment from the table by current (CT) or voltage (VT).
 static void test_phase_lookup_by_current(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   IotaInputChannel* c1 = inputChannel[1];                              // SCT013-000 p60 [2.7,4,2.6,8,2.5,12,...,44,2.1]
   inputChannel[0]->dataBucket.Hz = 60;
   TEST_ASSERT_EQUAL_FLOAT(2.7f, c1->getPhase(1.0f));
@@ -133,27 +134,30 @@ static void test_phase_lookup_by_current(void){
 static void test_burden_file_in_spiffs_wins(void){
   hostSpiffs["/config/device/burden.txt"] = "[0,24,10]";
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_FLOAT(24.0f, inputChannel[1]->_burden);
   TEST_ASSERT_EQUAL_FLOAT(2000.0f / 24.0f, inputChannel[1]->_calibration);
 }
 
 static void test_channel_count_change_restarts(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   std::string fewer = FULL; fewer.replace(fewer.find("\"channels\":\"15\""), 15, "\"channels\":\"14\"");
   putFile("/config.txt", fewer);
-  setConfig("config.txt");
+  activate(Legacy, false, false);
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);                             // B13 (report only): 14|15 is still 15
 }
 
 static void test_comments_accepted(void){
-  // Block comments only: JsonSummary strips newlines, so a // comment runs to the end of the summary
-  // (the same with ArduinoJson 5; tracker L1).
   std::string c = FULL; c.insert(1, " /* edited by hand */ ");
   c.insert(c.find("\"outputs\""), "/* outputs follow */\n ");
+  for(const char* tail : {" /* unterminated", " // notes\n{}", " /", " /* notes */ junk"}){
+    putFile("/config.txt", c + tail);
+    TEST_ASSERT_FALSE(activate(Legacy, false, false));
+  }
+  c += " /* calibration notes */ // more notes";
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_INT(2, outputs->count());
 }
 
@@ -161,10 +165,12 @@ static void test_unquoted_value_is_rejected_and_kept(void){
   std::string bad = FULL; bad.replace(bad.find("\"MAJOR\""), 7, "MAJOR");
   putFile("/config.txt", bad);
   putFile("/config-1.txt", FULL);
-  TEST_ASSERT_FALSE(setConfig("config.txt"));
-  TEST_ASSERT_TRUE(recoverConfig());
-  TEST_ASSERT_EQUAL_STRING(bad.c_str(), getFile("/config-bad.txt").c_str());   // B14: kept for the user
-  TEST_ASSERT_EQUAL_STRING(FULL, getFile("/config.txt").c_str());
+  TEST_ASSERT_FALSE(activate(Legacy, false, false));
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING(bad.c_str(), getFile("/config.txt").c_str()); // B14: left untouched
+  String active;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(configSource(), active));
+  TEST_ASSERT_EQUAL_STRING(FULL, active.c_str());
 }
 
 static void test_out_of_range_values(void){
@@ -172,7 +178,7 @@ static void test_out_of_range_values(void){
   c.replace(c.find("\"vchan\":0,\"signed\""), 9, "\"vchan\":99");
   c.replace(c.find("\"burden\":"), 9, "\"chanaddr\":[40,1,2],\"chanaref\":[9,9,9],\"burden\":");
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_UINT8(0, inputChannel[1]->_vchannel);             // B26: out of range -> 0, logged
   TEST_ASSERT_EQUAL_UINT8(0, inputChannel[0]->_addr);                 // B30: 40 rejected, default kept
   TEST_ASSERT_EQUAL_UINT8(1, inputChannel[1]->_addr);
@@ -191,7 +197,7 @@ static void test_sampling_values_checked(void){
   c.replace(c.find("\"burden\":"), 9, "\"chanaref\":[9,40,9],\"refvolts\":\"nan\",\"burden\":");
   float vref = VrefVolts;
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_TRUE_MESSAGE(inputChannel[1]->_aRef <= 15, "chanaref 40 applied");
   TEST_ASSERT_EQUAL_UINT8(9, inputChannel[2]->_aRef);
   TEST_ASSERT_TRUE_MESSAGE(fabs(inputChannel[1]->_phase) <= 90, "phase 400 applied");
@@ -212,13 +218,13 @@ static void test_ntp_setting(void){
   for(auto& c : cases){
     setUp();
     putFile("/config.txt", (std::string("{\"device\":") + c.device + "}").c_str());
-    setConfig("config.txt");
+    activate(Legacy, false, false);
     if(c.expect) TEST_ASSERT_EQUAL_STRING_MESSAGE(c.expect, ntpServers, c.device);
     else TEST_ASSERT_NULL_MESSAGE(ntpServers, c.device);
   }
   setUp();                                                             // removing the setting clears it
-  putFile("/config.txt", "{\"device\":{\"ntp\":\"ntp.lan\"}}"); setConfig("config.txt");
-  putFile("/config.txt", "{\"device\":{\"name\":\"house\"}}"); setConfig("config.txt");
+  putFile("/config.txt", "{\"device\":{\"ntp\":\"ntp.lan\"}}"); activate(Legacy, false, false);
+  putFile("/config.txt", "{\"device\":{\"name\":\"house\"}}"); activate(Legacy, false, false);
   TEST_ASSERT_NULL(ntpServers);
 }
 
@@ -233,7 +239,7 @@ static void test_ntpinterval_setting(void){
   for(auto& c : cases){
     setUp(); timeSynchInterval = 1;                                    // must be set either way
     putFile("/config.txt", (std::string("{\"device\":") + c.device + "}").c_str());
-    setConfig("config.txt");
+    activate(Legacy, false, false);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(c.expect, timeSynchInterval, c.device);
   }
 }
@@ -248,7 +254,7 @@ static void test_sdwebui_setting(void){
   for(auto& c : cases){
     setUp(); webuiFromSD = !c.expect;                                  // must be set either way
     putFile("/config.txt", (std::string("{\"device\":") + c.device + "}").c_str());
-    setConfig("config.txt");
+    activate(Legacy, false, false);
     TEST_ASSERT_EQUAL_MESSAGE(c.expect, webuiFromSD, c.device);
   }
 }
@@ -262,7 +268,7 @@ static void test_roam_setting(void){
   for(auto& c : cases){
     setUp(); wifiRoam = !c.expect;
     putFile("/config.txt", (std::string("{\"device\":") + c.device + "}").c_str());
-    setConfig("config.txt");
+    activate(Legacy, false, false);
     TEST_ASSERT_EQUAL_MESSAGE(c.expect, wifiRoam, c.device);
   }
 }
@@ -271,17 +277,20 @@ static void test_minimal_and_wrong_types(void){
   const char* cases[] = {
     "{}",
     "{\"device\":{}}",
-    "{\"device\":5,\"inputs\":{\"a\":1},\"outputs\":\"x\",\"integrators\":7,\"dstrule\":[1],\"pvoutput\":\"no\"}",
     "{\"inputs\":[1,\"a\",[2],{\"channel\":\"zero\"}],\"outputs\":[1,null,{}]}",
     "{\"outputs\":[{\"name\":1,\"units\":2,\"script\":3}]}",
   };
   for(const char* c : cases){
     setUp();
     putFile("/config.txt", c);
-    setConfig("config.txt");
+    TEST_ASSERT_TRUE(activate(Legacy, false, false));
     TEST_ASSERT_NOT_NULL_MESSAGE(outputs, c);                         // B28: never null
     TEST_ASSERT_EQUAL_INT_MESSAGE(15, maxInputs, c);                  // B42: channels always exist
   }
+  putFile("/config.txt", "{\"device\":5,\"inputs\":{\"a\":1},\"outputs\":\"x\",\"integrators\":7,\"dstrule\":[1],\"pvoutput\":\"no\"}");
+  TEST_ASSERT_FALSE(activate(Legacy, false, false)); // wrong section types must not replace the running config
+  TEST_ASSERT_NOT_NULL(outputs);
+  TEST_ASSERT_EQUAL_INT(15, maxInputs);
 }
 
 static void test_tables_array_longer_than_100_chars(void){
@@ -291,7 +300,7 @@ static void test_tables_array_longer_than_100_chars(void){
   putFile("/tables.txt", t);
   std::string c = FULL; c.replace(c.find("\"SCT013-000\""), 12, "\"Long\"");
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_NOT_NULL(inputChannel[1]->_p60);
 }
 
@@ -304,7 +313,7 @@ static void test_tables_hostile(void){
   putFile("/tables.txt", t);
   std::string c = FULL; c.replace(c.find("\"SCT013-000\""), 12, "\"Odd\"");
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));                          // ASan: no write past the array
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));                          // ASan: no write past the array
   int16_t* p60 = inputChannel[1]->_p60;
   TEST_ASSERT_NOT_NULL(p60);
   TEST_ASSERT_EQUAL_INT16(150, p60[0]);
@@ -323,12 +332,12 @@ static void test_name_kept_while_passwords_set(void){
   static uint8_t hash[16];
   putFile("/config.txt", FULL);                                // "name":"house"
   adminH1 = hash;
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   adminH1 = nullptr;
   TEST_ASSERT_EQUAL_STRING_MESSAGE("IotaWatt", deviceName, "the device was renamed with passwords set");
   bool said = false; for(auto& l : hostLog) said |= l.find("name stays IotaWatt") != std::string::npos;
   TEST_ASSERT_TRUE(said);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));                   // no passwords: renamed as before
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));                   // no passwords: renamed as before
   TEST_ASSERT_EQUAL_STRING("house", deviceName);
 }
 
@@ -342,7 +351,7 @@ static void test_channels_is_the_board_count(void){
     TEST_ASSERT_TRUE(at != std::string::npos);
     c.replace(at, from.size(), ch);
     putFile("/config.txt", c);
-    TEST_ASSERT_TRUE_MESSAGE(setConfig("config.txt"), ch);
+    TEST_ASSERT_TRUE_MESSAGE(activate(Legacy, false, false), ch);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("house", deviceName, ch);          // the device section was read
     TEST_ASSERT_EQUAL_INT_MESSAGE(MAXINPUTS, maxInputs, ch);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, ESP.restarts, ch);
@@ -351,7 +360,7 @@ static void test_channels_is_the_board_count(void){
 
 static void test_shorter_inputs_reset_the_rest(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_TRUE(inputChannel[2]->_active);
   std::string c = FULL;
   size_t a = c.find("\"inputs\":[");
@@ -361,7 +370,7 @@ static void test_shorter_inputs_reset_the_rest(void){
     "\"inputs\":[{\"channel\":0,\"name\":\"Volts\",\"type\":\"VT\",\"model\":\"TDC DA-10-09\",\"cal\":9.8,\"phase\":1.14},"
     "{\"channel\":1,\"name\":\"Main1\",\"type\":\"CT\",\"model\":\"SCT013-000\",\"turns\":2000,\"cal\":100,\"phase\":2.7,\"vchan\":0,\"signed\":true}],\n ");
   putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_TRUE_MESSAGE(inputChannel[1]->_active, "channel 1 was reset as well");
   TEST_ASSERT_FALSE_MESSAGE(inputChannel[2]->_active, "channel 2 kept measuring with its old settings");
   TEST_ASSERT_NULL_MESSAGE(inputChannel[2]->_name, "channel 2 kept its old name");
@@ -370,14 +379,164 @@ static void test_shorter_inputs_reset_the_rest(void){
 // Saving a config in the web UI reloads it; on an 80 KB device a leak per reload adds up.
 static void test_reload_does_not_leak(void){
   putFile("/config.txt", FULL);
-  TEST_ASSERT_TRUE(setConfig("config.txt"));
-  TEST_ASSERT_TRUE(setConfig("config.txt"));                     // warm up: first-time allocations
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));                     // warm up: first-time allocations
   hostLog.clear(); hostLog.reserve(64);                          // the harness keeps log lines: not a leak
   long before = liveAllocs.load();
-  for(int i = 0; i < 50; i++){ TEST_ASSERT_TRUE(setConfig("config.txt")); hostLog.clear(); }
+  for(int i = 0; i < 50; i++){ TEST_ASSERT_TRUE(activate(Legacy, false, false)); hostLog.clear(); }
   long grown = liveAllocs.load() - before;
   printf("live allocations after 50 reloads: %+ld\n", grown);
   TEST_ASSERT_EQUAL_INT32_MESSAGE(0, (int32_t)grown, "allocations leaked per config reload");
+}
+
+static void test_reject_scalar_prefixes(){
+  unsigned accepted = 0;
+  for(const char* bad : {R"([{"channel":0"name":"Main"}])", "[trueoops]", "[0:1]"}){
+    putFile("/section", bad);
+    File file = SD.open("/section");
+    accepted += validSection(file,0,strlen(bad),true,false);
+  }
+  TEST_ASSERT_EQUAL_UINT(0,accepted);
+}
+
+static void test_section_parser_matches_arduinojson(){
+  // Mutate the interior of real section spans (the splitter supplies the
+  // outer delimiters). ArduinoJson also accepts a prefix, so check EOF.
+  putFile("/config.txt", FULL);
+  File config = SD.open("/config.txt");
+  JsonDocument summary;
+  TEST_ASSERT_FALSE(deserializeJson(summary,configSummary(config,config.size())));
+  uint32_t seed = 1307;
+  auto rnd = [&](){ seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+  const char bytes[] = "{}[]\"\\,:0123456789+-.eEtruefalsnux /*";
+  unsigned cases = 0, mismatches = 0;
+  for(JsonPair pair : summary.as<JsonObject>()){
+    JsonArray loc = pair.value().as<JsonArray>();
+    if(loc.isNull()) continue;
+    std::string fixture(FULL + loc[0].as<unsigned>(),loc[1].as<unsigned>());
+    TEST_ASSERT_GREATER_THAN(2,fixture.size());
+    for(int i=0;i<900;i++){
+      std::string text = fixture;
+      size_t at = 1 + rnd() % (text.size()-2);
+      char c = bytes[rnd() % (sizeof bytes - 1)];
+      if(i%3 == 0) text.insert(at,1,c);
+      else if(i%3 == 1) text.erase(at,1);
+      else text[at] = c;
+      putFile("/section",text);
+      File file = SD.open("/section");
+      JsonDocument doc;
+      bool expected = !deserializeJson(doc,file) && file.position() == text.size();
+      bool actual = validSection(file,0,text.size(),false,false);
+      if(expected != actual && ++mismatches <= 5)
+        printf("case %u expected %d at %zu: %s\n",cases,expected,at,text.c_str());
+      ++cases;
+    }
+  }
+  // Top-level scalars pass through configSummary before ArduinoJson;
+  // also compare the original bytes through the section reader.
+  for(const char* gap : {" ","\n","\t","\r\n","  \t "}){
+    for(const char* value : {"12","true","-1","1e3","0.2"}){
+      for(size_t at=1; at<strlen(value); ++at){
+        std::string text = "{\"a\": " + std::string(value).insert(at,gap) + "}";
+        JsonDocument doc;
+        bool expected = !deserializeJson(doc,text);
+        putFile("/config.txt",text);
+        File file = SD.open("/config.txt");
+        ConfigFile source;
+        bool accepted = source.open(Legacy) && source.parse();
+        if(accepted != expected || validSection(file,0,text.size(),false,true) != expected) ++mismatches;
+        ++cases;
+      }
+    }
+  }
+  printf("section mutations: %u, disagreements: %u\n",cases,mismatches);
+  TEST_ASSERT_GREATER_THAN(5000,cases);
+  TEST_ASSERT_EQUAL_UINT(0,mismatches);
+}
+
+// Top-level bytes reach ArduinoJson through configSummary, which used to
+// drop whitespace and so joined "1 2" into 12. Mutate the root object's own
+// bytes (outside sections): whitespace and comments inside and between
+// tokens, and single-byte edits; compare the whole config path with a full
+// parse that must consume the input.
+static void test_top_level_matches_arduinojson(){
+  std::string fixture = FULL;
+  std::vector<size_t> top;
+  int depth = 0; bool quoted = false;
+  for(size_t i=0; i<fixture.size(); ++i){
+    char c = fixture[i];
+    if(depth == 1) top.push_back(i);
+    if(quoted){ if(c == '\\') ++i; else if(c == '"') quoted = false; continue; }
+    if(c == '"') quoted = true;
+    else if(c == '{' || c == '[') ++depth;
+    else if(c == '}' || c == ']') --depth;
+  }
+  TEST_ASSERT_GREATER_THAN(100, top.size());
+  const char* gaps[] = {" ", "\n", "\t", "\r\n", "/**/", "// x\n", " /* y */ "};
+  const char bytes[] = "{}[]\",:0123456789+-.eEtruefalsnux /*";
+  uint32_t seed = 2026;
+  auto rnd = [&](){ seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+  unsigned cases = 0, mismatches = 0, joined = 0;
+  for(int i=0; i<4000; ++i){
+    std::string text = fixture;
+    size_t at = top[rnd() % top.size()];
+    switch(i % 4){
+      case 0: case 1: text.insert(at, gaps[rnd() % 7]); break;
+      case 2: text.insert(at, 1, bytes[rnd() % (sizeof bytes - 1)]); break;
+      case 3: text[at] = bytes[rnd() % (sizeof bytes - 1)]; break;
+    }
+    JsonDocument doc;
+    bool expected = !deserializeJson(doc, "[" + text + "\n]") && doc.size() == 1;
+    putFile("/config.txt", text);
+    ConfigFile config;
+    bool actual = config.open(Legacy) && config.parse();
+    if(!expected) ++joined;
+    if(actual != expected && ++mismatches <= 5) printf("top case %d expected %d: ...%s...\n", i, expected,
+                                                       text.substr(at > 20 ? at-20 : 0, 50).c_str());
+    ++cases;
+  }
+  // Neon r4: separated scalars at the top level.
+  for(const char* text : {"{\"timezone\": 1 2}", "{\"a\":tr ue}", "{\"a\":1/**/2}", "{\"a\":-\n1}"}){
+    putFile("/config.txt", text);
+    ConfigFile config;
+    if(config.open(Legacy) && config.parse()){ ++mismatches; printf("accepted %s\n", text); }
+    ++cases;
+  }
+  printf("top-level mutations: %u (%u invalid), disagreements: %u\n", cases, joined, mismatches);
+  TEST_ASSERT_EQUAL_UINT(0, mismatches);
+}
+
+static void test_comment_boundaries_match_arduinojson(){
+  // Insert comments around punctuation outside strings, including both
+  // ends of the root. Frame the oracle so it must consume the suffix.
+  std::string fixture = FULL;
+  std::vector<size_t> boundaries;
+  bool quoted = false;
+  for(size_t i=0; i<fixture.size(); ++i){
+    if(quoted && fixture[i] == '\\'){ ++i; continue; }
+    if(fixture[i] == '"') quoted = !quoted;
+    if(!quoted && strchr("{}[],:",fixture[i])){
+      boundaries.push_back(i); boundaries.push_back(i+1);
+    }
+  }
+  uint32_t seed = 491;
+  unsigned mismatches = 0;
+  for(int i=0; i<1200; ++i){
+    seed = seed * 1664525u + 1013904223u;
+    std::string text = fixture;
+    text.insert(boundaries[(seed >> 8) % boundaries.size()], i%2 ? "/* ] } */" : "// { [\n");
+    if(i%3 == 0) text += " // notes";
+    if(i%3 == 1) text += " /* notes */";
+    if(i%5 == 0) text += "\n!";
+    JsonDocument doc;
+    bool expected = !deserializeJson(doc, "[" + text + "\n]") && doc.size() == 1;
+    putFile("/config.txt",text);
+    ConfigFile config;
+    bool actual = config.open(Legacy) && config.parse();
+    if(actual != expected) ++mismatches;
+  }
+  printf("comment mutations: 1200, disagreements: %u\n",mismatches);
+  TEST_ASSERT_EQUAL_UINT(0,mismatches);
 }
 
 static void test_fuzz_mutated_config(void){
@@ -397,7 +556,7 @@ static void test_fuzz_mutated_config(void){
       }
     }
     putFile("/config.txt", c);
-    setConfig("config.txt");
+    activate(Legacy, false, false);
     TEST_ASSERT_NOT_NULL(outputs);
   }
 }
@@ -425,12 +584,88 @@ static void test_integrations_generation(void){
   configIntegrators("[]");
 }
 
+static void test_config_commit_cuts(){
+  const String next = R"({"device":{"name":"new"},"inputs":[{"channel":0,"type":"VT","cal":12}]})";
+  for(int cut = -4; cut <= (int)(next.length()+2*sizeof(Settings::Header)); ++cut){
+    SD.reset();
+    putFile("/config.txt", FULL);
+    TEST_ASSERT_TRUE(loadConfig());
+    TEST_ASSERT_TRUE(interruptedSave(cut, [&]{ return Settings::Slots(Settings::Config).save(next); }));
+    TEST_ASSERT_EQUAL_STRING("house", deviceName);
+    TEST_ASSERT_TRUE(loadConfig());
+    String active;
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(configSource(), active));
+    TEST_ASSERT_TRUE(active == FULL || active == next);
+  }
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_EQUAL_STRING(FULL, getFile("/config.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING(next.c_str(), hostSpiffs["/config.txt"].c_str());
+  TEST_ASSERT_EQUAL_STRING("new", deviceName);
+}
+
+static void test_legacy_limit_and_slot_read_fallback(){
+  putFile("/config.txt", std::string(Settings::ConfigMax, ' ') + FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("house",deviceName);
+  TEST_ASSERT_EQUAL_INT(Legacy,configSource());
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt/config.a"));
+  putFile("/config.txt",FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  String copy;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(1,copy));
+  TEST_ASSERT_EQUAL_STRING(FULL,copy.c_str());
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save("{}"));
+  SD.data("/iotawatt/config.b")->badSectors.insert(0);
+  hostLog.clear();
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("house",deviceName);
+  bool noted = false;
+  for(auto& line : hostLog) noted |= line.find("(fallback)") != std::string::npos;
+  TEST_ASSERT_TRUE(noted);
+}
+
+static void test_invalid_detail_and_fallback_order(){
+  VrefVolts = 2.47f;
+  putFile("/config.txt", FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  String bad = R"({"device":{"name":"wrong"},"inputs":[{"cal":oops}]})";
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(bad)); // valid CRC, bad JSON
+  TEST_ASSERT_FALSE(updateConfig());
+  TEST_ASSERT_EQUAL_STRING("house", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(9.8f, inputChannel[0]->_calibration);
+  hostSpiffs["/config.txt"] = R"({"device":{"name":"flash"}})";
+  hostSpiffs["/config/device/burden.txt"] = "[0,24]";
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("house", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(2000.0f / 24, inputChannel[1]->_calibration);
+  SD.data("/iotawatt/config.a")->writeAt(sizeof(Settings::Header), (const uint8_t*)"!", 1);
+  hostSDSpace = 0;
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("flash", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(2.47f, VrefVolts);
+  TEST_ASSERT_EQUAL_STRING("[0,24]", hostSpiffs["/config/device/burden.txt"].c_str());
+  SD.reset(); SD.failCreate = true; // no slots; migration cannot write anything
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("flash", deviceName);
+  SD.failCreate = false;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(R"({"device":{"refvolts":2.7}})"));
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_EQUAL_FLOAT(2.7f, VrefVolts);
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save("{}"));
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_EQUAL_FLOAT(2.47f, VrefVolts);
+}
+
 int main(int, char**){
   for(const char* p : {"../SD/tables.txt", "SD/tables.txt", "../../SD/tables.txt"}){
     std::ifstream f(p); if(f){ std::stringstream ss; ss << f.rdbuf(); tablesText = ss.str(); break; }
   }
   if(tablesText.empty()){ printf("tables.txt not found\n"); return 1; }
   UNITY_BEGIN();
+  RUN_TEST(test_config_commit_cuts);
+  RUN_TEST(test_legacy_limit_and_slot_read_fallback);
+  RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);
   RUN_TEST(test_full_config);
@@ -453,6 +688,10 @@ int main(int, char**){
   RUN_TEST(test_channels_is_the_board_count);
   RUN_TEST(test_shorter_inputs_reset_the_rest);
   RUN_TEST(test_reload_does_not_leak);
+  RUN_TEST(test_reject_scalar_prefixes);
+  RUN_TEST(test_section_parser_matches_arduinojson);
+  RUN_TEST(test_comment_boundaries_match_arduinojson);
+  RUN_TEST(test_top_level_matches_arduinojson);
   RUN_TEST(test_fuzz_mutated_config);
   return UNITY_END();
 }

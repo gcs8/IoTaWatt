@@ -15,9 +15,9 @@ static unsigned samples, calls;
 static void setLedState() {}
 static void samplePower(int, int) { samples++; }
 static void authRequestReset() {}
+static void authConsole() {}
 static struct { void handleClient() {} } server;
-static bool updateConfig(const char*) { return false; }
-static void copyFile(const char*, const char*) {}
+static bool updateConfig() { return false; }
 static uint32_t UTCtime() { return 1700000000 + micros64() / 1000000; }
 static uint64_t millisAtUTCTime(uint32_t t) { return uint64_t(t - 1700000000) * 1000; }
 

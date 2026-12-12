@@ -20,6 +20,7 @@
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
+#define IOTA_CONFIG_OLD_PATH  "/config-1.txt"
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
 
@@ -107,7 +108,7 @@ inline std::vector<uint32_t> hostWDTFeeds;        // B147: dataLogWDTFeed() call
 inline void dataLogWDTFeed(){ hostWDTFeeds.push_back(hostMillis); }   // one is dataLog.cpp's, tested there)
 #ifndef IOTAWATT_HOST_AUTH                         // these come from the real auth.cpp in its own tests
 inline int hostSavedPwds = 0;
-inline bool authSavePwds() { hostSavedPwds++; return true; }
+inline bool authSavePwds() { hostSavedPwds++; return !SD.failCreate; }
 inline void requestAuth() { server.send(401, "text/plain", "auth"); }
 inline std::string hostDecidedAuthorization;        // S37: what the request hook passed to authDecide()
 inline int hostDecides = 0;
@@ -147,6 +148,7 @@ inline String wifiScanJson() { return hostWifiScan; }
 inline bool getNewConfig = false;
 inline uint8_t configSHA256[32];
 inline std::map<std::string, std::string> hostSpiffs;
+#include "host_flash.h"
 inline String spiffsRead(const char* p) { return hostSpiffs.count(p) ? String(hostSpiffs[p]) : String(); }
 inline bool   spiffsRemove(const char* p) { return hostSpiffs.erase(p); }
 inline String spiffsDirectory(String) { return String("[]"); }

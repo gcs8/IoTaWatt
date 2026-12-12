@@ -2,6 +2,7 @@
 #pragma once
 #include "host_fs.h"
 #include <fcntl.h>
+namespace FsDateTime { inline void (*callback)() = nullptr; }
 #include "Arduino.h"
 
 // SdFat operates on the same volume, but exposes a checked sync and exclusive create.
@@ -15,10 +16,15 @@ class FatFile : public File {
     static_cast<File&>(*this) = parent->openNextFile();
     return bool(*this);
   }
+  bool open(FatFile* dir, const char* path, int flags) {
+    if(!dir->isDir() || hostReadFail) return false;
+    std::string full = std::string(dir->name()) + "/" + path;
+    return open(full.c_str(), flags);
+  }
   bool open(const char* path, int flags) {
     if ((flags & O_EXCL) && SD.exists(path)) return false;
     // SD.open(FILE_READ) also resolves root and implicit parent directories.
-    if ((flags & O_RDWR) && !(flags & O_CREAT) && !SD.exists(path)) return false;
+    if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
     static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
     _cluster = 0;
     if (*this && (isDir() || seek(0))) return true;

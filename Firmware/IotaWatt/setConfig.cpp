@@ -4,6 +4,7 @@
 #include "IotaWatt.h"
 #include "uploaders/Uploader_Registry.h"
 #endif
+#include "configFile.h"
 
 bool configDevice(const char*);
 bool configDST(const char* JsonStr);
@@ -11,7 +12,6 @@ bool configInputs(const char*);
 void configPhaseShift();
 bool configMasterPhaseArray();
 bool configOutputs(const char*);
-void hashFile(uint8_t* sha, File file);
 bool exportLogConfig(const char *configObj);
 bool configIntegrators(const char *);
 
@@ -26,85 +26,109 @@ static float configPhase(float phase, int channel){
 }
 bool configSimSolar(const char *);
 
-//************************************************************************************************
-//
-// updateConfig(const char *newConfig)
-//
-// This procedure attempts to preserve the integrity of the config file by testing the new config
-// and regressing if it fails.
-//
-// setConfig is called with the newConfig.
-// if it fails,
-//   setconfig is called with the pre-existing config and return false;
-// if it succeeds,
-//   The pre-existing config is renamed to //config-1.txt
-//   The newConfig is renamed to config.txt
-//   return true
-// 
-//*************************************************************************************************
-bool updateConfig(const char *newConfig){
-  if(setConfig(newConfig)){
-    if(SD.exists(F(IOTA_CONFIG_OLD_PATH))){
-      SD.remove(F(IOTA_CONFIG_OLD_PATH));
+static float factoryVref;
+static bool applyConfig(ConfigFile& config);
+
+static bool migrateConfig(ConfigFile& config, int& source){
+  Settings::Slots slots(Settings::Config);
+  if(slots.hasRecord || !config.rewind() || !slots.begin()) return false;
+  uint8_t buf[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || !slots.append(buf,n)){ slots.abandon(); return false; }
+    left -= n;
+  }
+  if(!slots.finish() || !slots.publish()) return false;
+  source = slots.newest();
+  return true;
+}
+
+static bool mirrorConfig(ConfigFile& config){
+  const char tmp[] = IOTA_CONFIG_PATH ".tmp";
+  if(!config.rewind()) return false;
+  auto out = spiffsOpenWrite(tmp);
+  if(!out) return false;
+  uint8_t buf[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || out.write(buf,n) != n) return false;
+    left -= n;
+  }
+  out.close();
+  File mirror = spiffsOpenRead(tmp);
+  if(!mirror || mirror.size() != config.size() || !config.rewind()) return false;
+  uint8_t check[256];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n) || (size_t)mirror.read(check,n) != n || memcmp(buf,check,n)) return false;
+    left -= n;
+  }
+  mirror.close();
+  return spiffsRename(tmp, IOTA_CONFIG_PATH);
+}
+
+static bool activate(int source, bool migrate, bool mirror){
+  ConfigFile config;
+  if(!config.open(source) || !config.parse()) return false;
+  if(migrate && config.size() > Settings::ConfigMax)
+    log("Config exceeds 16 KiB; using original read-only.");
+  else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
+  if(mirror && !mirrorConfig(config)) log("Config: flash mirror not updated.");
+  configSource() = source;
+  memcpy(configSHA256, config.hash, sizeof config.hash);
+  return applyConfig(config);
+}
+
+// The web handler has already committed the new generation before HTTP
+// success. Apply outside the request, after the upload buffer is released.
+bool updateConfig(){
+  Settings::Slots slots(Settings::Config);
+  int current = slots.newest();
+  return !slots.ioError && current >= 0 && activate(current, false, true);
+}
+
+bool loadConfig(){
+  factoryVref = VrefVolts; // Setup has just loaded the EEPROM reference
+  Settings::Slots slots(Settings::Config);
+  if(slots.ioError) slots = Settings::Slots(Settings::Config);
+  int current = slots.newest();
+  if(current >= 0){
+    for(int i : {current, 1-current}){
+      if(activate(i, false, false)){
+        bool fallback = i != current || slots.ioError || slots.lostNewest();
+        log("Config: using slot %c%s", 'A'+i, fallback ? " (fallback)" : "");
+        return true;
+      }
     }
-    SDFS.rename(F(IOTA_CONFIG_PATH), F(IOTA_CONFIG_OLD_PATH));
-    SDFS.rename(newConfig,F(IOTA_CONFIG_PATH));
+  } else if(!slots.hasRecord && !slots.ioError){
+    if(activate(Legacy, true, false)){
+      log("Config: using config.txt");
+      return true;
+    }
+  }
+  for(int source : {Flash, FlashPrev}){
+    if(activate(source, true, false)){
+      log("Config: using SPIFFS %s", source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
+      return true;
+    }
+  }
+  // Never revive a pending upload, or a stale legacy file after migration.
+  if(!slots.hasRecord && !slots.ioError && activate(Older, true, false)){
+    log("Config: using config-1.txt");
     return true;
   }
-  setConfig(IOTA_CONFIG_PATH);
+  // Keep the newest readable bytes available to the authenticated editor
+  // even when there is no configuration safe to apply.
+  configSource() = current >= 0 ? current : Legacy;
+  log("Config: no valid generation.");
   return false;
 }
 
-//************************************************************************************************
-//
-// recoverConfig(){
-//
-// Attempt to recover from failed setConfig
-//
-//*************************************************************************************************
-bool recoverConfig(){
-  if(SD.exists(F(IOTA_CONFIG_NEW_PATH)) && setConfig(IOTA_CONFIG_NEW_PATH)){
-    log("using new config+1.");
-    return updateConfig(IOTA_CONFIG_NEW_PATH);
-  }
-  if(SD.exists(F(IOTA_CONFIG_OLD_PATH)) && setConfig(IOTA_CONFIG_OLD_PATH)){
-        // Keep the rejected config for the user to fix rather than deleting it.
-    if(SD.exists(F(IOTA_CONFIG_BAD_PATH))) SD.remove(F(IOTA_CONFIG_BAD_PATH));
-    SDFS.rename(F(IOTA_CONFIG_PATH), F(IOTA_CONFIG_BAD_PATH));
-    SDFS.rename(F(IOTA_CONFIG_OLD_PATH), F(IOTA_CONFIG_PATH));
-    log("reverting to config-1, rejected config kept as %s.", IOTA_CONFIG_BAD_PATH);
-    return true;
-  }
-  return false;
-}
-
-//*************************************************************************************************
-//
-//    setConfig() will process the argued config file and return true/false=good/bad
-//
-//*************************************************************************************************
-
-boolean setConfig(const char* configPath){
-  JsonDocument Json;
-        
-  //************************************** Load and parse Json Config file ************************
-
+static bool applyConfig(ConfigFile& config){
   trace(T_CONFIG,0);
-  File ConfigFile = SD.open(configPath, FILE_READ);
-  if(!ConfigFile) {
-    log("setConfig: %s open failed.", configPath);
-    return false;
-  }
-  hashFile(configSHA256, ConfigFile);
-  String configSummary = JsonSummary(ConfigFile, 1);
-  DeserializationError parseError = deserializeJson(Json, configSummary);
-  JsonObject Config = Json.as<JsonObject>();
+  JsonObject Config = config.top.as<JsonObject>();
   trace(T_CONFIG,4);
-  if (parseError || Config.isNull()) {
-    log("Config file parse failed.");
-    return false;
-  }
-  
+
   //************************************** Process misc first level stuff **************************
   
   delete[] updateClass;
@@ -112,7 +136,7 @@ boolean setConfig(const char* configPath){
 
   localTimeDiff = 60.0 * jFloat(Config[F("timezone")]);
     
-  if( ! Config["logdays"].isNull()){ 
+  if( ! Config[F("logdays")].isNull()){
     log("Current log overide days: %d", Current_log.setDays(jInt<int>(Config[F("logdays")])));
   }      
 
@@ -121,9 +145,9 @@ boolean setConfig(const char* configPath){
   trace(T_CONFIG,5);
   JsonArray deviceArray = Config[F("device")];
   if( ! deviceArray.isNull()){
-    char* deviceStr = JsonDetail(ConfigFile, deviceArray);
+    const char* deviceStr = config.take(deviceArray);
+    if(!deviceStr) return false;
     configDevice(deviceStr);
-    delete[] deviceStr;
   }
   else {
     configDevice("{}");               // no "device" section: use defaults, so the input channels exist
@@ -136,9 +160,9 @@ boolean setConfig(const char* configPath){
   timezoneRule = nullptr;
   JsonArray dstruleArray = Config[F("dstrule")];
   if( ! dstruleArray.isNull()){
-    char* dstruleStr = JsonDetail(ConfigFile, dstruleArray);
+    const char* dstruleStr = config.take(dstruleArray);
+    if(!dstruleStr) return false;
     configDST(dstruleStr);
-    delete[] dstruleStr;
   }  
 
   //************************************ Configure input channels ***************************
@@ -146,9 +170,9 @@ boolean setConfig(const char* configPath){
   trace(T_CONFIG,15);
   JsonArray inputsArray = Config[F("inputs")];
   if( ! inputsArray.isNull()){
-    char* inputsStr = JsonDetail(ConfigFile, inputsArray);
+    const char* inputsStr = config.take(inputsArray);
+    if(!inputsStr) return false;
     configInputs(inputsStr);
-    delete[] inputsStr;
   }
 
   //************************************ Lookup phase shift in tables ***********************
@@ -161,37 +185,37 @@ boolean setConfig(const char* configPath){
   {      
     trace(T_CONFIG,25);
     JsonArray integratorsArray = Config[F("integrators")];
-    char* integratorsStr;
+    const char* integratorsStr;
     if( ! integratorsArray.isNull()){
-      integratorsStr = JsonDetail(ConfigFile, integratorsArray);
+      integratorsStr = config.take(integratorsArray);
+      if(!integratorsStr) return false;
     } else {
-      integratorsStr = charstar("[]");
+      integratorsStr = "[]";
     }
     configIntegrators(integratorsStr);
-    delete[] integratorsStr;
   }
 
   // ************************************ configure outputs *******************************
 
   {      
     trace(T_CONFIG,30);
-    delete outputs;
-    outputs = nullptr;
     trace(T_CONFIG,30,1);
     JsonArray outputsArray = Config[F("outputs")];
-    char* outputsStr;
+    const char* outputsStr;
     if( ! outputsArray.isNull()){
-      outputsStr = JsonDetail(ConfigFile, outputsArray);
+      outputsStr = config.take(outputsArray);
+      if(!outputsStr) return false;
     } else {
-      outputsStr = charstar("[]");
+      outputsStr = "[]";
     }
     trace(T_CONFIG,30,2);
+    delete outputs;
+    outputs = nullptr;
     configOutputs(outputsStr);
     if( ! outputs){                           // parse failed: never leave outputs null (status/query/feed use it)
       outputs = new ScriptSet();
     }
     trace(T_CONFIG,30,3);
-    delete[] outputsStr;
   }
   
     // *************************** configure Uploader based uploaders ***********************
@@ -208,7 +232,8 @@ boolean setConfig(const char* configPath){
       JsonArray uploader_array = Config[uploader_name_lower];
       if( ! uploader_array.isNull()){
         trace(T_CONFIG,35,1);
-        char* config_json = JsonDetail(ConfigFile, uploader_array);
+        const char* config_json = config.take(uploader_array);
+        if(!config_json) return false;
         trace(T_CONFIG,35,2);
         Uploader * uploader = new_uploader(uploader_names[i]);
         trace(T_CONFIG,35,3);
@@ -217,7 +242,6 @@ boolean setConfig(const char* configPath){
           delete_uploader(uploader_names[i]);       // ends it: B113, a second end() would use it after it's freed
         }
         trace(T_CONFIG,35);
-        delete[] config_json;
       }
       else{
         delete_uploader(uploader_names[i]);
@@ -232,14 +256,14 @@ boolean setConfig(const char* configPath){
     trace(T_CONFIG,50);
     JsonArray PVoutputArray = Config[F("pvoutput")];
     if( ! PVoutputArray.isNull()){
-      char* PVoutputStr = JsonDetail(ConfigFile, PVoutputArray);
+      const char* PVoutputStr = config.take(PVoutputArray);
+      if(!PVoutputStr) return false;
       if(! PVoutput){
         PVoutput = new PVoutput_uploader();
       }
       if( ! PVoutput->config(PVoutputStr)){
         log("PVoutput: Invalid configuration."); 
       } 
-      delete[] PVoutputStr;
     }   
     else if(PVoutput){
       PVoutput->end();
@@ -251,9 +275,9 @@ boolean setConfig(const char* configPath){
     trace(T_CONFIG,55);
     JsonArray simSolarArray = Config[F("simsolar")];
     if( ! simSolarArray.isNull()){
-      char* simSolarStr = JsonDetail(ConfigFile, simSolarArray);
+      const char* simSolarStr = config.take(simSolarArray);
+      if(!simSolarStr) return false;
       configSimSolar(simSolarStr);
-      delete[] simSolarStr;
     } 
     else {
       delete simsolar;
@@ -262,8 +286,6 @@ boolean setConfig(const char* configPath){
 
 
 
-  hashFile(configSHA256, ConfigFile);
-  ConfigFile.close();
   trace(T_CONFIG,70);
   return true;
 
@@ -279,9 +301,9 @@ bool configSimSolar(const char* JsonStr){
   if( ! simsolar){
     simsolar = new simSolar;
   }
-  uint32_t sunrise = jInt<int>(simConfig["sunrise"]);
-  uint32_t sunset = jInt<int>(simConfig["sunset"]);
-  uint32_t power = jInt<int>(simConfig["power"]);
+  uint32_t sunrise = jInt<int>(simConfig[F("sunrise")]);
+  uint32_t sunset = jInt<int>(simConfig[F("sunset")]);
+  uint32_t power = jInt<int>(simConfig[F("power")]);
   simsolar->config(sunrise, sunset, power);
   return true;
 } 
@@ -290,7 +312,7 @@ bool configSimSolar(const char* JsonStr){
 bool configDevice(const char* JsonStr){
 
   hasRTC = true;
-  VrefVolts = 2.5;
+  VrefVolts = factoryVref; // dropping a live override restores the factory value
   ADC_selectPin[0] = pin_CS_ADC0;
   ADC_selectPin[1] = pin_CS_ADC1;
 
@@ -389,22 +411,23 @@ bool configDevice(const char* JsonStr){
           // else, the default in the IotaInputChannel constructor prevails.
 
   const char burdenFileName[] = "/config/device/burden.txt";
+  JsonDocument burdenDoc;
+  JsonArray burden = device[F("burden")];
   if(spiffsFileExists(burdenFileName)){
-    String JsonBurden = spiffsRead(burdenFileName);
-    JsonDocument burdenDoc;
-    deserializeJson(burdenDoc, JsonBurden);
-    JsonArray burden = burdenDoc.as<JsonArray>();
-    for(int i=0; i<MIN(maxInputs,burden.size()); i++){
-      inputChannel[i]->_burden = jFloat(burden[i]);
+    String stored = spiffsRead(burdenFileName);
+    if(!deserializeJson(burdenDoc, stored) && burdenDoc.is<JsonArray>()) burden = burdenDoc.as<JsonArray>();
+    else log("Invalid flash burden; keeping SD calibration.");
+  } else if(!burden.isNull()){
+    String stored;
+    serializeJson(burden, stored);
+    String tmp = String(burdenFileName) + F(".tmp");
+    if(tmp.length() == strlen(burdenFileName)+4 && stored.length() == measureJson(burden) &&
+       spiffsWrite(tmp.c_str(), stored) == stored.length() && spiffsRead(tmp.c_str()) == stored){
+      if(!spiffsRename(tmp.c_str(), burdenFileName)) log("Cannot save flash burden.");
     }
   }
-  else if( ! device[F("burden")].isNull()){
-    String JsonBurden;
-    serializeJson(device[F("burden")], JsonBurden);
-    spiffsWrite(burdenFileName, JsonBurden);
-    for(int i=0; i<MIN(maxInputs,device[F("burden")].size()); i++){
-      inputChannel[i]->_burden = jFloat(device[F("burden")][i]);
-    }
+  for(int i=0; i<maxInputs && (size_t)i<burden.size(); i++){
+    inputChannel[i]->_burden = jFloat(burden[i]);
   }
 
   delete[] HTTPSproxy;

@@ -320,9 +320,8 @@ void      ledBlink();
 void      setLedState();
 
 
-bool      setConfig(const char* configPath);
-bool      updateConfig(const char *configPath);
-bool      recoverConfig();
+bool      loadConfig();
+bool      updateConfig();
 
 size_t    sendChunk(char* buf, size_t bufPos);
 

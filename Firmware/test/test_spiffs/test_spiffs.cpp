@@ -4,7 +4,7 @@
 #include "Arduino.h"
 #include "spiffs.cpp"
 
-void setUp(void){ SPIFFS.files.clear(); }
+void setUp(void){ mountState = 0; SPIFFS.autoFormat = true; SPIFFS.files.clear(); }
 void tearDown(void){}
 
 static void test_write_read_append(void){
@@ -58,8 +58,20 @@ static void test_directory_listing(void){
   TEST_ASSERT_EQUAL_STRING("[{\"type\":\"file\",\"name\":\"x\"},{\"type\":\"file\",\"name\":\"y\"}]", spiffsDirectory(String("/a")).c_str());
 }
 
+static void test_mount_failure_preserves_calibration(){
+  SPIFFS.files["/config/device/burden.txt"] = "[0,24]";
+  SPIFFS.damaged = true;
+  bool mounted = spiffsBegin();
+  size_t wrote = spiffsWrite("/new", String("x"));
+  SPIFFS.damaged = false;
+  TEST_ASSERT_EQUAL_STRING("[0,24]", SPIFFS.files["/config/device/burden.txt"].c_str());
+  TEST_ASSERT_FALSE(mounted);
+  TEST_ASSERT_EQUAL_UINT(0, wrote);
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);
   RUN_TEST(test_remove_missing_file);

@@ -1,5 +1,5 @@
 // Host test stand-ins for what setConfig.cpp uses beyond scripts: device globals, paths, the uploader
-// registry and PVOutput (fakes that record their config), SPIFFS (in memory) and hashFile (no-op).
+// registry and PVOutput (fakes that record their config), SPIFFS (in memory).
 #pragma once
 #include <map>
 #include "host_iotawatt.h"
@@ -38,14 +38,25 @@ inline IotaLog   Current_log;
 
 String JsonSummary(File file, int depth);
 char*  JsonDetail(File file, JsonArray locator);
-#ifndef IOTAWATT_HOST_REAL_UTILITIES
-inline void hashFile(uint8_t* sha, File) { memset(sha, 0, 32); }
-#endif
-
 // SPIFFS in memory
 inline std::map<std::string, std::string> hostSpiffs;
+#include "host_flash.h"
 inline bool   spiffsFileExists(const char* p) { return hostSpiffs.count(p); }
+inline bool spiffsRename(const char* from, const char* to) {
+  if(!hostSpiffs.count(from)) return false;
+  hostSpiffs[to] = hostSpiffs[from]; hostSpiffs.erase(from); return true;
+}
 inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
+struct HostFlashWriter {
+  std::string& file;
+  explicit operator bool() const { return true; }
+  size_t write(const uint8_t* bytes, size_t n){ file.append((const char*)bytes,n); return n; }
+  void close() {}
+};
+inline HostFlashWriter spiffsOpenWrite(const char* path){
+  hostSpiffs[path].clear();
+  return {hostSpiffs[path]};
+}
 inline size_t spiffsWrite(const char* p, String c, bool append = false) {
   if (append) hostSpiffs[p] += c.str(); else hostSpiffs[p] = c.str(); return c.length();
 }

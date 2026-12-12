@@ -48,7 +48,7 @@ static bool login(const String& nonce, const Login& l, authLevel level = authAdm
 }
 
 void setUp(void){
-  SD.reset();
+  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
   while(authSessions){ authSession* s = authSessions; authSessions = s->next; delete s; }
   delete[] adminH1; adminH1 = new uint8_t[16];
   hex2bin(adminH1, calcH1("admin", deviceName, "secret").c_str(), 16);
@@ -67,7 +67,11 @@ static void test_password_file_keeps_its_realm(void){
   hex2bin(userH1, calcH1("user", "house", "viewer").c_str(), 16);
   localAccess = true;
   TEST_ASSERT_TRUE(authSavePwds());
-  String file = SD.open("/IoTaWatt/auth.txt").readString();
+  String file;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, file));
+  String backup;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(1, backup));
+  TEST_ASSERT_EQUAL_STRING(file.c_str(),backup.c_str());
   TEST_ASSERT_TRUE_MESSAGE(file.startsWith("realm:house\n"), file.c_str());
   authLoadPwds();                                              // frees what it replaces
   TEST_ASSERT_EQUAL_STRING("house", authRealm);
@@ -91,6 +95,10 @@ static void test_password_file_without_realm_still_loads(void){
   TEST_ASSERT_EQUAL_STRING(calcH1("user", "house", "viewer").c_str(), bin2hex(userH1, 16).c_str());
   TEST_ASSERT_TRUE(localAccess);
   SD.remove("/IoTaWatt/auth.txt");
+  authLoadPwds();
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_NOT_NULL(adminH1);
+  TEST_ASSERT_EQUAL_STRING(calcH1("admin", "house", "secret").c_str(), bin2hex(adminH1, 16).c_str());
 }
 
 // The way browsers and Home Assistant log in: qop=auth, the request target with its query.
@@ -257,6 +265,267 @@ static void test_no_admin_password_is_open(void){
   TEST_ASSERT_TRUE(auth(authUser));
 }
 
+static void test_password_commit_cuts(){
+  const String old = bin2hex(adminH1,16), next = calcH1("admin",deviceName,"changed");
+  userH1 = new uint8_t[16]{};
+  localAccess = true;
+  TEST_ASSERT_TRUE(authSavePwds());
+  String saved;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, saved));
+  for(int cut = -4; cut <= (int)(saved.length()+2*sizeof(Settings::Header)); ++cut){
+    SD.reset();
+    hex2bin(adminH1, old.c_str(), 16);
+    TEST_ASSERT_TRUE(authSavePwds());
+    hex2bin(adminH1, next.c_str(), 16);
+    TEST_ASSERT_TRUE(interruptedSave(cut, []{ return authSavePwds(); }));
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_FALSE(auth(authAdmin));
+    TEST_ASSERT_NOT_NULL(adminH1);
+    TEST_ASSERT_TRUE(bin2hex(adminH1,16) == old || bin2hex(adminH1,16) == next);
+    TEST_ASSERT_NOT_NULL(userH1);
+    TEST_ASSERT_TRUE(localAccess);
+    TEST_ASSERT_FALSE(SD.exists("/iotawatt/auth.txt"));
+  }
+  hex2bin(adminH1, next.c_str(), 16);
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_EQUAL_STRING(next.c_str(), bin2hex(adminH1,16).c_str());
+  delete[] adminH1; adminH1 = nullptr;
+  TEST_ASSERT_TRUE(authSavePwds()); // explicit clear, not a lost file
+  authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+}
+
+static void test_missing_or_corrupt_password_denies_admin(){
+  server.reset(); authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin)); // fresh
+  for(bool disabled : {false, true}){
+    SD.reset();
+    if(disabled) TEST_ASSERT_TRUE(authSavePwds());
+    adminH1 = new uint8_t[16]{};
+    hostSDSpace = 7; // first allocation or overwrite of the alternate slot
+    TEST_ASSERT_FALSE(authSavePwds());
+    hostSDSpace = -1;
+    authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+  }
+  SD.reset();
+  hostReadFail = true;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin)); // directory unreadable
+  hostReadFail = false;
+  SD.mkdir("/iotawatt");
+  // A record was committed on this device ("disabled" above): a blank card
+  // stays locked until the flash marker is cleared from the serial console.
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  Serial.input = "auth clear\r\n"; authConsole();
+  TEST_ASSERT_FALSE(authUnavailable);
+  TEST_ASSERT_TRUE(auth(authAdmin));
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  hostReadFail = true;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  hostReadFail = false;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.reset(); SD.mkdir("/iotawatt");
+  SD.create("/iotawatt/auth.txt")->size = 4;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.reset(); authLoadPwds();
+}
+
+// The first save commits generation 2 and seeds its twin as generation 1.
+// Policy: any damaged slot locks, whichever copy it is.
+static void test_damage_to_either_initial_copy_locks(){
+  for(const char* path : {"/iotawatt/auth.a", "/iotawatt/auth.b"}){
+    SD.reset(); hostFlashReset(); authUnavailable = false;
+    TEST_ASSERT_TRUE(authSavePwds());
+    Settings::Slots slots(Settings::Auth);
+    TEST_ASSERT_EQUAL_INT(0, slots.newest());
+    TEST_ASSERT_EQUAL_UINT(1, slots.slot(1).generation);
+    SD.data(path)->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+}
+
+static void test_lost_auth_slot_cannot_revive_password(){
+  for(bool truncate : {false,true}){
+    SD.reset();
+    if(!adminH1) adminH1 = new uint8_t[16]{};
+    TEST_ASSERT_TRUE(authSavePwds());
+    adminH1[0] ^= 1;
+    TEST_ASSERT_TRUE(authSavePwds());
+    if(truncate) SD.data("/iotawatt/auth.b")->size = 12;
+    else TEST_ASSERT_TRUE(SD.remove("/iotawatt/auth.b"));
+    authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+}
+
+// Neon PR #14 r4: header damage that zeroes, truncates or bit-flips a slot.
+// Before the policy these opened admin access or revived an older record.
+static void test_auth_header_damage(){
+  unsigned cases = 0, failures = 0;
+  const String older = calcH1("admin", deviceName, "older"), newest = calcH1("admin", deviceName, "newest");
+  const char* A = "/iotawatt/auth.a"; const char* B = "/iotawatt/auth.b";
+  uint8_t zeros[512] = {};
+  auto zeroFile = [&](const char* path, size_t n){       // n zero bytes, as fsck or a bad card leaves it
+    auto f = SD.data(path) ? SD.data(path) : SD.create(path);
+    f->pages.clear(); f->size = n;
+  };
+  for(bool disabledPeer : {true, false}){
+    for(int fault=0; fault<8+15*17; ++fault){
+      for(bool legacy : {false, true}){
+        SD.reset(); hostFlashReset(); authUnavailable = false;
+        delete[] adminH1; adminH1 = nullptr;
+        if(!disabledPeer){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
+        TEST_ASSERT_TRUE(authSavePwds());                   // A: generation 2, older
+        delete[] adminH1; adminH1 = new uint8_t[16]; hex2bin(adminH1, newest.c_str(), 16);
+        TEST_ASSERT_TRUE(authSavePwds());                   // B: generation 3, newest
+        if(legacy){ File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE); f.write(older.c_str()); f.close(); }
+        auto a = SD.data(A), b = SD.data(B);
+        switch(fault){
+          case 0: b->writeAt(0,zeros,16); break;               // #1 newest header zeroed
+          case 1: b->writeAt(0,zeros,512); break;              // #1 newest first sector zeroed
+          case 2: a->writeAt(0,zeros,16); b->writeAt(0,zeros,16); break;   // #1 both headers zeroed
+          case 3: a->size = b->size = 0; break;                // #2b both truncated to 0
+          case 4: SD.remove(A); b->size = 0; break;            // #2b A removed, B truncated to 0
+          case 5: { uint8_t one = 1; b->writeAt(4,&one,1); break; }   // generation 3 -> 1 (CRC-bad)
+          case 6: SD.remove(A); b->writeAt(0,zeros,8); b->size = 8; break;
+          case 7: b->size = 0; break;                          // newest truncated to 0, older peer intact
+          default: {                                           // #2a 1..15 zero bytes, no valid peer
+            int k = fault - 8, n = 1 + k % 15, peer = k / 15;  // peer: 0 absent, 1..15 zero bytes, 16 zeroed full
+            zeroFile(B, n);
+            if(peer == 0) SD.remove(A);
+            else if(peer <= 15) zeroFile(A, peer);
+            else a->writeAt(0,zeros,16);
+          }
+        }
+        server.reset(); authLoadPwds();
+        bool open = auth(authAdmin);
+        bool revived = adminH1 && bin2hex(adminH1,16) == older;
+        ++cases;
+        if(!authUnavailable || open || revived){
+          ++failures;
+          if(failures < 10) printf("fault %d disabledPeer=%d legacy=%d: locked=%d open=%d revived=%d\n",
+                                   fault, disabledPeer, legacy, authUnavailable, open, revived);
+        }
+      }
+    }
+  }
+  printf("header damage cases: %u, not locked: %u\n", cases, failures);
+  TEST_ASSERT_EQUAL_UINT(0, failures);
+}
+
+// Neon PR #14 r5: a wrong-sized slot is damaged whatever its tag, and a short
+// unfinished allocation next to a committed record means a lost peer. Both lock.
+// A short unfinished allocation without history is completed by the next save.
+static void test_wrong_size_slots_lock(){
+  const String older = calcH1("admin", deviceName, "older");
+  const uint8_t tag[4] = {0xb6, 0x57, 0x41, 0x32};
+  unsigned cases = 0, failures = 0;
+  for(int peer = 0; peer < 3; ++peer) for(int fault = 0; fault < 4; ++fault){
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    delete[] adminH1; adminH1 = nullptr;
+    if(peer == 1){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
+    if(peer < 2) TEST_ASSERT_TRUE(authSavePwds());       // A: generation 2 ("disabled" or older), B: its twin
+    else SD.mkdir("/iotawatt");                          // no history, no marker
+    auto b = SD.data("/iotawatt/auth.b") ? SD.data("/iotawatt/auth.b") : SD.create("/iotawatt/auth.b");
+    b->pages.clear();
+    b->writeAt(0, tag, 4);
+    switch(fault){
+      case 0: b->size = 1041; break;                     // oversized staging
+      case 1: b->size = 2048; break;
+      case 2: if(peer == 2) continue; b->size = 1; break;   // allocation cut inside the tag
+      case 3: if(peer == 2) continue; b->writeAt(16, (const uint8_t*)"realm:x", 7); b->size = 512; break;   // truncated staging
+    }
+    server.reset(); authLoadPwds();
+    bool open = auth(authAdmin), revived = adminH1 && bin2hex(adminH1,16) == older;
+    ++cases;
+    if(!authUnavailable || open || revived){
+      ++failures;
+      printf("wrong size: peer %d fault %d: locked=%d open=%d revived=%d\n", peer, fault, authUnavailable, open, revived);
+    }
+    if(fault < 2) TEST_ASSERT_FALSE(authSavePwds());     // damaged: recovery is the README procedure
+  }
+  printf("wrong-size slot cases: %u, not locked: %u\n", cases, failures);
+  TEST_ASSERT_EQUAL_UINT(0, failures);
+  for(unsigned n : {1u, 3u, 8u, 16u, 700u}) for(bool zero : {false, true}){
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.mkdir("/iotawatt");
+    auto a = SD.create("/iotawatt/auth.a");
+    if(!zero) a->writeAt(0, tag, MIN(n, 4u));
+    a->size = n;
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_TRUE(auth(authAdmin));                    // unfinished first allocation: still a new unit
+    delete[] adminH1; adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16);
+    TEST_ASSERT_TRUE(authSavePwds());
+    delete[] adminH1; adminH1 = nullptr;
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_FALSE(authUnavailable);
+    TEST_ASSERT_NOT_NULL(adminH1);
+    TEST_ASSERT_EQUAL_STRING(older.c_str(), bin2hex(adminH1,16).c_str());
+  }
+}
+
+static void test_short_auth_keeps_history(){
+  delete[] adminH1; adminH1 = nullptr;
+  TEST_ASSERT_TRUE(authSavePwds()); // older generation explicitly disabled
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  auto newest = SD.data("/iotawatt/auth.b");
+  newest->size = sizeof(Settings::Header) + 1;
+  authLoadPwds();
+  TEST_ASSERT_TRUE(authUnavailable);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  // The peer guard alone is insufficient if neither file is full-sized.
+  SD.remove("/iotawatt/auth.a");
+  for(unsigned n : {17u, 16u, 4u, 1u}){
+    newest->size = n;
+    authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+}
+
+static void test_interrupted_first_allocation_is_not_history(){
+  hostSDSpace = 256;
+  TEST_ASSERT_FALSE(authSavePwds());
+  hostSDSpace = -1;
+  authLoadPwds();
+  TEST_ASSERT_TRUE(auth(authAdmin));
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_FALSE(authUnavailable);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+}
+
+static void corruptPasswords(bool migrated, bool both){
+  SD.mkdir("/iotawatt");
+  if(migrated){
+    String old = bin2hex(adminH1,16);
+    File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE);
+    f.write(old.c_str()); f.close();
+    authLoadPwds();
+  }
+  TEST_ASSERT_TRUE(authSavePwds());
+  adminH1[0] ^= 1;
+  TEST_ASSERT_TRUE(authSavePwds());
+  int latest = Settings::Slots(Settings::Auth).newest();
+  for(int i : {0,1}) if(both || i == latest){
+    auto file = SD.data(i ? "/iotawatt/auth.b" : "/iotawatt/auth.a");
+    file->writeAt(sizeof(Settings::Header), (const uint8_t*)"!", 1);
+  }
+  server.reset(); hostLog.clear(); authLoadPwds();
+  TEST_ASSERT_TRUE(authUnavailable);
+  TEST_ASSERT_NULL(adminH1);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_EQUAL_INT(1, hostLog.size());
+}
+static void test_corrupt_pair_locks(){ corruptPasswords(false,true); }
+static void test_corrupt_pair_ignores_legacy(){ corruptPasswords(true,true); }
+static void test_corrupt_newest_cannot_revive_password(){ corruptPasswords(false,false); }
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
@@ -272,5 +541,16 @@ int main(int, char**){
   RUN_TEST(test_hook_decision_reused);
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_no_admin_password_is_open);
+  RUN_TEST(test_password_commit_cuts);
+  RUN_TEST(test_damage_to_either_initial_copy_locks);
+  RUN_TEST(test_lost_auth_slot_cannot_revive_password);
+  RUN_TEST(test_auth_header_damage);
+  RUN_TEST(test_wrong_size_slots_lock);
+  RUN_TEST(test_short_auth_keeps_history);
+  RUN_TEST(test_interrupted_first_allocation_is_not_history);
+  RUN_TEST(test_corrupt_pair_locks);
+  RUN_TEST(test_corrupt_pair_ignores_legacy);
+  RUN_TEST(test_corrupt_newest_cannot_revive_password);
+  RUN_TEST(test_missing_or_corrupt_password_denies_admin);
   return UNITY_END();
 }

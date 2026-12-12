@@ -15,6 +15,7 @@ class File {
   File(std::string* d, const char* mode) : _d(d) { if(mode[0] == 'w') d->clear(); }
   explicit operator bool() const { return _d != nullptr; }
   size_t write(const uint8_t* b, size_t n) { if(!_d) return 0; _d->append((const char*)b, n); return n; }
+  size_t size() const { return _d->size(); }
   String readString() { return _d ? String(_d->c_str()) : String(); }
   void close() { _d = nullptr; }
  private:
@@ -30,9 +31,16 @@ class Dir {
   std::vector<std::string> _names; int _i = -1;
 };
 
+struct SPIFFSConfig { bool autoFormat; };
 struct HostSpiffs {
+  bool damaged = false, autoFormat = true;
+  bool setConfig(SPIFFSConfig cfg) { autoFormat = cfg.autoFormat; return true; }
   std::map<std::string, std::string> files;
-  bool begin() { return true; }
+  bool begin() { return !damaged || (autoFormat && format()); }
+  bool rename(const char* from, const char* to) {
+    if(!files.count(from)) return false;
+    files[to] = files[from]; files.erase(from); return true;
+  }
   bool format() { files.clear(); return true; }
   File open(const char* p, const char* mode) {
     auto it = files.find(p);

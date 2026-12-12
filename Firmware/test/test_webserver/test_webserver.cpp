@@ -339,6 +339,12 @@ static void test_passwords(void){
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
   postPasswords("{\"oldadmin\":\"wrong\",\"newadmin\":\"x\"}");
   TEST_ASSERT_EQUAL_STRING("Current admin password invalid.", server.responses.back().body.c_str());
+  SD.failCreate = true;
+  postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\",\"localAccess\":false}");
+  SD.failCreate = false;
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
+  TEST_ASSERT_TRUE(localAccess);
   postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\"}");       // correct: clears the passwords
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NULL(adminH1); TEST_ASSERT_NULL(userH1);
@@ -910,7 +916,7 @@ static void test_upload_without_file_challenges_first(void){
 // B129: an upload of the pending configuration (/config+1.txt) must carry the hash of the configuration its
 // sender saw, which the web page always sends; without it a stale copy could be put in place.
 static void test_config_upload_needs_the_hash(void){
-  SD.reset(); hostAuthResult = hostAdminResult = true;
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
   auto c = SD.create("/config+1.txt"); c->writeAt(0, (const uint8_t*)"{\"old\":1}", 9); c->size = 9;
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   upload("/config+1.txt", "{\"new\":1}");                                  // no X-configSHA256 header
@@ -918,16 +924,80 @@ static void test_config_upload_needs_the_hash(void){
   TEST_ASSERT_EQUAL_STRING_MESSAGE("{\"old\":1}", sdText("/config+1.txt").c_str(), "the stale config was replaced");
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   server.reqHeaders["X-configSHA256"] = std::string(base64encode(configSHA256, 32).c_str());   // as the page sends it
+  upload("/config+1.txt", "");
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("Invalid settings file\r\n",server.responses.back().body.c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = base64encode(configSHA256, 32).c_str();
+  upload("/config+1.txt", "{\"inputs\":[oops]}");
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt").c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = base64encode(configSHA256, 32).c_str();
   upload("/config+1.txt", "{\"new\":1}");
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
-  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", sdText("/config+1.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt").c_str()); // legacy staging untouched
+  TEST_ASSERT_FALSE(SD.exists("/config+1.txt.part"));
+  std::string hash = server.sentHeaders["X-configSHA256"];
+  server.reset();
+  TEST_ASSERT_TRUE(loadFromSdCard("/CONFIG.TXT"));
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", server.content.c_str());
+  TEST_ASSERT_EQUAL_STRING(hash.c_str(), server.sentHeaders["X-configSHA256"].c_str());
+  // Bytes land in the inactive slot before END. A bad section may not
+  // publish even when a complete, valid first sector has already synced.
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  HTTPUpload& u = server.upload();
+  u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+  u.status = UPLOAD_FILE_WRITE;
+  std::string head = "{\"inputs\":[" + std::string(600,' ');
+  memcpy(u.buf,head.data(),head.size()); u.currentSize = head.size(); handleFileUpload();
+  TEST_ASSERT_EQUAL_UINT8('{', SD.data("/iotawatt/config.b")->byteAt(sizeof(Settings::Header)));
+  memcpy(u.buf,"oops]}",6); u.currentSize = 6; handleFileUpload();
+  u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+  TEST_ASSERT_EQUAL_INT(400,server.responses.back().code);
+  TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+  u.status = UPLOAD_FILE_WRITE; u.currentSize = sizeof u.buf;
+  memset(u.buf,' ',sizeof u.buf);
+  for(size_t sent=0; sent<=Settings::ConfigMax; sent+=sizeof u.buf) handleFileUpload();
+  u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+  TEST_ASSERT_EQUAL_INT(1,server.responses.size());
+  TEST_ASSERT_EQUAL_INT(413,server.responses.back().code);
+  TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
+}
+
+static void test_invalid_startup_config_can_be_repaired(){
+  SD.reset(); configSource() = Legacy; validConfig = false; getNewConfig = false;
+  hostAuthResult = hostAdminResult = true;
+  memset(configSHA256,0,32);
+  File broken = SD.open(IOTA_CONFIG_PATH, FILE_WRITE);
+  broken.write("{bad"); broken.close();
+  server.reset();
+  TEST_ASSERT_TRUE(loadFromSdCard(IOTA_CONFIG_PATH));
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{bad", server.content.c_str());
+  std::string hash = server.sentHeaders["X-configSHA256"];
+  SHA256 expected;
+  uint8_t digest[32];
+  expected.reset(); expected.update("{bad",4); expected.finalize(digest,32);
+  TEST_ASSERT_EQUAL_STRING(base64encode(digest,32).c_str(),hash.c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  upload(IOTA_CONFIG_NEW_PATH,"{}");
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_TRUE(getNewConfig);
+  validConfig = true;
 }
 
 // B145: with passwords set, a configuration naming another device is refused at the upload, not kept
 // half-applied: the name is the Digest realm, so it can't change, and leaving the other name on the SD
 // card would show it on the Setup page and log "name stays" at every boot.
 static void test_config_upload_from_another_device(void){
-  SD.reset(); hostAuthResult = hostAdminResult = true;
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
   getNewConfig = false;
   String mine = "{\"device\":{\"name\":\"IotaWatt\"},\"inputs\":[{\"channel\":0}]}";
   String theirs = "{\"device\":{\"name\":\"Other\"},\"inputs\":[{\"channel\":0}]}";
@@ -992,11 +1062,14 @@ static void test_upload_answers(void){
 
 // B107: a request for the auth file gets one 403, not 403 and then 404.
 static void test_protected_file_one_answer(void){
-  SD.reset(); auto a = SD.create("/iotawatt/auth.txt"); a->writeAt(0, (const uint8_t*)"S", 1); a->size = 1;
-  server.reset(); server._uri = "/iotawatt/auth.txt";
-  handleRequest();
-  TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "answered twice");
-  TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+  SD.reset();
+  for(const char* path : {"/iotawatt/auth.txt", "/IoTaWatt/AUTH.A", "/iotawatt/auth.b", "/iotawatt/config.a"}){
+    auto a = SD.create(path); a->writeAt(0, (const uint8_t*)"S", 1); a->size = 1;
+    server.reset(); server._uri = path;
+    handleRequest();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "answered twice");
+    TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+  }
 }
 
 // B108: a "newadmin" that isn't a string is refused, and the passwords stay.
@@ -1161,6 +1234,7 @@ int main(int, char**){
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
   RUN_TEST(test_config_upload_needs_the_hash);
+  RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
   RUN_TEST(test_graph_lists_bounded);
   RUN_TEST(test_upload_answers);

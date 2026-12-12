@@ -129,6 +129,57 @@ address bar, and scripts and curl (which don't send that header) are not affecte
 Browsers from before 2023 don't send `Sec-Fetch-Site`, so for them only an admin password protects the
 settings. The Status page reminds you when none is set. Setting one is recommended, but not required.
 
+## Recovering settings
+
+Boot imports a valid legacy `config.txt` into `/iotawatt/config.a` and `/iotawatt/config.b`.
+Passwords use `/iotawatt/auth.a` and `/iotawatt/auth.b`. The first save seeds both files;
+subsequent saves alternate between them. Each file has a 16-byte header with a generation,
+payload length and CRC32. Leave room for both pairs. The payload limits are 16 KiB for config
+and 1 KiB for credentials. A larger legacy config runs read-only without migration. Upload a
+smaller replacement to start using the slots.
+
+**Back up the current configuration through Setup or GET `/config.txt`.** The old files on the
+card are migration inputs, not updated copies. Changing them after migration will not override
+valid slots. The browser still uploads `config+1.txt` to `/edit`; no pending SD file is needed.
+Boot tries the newest valid configuration, its alternate, then the SPIFFS mirror and its previous
+generation. The mirror can run directly from flash if the card is full or read-only. Check the
+message log for the source. A failed flash mount never triggers a format. Verify the calibration
+before trusting readings if the flash burden override was unavailable.
+
+If a startup configuration fails to parse, an administrator can still download the stored bytes
+and upload a correction using the `X-configSHA256` returned by GET. Uploads over 16 KiB get HTTP 413.
+
+### Locked credentials
+
+At boot, each auth slot is put in one of these classes:
+
+- **Valid:** a full-size record that passes its CRC.
+- **Staging:** a full-size slot whose save was interrupted.
+- **Missing or unfinished:** the file is absent, or it is shorter than a slot and holds only the start of a new allocation, or zeros.
+- **Damaged:** anything else, including any slot larger than full size, a full-size slot of zeros, a failed CRC, or an unknown header.
+
+The firmware also keeps an "auth configured" marker in the ESP's flash, at bytes 2048–4095 of the sector that holds the factory calibration block. The calibration bytes are left as they are. The marker is set once a password record, or an explicit "no password" record, has been committed to the card. If the last marker record is damaged, or the flash can't be read, the marker counts as set.
+
+Access is decided in this order:
+
+1. Any damaged slot locks access.
+2. Otherwise the newest valid slot is used. A valid slot next to a missing or unfinished one also locks. Both files are full size from the first save on, so the other one may have held a newer password.
+3. With no valid slot, a set marker locks access: a password existed and its record is gone.
+4. Otherwise a legacy `/iotawatt/auth.txt` is imported, or the unit starts open, as a new one does.
+
+A power cut during a save leaves either the old or the new password. During the very first save it leaves the new password or a still-unconfigured unit, never a lock. A unit that boots without a mountable card stays locked if the marker is set. A locked unit logs the reason once. Every request that needs a login is refused, including the password page, so a locked unit cannot save new passwords.
+
+To recover a locked unit you need physical access:
+
+1. Power down and put the card in a computer. Image it first if you may need its data.
+2. Delete `/iotawatt/auth.a` and `/iotawatt/auth.b`. Also delete `/iotawatt/auth.txt`, unless you want that old password imported. Put the card back.
+3. Connect USB, open a serial terminal at 115200 baud and power up. On a line of its own, type exactly `auth clear` and press Enter (if nothing happens, press Enter once and type it again).
+4. The unit answers `auth marker cleared`, logs it, and reloads credentials. With no credential files it is open, as a new unit is. Set a password straight away.
+
+`auth clear` won't clear the marker while a valid record is on the card; it answers `auth marker kept`. It cannot open a unit whose slots are damaged either.
+
+Keep **both slots and the old card files** private: they may contain old password hashes or API keys. Do not downgrade with a migrated card without accounting for the stale legacy settings.
+
 ## Contributing
 
 Contributions from the community are expected and welcome. Use the **issues** for bugs, questions about
