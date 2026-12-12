@@ -81,7 +81,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       
             // If clock is not running, return
 
-      if( ! RTCrunning || ! sampling) break;
+      if(!timeValid || !sampling) return 1000;
 
       // Initialize the IotaLog class
       
@@ -189,6 +189,13 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
         return logRecord->UNIXtime;
       }
       clockBehind = false;
+
+      // Apply the startup gap limit to live clock steps too. Don't monopolize
+      // the high-priority queue writing empty intervals, or relabel a retry.
+      uint32_t now = UTCtime();
+      if(!pending && now > logRecord->UNIXtime && now - logRecord->UNIXtime > GapFill){
+        logRecord->UNIXtime = now - now % Current_log.interval();
+      }
 
       // Save the old record if there are integration logs to update
 

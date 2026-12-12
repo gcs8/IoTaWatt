@@ -56,6 +56,7 @@ void tearDown(void){}
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
+  hostMillis = 4185000; RTCrunning = false; RTClowBat = true;
   wifiConnectTime = hostUTC - 100; deviceName = (char*)"house";
   request({{"stats", ""}, {"wifi", ""}, {"passwords", ""}, {"device", ""}});
   handleStatus();
@@ -63,6 +64,8 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FLOAT_WITHIN(0.001, 643.25f, d["stats"]["cyclerate"].as<float>());
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Reimagined", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
+  TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["rtc_lowbat"] == true);
+  RTCrunning = true; RTClowBat = false;
   TEST_ASSERT_EQUAL_STRING(IOTAWATT_VERSION, d["stats"]["version"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("TestNet", d["wifi"]["SSID"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("192.168.1.50", d["wifi"]["IP"].as<const char*>());
@@ -928,16 +931,18 @@ static void test_query_readiness_and_single_group(){
     request({{"select", "[Main.watts]"}, {"begin", "s-30s"}, {"end", "s"}, {"group", "30s"}});
     handleQuery();
   };
-  RTCrunning = false;
+  timeValid = false;
   request({{"show", "series"}}); handleQuery();
   TEST_ASSERT_TRUE(lastJson()["series"].size() > 0);
-  poll(); RTCrunning = true;
+  poll(); timeValid = true;
   expectUnavailable();
   auto file = SD.data(IOTA_CURRENT_LOG_PATH);
   file->badSectors.insert(Current_log.lastSerial() / 2);   // only the second endpoint fails
   poll(); file->badSectors.clear();
   expectUnavailable();
+  RTCrunning = false; // validated holdover remains usable without a live RTC
   poll(); TEST_ASSERT_EQUAL_INT(500, lastJson()[0][0].as<int>());
+  RTCrunning = true;
   Current_log.end(); poll();
   TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
   expectUnavailable();

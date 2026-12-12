@@ -662,228 +662,107 @@ static uint8_t bcd2bin(uint8_t val) { return val - 6 * (val >> 4); }
 /**************************************************************************/
 static uint8_t bin2bcd(uint8_t val) { return val + 6 * (val / 10); }
 
-/**************************************************************************/
-/*!
-    @brief  Read a byte from the RTC
-    @param deviceAddress I2C address of the device
-    @param memoryAddress Device memory address to begin reading
-    @param len number of bytes to read
-    @return the byte
-*/
-/**************************************************************************/
-void RTC::readBytes(uint8_t memoryAddress, uint8_t len){
+bool RTC::writeBytes(const uint8_t* data, uint8_t len){
     RTCWireBus->beginTransmission(_RTCaddr);
-    RTCWireBus->write(memoryAddress);
-    RTCWireBus->endTransmission();
-    RTCWireBus->requestFrom(_RTCaddr, len);
-    return;
+    size_t sent = RTCWireBus->write(data, len);
+    return RTCWireBus->endTransmission() == 0 && sent == len;
 }
-        
-void RTC::dumpRegs(TwoWire *wireInstance){
-    RTCWireBus = wireInstance;
-    _model = M41T81;
-    _RTCaddr = PCF8523_ADDR;
-    readBytes((byte) 0, 20);
-    Serial.print("RTC: ");
-    for (uint8_t i = 1; i < 21; i++){
-        uint8_t ss = RTCWireBus->read();
-        Serial.printf("%02X", ss);
-        if( !(i % 4))
-            Serial.print(' ');
+
+bool RTC::readBytes(uint8_t reg, uint8_t* data, uint8_t len){
+    if(!writeBytes(&reg, 1) || RTCWireBus->requestFrom(_RTCaddr, len) != len) return false;
+    for(unsigned i = 0; i < len; ++i){
+        int b = RTCWireBus->read();
+        if(b < 0) return false;
+        data[i] = b;
     }
-    Serial.println();
+    return true;
 }
 
-boolean RTC::begin(TwoWire *wireInstance){
+bool RTC::begin(TwoWire* wireInstance){
     RTCWireBus = wireInstance;
-    
-    // Here is where the clock model must be identified.
-
+    _model = unknown;
     RTCWireBus->beginTransmission(M41T81_ADDR);
-    if (RTCWireBus->endTransmission() == 0){
+    if(RTCWireBus->endTransmission() == 0){
         _model = M41T81;
         _RTCaddr = M41T81_ADDR;
         return true;
     }
+    // Both models can answer at 0x68. Only accept known probe results.
+    _RTCaddr = PCF8523_ADDR;
+    const uint8_t probe[] = {0x10, 0xff};
+    uint8_t value;
+    if(!writeBytes(probe, sizeof probe) || !readBytes(0x10, &value, 1)) return false;
+    if(value == 7) _model = PCF8523;
+    if(value == 0) _model = M41T81;
+    return _model != unknown;
+}
 
-    RTCWireBus->beginTransmission(PCF8523_ADDR);
-    if (RTCWireBus->endTransmission() == 0){
-        _RTCaddr = PCF8523_ADDR;
-
-        // The M41T81 data-sheet specifies an I2C address od 0xD0,
-        // but some of them see to use 0x68.   That's the same as
-        // the PCF8522, so we need to disambiguate.
-        // Write 0xff to register 0x10
-
-        RTCWireBus->beginTransmission(_RTCaddr);
-        RTCWireBus->write((byte)0x10);
-        RTCWireBus->write((byte)0xff);
-        RTCWireBus->endTransmission();
-
-        // Now read it back.
-        // PCF8523 will send back 0x07
-        // M41T81 will send back 0x00
-
-        readBytes((byte) 0x10);
-        uint8_t byte10 = RTCWireBus->read();
-        if(byte10 == 0x07){
-            _model = PCF8523;
+// One coherent calendar read. BSF means the backup supply took over, not
+// that the oscillator stopped. BLF or OS disqualifies battery holdover.
+bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
+    uint8_t r[16];
+    bool pcf = _model == PCF8523;
+    if(_model == unknown || !readBytes(0, r, pcf ? 10 : 16)) return false;
+    if(pcf){
+        low = r[2] & 0x04;
+        switched = r[2] & 0x08;
+        if(switched){
+            const uint8_t clear[] = {2, uint8_t(r[2] & ~0x08)};
+            if(!writeBytes(clear, sizeof clear)) return false;
         }
-        else {
-            _model = M41T81;
+        // Control_1 STOP / 12-hour mode, unavailable battery monitoring,
+        // or seconds.OS (NXP table 12). Firmware uses 24-hour mode.
+        if((r[0] & 0x28) || (r[2] & 0xc0) || (r[3] & 0x80) || (r[7] & 7) > 6) return false;
+    } else {
+        low = r[15] & 0x10;
+        switched = r[12] & 0x40;
+        if(switched){
+            const uint8_t clear[] = {12, uint8_t(r[12] & ~0x40)};
+            // HT freezes the readable registers. Fetch the live values.
+            if(!writeBytes(clear, sizeof clear) || !readBytes(0, r, 16)) return false;
         }
-        return true;
+        if(r[1] & 0x80) return false;
     }
-    _model = unknown;
-    return false;
+    if(low) return false;
+    const uint8_t* time = r + (pcf ? 3 : 1);
+    uint8_t fields[] = {time[0], uint8_t(time[1] & 0x7f), uint8_t(time[2] & 0x3f),
+                        uint8_t(time[pcf ? 3 : 4] & 0x3f), uint8_t(time[5] & 0x1f), time[6]};
+    for(auto& b : fields){
+        if((b & 15) > 9 || (b >> 4) > 9) return false;
+        b = bcd2bin(b);
+    }
+    // Bound the month before isValid() indexes daysInMonth.
+    if(fields[4] < 1 || fields[4] > 12 || fields[5] < 18) return false;
+    DateTime dt(2000 + fields[5], fields[4], fields[3], fields[2], fields[1], fields[0]);
+    if(!dt.isValid()) return false;
+    epoch = dt.unixtime();
+    return true;
 }
 
-boolean RTC::isRunning(){
-    if(_model == unknown){
-        return false;
-    }
+bool RTC::adjust(const DateTime& dt){
+    if(_model == unknown || !dt.isValid()) return false;
+    uint8_t ss = bin2bcd(dt.second()), mm = bin2bcd(dt.minute()), hh = bin2bcd(dt.hour());
+    uint8_t day = bin2bcd(dt.day()), month = bin2bcd(dt.month()), year = bin2bcd(dt.year() - 2000);
     if(_model == PCF8523){
-        readBytes((byte)PCF8523_CONTROL_3);
-        uint8_t ss = RTCWireBus->read();
-        return ((ss & 0xE0) != 0xE0);       // 0xE0 = standby mode, set after power out
+        // Clear STOP and select 24h, then enable battery monitoring and clear OS.
+        uint8_t control;
+        if(!readBytes(0, &control, 1)) return false;
+        const uint8_t start[] = {0, uint8_t(control & ~0x28)};
+        if((control & 0x28) && !writeBytes(start, sizeof start)) return false;
+        const uint8_t data[] = {2, 0, ss, mm, hh, day, dt.dayOfTheWeek(), month, year};
+        return writeBytes(data, sizeof data);
     }
-    if(_model == M41T81){
-        readBytes((byte) 0x01);
-        return  ! ((RTCWireBus->read() & 0x80) >> 7);
-    }
-    return false;
-}
-
-boolean RTC::lostPower(void){
-    if(_model == unknown){
-        return false;
-    }
-    if(_model == PCF8523){
-        readBytes(PCF8523_CONTROL_3);
-        return (RTCWireBus->read() & 0x08) >> 3; // BSF (Battery Switchover Flag) set
-    }
-    if(_model == M41T81){
-        readBytes((byte) 12);
-        return (RTCWireBus->read() & 0x40) >> 6;  // HT (Halt Update bit) set
-    }
-    return false;
-}
-
-void RTC::resetLostPower(){
-    RTCWireBus->beginTransmission(_RTCaddr);
-    if(_model == PCF8523){
-        RTCWireBus->write((byte)PCF8523_CONTROL_3);
-    }
-    else if(_model == M41T81){
-        RTCWireBus->write((byte)0x0C); // HT byte
-    }
-    RTCWireBus->write((byte)0);
-    RTCWireBus->endTransmission();
-}
-
-void RTC::adjust(const DateTime &dt){
-    if(_model == unknown){
-        return;
-    }
-    RTCWireBus->beginTransmission(_RTCaddr);
-    if(_model == PCF8523){
-        RTCWireBus->write((byte)PCF8523_CONTROL_3);
-        RTCWireBus->write(0x00); 
-        RTCWireBus->write(bin2bcd(dt.second()));    // 02h - Set battery switchover mode
-        RTCWireBus->write(bin2bcd(dt.minute()));
-        RTCWireBus->write(bin2bcd(dt.hour()));
-        RTCWireBus->write(bin2bcd(dt.day()));
-        RTCWireBus->write(bin2bcd(0)); // skip weekdays
-        RTCWireBus->write(bin2bcd(dt.month()));
-        RTCWireBus->write(bin2bcd(dt.year() - 2000U));
-        RTCWireBus->endTransmission();
-    }
-    else if(_model == M41T81){
-        RTCWireBus->write((byte)0x01);              
-        RTCWireBus->write(bin2bcd(dt.second()));    // 01h - second
-        RTCWireBus->write(bin2bcd(dt.minute()));    // 02h - minute
-        RTCWireBus->write(bin2bcd(dt.hour()));      // 03h - hour
-        RTCWireBus->write((byte)0x00);              // 04h - day in week (set to 0)
-        RTCWireBus->write(bin2bcd(dt.day()));       // 05h - day in month
-        RTCWireBus->write(bin2bcd(dt.month()));     // 06h - month
-        RTCWireBus->write(bin2bcd(dt.year() - 2000U)); // 07h - year in century
-        RTCWireBus->write((byte)0x80);              // 08h - OUT=1, FT=0, S=0, Calibration = 0
-        RTCWireBus->write((byte)0x80);              // 09h - D7=1, BMBn=0, RBn=0 
-        RTCWireBus->write((byte)0x00);              // 0Ah - AFE=0, SQWE=0, ABE=0, ALM=0
-        RTCWireBus->write((byte)0x00);              // 0Bh - 0
-        RTCWireBus->write((byte)0x00);              // 0Ch - HT=0
-        RTCWireBus->write((byte)0x00);              // 0Dh - AFE=0, SQWE=0, ABE=1, ALM=0
-        RTCWireBus->write((byte)0x00);              // 0Eh - AFE=0, SQWE=0, ABE=1, ALM=0
-        RTCWireBus->write((byte)0x00);              // 0Fh - AFE=0, SQWE=0, ABE=1, ALM=0
-        RTCWireBus->endTransmission();
-    }
-    else {
-        return;
-    }
-
-    RTCWireBus->endTransmission();
-}
-
-DateTime RTC::now(){
-    if(_model == PCF8523){
-        readBytes((byte) 0x03, (byte) 7);
-        uint8_t ss = bcd2bin(RTCWireBus->read() & 0x7F);
-        uint8_t mm = bcd2bin(RTCWireBus->read() & 0x7F);
-        uint8_t hh = bcd2bin(RTCWireBus->read() & 0x3F);
-        uint8_t d = bcd2bin(RTCWireBus->read() & 0x3F);
-        RTCWireBus->read(); // skip 'weekdays'
-        uint8_t m = bcd2bin(RTCWireBus->read() & 0x1F);
-        uint16_t y = bcd2bin(RTCWireBus->read()) + 2000U;
-        return DateTime(y, m, d, hh, mm, ss);
-    }
-    else if(_model == M41T81){
-        readBytes((byte) 0x01, (byte) 7);
-        uint8_t ss = bcd2bin(RTCWireBus->read() & 0x7F);
-        uint8_t mm = bcd2bin(RTCWireBus->read() & 0x7F);
-        uint8_t hh = bcd2bin(RTCWireBus->read() & 0x3F);
-        RTCWireBus->read(); // skip 'weekdays'
-        uint8_t d = bcd2bin(RTCWireBus->read() & 0x3F);
-        uint8_t m = bcd2bin(RTCWireBus->read() & 0x1F);
-        uint16_t y = bcd2bin(RTCWireBus->read()) + 2000U;
-        return DateTime(y, m, d, hh, mm, ss);
-    }
-    else {
-        return DateTime(0, 1, 1, 0, 0, 0);
-    }
-}
-
-boolean RTC::lowBattery(){
-    if(_model == PCF8523){
-        readBytes((byte) PCF8523_CONTROL_3);
-        return  (RTCWireBus->read() & 0x04) >> 2;
-    }
-    if(_model == M41T81){
-        readBytes((byte) 0x0f);
-        return  (RTCWireBus->read() & 0x01) >>4;
-    }
-    return false;
-}
-
-void RTC::stop(){
-    RTCWireBus->beginTransmission(_RTCaddr);
-    if(_model == PCF8523){
-        RTCWireBus->write((byte)PCF8523_CONTROL_3);
-        RTCWireBus->write((byte)0xE0);
-    }
-    else if(_model == M41T81){
-        RTCWireBus->write((byte)0x01); // HT byte
-        RTCWireBus->write((byte)0x80);
-    }
-    RTCWireBus->endTransmission();
+    const uint8_t data[] = {1, ss, mm, hh, 0, day, month, year, 0x80, 0x80, 0, 0, 0, 0, 0, 0};
+    return writeBytes(data, sizeof data);
 }
 
 String RTC::model(){
   char response[32] = "unknown";
   if (_model == PCF8523){
-    sprintf(response, "PCF8523 (%.2x)", _RTCaddr);
+    snprintf_P(response, sizeof response, PSTR("PCF8523 (%.2x)"), _RTCaddr);
   }
   if(_model == M41T81){
-      sprintf(response, "M41T81 (%.2x)", _RTCaddr);
+      snprintf_P(response, sizeof response, PSTR("M41T81 (%.2x)"), _RTCaddr);
   }
   return String(response);
 }

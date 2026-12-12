@@ -1,309 +1,31 @@
 #include "IotaWatt.h"
+#include "monotonic.h"
 #include "ntpCheck.h"
-#include <sntp.h>                       // sntp_getserver(): time servers from DHCP
+#ifndef IOTAWATT_HOST_TEST
+#include <sntp.h>
+#include <lwip/dns.h>
+#include <lwip/udp.h>
+#endif
 
-#define ntpPort 2390 
-  struct ntpPacket {  /* courtesy Eugene Ma */
-    uint8_t flags;
-    uint8_t stratum;
-    uint8_t poll;
-    uint8_t precision;
-    uint32_t root_delay;
-    uint32_t root_dispersion;
-    uint8_t referenceID[4];
-    uint32_t ref_ts_sec;
-    uint32_t ref_ts_frac;
-    uint32_t origin_ts_sec;
-    uint32_t origin_ts_frac;
-    uint32_t recv_ts_sec;
-    uint32_t recv_ts_frac;
-    uint32_t trans_ts_sec;
-    uint32_t trans_ts_frac;
-    ntpPacket()
-    :flags(0xE3)
-    ,stratum(0)
-    ,poll(6)
-    ,precision(0xEC)
-    ,root_delay(0)
-    ,root_dispersion(0)
-    ,referenceID{49, 0x4E, 49, 52}
-    ,ref_ts_sec(0)
-    ,ref_ts_frac(0)
-    ,origin_ts_sec(0)
-    ,origin_ts_frac(0)
-    ,recv_ts_sec(0)
-    ,recv_ts_frac(0)
-    ,trans_ts_sec(0)
-    ,trans_ts_frac(0)
-    {};
-}; 
+// Legacy duration users (including auth) use uptime seconds before the
+// first fix. Never publish or log that as a date. Once anchored, hold over
+// on the MCU even if the external RTC or the network subsequently fails.
+static uint64_t unixAtBootMs;
+bool timeValid = false;
+bool ntpSynced = false;
 
-/********************************************************************************************
- * timeSync is a SERVICE that periodically (timeSynchInterval seconds) attempts to get
- * the NTP time from the internet, synchronize to that time and update the RTC.
- * The NTP request is blocking.
- * Failed attempts are just retried.... forever. 
- * Service logs when no reality check after 24 hours.
- *******************************************************************************************/
- 
-        // A request to the current source failed: count it (ntpFallback, ntpCheck.h) and retry after.
-
-static uint32_t ntpFailed(uint8_t& fromSource, uint8_t source, uint8_t& failures, uint32_t retryAt){
-  uint8_t next = ntpFallback(fromSource, source, failures, false);
-  if(next != fromSource && next != ntpConfigured){
-    log("timeSync: no reply from the %s time server(s), trying the next source.",
-        source == ntpConfigured ? "configured" : source == ntpDHCP ? "DHCP" : "default");
-  }
-  fromSource = next;
-  return retryAt;
+static void anchor(uint64_t unixMs, uint64_t now){
+  // Wi-Fi may have connected while UTCtime() was still uptime.
+  if(!timeValid && wifiConnectTime) wifiConnectTime += (unixMs - now) / 1000;
+  unixAtBootMs = unixMs - now;
+  programStartTime = unixAtBootMs / 1000;
+  timeValid = true;
 }
 
-uint32_t timeSync(struct serviceBlock* _serviceBlock) {
-  WiFiUDP udp;
-  static uint32_t lastNTPupdate = 0;
-  static bool started = false;
-  static uint32_t prevDiff = 0;
-  static uint8_t  serverIndex = 0;     
-  static uint8_t  lastSource = 0;
-  static uint8_t  fromSource = ntpConfigured;   // ntpFallback(): sources tried from this one on
-  static uint8_t  failures = 0;
-  static uint32_t lastSync = 0;                 // last successful sync (ntpSyncDue)
-  static uint8_t  source = 0;
-  uint32_t sendMillis = 0;
-  uint32_t origin_sec = 0;
-  uint32_t origin_frac = 0;
-  IPAddress timeServerIP;
-
-  trace(T_timeSync, 0);
-  if( ! started){
-    log("timeSync: service started.");
-    lastNTPupdate = UTCtime();
-    started = true; 
-  } 
- 
-          // The ms clock will rollover after ~49 days.  To be on the safe side,
-          // restart the ESP after about 42 days to reset the ms clock.
-
-  trace(T_timeSync, 1);
-  if(millis() > 3628800000UL) {
-    log("timeSync: Six week routine restart.");
-    Boot::restart(Boot::Calendar);
-  }
-
-          // Log if no time update for 24 hours.
-
-  trace(T_timeSync, 2);
-  if(UTCtime() - lastNTPupdate > 86400UL){ 
-    log("timeSync: No time update in last 24 hours.");
-    lastNTPupdate = UTCtime();
-  }
-
-  if( ! ntpSyncDue(UTCtime(), lastSync, timeSynchInterval)){
-    return UTCtime() + 60;                      // a changed interval applies within a minute (B73)
-  }
-
-  if( ! WiFi.isConnected()){ 
-    trace(T_timeSync, 3);
-    return UTCtime() + (RTCrunning ? 5 : 1);
-  }
-
-        // Send an SNTP request.
-
-  trace(T_timeSync, 31);
-  uint32_t dhcpServers[SNTP_MAX_SERVERS];
-  for(int i=0; i<SNTP_MAX_SERVERS; i++){
-    const ip_addr_t* addr = sntp_getserver(i);
-    dhcpServers[i] = (addr && IP_IS_V4(addr)) ? ip4_addr_get_u32(ip_2_ip4(addr)) : 0;
-  }
-  char serverName[80];
-  source = ntpServerName(++serverIndex, ntpServers, dhcpServers, SNTP_MAX_SERVERS, serverName, sizeof(serverName), fromSource);
-  if(source != lastSource){
-    log("timeSync: using %s time server %s", source == ntpConfigured ? "configured" : source == ntpDHCP ? "DHCP" : "default", serverName);
-    lastSource = source;
-  }
-  if(WiFi.hostByName(serverName, timeServerIP) == 1){             // name or dotted IP from the rotation
-    trace(T_timeSync, 32);
-    ntpPacket packet;
-    sendMillis = millis();
-    packet.trans_ts_sec = origin_sec = sendMillis / 1000;
-    packet.trans_ts_frac = origin_frac = sendMillis % 1000;
-    udp.begin(ntpPort);
-    udp.beginPacket(timeServerIP, 123);
-    udp.write((uint8_t*)&packet, sizeof(ntpPacket));        // send an NTP packet to a time server
-    udp.endPacket();
-  } 
-  else {
-    trace(T_timeSync, 33);
-    return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 5));
-  }
-  
-        // Poll for completion
-        // This is a blocking event, so limit to three seconds.
-
-  trace(T_timeSync, 4);
-  while( ! udp.parsePacket()){
-    if(millis() - sendMillis > (RTCrunning ? 3000 : 10000)){
-      trace(T_timeSync, 42);
-      udp.stop();
-      return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 5));
-    }
-  }
-
-        // Have a packet,
-        // read and reformat to little endian and make fractions milliseconds
-
-  trace(T_timeSync, 5);
-  uint32_t recvMillis = millis();
-  ntpPacket packet;
-  size_t packetSize = udp.read((uint8_t*)&packet,sizeof(ntpPacket));
-  udp.stop();
-  packet.recv_ts_sec = littleEndian(packet.recv_ts_sec);
-  packet.recv_ts_frac = littleEndian(packet.recv_ts_frac) / 4294967UL;
-  packet.trans_ts_sec = littleEndian(packet.trans_ts_sec);
-  packet.trans_ts_frac = littleEndian(packet.trans_ts_frac) / 4294967UL;
-
-        // Validate packet.
-
-  trace(T_timeSync, 6);
-  if(packetSize < sizeof(ntpPacket) || recvMillis - sendMillis > (RTCrunning ? 3000 : 10000)){
-    return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 5));
-  }
-
-        // Check for Kiss-o'-Death packet
-
-  trace(T_timeSync, 7);
-  if(packet.stratum == 0){
-    log("timesync: Kiss-o'-Death, code %c%c%c%c, ip: %s", 
-    packet.referenceID[0], packet.referenceID[1], packet.referenceID[2], packet.referenceID[3], timeServerIP.toString().c_str());
-    return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 15));
-  } 
-
-  trace(T_timeSync, 8);
-  if(packet.origin_ts_sec != origin_sec || packet.origin_ts_frac != origin_frac){
-    trace(T_timeSync, 81);
-    return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 5));
-  }
-  if( ! ntpReplyPlausible(packet.flags, packet.trans_ts_sec)){       // see ntpCheck.h
-    trace(T_timeSync, 82);
-    return ntpFailed(fromSource, source, failures, UTCtime() + (RTCrunning ? 60 : 5));
-  }
-
-        // compute time as NTP transmit time + 1/2 transaction duration.
-
-  uint32_t duration = recvMillis - sendMillis;
-  uint32_t current_ts_sec = packet.trans_ts_sec + ((packet.trans_ts_frac + duration / 2) / 1000);
-  uint32_t current_ts_frac = (packet.trans_ts_frac + duration / 2) % 1000;
-
-        // Check for seconds adjustment.
-        // If so, do it again to verify.
-
-  trace(T_timeSync, 9);
-  uint32_t presDiff = current_ts_sec - NTPtime();
-  if(presDiff != prevDiff){
-    trace(T_timeSync, 91);
-    prevDiff = presDiff; 
-    return UTCtime() + (RTCrunning ? 60 : 1);
-  }
-  prevDiff = 0;
-  fromSource = ntpFallback(fromSource, source, failures, true);
-  
-        // Set/adjust internal clock
-
-  trace(T_timeSync, 10);
-  timeRefNTP = current_ts_sec - 1;
-  timeRefMs = recvMillis - 1000 - current_ts_frac;
-  lastNTPupdate = UTCtime();
-  lastSync = UTCtime();
- 
-        // If RTC not running, set it.
-
-  if( ! RTCrunning) {
-    trace(T_timeSync, 11);
-    programStartTime = UTCtime();
-    rtc.adjust(UTCtime());
-    RTCrunning = true;
-    log("timeSync: RTC initalized to NTP time");
-    //SdFile::dateTimeCallback(dateTime);
-  }
-
-        // RTC is running, 
-        // check against internal time and adjust if necessary.
-
-  else {
-    trace(T_timeSync, 12);
-    int32_t timeDiff = UTCtime() - rtc.now().unixtime();
-    if(timeDiff < 0){
-      timeDiff += 1;
-    } else if(timeDiff > 0){
-      timeDiff -= 1;
-    }
-    if(timeDiff != 0){
-      trace(T_timeSync, 13);
-      if(abs(timeDiff) > 1){
-        log("timeSync: adjusting RTC by %d", timeDiff);
-      }
-      rtc.adjust(rtc.now().unixtime() + timeDiff);
-    }
-  }
-
-          // Check RTC battery.
-
-  if(rtc.lowBattery()){
-    if( ! RTClowBat){
-      log("Real Time Clock battery is low.");
-    }
-    RTClowBat = true;
-  }
-
-          // Go back to sleep.
-
-  trace(T_timeSync, 14);
-  return UTCtime() + 60;                        // then ntpSyncDue() decides, each minute
-}
-
-//  This can be a little mind-bogling. The ESP stores words in little-endian format,
-//  so internally the bytes are backasswards.  Although this would appear to do nothing
-//  in fact it reverses the byte order to make it work in the ESP.  I don't fully 
-//  understand it right now either, but it works.
-
-uint32_t littleEndian(uint32_t in){
-  uint8_t* bytes = (uint8_t*)&in; 
-  return (((bytes[0] << 8 | bytes[1]) << 8) | bytes[2]) << 8 | bytes[3];
-}
-
-/********************************************************************************
- *   dateTime callback for SD so it can maintain dates in the directory.
- ********************************************************************************/
-
-// void dateTime(uint16_t* date, uint16_t* time) {
-   
-//   // return date using FAT_DATE macro to format fields
-//   *date = FAT_DATE(DateTime(localTime()).year(),
-//                    DateTime(localTime()).month(),
-//                    DateTime(localTime()).day());
-
-//   // return time using FAT_TIME macro to format fields
-//   *time = FAT_TIME(DateTime(localTime()).hour(), 
-//                    DateTime(localTime()).minute(),
-//                    DateTime(localTime()).second());
-// }
-
-/********************************************************************************************
- * 
- *  uint32_t NTPtime() - Return the current time in NTP format
- *  uint32_t Unixtime() - Return the current time in Unix format
- *  uint32_t localTime() - Return the current time adjusted for local time (not true unix time)
- *  Both return zero if the clock is not set//
- *  uint32_t MillisAtUNIXtime - Return the local Millis() value corresponding to the UnixTime
- * 
- *******************************************************************************************/
-
-uint32_t NTPtime() {
-  return timeRefNTP + ((uint32_t)(millis() - timeRefMs)) / 1000;
- }
-  
-uint32_t UTCtime() {
-  return timeRefNTP + ((uint32_t)(millis() - timeRefMs)) / 1000 - SECONDS_PER_SEVENTY_YEARS;
+uint32_t UTCtime(){ return (unixAtBootMs + monotonicMillis()) / 1000; }
+uint64_t millisAtUTCTime(uint32_t t){
+  uint64_t target = uint64_t(t) * 1000;
+  return target > unixAtBootMs ? target - unixAtBootMs : 0;
 }
 
 uint32_t UTCtime(uint32_t localtime){
@@ -317,8 +39,245 @@ uint32_t localTime() {
 uint32_t localTime(uint32_t utctime){
   return UTC2Local(utctime);
 }
- 
-uint32_t millisAtUTCTime(uint32_t UnixTime){                  
-  return (uint32_t)timeRefMs + 1000 * (UnixTime + SECONDS_PER_SEVENTY_YEARS - timeRefNTP);
- }
 
+// Bus clear (UM10204): release the lines, at most nine clocks, then STOP.
+// Never drive a high level or wait on a slave holding SCL low.
+static bool beginBus(){
+  const int sda = pin_I2C_SDA, scl = pin_I2C_SCL;
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, INPUT_PULLUP);
+  delayMicroseconds(5);
+  if(!digitalRead(sda)){
+    digitalWrite(scl, LOW);
+    pinMode(scl, OUTPUT_OPEN_DRAIN);
+    for(int i = 0; i < 9 && !digitalRead(sda); i++){
+      digitalWrite(scl, LOW);
+      delayMicroseconds(5);
+      digitalWrite(scl, HIGH);
+      delayMicroseconds(5);
+    }
+    digitalWrite(scl, LOW);
+    digitalWrite(sda, LOW);
+    pinMode(sda, OUTPUT_OPEN_DRAIN);
+    delayMicroseconds(5);
+    digitalWrite(scl, HIGH);
+    delayMicroseconds(5);
+    digitalWrite(sda, HIGH);
+    delayMicroseconds(5);
+  }
+  Wire.begin(sda, scl);
+  Wire.setClockStretchLimit(20);
+  return digitalRead(scl) && digitalRead(sda) && rtc.begin();
+}
+
+static uint32_t rtcSample, rtcSampleMs;
+static bool rtcAlarm;
+
+static void invalidRTC(){
+  RTCrunning = false;
+  rtcSample = 0;
+  if(!rtcAlarm) log("RTC unavailable or invalid; check clock and battery.");
+  rtcAlarm = true;
+}
+
+static bool nearTime(uint32_t a, uint32_t b, uint32_t tolerance){
+  return (a > b ? a - b : b - a) <= tolerance;
+}
+
+// Compare independent snapshots, never delay setup or loop waiting for a tick.
+// After adjustment the written value is the baseline, not proof of a good RTC.
+bool checkRTC(){
+  bool switched = false;
+  uint32_t epoch;
+  bool ok = (rtcSample || beginBus()) && rtc.readTime(epoch, RTClowBat, switched);
+  if(switched) powerFailRestart = true;
+  uint64_t now = monotonicMillis();
+  uint32_t elapsed = uint32_t(now - rtcSampleMs) / 1000;
+  if(!ok || (timeValid && !nearTime(epoch, UTCtime(), 900)) ||
+     (rtcSample && (epoch <= rtcSample || !nearTime(epoch - rtcSample, elapsed, 1)))){
+    invalidRTC();
+    rtcSampleMs = now;
+    return false;
+  }
+  if(rtcSample){
+    RTCrunning = true;
+    rtcAlarm = false;
+    if(!timeValid) anchor(uint64_t(epoch) * 1000, now);
+  }
+  rtcSample = epoch;
+  rtcSampleMs = now;
+  return true;
+}
+
+static void disciplineRTC(uint32_t epoch, uint32_t now){
+  if(RTCrunning && nearTime(epoch, rtcSample + (now - rtcSampleMs) / 1000, 1)) return;
+  if(!rtc.adjust(DateTime(epoch))){
+    invalidRTC();
+    return;
+  }
+  RTCrunning = false;
+  rtcSample = epoch;
+  rtcSampleMs = now;
+}
+
+// Require two advancing observations on cold start or a large step. Compare
+// elapsed seconds, not exact offsets: successive samples can straddle a tick.
+struct Confirmation {
+  uint32_t sample, at;
+  bool accept(uint32_t epoch, uint32_t now, uint32_t durable){
+    uint32_t elapsed = now - at;
+    bool small = timeValid && nearTime(epoch, UTCtime(), 900) &&
+                 (epoch >= durable || durable - epoch <= 900);
+    bool confirmed = sample && elapsed <= 180 && epoch > sample && nearTime(epoch - sample, elapsed, 2);
+    if(small || confirmed){
+      sample = 0;
+      return true;
+    }
+    sample = epoch;
+    at = now;
+    return false;
+  }
+};
+
+// lwIP owns DNS requests beyond our deadline. Pass a generation by value,
+// never a stack address. The UDP PCB is connected to the selected IP:123.
+namespace {
+struct Packet {
+  uint8_t flags, stratum, poll, precision;
+  uint32_t root[5], origin[2], receive[2], transmit[2];
+};
+static_assert(sizeof(Packet) == 48, "NTP wire format");
+
+enum Phase : uint8_t { Idle, Resolving, Ready, Waiting, Received, Failed };
+struct Exchange {
+  udp_pcb* socket;
+  ip_addr_t server;
+  uint32_t generation, started, seconds;
+  uint16_t fractionMs, roundTripMs;
+  Phase phase;
+  uint8_t index, source, failures;
+  uint8_t from = ntpConfigured;
+};
+Exchange ntp{};
+
+void resolved(const char*, const ip_addr_t* address, void* token){
+  if(ntp.phase != Resolving || uintptr_t(token) != ntp.generation) return;
+  if(address && IP_IS_V4(address) && ip4_addr_get_u32(ip_2_ip4(address))){
+    ntp.server = *address;
+    ntp.phase = Ready;
+  } else ntp.phase = Failed;
+}
+
+void resolve(){
+  uint32_t dhcp[SNTP_MAX_SERVERS];
+  for(int i = 0; i < SNTP_MAX_SERVERS; i++){
+    const ip_addr_t* addr = sntp_getserver(i);
+    dhcp[i] = (addr && IP_IS_V4(addr)) ? ip4_addr_get_u32(ip_2_ip4(addr)) : 0;
+  }
+  char name[80];
+  ntp.source = ntpServerName(++ntp.index, ntpServers, dhcp, SNTP_MAX_SERVERS, name, sizeof name, ntp.from);
+  ntp.phase = Resolving;
+  ntp.started = millis();
+  void* token = reinterpret_cast<void*>(uintptr_t(++ntp.generation));
+  ip_addr_t ip;
+  auto result = dns_gethostbyname(name, &ip, resolved, token);
+  if(result != ERR_INPROGRESS) resolved(name, result == ERR_OK ? &ip : nullptr, token);
+}
+
+void receive(void*, udp_pcb*, pbuf* p, const ip_addr_t* addr, uint16_t port){
+  Packet reply;
+  if(ntp.phase == Waiting && port == 123 && ip_addr_cmp(addr, &ntp.server) &&
+     pbuf_copy_partial(p, &reply, sizeof reply, 0) == sizeof reply &&
+     reply.origin[0] == ntp.generation && reply.origin[1] == ntp.started){
+    ntp.seconds = ntohl(reply.transmit[0]);
+    ntp.fractionMs = uint64_t(ntohl(reply.transmit[1])) * 1000 >> 32;
+    ntp.roundTripMs = millis() - ntp.started;
+    ntp.phase = (reply.flags & 7) == 4 && reply.stratum > 0 && reply.stratum < 16 &&
+                ntpReplyPlausible(reply.flags, ntp.seconds) ? Received : Failed;
+  }
+  pbuf_free(p);
+}
+
+bool sendRequest(){
+  ntp.socket = udp_new();
+  if(!ntp.socket || udp_connect(ntp.socket, &ntp.server, 123) != ERR_OK) return false;
+  pbuf* p = pbuf_alloc(PBUF_TRANSPORT, sizeof(Packet), PBUF_RAM);
+  if(!p) return false;
+  Packet request{};
+  request.flags = 0x23;  // NTPv4 client; server echoes the opaque transmit cookie
+  request.transmit[0] = ntp.generation;
+  request.transmit[1] = ntp.started = millis();
+  udp_recv(ntp.socket, receive, nullptr);
+  ntp.phase = Waiting;
+  bool sent = pbuf_take(p, &request, sizeof request) == ERR_OK && udp_send(ntp.socket, p) == ERR_OK;
+  pbuf_free(p);
+  return sent;
+}
+
+void finish(){
+  if(ntp.socket) udp_remove(ntp.socket);
+  ntp.socket = nullptr;
+  ntp.phase = Idle;
+}
+}
+
+uint32_t timeSync(serviceBlock*){
+  static Confirmation confirmation{};
+  static uint32_t lastSync, lastNotice, retryAt;
+  const uint64_t now = monotonicMillis();
+  const uint32_t seconds = now / 1000;
+  trace(T_timeSync, ntp.phase);
+  // Retain the 42-day restart until a bench soak covers all wrap sites.
+  if(now > 3628800000ULL){
+    log("timeSync: Six week routine restart.");
+    Boot::restart(Boot::Calendar);
+  }
+
+  if(ntp.phase == Idle){
+    if(seconds - lastNotice >= 86400){
+      log("timeSync: No time update in last 24 hours.");
+      lastNotice = seconds;
+    }
+    if(rtcSample && !RTCrunning && uint32_t(now - rtcSampleMs) < 1100) return 100;
+    if((rtcSample && !RTCrunning) || uint32_t(now - rtcSampleMs) >= 60000){
+      checkRTC();
+      return 1;
+    }
+    if(!WiFi.isConnected() || seconds < retryAt || !ntpSyncDue(seconds, lastSync, timeSynchInterval)) return 1000;
+    resolve();
+    return 10;
+  }
+
+  uint32_t elapsed = millis() - ntp.started;
+  if(WiFi.isConnected() && elapsed < 3000){
+    if(ntp.phase == Resolving || ntp.phase == Waiting) return 10;
+    if(ntp.phase == Ready && sendRequest()) return 10;
+    if(ntp.phase == Received){
+      finish();
+      uint32_t epoch = ntp.seconds - NTP_UNIX_OFFSET;  // modulo 2^32 across Feb 2036
+      // Include all time since reception but only half the network round trip.
+      uint32_t frac = ntp.fractionMs + elapsed - ntp.roundTripMs / 2;
+      uint64_t unixMs = uint64_t(epoch) * 1000 + frac;
+      epoch = unixMs / 1000;
+      bool pending = confirmation.sample != 0;
+      if(epoch >= UNIX2018 && confirmation.accept(epoch, seconds, Current_log.lastKey())){
+        anchor(unixMs, now);
+        ntpSynced = true;
+        lastNotice = lastSync = seconds;
+        ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, true);
+        disciplineRTC(epoch, now);
+        return 1000;
+      }
+      // Ask promptly for corroboration once. Continued disagreement must
+      // still back off and rotate sources like any other bad reply.
+      if(!pending && confirmation.sample){
+        retryAt = seconds + 5;
+        return 1000;
+      }
+    }
+  }
+  finish();
+  ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, false);
+  retryAt = seconds + (timeValid ? 60 : 5);
+  return 1000;
+}

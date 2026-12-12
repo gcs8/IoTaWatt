@@ -63,23 +63,8 @@ void setup()
   
   //*************************************** Check RTC   *****************************
   
-  Wire.begin(pin_I2C_SDA, pin_I2C_SCL);
-  rtc.begin();
-  if (rtc.isRunning())
-  {
-    if(rtc.lostPower()){
-      powerFailRestart = true;
-      rtc.resetLostPower();
-    }
-    timeRefNTP = rtc.now().unixtime() + SECONDS_PER_SEVENTY_YEARS;
-    timeRefMs = millis();
-    RTCrunning = true;
-    log("Real Time Clock is running. Unix time %d ", UTCtime());
-  }
-  else {
-    log("Real Time Clock not running.");
-  }
-  programStartTime = UTCtime();
+  // First snapshot only. timeSync verifies advancement before logging.
+  const bool rtcCandidate = checkRTC();
   
     //**************************************** Display the trace ****************************************
   if(powerFailRestart){
@@ -183,7 +168,7 @@ declare_uploaders();
         // If the RTC is not running or power fail restart
         // Use the WiFi Manager.
 
-  if(hasSD && Boot::ledger.tier == Boot::Normal && (!RTCrunning || powerFailRestart)){
+  if(hasSD && Boot::ledger.tier == Boot::Normal && (!rtcCandidate || powerFailRestart)){
     uint32_t autoConnectTimeout = millis() + 3000UL;
     while(WiFi.status() != WL_CONNECTED){
       if(millis() > autoConnectTimeout){

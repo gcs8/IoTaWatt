@@ -1,4 +1,5 @@
 #include "IotaWatt.h"
+#include "monotonic.h"
  
 void loop()
 {
@@ -17,16 +18,10 @@ void loop()
 
   setLedState();
 
-  // Check for rollover of micros() clock and if so reset bingo time as well.
-
-  if(micros() <= lastCrossUs){
-    bingoTime = 0;
-  }
-
   // If there are Inputs and next crossing is close ("bingo time"),
   // sample a cycle. 
 
-  if(!bingoTime || micros() > bingoTime){
+  if(!bingoTime || int32_t(micros() - bingoTime) >= 0){
 
     // Determine next channel to sample.
 
@@ -89,21 +84,14 @@ void loop()
 // call it
 // Reschedule it.
 
-  if(micros() < bingoTime && serviceQueue != NULL && millis() >= serviceQueue->scheduleTime){
-    trace(T_LOOP,6,1);
-    serviceBlock *selPtr = (serviceBlock*)&serviceQueue;
-    serviceBlock *tstPtr = selPtr->next;
-    while(tstPtr->next && tstPtr->next->scheduleTime <= millis()){
-      trace(T_LOOP,6,2);
-      if(tstPtr->next->priority > selPtr->next->priority){
-        selPtr = tstPtr;
-      }
-      tstPtr = tstPtr->next;
+  const uint64_t now = monotonicMillis();
+  if(int32_t(bingoTime - micros()) > 0 && serviceQueue && serviceQueue->scheduleTime <= now){
+    serviceBlock** selected = &serviceQueue;
+    for(auto link = &serviceQueue; *link && (*link)->scheduleTime <= now; link = &(*link)->next){
+      if((*link)->priority > (*selected)->priority) selected = link;
     }
-    trace(T_LOOP,6,3);
-    tstPtr = selPtr;
-    selPtr = selPtr->next;
-    tstPtr->next = tstPtr->next->next;
+    serviceBlock* selPtr = *selected;
+    *selected = selPtr->next;
     ESP.wdtFeed();
     trace(T_LOOP,5,selPtr->taskID);
     trace(T_LOOP,6,4);
@@ -173,33 +161,18 @@ serviceBlock* NewService(Service serviceFunction, const uint8_t taskID, void* pa
   }
 
 void AddService(struct serviceBlock* newBlock){
-  uint32_t _millis = millis();
-  if(newBlock->scheduleTime == 1){
-    newBlock->scheduleTime = _millis;
+  // Convert once at enqueue. A subsequent wall-clock step must not park
+  // the logger (it needs to run its clock-behind check and feed its WDT).
+  const uint32_t when = newBlock->scheduleTime;
+  const uint64_t now = monotonicMillis();
+  if(when <= 1000) newBlock->scheduleTime = now + (when == 1 ? 0 : when);
+  else newBlock->scheduleTime = when <= UTCtime() ? now : millisAtUTCTime(when);
+
+  auto link = &serviceQueue;
+  while(*link && (*link)->scheduleTime <= newBlock->scheduleTime){
+    if((*link)->scheduleTime == newBlock->scheduleTime && (*link)->priority < newBlock->priority) break;
+    link = &(*link)->next;
   }
-  else if(newBlock->scheduleTime <= 1000){
-    newBlock->scheduleTime += _millis;
-  }
-  else {
-    newBlock->scheduleTime = millisAtUTCTime(MAX(newBlock->scheduleTime, UTCtime()));
-  }
-  
-  if(serviceQueue == NULL ||
-    (newBlock->scheduleTime < serviceQueue->scheduleTime) ||
-    (newBlock->scheduleTime == serviceQueue->scheduleTime && newBlock->priority > serviceQueue->priority)){
-    newBlock->next = serviceQueue;
-    serviceQueue = newBlock;
-  }
-  else {
-    serviceBlock* link = serviceQueue;
-    while(link->next != NULL){
-      if((newBlock->scheduleTime < link->next->scheduleTime) ||
-        (newBlock->scheduleTime == link->next->scheduleTime && newBlock->priority > link->next->priority)){
-        break;
-      }        
-      link = link->next;
-    } 
-    newBlock->next = link->next;
-    link->next = newBlock;
-  }
+  newBlock->next = *link;
+  *link = newBlock;
 }

@@ -3,7 +3,63 @@
 #include <unity.h>
 #include <string>
 #include <string.h>
-#include "ntpCheck.h"
+#include <algorithm>
+using std::min;
+#define PROGMEM
+#define pgm_read_byte(p) (*(const uint8_t*)(p))
+#define memcpy_P memcpy
+#define PSTR(x) x
+#define snprintf_P snprintf
+class __FlashStringHelper;
+#include "RTC.cpp"
+#include <arpa/inet.h>
+#include "timeServices.h"
+#define IotaWatt_h
+#define trace(...) ((void)0)
+static int alarms;
+#define log(...) (++alarms)
+constexpr int pin_I2C_SDA=4, pin_I2C_SCL=5, INPUT_PULLUP=2, OUTPUT_OPEN_DRAIN=3, LOW=0, HIGH=1;
+static void pinMode(int,int){}
+static void digitalWrite(int,int){}
+static int digitalRead(int){ return 1; }
+static void delayMicroseconds(unsigned){}
+static RTC rtc;
+static bool RTCrunning, RTClowBat, powerFailRestart;
+static uint32_t programStartTime, wifiConnectTime, timeSynchInterval=3600;
+static const char* ntpServers = nullptr;
+struct serviceBlock;
+static struct { bool isConnected(){ return true; } } WiFi;
+static struct { uint32_t lastKey(){ return 0; } } Current_log;
+namespace Boot { enum { Calendar }; void restart(int){ TEST_FAIL(); } }
+uint32_t UTC2Local(uint32_t v){ return v; }
+uint32_t local2UTC(uint32_t v){ return v; }
+
+// Capture the real lwIP callback registrations. Nothing advances until the test drives it.
+using ip_addr_t = uint32_t;
+constexpr int SNTP_MAX_SERVERS=1, ERR_OK=0, ERR_INPROGRESS=-5, PBUF_RAM=0, PBUF_TRANSPORT=0;
+static const ip_addr_t* sntp_getserver(int){ return nullptr; }
+#define IP_IS_V4(p) true
+#define ip4_addr_get_u32(p) (*(p))
+#define ip_2_ip4(p) (p)
+#define ip_addr_cmp(a,b) (*(a)==*(b))
+static void (*dns)(const char*, const ip_addr_t*, void*);
+static void* cookie;
+static int dns_gethostbyname(const char*, ip_addr_t*, decltype(dns) cb, void* arg){
+  dns = cb; cookie = arg; return ERR_INPROGRESS;
+}
+struct udp_pcb {} pcb;
+struct pbuf { uint8_t data[48]; } packet;
+static void (*onPacket)(void*, udp_pcb*, pbuf*, const ip_addr_t*, uint16_t);
+static udp_pcb* udp_new(){ return &pcb; }
+static int udp_connect(udp_pcb*, ip_addr_t*, int){ return 0; }
+static pbuf* pbuf_alloc(int,int,int){ return &packet; }
+static int pbuf_take(pbuf* p, void* data, int n){ memcpy(p->data,data,n); return 0; }
+static int pbuf_copy_partial(pbuf* p, void* dst, int n, int){ memcpy(dst,p->data,n); return n; }
+static void pbuf_free(pbuf*){}
+static void udp_recv(udp_pcb*, decltype(onPacket) cb, void*){ onPacket=cb; }
+static int udp_send(udp_pcb*, pbuf*){ return 0; }
+static void udp_remove(udp_pcb*){ onPacket=nullptr; }
+#include "timeServices.cpp"
 
 static uint32_t ntpOf(uint64_t unixTime){ return (uint32_t)(unixTime + NTP_UNIX_OFFSET); }
 
@@ -83,6 +139,8 @@ static void test_rejects_unsynchronized_server(void){
   TEST_ASSERT_FALSE(ntpReplyPlausible(0xE4, ntpOf(1795561084ULL)));    // leap indicator 3
 }
 static void test_rejects_zero_transmit_time(void){
+  TEST_ASSERT_TRUE(ntpReplyPlausible(0x24, UINT32_MAX));
+  TEST_ASSERT_TRUE(ntpReplyPlausible(0x24, 1));
   TEST_ASSERT_FALSE(ntpReplyPlausible(0x24, 0));
 }
 
@@ -150,6 +208,87 @@ static void test_sync_due(void){
   TEST_ASSERT_TRUE(ntpSyncDue(5, 0xFFFFFF00u, 3600) == false);   // across the uint32 wrap: 261 s
 }
 
+static void test_pcf_holdover(){
+  Wire = {};
+  TEST_ASSERT_TRUE(rtc.begin());
+  TEST_ASSERT_TRUE(rtc.adjust(DateTime(2028,2,29,0,0,12)));
+  auto r = Wire.reg;
+  r[3] = 0x92;                            // OS with otherwise valid seconds
+  TEST_ASSERT_FALSE(checkRTC());
+  r[3] = 0x1a;                            // used to decode as 20 seconds
+  TEST_ASSERT_FALSE(checkRTC());
+  r[3] = 0x12; r[2] = 4;
+  TEST_ASSERT_FALSE(checkRTC()); TEST_ASSERT_TRUE(RTClowBat);
+  r[2] = 0; Wire.shortRead = true;
+  TEST_ASSERT_FALSE(checkRTC()); Wire.shortRead = false;
+  TEST_ASSERT_EQUAL_INT(1, alarms);
+  r[2] = 8;                               // switchover, not oscillator stop
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(powerFailRestart);
+  TEST_ASSERT_FALSE(RTCrunning || timeValid || RTClowBat);
+  hostMillis += 1200;
+  TEST_ASSERT_FALSE(checkRTC());          // stuck
+  TEST_ASSERT_TRUE(checkRTC());
+  hostMillis += 1200; r[3]++;
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(RTCrunning && timeValid && !ntpSynced);
+  uint32_t epoch = UTCtime();
+  hostMillis += 2ULL << 32;
+  TEST_ASSERT_EQUAL_UINT32(epoch + (2ULL << 32) / 1000, UTCtime());
+  TEST_ASSERT_FALSE(checkRTC());
+  TEST_ASSERT_TRUE(timeValid && !RTCrunning);
+}
+
+static void test_dns_timeout_and_sync(){
+  hostMillis = 2000; rtcSampleMs = millis(); rtcSample = 0;
+  timeValid = false; unixAtBootMs = 0; Wire.nack = true;
+  ip_addr_t server = 1;
+  TEST_ASSERT_EQUAL_UINT(10, timeSync(nullptr));
+  auto stale = cookie;
+  hostMillis += 2999; TEST_ASSERT_EQUAL_UINT(10, timeSync(nullptr));
+  hostMillis++; TEST_ASSERT_EQUAL_UINT(1000, timeSync(nullptr));
+  hostMillis += 5000; timeSync(nullptr);
+  dns(nullptr, &server, stale);
+  timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
+  dns(nullptr, &server, cookie); timeSync(nullptr);
+  TEST_ASSERT_TRUE(onPacket != nullptr);
+  hostMillis += 3000; timeSync(nullptr);
+  TEST_ASSERT_TRUE(!onPacket && !timeValid);
+  hostMillis += 5000; timeSync(nullptr);
+  auto reply = [&](uint32_t epoch){
+    dns(nullptr, &server, cookie); timeSync(nullptr);
+    TEST_ASSERT_TRUE(onPacket != nullptr);
+    packet.data[0] = 0x24; packet.data[1] = 1;
+    memcpy(packet.data+24, packet.data+40, 8);
+    uint32_t tx = htonl(ntpOf(epoch));
+    memcpy(packet.data+40, &tx, 4); memset(packet.data+44, 0, 4);
+    onPacket(nullptr, &pcb, &packet, &server, 123);
+    timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
+  };
+  const uint32_t rollover = uint32_t(0 - NTP_UNIX_OFFSET);
+  reply(rollover); TEST_ASSERT_FALSE(timeValid);        // zero transmit time
+  hostMillis += 5000; timeSync(nullptr); reply(rollover - 2);
+  TEST_ASSERT_FALSE(timeValid);
+  hostMillis += 5000; timeSync(nullptr); reply(rollover + 3);
+  TEST_ASSERT_TRUE(timeValid && ntpSynced && !RTCrunning);
+  TEST_ASSERT_EQUAL_UINT32(rollover + 3, UTCtime());
+  timeSynchInterval = 5;
+  hostMillis += 5000; timeSync(nullptr); reply(rollover + 108);
+  TEST_ASSERT_EQUAL_UINT32(rollover + 108, UTCtime());  // one +100s correction
+  hostMillis += 5000; timeSync(nullptr); reply(rollover + 5000);
+  TEST_ASSERT_EQUAL_UINT32(rollover + 113, UTCtime());  // hold through the outlier
+  hostMillis += 5000; timeSync(nullptr); reply(rollover + 5006);
+  TEST_ASSERT_EQUAL_UINT32(rollover + 5006, UTCtime());
+}
+
+static void test_clock_steps(){
+  Confirmation gate{};
+  anchor(1800000000000ULL, monotonicMillis());
+  TEST_ASSERT_TRUE(gate.accept(1800000900, 1, 0));
+  TEST_ASSERT_FALSE(gate.accept(1800000901, 2, 0));
+  TEST_ASSERT_FALSE(gate.accept(1799990000, 7, 1800000000));
+  TEST_ASSERT_FALSE(gate.accept(1799990000, 12, 1800000000));
+  TEST_ASSERT_TRUE(gate.accept(1799990006, 17, 1800000000));
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_accepts_2018_through_2106);
@@ -164,5 +303,8 @@ int main(int, char**){
   RUN_TEST(test_fallback_when_a_source_never_answers);
   RUN_TEST(test_fallback_skips_empty_sources);
   RUN_TEST(test_sync_due);
+  RUN_TEST(test_pcf_holdover);
+  RUN_TEST(test_dns_timeout_and_sync);
+  RUN_TEST(test_clock_steps);
   return UNITY_END();
 }

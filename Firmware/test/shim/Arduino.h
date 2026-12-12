@@ -9,8 +9,9 @@
 #include <cmath>
 typedef uint8_t byte;
 typedef bool boolean;
-inline uint32_t hostMillis = 0;                    // tests advance this
+inline uint64_t hostMillis = 0;                    // tests advance this
 inline uint32_t millis() { return hostMillis; }
+inline uint64_t micros64() { return hostMillis * 1000; }
 inline unsigned long micros() { return 0; }
 inline long hostYields = 0;   // counted: long loops must yield (B111)
 inline void yield() { hostYields++; }

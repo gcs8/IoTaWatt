@@ -22,8 +22,10 @@ struct Ledger {
   uint8_t failures;
   uint8_t priorTrace;
   uint32_t uptimeMs, minHeap, minBlock;
-  uint32_t reserved[5];
+  uint32_t uptimeHigh, reserved[4];    // first spare word was zero in schema 1
   uint32_t crc;
+
+  uint64_t uptime() const { return (uint64_t(uptimeHigh) << 32) | uptimeMs; }
 
   uint32_t checksum() const {
     uint32_t c = UINT32_MAX;
@@ -64,7 +66,7 @@ struct Ledger {
       if(trial() || streak >= 3) tier = Restricted;
     }
     phase = Probation;
-    uptimeMs = 0;
+    uptimeHigh = uptimeMs = 0;
     minHeap = minBlock = UINT32_MAX;
   }
 };
@@ -78,12 +80,12 @@ inline int newest(const Ledger& a, const Ledger& b){
 
 // Advance only on completed dispatches. A gap in either stream starts a new interval.
 struct Progress {
-  uint32_t since, dispatched, written;
+  uint64_t since, dispatched, written;
   bool tracking, haveRecord, logPending;
   static constexpr uint32_t minute = 60000;
   static constexpr uint32_t recent = 30000;     // normally one record every five seconds
 
-  void record(uint32_t now){
+  void record(uint64_t now){
     if(now - written > recent) tracking = false;
     written = now;
     haveRecord = true;
@@ -100,7 +102,7 @@ struct Progress {
     tracking = false;
   }
 
-  bool dispatch(Ledger& state, uint32_t now){
+  bool dispatch(Ledger& state, uint64_t now){
     if(now - dispatched > recent) tracking = false;
     dispatched = now;
     if(!haveRecord || now - written > recent){
@@ -111,7 +113,7 @@ struct Progress {
       since = now;
       tracking = true;
     }
-    uint32_t elapsed = now - since;
+    uint64_t elapsed = now - since;
     bool changed = false;
     if(state.phase == Probation && elapsed >= 10 * minute){
       state.phase = Healthy;

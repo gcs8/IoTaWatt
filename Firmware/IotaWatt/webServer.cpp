@@ -7,6 +7,7 @@
 #include "uploaders/Uploader_Registry.h"
 #endif
 #include "webGuard.h"
+#include "monotonic.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
 #include "releaseVersion.h"
@@ -926,7 +927,7 @@ void handlePasswords(){
 }
 
 static void bootStats(JsonObject stats, const Boot::Ledger& boot){
-  stats[F("uptime_ms")] = boot.uptimeMs;
+  stats[F("uptime_ms")] = boot.uptime();
   stats[F("min_heap")] = boot.minHeap;
   stats[F("min_block")] = boot.minBlock;
   stats[F("reset_reason")] = boot.reason;
@@ -960,9 +961,9 @@ void handleStatus(){
       trace(T_WEB,14);
       stats[F("starttime")] = programStartTime;
       trace(T_WEB,14);
-      stats[F("currenttime")] = UTCtime();
+      stats[F("currenttime")] = timeValid ? UTCtime() : 0;
       trace(T_WEB,14);
-      stats[F("runseconds")] = UTCtime()-programStartTime;
+      stats[F("runseconds")] = monotonicMillis() / 1000;
       trace(T_WEB,14);
       stats[F("stack")] = ESP.getFreeHeap();
       trace(T_WEB,14);
@@ -972,10 +973,14 @@ void handleStatus(){
       stats[F("frequency")] = frequency;
       trace(T_WEB,14);
       stats[F("lowbat")] = RTClowBat;
+      stats[F("rtc_ok")] = RTCrunning;
+      stats[F("rtc_lowbat")] = RTClowBat;
+      stats[F("time_valid")] = timeValid;
+      stats[F("ntp_synced")] = ntpSynced;
       stats[F("sd_ok")] = hasSD;
       stats[F("log_failed")] = logFailed;
       stats[F("log_pending")] = Boot::progress.logPending;
-      if(Boot::progress.haveRecord) stats[F("log_age_s")] = uint32_t(millis() - Boot::progress.written) / 1000;
+      if(Boot::progress.haveRecord) stats[F("log_age_s")] = (monotonicMillis() - Boot::progress.written) / 1000;
       else stats[F("log_age_s")] = nullptr;
       stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
       stats[F("tier")] = uint8_t(Boot::ledger.tier);
@@ -1098,7 +1103,7 @@ void handleStatus(){
     if(hasSD && server.hasArg(F("wifi"))){
       trace(T_WEB,19,1);
       JsonObject wifi = root[F("wifi")].to<JsonObject>();
-      wifi[F("connecttime")] = wifiConnectTime;
+      wifi[F("connecttime")] = timeValid ? wifiConnectTime : 0;
       if(wifiConnectTime){
         wifi[F("SSID")] = WiFi.SSID();
         String ip = WiFi.localIP().toString();
@@ -1337,7 +1342,7 @@ void handleQuery(){
   if(!hasSD || !validConfig) return unavailable();
   // Series discovery uses configuration only, even during log recovery.
   if(!server.arg(F("show")).equalsIgnoreCase("series") &&
-     (logFailed || Boot::ledger.tier == Boot::Restricted || !RTCrunning || !Current_log.isOpen())) return unavailable();
+     (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
   CSVquery* query = new CSVquery();
   if( ! query->setup()){

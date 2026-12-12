@@ -2,6 +2,7 @@
 #include "IotaWatt.h"
 #endif
 #include "bootLedger.h"
+#include "monotonic.h"
 
 namespace Boot {
 Ledger ledger;
@@ -17,7 +18,9 @@ static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * in
 static void save(){
   ledger.magic = Ledger::schema;
   ledger.generation++;
-  ledger.uptimeMs = millis();
+  const uint64_t now = monotonicMillis();
+  ledger.uptimeMs = now;
+  ledger.uptimeHigh = now >> 32;
   ledger.crc = ledger.checksum();
   uint32_t words[16];
   memcpy(words, &ledger, sizeof words);
@@ -55,12 +58,12 @@ void begin(uint8_t reason, const char* build){
   save();
 }
 
-void recorded(){ progress.record(millis()); }
+void recorded(){ progress.record(monotonicMillis()); }
 
 void dispatched(){
-  uint32_t now = millis();
+  uint64_t now = monotonicMillis();
   bool changed = progress.dispatch(ledger, now);
-  if(!restarting && (changed || now - ledger.uptimeMs >= 1000)){
+  if(!restarting && (changed || now - ledger.uptime() >= 1000)){
     ledger.minHeap = min(ledger.minHeap, uint32_t(ESP.getFreeHeap()));
     ledger.minBlock = min(ledger.minBlock, uint32_t(ESP.getMaxFreeBlockSize()));
     save();
@@ -87,6 +90,6 @@ void restart(Tag tag){
 
 void supervise(){
   // Cover setup and yielding handlers even before logging starts. Allow the bounded OTA lease.
-  if(millis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
+  if(monotonicMillis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
 }
 }
