@@ -22,6 +22,7 @@ namespace BearSSL {
 struct HashSHA256 : UpdaterHashClass {
   SHA256 sha;
   uint8_t digest[32];
+  void begin(){ sha.reset(); }
   void add(const void* data,uint32_t len) override { sha.update(data,len); }
   void end(){ sha.finalize(digest,32); }
   const void* hash() override { return digest; }
@@ -54,31 +55,68 @@ struct SigningVerifier {
 
 }
 
-// Model core 3.1.2 Updater::end(false). The only observable eboot effect
-// is a copy command for the verified bytes; never replace flash in-process.
+// The host has only an inactive staging area and a copy-command recorder.
 struct UpdaterClass {
-  BearSSL::HashSHA256* hash;
-  UpdaterVerifyClass* verifier;
+  BearSSL::HashSHA256* _hash;
+  UpdaterVerifyClass* _verify;
   std::string stage;
-  size_t size;
-  void installSignature(BearSSL::HashSHA256* h,UpdaterVerifyClass* v){ hash=h; verifier=v; }
-  bool begin(size_t n){ ++hostBegins; size=n; return true; }
-  size_t write(uint8_t* data,size_t n){ stage.append((char*)data,n); return n; }
+  size_t _size;
+  void installSignature(BearSSL::HashSHA256* h,UpdaterVerifyClass* v){ _hash=h; _verify=v; }
+  bool begin(size_t n){ ++hostBegins; _size=n; return true; }
+  size_t write(uint8_t* data,size_t n){
+    stage.append((char*)data,n);
+    if(stage.size()==_size){
+      if(corruptFlash) stage[10] ^= 1;
+      hostMillis += flashDelay;
+    }
+    return n;
+  }
+#ifdef IOTA_CORE_TEST
+  enum { U_FLASH, U_FS, ACTION_COPY_RAW, UPDATE_ERROR_NO_DATA, UPDATE_ERROR_SIGN,
+         UPDATE_ERROR_OOM, UPDATE_ERROR_MD5 };
+  struct eboot_command { unsigned action; size_t args[3]; };
+  void eboot_command_write(const eboot_command* cmd){
+    if(cmd->action!=ACTION_COPY_RAW || cmd->args[0]!=_startAddress || cmd->args[1] ||
+       cmd->args[2]>stage.size()) abort();
+    hostCopy = stage.substr(0,cmd->args[2]);
+  }
+  struct Flash {
+    std::string& bytes;
+    void flashRead(uint32_t addr,void* dst,size_t n){
+      if(bytes.copy((char*)dst,n,addr)!=n) abort();
+    }
+  } ESP{stage};
+  unsigned _command=U_FLASH, _startAddress=0, _bufferLen=0;
+  bool failed=false;
+  size_t progress(){ return stage.size(); }
+  bool isFinished(){ return progress()==_size; }
+  bool hasError(){ return failed; }
+  void _setError(int){ failed=true; }
+  void _reset(){ stage.clear(); }
+  bool _verifyEnd(){ return (uint8_t)stage.at(0)==0xe9; }
+  void _writeBuffer(){ abort(); } // no buffered tail, no forced completion
+  String _target_md5;
+  struct { void calculate(){ abort(); } String toString(){ abort(); } } _md5;
+  bool end(bool);
+};
+#include <core_end.inc>
+#else
+  // Standalone native builds without the ESP8266 SDK.
   bool end(bool force){
-    if(force || size != stage.size()) return false;
-    uint32_t len = verifier->length();
+    if(force || _size != stage.size()) return false;
+    uint32_t len = _verify->length();
     if(len){
       uint32_t trailer;
-      memcpy(&trailer,stage.data()+size-4,4);
-      if(trailer != len || size < len+4) return false;
-      size -= len+4;
+      memcpy(&trailer,stage.data()+_size-4,4);
+      if(trailer != len || _size < len+4) return false;
+      _size -= len+4;
     }
-    if(corruptFlash) stage[10] ^= 1;
-    hostMillis += flashDelay;
-    for(size_t at=0; at<size; at+=128) hash->add(stage.data()+at,MIN(128,size-at));
-    hash->end();
-    if(!verifier->verify(hash,stage.data()+size,len)) return false;
-    hostCopy = stage.substr(0,size);
+    _hash->begin();
+    for(size_t at=0; at<_size; at+=128) _hash->add(stage.data()+at,MIN(128,_size-at));
+    _hash->end();
+    if(!_verify->verify(_hash,stage.data()+_size,len)) return false;
+    hostCopy = stage.substr(0,_size);
     return true;
   }
 };
+#endif

@@ -393,8 +393,60 @@ static void test_sd_downgrade(){
   TEST_ASSERT_TRUE(SD.exists("/old.bin"));
   TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"source=sd"));
 }
+#ifdef IOTA_CORE_TEST
+// The pinned core method reads staged flash and issues the only copy
+// command. Use the actual elf2bin image, including its non-trailer tail.
+static void test_core_end_bare_window(){
+  auto raw = readFixture(CORE_IMAGE);
+  TEST_ASSERT_TRUE(raw.size()>4096);
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  upload(&raw,true,"yes"); // SOURCE_DATE_EPOCH can predate the host's test clock
+  TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_TRUE(hostCopy == raw);
+  TEST_ASSERT_EQUAL(1,ESP.restarts);
+}
+static void test_core_end_signed_sources(){
+  namespace fs = std::filesystem;
+  fs::copy_file(CORE_IMAGE,"firmware.bin");
+  fs::copy_file(CORE_SIGNER,"sign_release.py");
+  TEST_ASSERT_EQUAL(0,system("python3 -B sign_release.py --bin firmware.bin --key release"));
+  auto raw=readFixture("firmware.bin"), good=readFixture("firmware.signed.bin");
+  TEST_ASSERT_EQUAL(raw.size()+260,good.size());
+  auto altered=good, badSig=good, wrongMode=good;
+  altered[raw.size()/2] ^= 1;
+  badSig[raw.size()+1] ^= 1;
+  wrongMode[2] = 0;
+  for(bool sd : {false,true}){
+    for(const auto* data : {&wrongMode,&altered,&badSig,&good}){
+      setUp();
+      if(sd){
+        auto file=SD.open("/image.bin",FILE_WRITE);
+        TEST_ASSERT_EQUAL(data->size(),file.write(data->data(),data->size()));
+        file.close();
+        post("sd",{{"path","/image.BIN"},{"older","yes"}});
+        TEST_ASSERT_TRUE(SD.exists("/image.bin"));
+      } else upload(data,true,"yes");
+      if(data!=&good){
+        TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+        if(data==&wrongMode){
+          TEST_ASSERT_EQUAL(0,hostBegins);
+          TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(),"image flash mode 0, device 2; build with dio"));
+        }
+      } else {
+        TEST_ASSERT_EQUAL(200,lastCode());
+        TEST_ASSERT_TRUE(hostCopy==raw);
+        TEST_ASSERT_EQUAL(1,ESP.restarts);
+      }
+    }
+  }
+}
+#endif
 int main(int, char**){
   namespace fs = std::filesystem;
+#ifndef IOTA_CORE_TEST
+  const char* required = getenv("IOTA_CORE_TEST");
+  if(required && !strcmp(required,"1")) abort(); // never report a modeled run as CI coverage
+#endif
   auto cwd = fs::current_path();
   auto temp = (fs::temp_directory_path()/"iotatest.XXXXXX").string();
   if(!mkdtemp(temp.data())) return 1;
@@ -406,6 +458,10 @@ int main(int, char**){
   if(pem.size() >= sizeof releasePublicKey) return 1;
   memcpy(releasePublicKey,pem.c_str(),pem.size()+1);
   UNITY_BEGIN();
+#ifdef IOTA_CORE_TEST
+  RUN_TEST(test_core_end_bare_window);
+  RUN_TEST(test_core_end_signed_sources);
+#endif
   RUN_TEST(test_signed_install_receipt);
   RUN_TEST(test_status_never_reads_trust_slots);
   RUN_TEST(test_mount_cleans_only_unique_staging);
