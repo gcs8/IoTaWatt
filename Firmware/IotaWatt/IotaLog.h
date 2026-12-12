@@ -45,14 +45,11 @@ class IotaLog
       :_path(0)
       ,_interval(interval)
       ,_recordSize(recordSize)
-      ,_fileSize(0)
       ,_physicalSize(0)
-      ,_entries(0)
       ,_firstKey(0)
       ,_firstSerial(0)
       ,_lastKey(0)
       ,_lastSerial(-1)
-      ,_wrap(0)
       ,_preformat(preformat)
     {
     _cacheKey = new uint32_t[_cacheSize];
@@ -93,17 +90,15 @@ class IotaLog
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
-    uint32_t _fileSize;                     // Logical file size in bytes
     uint32_t _physicalSize;                 // Physical file size in bytes
-    uint32_t _ringSize = 0;                 // Aligned extent while wrapped, excluding unused padding
+    uint32_t _capacity = 0;                 // Fixed ring slots; zero until the first wrap
     uint32_t _syncedKey = 0;
-    uint32_t _entries;                      // Number of entries (fileSize / recsize(256))
     uint32_t _maxFileSize;				        	// Maximum filesize in bytes
     uint32_t _firstKey;                     // Key of first logical record
     int32_t  _firstSerial;                  // Serial of...
     uint32_t _lastKey;                      // Key of last logical record
     int32_t  _lastSerial;                   // Serial of...
-    uint32_t _wrap;                         // Offset of logical record zero (0 if file not wrapped)
+    int32_t  _firstGood = 0;                // Serial of _firstKey, past any leading holes
     uint32_t _preformat;                    // Number of records to preformat (or 0)
 
     uint32_t  _cacheSize = 10;
@@ -111,6 +106,11 @@ class IotaLog
     uint32_t* _cacheKey;
     int32_t*  _cacheSerial;
   
+    uint32_t position(uint32_t serial, uint32_t capacity) const {
+      return (capacity ? serial % capacity : serial) * _recordSize;
+    }
+    int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
+                   uint32_t minKey = 1, uint32_t maxKey = UINT32_MAX);
     int recover();
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);

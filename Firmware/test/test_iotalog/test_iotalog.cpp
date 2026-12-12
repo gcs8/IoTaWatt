@@ -169,6 +169,11 @@ static void test_wrap_writes_stay_forward(void){
   d->backwardSeeks = 0;
   for(int i = 720; i < 980; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
   TEST_ASSERT_EQUAL_UINT32(0, d->backwardSeeks); // includes two 32 KiB cluster boundaries
+  d->shortRead = true;
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4900));
+  TEST_ASSERT_EQUAL_INT(979, log.lastSerial());
+  d->shortRead = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4900));
 }
 
 static void test_sync_failure_reconciles_batch(void){
@@ -189,27 +194,87 @@ static void test_sync_failure_reconciles_batch(void){
   TEST_ASSERT_EQUAL_INT(13, log.lastSerial());
 }
 
-static void test_shrunk_ring_excludes_preformat(void){
-  IotaLog log(256, 5, 1, 32);
-  log.begin(PATH);
-  for(int i = 0; i < 725; i++) put(log, T0 + 5 * i);
+// Keep each original record as the oracle, including bytes outside its header.
+// A missing serial is a hole, never permission to renumber the surviving data.
+enum Tear { BAD_HOURS, ZEROED, BAD_SERIAL };
+static void exerciseTear(int size, int total, int torn, int lost, Tear fault = BAD_HOURS){
+  SD.reset();
+  IotaLog log(size, 5, 0, 32);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
   auto d = SD.data(PATH);
-  TEST_ASSERT_TRUE(d->size > log.fileSize());
-  log.setDays(0);
-  for(int i = 725; i < 727; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-  for(int pass = 0; pass < 2; pass++){
-    TEST_ASSERT_EQUAL_INT(2, log.firstSerial());
-    for(int i : {2, 724, 725, 726}){
-      IotaLogRecord r;
-      TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
-      TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
-    }
-    log.end();
+  std::map<int, IotaLogRecord> live;
+  auto append = [&](int s){
+    IotaLogRecord r;
+    r.UNIXtime = T0 + 5 * s;
+    r.logHours = s;
+    r.accum1[0] = s + 0.5;
+    r.accum2[14] = -s;
+    TEST_ASSERT_EQUAL_INT(0, log.write(&r));
+    TEST_ASSERT_EQUAL_INT(s, r.serial);
+    live[s] = r;
+    live.erase(s - 720);
+  };
+  for(int i = 0; i < total; i++) append(i);
+  log.end();
+  for(int i = torn; i < torn + lost; i++){
+    IotaLogRecord bad;
+    if(fault == BAD_HOURS){ bad = live.at(i); bad.logHours = NAN; }
+    if(fault == BAD_SERIAL){ bad = live.at(i); bad.serial = 9999; }
+    d->writeAt((i % 720) * size, (uint8_t*)&bad, size);
+    live.erase(i);
+  }
+  int newest = live.rbegin()->first;
+  if(newest >= 720) log.setDays(1);   // increasing retention must not move a wrapped slot
+  for(int pass = 0; pass < 3; pass++){
     TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
     TEST_ASSERT_TRUE(SD.data(PATH) == d);
+    TEST_ASSERT_EQUAL_INT(newest, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(std::max(0, newest - 719), log.firstSerial());
+    TEST_ASSERT_EQUAL_UINT32(live.begin()->second.UNIXtime, log.firstKey());
+    for(int i = log.firstSerial(); i <= newest; i++){
+      IotaLogRecord r;
+      if(!live.count(i)) TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, i));
+      else {
+        TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
+        TEST_ASSERT_EQUAL_MEMORY(&live.at(i), &r, size);
+      }
+    }
+    if(pass < 2) for(int n = 0; n <= lost; n++) append(++newest);
+    log.end();
   }
+}
 
-  // Lose one tail slot, lower retention below the ring and pass offset zero.
+static void test_unwrapped_slot_zero_is_a_hole(void){
+  for(int size : {256, 32}) exerciseTear(size, 10, 0, 1);
+  exerciseTear(32, 40, 0, 16, ZEROED);
+}
+
+static void test_torn_eof_does_not_shrink_ring(void){
+  exerciseTear(256, 1440, 1439, 1);
+  exerciseTear(256, 1440, 1438, 2, ZEROED);
+  exerciseTear(256, 721, 719, 2, ZEROED);
+  exerciseTear(256, 1700, 1439, 1, BAD_SERIAL); // physical EOF well away from newest
+}
+
+static void test_sector_holes_preserve_serial_bytes(void){
+  for(int size : {256, 32}){
+    int sector = 512 / size;
+    for(int total : {1440, 1456, 1808, 2144, 3728}){
+      for(int i = total - 64; i < total; i += sector)
+        exerciseTear(size, total, i, sector, i % (sector * 2) ? BAD_HOURS : ZEROED);
+    }
+  }
+}
+
+static void test_retention_changes_do_not_remap_a_ring(void){
+  IotaLog log(256, 5, 0, 32);
+  log.begin(PATH);
+  auto d = SD.data(PATH);
+  log.setDays(1);
+  for(int i = 0; i < 725; i++) put(log, T0 + 5 * i);
+  TEST_ASSERT_TRUE(d->size > log.fileSize());
+  log.setDays(0); // wrap at 725, not at the end of preformat
+  for(int i = 725; i < 727; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
   log.end();
   double bad = NAN;
   d->writeAt(256 + 8, (uint8_t*)&bad, 8);
@@ -217,32 +282,16 @@ static void test_shrunk_ring_excludes_preformat(void){
   TEST_ASSERT_EQUAL_INT(725, log.lastSerial());
   log.setDays(0);
   for(int i = 726; i <= 1451; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-  IotaLogRecord r;
-  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1450));
   log.end();
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  IotaLog again(256, 5, 1, 32);
+  TEST_ASSERT_EQUAL_INT(0, again.begin(PATH));
   TEST_ASSERT_TRUE(SD.data(PATH) == d);
-  TEST_ASSERT_EQUAL_INT(727, log.firstSerial());
-  TEST_ASSERT_EQUAL_INT(1451, log.lastSerial());
-}
-
-static void test_torn_slot_zero_with_padding(void){
-  IotaLog log(256, 5, 1, 32);
-  log.begin(PATH);
-  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
-  log.setDays(0);
-  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
-  log.end();
-  auto d = SD.data(PATH);
-  TEST_ASSERT_TRUE(d->size > 720 * 256);
-  double bad = NAN;
-  d->writeAt(8, (uint8_t*)&bad, 8);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  TEST_ASSERT_TRUE(SD.data(PATH) == d);
-  TEST_ASSERT_EQUAL_INT(1, log.firstSerial());
-  TEST_ASSERT_EQUAL_INT(719, log.lastSerial());
-  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
-  TEST_ASSERT_EQUAL_INT(1, log.firstSerial());
+  TEST_ASSERT_EQUAL_INT(727, again.firstSerial());
+  for(int i = 727; i <= 1451; i++){
+    IotaLogRecord r;
+    TEST_ASSERT_EQUAL_INT(0, again.readSerial(&r, i));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
+  }
 }
 
 static void test_failed_read_does_not_publish(void){
@@ -291,42 +340,34 @@ static void test_salvage_mismatched_serial(void){
   TEST_ASSERT_EQUAL_INT(99, again.lastSerial());
 }
 
-static void test_torn_sector_at_wrap(void){
-  for(int count : {720, 721, 722, 1080, 1439}){
-    SD.reset();
-    IotaLog log(256, 5, 0, 0);
-    log.begin(PATH);
-    for(int i = 0; i < count; i++) put(log, T0 + 5 * i);
-    log.end();
-    if(count == 721 || count == 722) log.setDays(1); // retention increased since wrap
-    auto d = SD.data(PATH);
-    double bad = NAN;
-    for(int i = count - 2; i < count; i++){
-      if(count == 722){
-        int32_t bogus = 9999;
-        d->writeAt((i % 720) * 256 + 4, (uint8_t*)&bogus, 4);
-      }
-      else d->writeAt((i % 720) * 256 + 8, (uint8_t*)&bad, 8);
-    }
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-    TEST_ASSERT_TRUE(SD.data(PATH) == d);
-    TEST_ASSERT_EQUAL_INT(count - 3, log.lastSerial());
-    TEST_ASSERT_EQUAL_INT(count - 720, log.firstSerial());
-    for(int i = count - 2; i <= count; i++){
-      d->shortRead = i == count;             // successor read on the first eviction
-      hostSDSpace = i == count ? -1 : 17;
-      TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 5 * i));
-      TEST_ASSERT_EQUAL_INT(i - 1, log.lastSerial());
-      TEST_ASSERT_EQUAL_INT(count - 720, log.firstSerial());
-      d->shortRead = false;
-      hostSDSpace = -1;
-      TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-    }
-    log.end();
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-    TEST_ASSERT_EQUAL_INT(count, log.lastSerial());
-    TEST_ASSERT_EQUAL_INT(count - 719, log.firstSerial());
+static void test_ambiguous_capacity_is_quarantined(void){
+  // Slot 720 could be padding or a torn record. Every surviving serial fits
+  // both capacities; choosing the smaller would change the next write slot.
+  auto d = SD.create(PATH);
+  d->size = 721 * RS;
+  for(int i = 0; i < 720; i++){
+    IotaLogRecord r;
+    r.serial = 720 * 721 + i;
+    r.UNIXtime = T0 + 5 * i;
+    d->writeAt(i * RS, (uint8_t*)&r, RS);
   }
+  IotaLog log(RS, 5, 0, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) != d);
+  TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == d);
+}
+
+static void test_excessive_damage_is_quarantined(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1440; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  double bad = NAN;
+  for(int i = 660; i < 720; i++) d->writeAt(i * 256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) != d);
+  TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == d);
 }
 
 // Bad input: a file that isn't a whole number of records (e.g. power lost mid-write) must not crash.
@@ -379,7 +420,7 @@ static void test_fuzz_random_workload(void){
 // offset + wrap passes 4 GB for most of the log.
 static void test_huge_wrapped_log_over_2GB(void){
   const uint32_t N = 15000000, W = N - 1000;                    // physical index of the oldest record
-  const int32_t S0 = 1000;
+  const int32_t S0 = W; // the oldest serial must live at W
   auto d = SD.create(PATH);
   d->size = (uint64_t)N * 256;
   d->generator = [=](uint64_t pos, uint8_t* out, size_t len){
@@ -461,10 +502,13 @@ int main(int, char**){
   RUN_TEST(test_failed_io_does_not_commit);
   RUN_TEST(test_wrap_writes_stay_forward);
   RUN_TEST(test_sync_failure_reconciles_batch);
-  RUN_TEST(test_shrunk_ring_excludes_preformat);
-  RUN_TEST(test_torn_slot_zero_with_padding);
+  RUN_TEST(test_unwrapped_slot_zero_is_a_hole);
+  RUN_TEST(test_torn_eof_does_not_shrink_ring);
+  RUN_TEST(test_sector_holes_preserve_serial_bytes);
+  RUN_TEST(test_retention_changes_do_not_remap_a_ring);
   RUN_TEST(test_failed_read_does_not_publish);
-  RUN_TEST(test_torn_sector_at_wrap);
+  RUN_TEST(test_ambiguous_capacity_is_quarantined);
+  RUN_TEST(test_excessive_damage_is_quarantined);
   RUN_TEST(test_salvage_mismatched_serial);
   RUN_TEST(test_quarantine_preserves_unrecoverable_log);
   RUN_TEST(test_truncated_file_does_not_crash);
