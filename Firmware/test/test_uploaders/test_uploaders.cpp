@@ -802,6 +802,41 @@ static void test_fuzz_server_replies(void){
   }
 }
 
+static void test_influx_read_faults_retry_same_interval(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  auto sb = hostServices.back();
+  for(int i=0; i<100 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  auto file = SD.data("/iotawatt/iotalog.log");
+  IotaLogRecord bad;
+  for(int i=0; i<65; i++) file->writeAt(i*256, (uint8_t*)&bad, 256);
+  bad.UNIXtime = T0 + 10;
+  int rc = Current_log.readKey(&bad);
+  uint32_t retryOpen = sb->service(sb);
+  buildLog(3); file = SD.data("/iotawatt/iotalog.log");
+  hostUTC += 60;
+  file->badSectors.insert(3); // +30: a partial batch already exists
+  uint32_t retryNext = sb->service(sb);
+  file->badSectors.clear();
+  file->writeAt(4*256, (uint8_t*)&bad, 256); // +20 hole, lower physical sample still usable
+  double invalid[] = {INFINITY, NAN};
+  file->writeAt(8*256 + offsetof(IotaLogRecord, accum1), (uint8_t*)invalid, sizeof invalid);
+  hostUTC += 60; runUntil(sb, 3);
+  buildLog(3);
+  TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, rc);
+  TEST_ASSERT_TRUE(retryOpen > hostUTC - 120 && retryNext > hostUTC - 60);
+  TEST_ASSERT_EQUAL_INT(3, hostHttpLog.size());
+  std::string prefix = "Main value=100.00 " + std::to_string(T0+10) + "\nVolts value=120.00 " + std::to_string(T0+10) + "\n";
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(prefix) == 0);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(prefix, 1) == std::string::npos);
+  // No fields means no line at all, not even a bare timestamp.
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0+30)) == std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("inf") == std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("nan") == std::string::npos);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -811,6 +846,7 @@ int main(int, char**){
   inputChannel = chans; maxInputs = 2;
   buildLog(3);
   UNITY_BEGIN();
+  RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);
   RUN_TEST(test_influx_escaping_v2);

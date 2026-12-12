@@ -34,12 +34,12 @@ uint32_t influxBase::handle_write_s(){
     trace(_traceModule,60);
     if(! oldRecord){
         trace(_traceModule,61);
-        openRecords();
+        if(!openRecords()) return UTCtime() + 5;
     }
 
     // Build post transaction from datalog records.
 
-    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime < Current_log.lastKey()){
+    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
 
         if(micros() > bingoTime){
             return 10;
@@ -48,14 +48,14 @@ uint32_t influxBase::handle_write_s(){
         // Next interval.
 
         trace(_traceModule,60);
-        nextRecord();
+        if(!nextRecord()) return UTCtime() + 5;
 
         // Compute the time difference between log entries.
         // If zero, don't bother.
 
         trace(_traceModule,62);    
         double elapsedHours = newRecord->logHours - oldRecord->logHours;
-        if(elapsedHours == 0){
+        if(elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(_traceModule,63);
             if((newRecord->UNIXtime + _interval) <= Current_log.lastKey()){
                 return 1;
@@ -73,7 +73,7 @@ uint32_t influxBase::handle_write_s(){
         {
             trace(_traceModule,63);     
             double value = script->run(oldRecord, newRecord);
-            if(value == value){
+            if(isfinite(value)){
                 trace(_traceModule,64);   
                 thisMeasurement = varStr(_measurement, script);
                 if(_staticKeySet && thisMeasurement.equals(lastMeasurement)){
@@ -94,13 +94,17 @@ uint32_t influxBase::handle_write_s(){
                     trace(_traceModule,65);
                     reqData.printf_P(PSTR(" %s=%.*f"), lpKey(varStr(_fieldKey, script).c_str()).c_str(), script->precision(), value);
                 }
+                lastMeasurement = thisMeasurement;
             }
-            lastMeasurement = thisMeasurement;
             script = script->next();
         }
-        _lastPost = oldRecord->UNIXtime;
-        reqData.printf(" %d\n", _lastPost);
+        if(lastMeasurement.length()){
+            _lastPost = oldRecord->UNIXtime;
+            reqData.printf(" %d\n", _lastPost);
+        }
     }
+
+    if(!reqData.available()) return UTCtime() + 1;
 
     // Add optional heap measurement
 

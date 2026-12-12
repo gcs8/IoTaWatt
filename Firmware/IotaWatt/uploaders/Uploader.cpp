@@ -428,20 +428,29 @@ bool Uploader::dataForPost(){
     return Current_log.lastKey() >= _lastSent + _interval + (_interval * _bulkSend);
 }
 
-void Uploader::openRecords(){
-    if(oldRecord) return;
+bool Uploader::openRecords(){
+    if(oldRecord) return true;
     oldRecord = new IotaLogRecord;
     newRecord = new IotaLogRecord;
+    // Retention may have moved while the uploader was offline. Never
+    // advance the acknowledged cursor until the server accepts the post.
     newRecord->UNIXtime = _lastSent + _interval;
-    Current_log.readKey(newRecord);
+    uint32_t first = Current_log.firstKey();
+    if(newRecord->UNIXtime < first) newRecord->UNIXtime = first - first % _interval + _interval;
+    if(!Current_log.readKey(newRecord)) return true;
+    freeRecords();
+    return false;
 }
 
-void Uploader::nextRecord(){
+bool Uploader::nextRecord(){
+    // Read into the spare. On failure keep the last valid boundary and
+    // the partial request together, so the same interval is retried.
+    oldRecord->UNIXtime = newRecord->UNIXtime + _interval;
+    if(Current_log.readKey(oldRecord)) return false;
     IotaLogRecord *swap = oldRecord;
     oldRecord = newRecord;
     newRecord = swap;
-    newRecord->UNIXtime = oldRecord->UNIXtime + _interval;
-    Current_log.readKey(newRecord);
+    return true;
 }
 
 void Uploader::freeRecords(){

@@ -131,12 +131,12 @@ uint32_t Emoncms_uploader::handle_write_s(){
     trace(T_Emoncms,60);
     if(! oldRecord){
         trace(T_Emoncms,61);
-        openRecords();
+        if(!openRecords()) return UTCtime() + 5;
     }
 
     // Build post transaction from datalog records.
 
-    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime < Current_log.lastKey()){
+    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
 
         if(micros() > bingoTime){
             return 15;
@@ -145,14 +145,14 @@ uint32_t Emoncms_uploader::handle_write_s(){
         // Next interval.
 
         trace(T_Emoncms,60);
-        nextRecord();
+        if(!nextRecord()) return UTCtime() + 5;
 
         // Compute the time difference between log entries.
         // If zero, don't bother.
 
         trace(T_Emoncms,62);    
         double elapsedHours = newRecord->logHours - oldRecord->logHours;
-        if(elapsedHours == 0){
+        if(elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(T_Emoncms,63);
             if((newRecord->UNIXtime + _interval) <= Current_log.lastKey()){
                 return 1;
@@ -178,7 +178,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
             for (int i = 0; i < maxInputs; i++) {
                 IotaInputChannel *_input = inputChannel[i];
                 double value1 = (newRecord->accum1[i] - oldRecord->accum1[i]) / elapsedHours;
-                if( ! _input || value1 != value1){
+                if( ! _input || !isfinite(value1)){
                     reqData.write(",null");
                 }
                 else if(_input->_type == channelTypeVoltage){
@@ -199,7 +199,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
             while(script){
                 while(index++ < String(script->name()).toInt()) reqData.write(",null");
                 double value1 = script->run(oldRecord, newRecord);
-                if(value1 == value1){
+                if(isfinite(value1)){
                     char valstr[40];
                     int end = script->precision() ? snprintf(valstr, sizeof(valstr), ",%.*f", script->precision(), value1) : 0;
                     if(end > 0 && end < (int)sizeof(valstr)){
@@ -222,9 +222,10 @@ uint32_t Emoncms_uploader::handle_write_s(){
         }
         trace(T_Emoncms,65);
         reqData.write(']');
+        _lastPost = oldRecord->UNIXtime;
     }
+    if(!reqData.available()) return UTCtime() + 1;
     reqData.write(']');
-    _lastPost = oldRecord->UNIXtime;
 
     // Free the buffers
 

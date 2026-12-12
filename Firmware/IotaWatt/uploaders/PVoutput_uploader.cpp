@@ -325,7 +325,9 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             oldRecord = new IotaLogRecord;
         }
         oldRecord->UNIXtime = local2UTC(_lastReqTime - _lastReqTime % UNIX_DAY);
-        History_log.readKey(oldRecord);
+        // The first retained day may start after midnight.
+        oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
+        if(History_log.readKey(oldRecord)) return UTCtime() + 5;
         Script* script = _outputs->first();
         while(script){
             if(strcmp(script->name(),"generation") == 0){
@@ -393,18 +395,24 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             newRecord = temp;
         } else {
             oldRecord->UNIXtime = local2UTC(_lastReqTime);
-            History_log.readKey(oldRecord);
+            if(History_log.readKey(oldRecord)){
+                oldRecord->UNIXtime = 0; // a failed lookup is not a cache hit on retry
+                return UTCtime() + 5;
+            }
         }
     }
     newRecord->UNIXtime = local2UTC(_lastReqTime + _interval);
-    History_log.readKey(newRecord);
+    if(History_log.readKey(newRecord)){
+        newRecord->UNIXtime = 0;
+        return UTCtime() + 5;
+    }
 
             // See if there was any measurement during this interval
             // Skip ahead if not.
 
     trace(T_PVoutput,87);
     double elapsedHours = newRecord->logHours - oldRecord->logHours;
-    if(elapsedHours == 0.0){
+    if(elapsedHours <= 0 || !isfinite(elapsedHours)){
         _lastReqTime += _interval;
         if(_reqEntries == 0){
             _lastPostTime = _lastReqTime;
@@ -466,12 +474,12 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Add the collected data to the status
 
     trace(T_PVoutput,88);
-    if(powerGeneration >= 0){
+    if(powerGeneration >= 0 && isfinite(energyGeneration)){
         reqData.printf(",%.0f,%.0f", energyGeneration, powerGeneration);
     } else {
         reqData.print(",,");
     }
-    if(powerConsumption >= 0){
+    if(powerConsumption >= 0 && isfinite(energyConsumption)){
         reqData.printf(",%.0f,%.0f", energyConsumption, powerConsumption);
     } else {
         reqData.print(",,");
@@ -484,7 +492,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     if(_donator && lastExtended >= 0){
         for(int ndx=0; ndx<=lastExtended; ndx++){
             reqData.print(',');
-            if(haveExtended[ndx]){
+            if(haveExtended[ndx] && isfinite(extended[ndx])){
                 reqData.printf("%.*f", extendedPrecision[ndx], extended[ndx]);
             }
         }
