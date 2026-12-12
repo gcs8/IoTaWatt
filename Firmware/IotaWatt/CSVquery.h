@@ -75,7 +75,6 @@ class  CSVquery {
 
         struct column {                         // Output column descriptor - built lifo then made fifo    
                     column* next;               // -> next in chain
-                    double  lastValue;          // Used for delta function.
                     char    source;             // Data source 'T'=time, 'I'=input, 'O'=output
                     union   {
                         units   unit;           // Units to produce
@@ -83,24 +82,17 @@ class  CSVquery {
                     };
                     int8_t  decimals;           // Overide decimal positions    
                     bool    timeLocal;          // output local time if source=='T'
-                    bool    delta;              // Output change in value;
                     Script* script;             // -> Script
                     int32_t input;              // input number if source=='I'
                     column()
                         :next(nullptr)
-                        ,lastValue(0)
                         ,source(' ')
-                        ,timeLocal(true)
-                        ,delta(false)
-                        ,script(nullptr)
+                        ,unit(Watts)
                         ,decimals(1)
+                        ,timeLocal(true)
+                        ,script(nullptr)
                         ,input(0)
                         {}
-                    ~column(){
-                        if(source == 'I'){
-                            delete script;
-                        }
-                        delete next;}
                     };
 
         column*     _columns;                   // List head
@@ -112,14 +104,17 @@ class  CSVquery {
         bool        parseOptions();
         bool        parseColumns();
         void        skipToData();
-        bool        parseColumn(String element, column* col);
-        void        buildHeader();
+        bool        parseColumn(char* element, column* col);
+        column*     _field = nullptr;           // next label or cell, across chunk boundaries
+        bool        _labels = false;
+        bool        _rowValid = false;
+        int         _input = 0;
+        Script*     _output = nullptr;
+        void        buildField();
         bool        readEndpoint(IotaLogRecord* record, uint32_t key);
-        void        buildLine(bool valid, double elapsedHours);
         void        printValue(const double value, const int8_t decimals);
         time_t      nextGroup(time_t time, tUnits units, int32_t mult);
-        time_t      parseTimeArg(String timeArg);
+        time_t      parseTimeArg(const String& timeArg);
         int         parseInt(char** ptr);
-        const char* unitstr(units);
 
 };

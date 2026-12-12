@@ -319,12 +319,21 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec){
         return run(oldRec, newRec, _units);
 }
 
-double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
+double Script::runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
+  if(input >= maxInputs) return NAN;
+  uint8_t code[] = {uint8_t(tokenInput + input), opEq};
+  return Script().evaluate(code, oldRec, newRec, Units);
+}
+
+double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
+  return evaluate(_tokens, oldRec, newRec, Units);
+}
+
+double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
   if(oldRec){
     double hours = newRec->logHours - oldRec->logHours;
     if(!isfinite(hours) || hours <= 0) return NAN;
   }
-  uint8_t *tokens = _tokens;
   double result;
 
   switch (Units)

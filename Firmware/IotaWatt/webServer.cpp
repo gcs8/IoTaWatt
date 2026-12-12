@@ -1602,12 +1602,12 @@ void handleQuery(){
       server.send(200, txtPlain_P, "");
     }
       
-    uint8_t* buf = new uint8_t[1440];
+    uint8_t buf[256];
     int read = 0;
     size_t size = 0;
     trace(T_WEB,56);
     bool clientGone = false;
-    while((read = query->readResult(buf, 1440))){
+    while((read = query->readResult(buf, sizeof buf))){
       trace(T_WEB,57);
       server.sendContent((char*)buf, read);
       size += read;
@@ -1624,7 +1624,6 @@ void handleQuery(){
       log("query: %s, transfer aborted.", query->timedOut() ? "time limit reached" : "log read failed");
       server.client().stop();                 // no final chunk: the client sees an error, not partial data
     }
-    delete[] buf;
   }
   delete query;
   trace(T_WEB,59);

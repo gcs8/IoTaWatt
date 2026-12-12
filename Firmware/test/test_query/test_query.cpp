@@ -238,6 +238,7 @@ static void test_column_count_bounded(void){
   std::string r = query({{"select", many}, {"begin", U(T0)}, {"end", U(T0 + 3600)}, {"group", "1h"}}, false);
   TEST_ASSERT_TRUE_MESSAGE(r.find("FAIL:") == 0, r.c_str());
   std::string ok = "["; for(int i = 0; i < 64; i++) ok += i ? ",Main.watts" : "time"; ok += "]";
+  query({{"select", "[Main" + std::string(5000, '.') + "]"}, {"begin", U(T0)}, {"end", U(T0 + 3600)}, {"group", "1h"}}, false);
   query({{"select", ok}, {"begin", U(T0)}, {"end", U(T0 + 3600)}, {"group", "1h"}});
 }
 

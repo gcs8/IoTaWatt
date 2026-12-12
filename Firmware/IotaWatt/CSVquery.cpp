@@ -55,6 +55,8 @@ bool    CSVquery::setup(){
         if(server.arg(F("show")).equalsIgnoreCase("series")){
             _format = formatJson;
             _query = show;
+            _buffer.print(F("{\"series\":["));
+            _output = outputs->first();
             return true;
         }
         return false;
@@ -71,11 +73,10 @@ bool    CSVquery::setup(){
 
     trace(T_CSVquery,19);
     if(_header){
-        buildHeader();
-    }
-    if(_format == formatJson){
-        _buffer.print('[');
-    }
+        _labels = true;
+        _field = _columns;
+        if(_format == formatJson) _buffer.printf_P(PSTR("{\"range\":[%u,%u],\"labels\":["), _begin, _end);
+    } else if(_format == formatJson) _buffer.print('[');
     skipToData();
     _oldRec = new IotaLogRecord;
     _newRec = new IotaLogRecord;
@@ -152,7 +153,7 @@ bool    CSVquery::parseRange(){
 
 bool    CSVquery::parseGroup(){
     if(server.hasArg(F("resolution"))){
-        String arg = server.arg(F("resolution"));
+        const String& arg = server.arg(F("resolution"));
         if(arg.equalsIgnoreCase("low")) _highRes = false;
         else if(arg.equalsIgnoreCase("high")) _highRes = true;
         else {
@@ -162,7 +163,8 @@ bool    CSVquery::parseGroup(){
     }
 
     trace(T_CSVquery,10);
-    String group = server.arg(F("group"));
+    const String& group = server.arg(F("group"));
+    if(group.length() > 12) return false;
     if(group.equals("auto")){
         const uint16_t intervals[] = {5, 10, 15, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 21600, 28800};
         uint32_t rawInterval = (_end - _begin) / (_highRes ? 800 : 400);
@@ -185,6 +187,9 @@ bool    CSVquery::parseGroup(){
         for(int i = 0; i < 7 && unit < 0; i++){
             if(pgm_read_byte(suffixes + i) == last) unit = i;
         }
+        if(_groupMult > INT32_MAX || (unit == tUnitsMinutes && _groupMult > INT32_MAX/60) ||
+           (unit == tUnitsHours && _groupMult > INT32_MAX/3600) ||
+           (unit >= tUnitsDays && _groupMult > 1000000)) return false;
         if(unit == tUnitsSeconds && _groupMult % 5 != 0){       // B120: 1s..4s gave an unterminated array
             _failReason = F("Invalid group");
             return false;
@@ -209,17 +214,17 @@ bool    CSVquery::parseGroup(){
 
 bool    CSVquery::parseOptions(){
     if(server.hasArg(F("missing"))){
-        String arg = server.arg(F("missing"));
+        const String& arg = server.arg(F("missing"));
         _missingSkip = arg.equalsIgnoreCase("skip");
         _missingZero = arg.equalsIgnoreCase("zero");
     }
     if(server.hasArg(F("header"))){
-        String arg = server.arg(F("header"));
+        const String& arg = server.arg(F("header"));
         if(arg.equalsIgnoreCase("yes")) _header = true;
         if(arg.equalsIgnoreCase("no")) _header = false;
     }
     if(server.hasArg(F("format"))){
-        String arg = server.arg(F("format"));
+        const String& arg = server.arg(F("format"));
         if(arg.equalsIgnoreCase("json")) _format = formatJson;
         else if(arg.equalsIgnoreCase("CSV")) _format = formatCSV;
         else {
@@ -228,7 +233,7 @@ bool    CSVquery::parseOptions(){
         }
     }
     if(server.hasArg(F("limit"))){
-        String arg = server.arg(F("limit"));
+        const String& arg = server.arg(F("limit"));
         if (arg.equalsIgnoreCase("none")) {
             _limit = -1;
         }
@@ -244,33 +249,28 @@ bool    CSVquery::parseOptions(){
     return true;
 }
 
-        // select=[name.method.method,...]: one column per element, in order. Inputs get a Script
-        // ("@n") so every column is computed the same way.
-
-bool    CSVquery::parseColumns(){
-    trace(T_CSVquery,12);
-    String array = server.arg(F("select"));
-    if( ! (array.startsWith("[") && array.endsWith("]"))){
-        _failReason = F("select not an array []");
+// The core owns the decoded argument. Split only the current element in
+// scratch space, never copy or repeatedly move the remaining selector.
+bool CSVquery::parseColumns(){
+    const String& array = server.arg(F("select"));
+    if(array.length() > 4096 || !array.startsWith("[") || !array.endsWith("]")){
+        _failReason = F("Invalid select array");
         return false;
     }
-    array = array.substring(1,array.length()-1);
-
-    trace(T_CSVquery,13);
     column** tail = &_columns;
     int columns = 0;
-    while(array.length()){
-        String element;
-        int index = array.indexOf(',');
-        if(index == -1){
-            element = array;
-            array = "";
-        }
-        else {
-            element = array.substring(0,index);
-            array.remove(0,index+1);
-        }
-        if(element.length() == 0 || element[0] == '.') continue;    // empty element, e.g. select=[,time]
+    const char* p = array.c_str() + 1;
+    const char* end = array.c_str() + array.length() - 1;
+    while(p < end){
+        const char* start = p;
+        while(p < end && *p != ',') ++p;
+        size_t n = p - start;
+        if(p < end) ++p;
+        if(!n || *start == '.') continue;
+        char element[129];
+        if(n >= sizeof element || memchr(start, 0, n)) return false;
+        memcpy(element, start, n);
+        element[n] = 0;
         if(++columns > QUERY_MAX_COLUMNS){
             _failReason = F("Too many columns selected");
             return false;
@@ -279,11 +279,6 @@ bool    CSVquery::parseColumns(){
         *tail = col;                                // linked before parsing, so ~CSVquery frees it on failure
         tail = &col->next;
         if( ! parseColumn(element, col)) return false;
-        if(col->source == 'I'){
-            char newscript[4];
-            snprintf(newscript,4,"@%d",col->input);
-            col->script = new Script(inputChannel[col->input]->_name, unitstr(col->unit), newscript);
-        }
         trace(T_CSVquery,17);
     }
     if( ! _columns){
@@ -299,18 +294,9 @@ bool    CSVquery::parseColumns(){
         // One element: the series (time, an input or an output) and its methods (time format;
         // units, which also set the decimals; dN for N decimals).
 
-bool    CSVquery::parseColumn(String element, column* col){
-    String name = element;
-    int period = element.indexOf('.');
-    if(period != -1){
-        name.remove(period);
-        element.remove(0,period+1);
-        element.toLowerCase();
-    } else {
-        element = "";
-    }
-
-    if(name.equalsIgnoreCase("time")){
+bool CSVquery::parseColumn(char* element, column* col){
+    char* name = strsep(&element, ".");
+    if(!strcasecmp(name, "time")){
         col->source = 'T';
         col->timeFormat = iso;
         col->timeLocal = true;
@@ -318,7 +304,7 @@ bool    CSVquery::parseColumn(String element, column* col){
     if(col->source == ' '){
         trace(T_CSVquery,14);
         for(int j=0; j<maxInputs; j++){
-            if(inputChannel[j]->isActive() && name.equals(inputChannel[j]->_name)){
+            if(inputChannel[j]->isActive() && !strcmp(name, inputChannel[j]->_name)){
                 col->source = 'I';
                 col->unit = inputChannel[j]->_type == channelTypeVoltage ? Volts : Watts;
                 col->input = inputChannel[j]->_channel;
@@ -329,7 +315,7 @@ bool    CSVquery::parseColumn(String element, column* col){
     if(col->source == ' '){
         trace(T_CSVquery,16);
         for(Script* script = outputs->first(); script; script = script->next()){
-            if(name.equals(script->name())){
+            if(!strcmp(name, script->name())){
                 col->source = 'O';
                 if(strcmp(script->getUnits(),"Volts") == 0) col->unit = Volts;
                 else if(strcmp(script->getUnits(),"Watts") == 0) col->unit = Watts;
@@ -349,22 +335,16 @@ bool    CSVquery::parseColumn(String element, column* col){
         {"volts", Volts, 1}, {"watts", Watts, 1}, {"wh", Wh, 0}, {"amps", Amps, 1}, {"va", VA, 1},
         {"hz", Hz, 2}, {"pf", PF, 1}, {"var", VAR, 1}, {"varh", VARh, 0}
     };
-    while(element.length()){
-        String method = element;
-        period = element.indexOf('.');
-        if(period != -1){
-            method.remove(period);
-            element.remove(0,period+1);
-        } else {
-            element = "";
-        }
-        if(method.length() == 0) continue;
+    while(element){
+        char* method = strsep(&element, ".");
+        if(!*method) continue;
+        for(char* p = method; *p; ++p) *p = tolower((unsigned char)*p);
 
         if(col->source == 'T'){
-            if(method.equals("local")) col->timeLocal = true;
-            else if(method.equals("utc")) col->timeLocal = false;
-            else if(method.equals("iso")) col->timeFormat = iso;
-            else if(method.equals("unix")) col->timeFormat = unix;
+            if(!strcmp(method, "local")) col->timeLocal = true;
+            else if(!strcmp(method, "utc")) col->timeLocal = false;
+            else if(!strcmp(method, "iso")) col->timeFormat = iso;
+            else if(!strcmp(method, "unix")) col->timeFormat = unix;
             else {
                 _failReason = String(F("invalid time method: ")) + method;
                 return false;
@@ -375,7 +355,7 @@ bool    CSVquery::parseColumn(String element, column* col){
         for(const unitMethod& entry : unitMethods){
             unitMethod m;
             memcpy_P(&m, &entry, sizeof m);
-            if(method.equals(m.name)){
+            if(!strcmp(method, m.name)){
                 col->unit = m.unit;
                 col->decimals = m.decimals;
                 found = true;
@@ -383,8 +363,8 @@ bool    CSVquery::parseColumn(String element, column* col){
             }
         }
         if(found) continue;
-        if(method.startsWith("d")){
-            if(method.length() != 2 || method[1] < '0' || method[1] > '9') return false;
+        if(*method == 'd'){
+            if(strlen(method) != 2 || method[1] < '0' || method[1] > '9') return false;
             col->decimals = method[1] - '0';
             continue;
         }
@@ -394,20 +374,6 @@ bool    CSVquery::parseColumn(String element, column* col){
     return true;
 }
 
-const char*  CSVquery::unitstr(units units){
-    if(units == Volts) return "Volts";
-    if(units == Watts) return "Watts";
-    if(units == kWh)   return "kWh";
-    if(units == Hz)    return "Hz";
-    if(units == Amps)  return "Amps";
-    if(units == VA)    return "VA";
-    if(units == PF)    return "PF";
-    if(units == VAR)   return "VAR";
-    if(units == VARh)  return "VARh";
-    return "Watts";
-
-}
- 
 bool    CSVquery::isJson(){
     return _format == formatJson;
 }
@@ -417,112 +383,65 @@ String  CSVquery::failReason(){
 }
 
 //*****************************************************************************************
-//                  buildHeader
+//                  Stream one label or result cell before moving to the next
 //*****************************************************************************************
-void CSVquery::buildHeader(){
-
-    if(_format == formatJson){
-        _buffer.printf_P(PSTR("{\"range\":[%d,%d],\"labels\":["), _begin, _end);
+void CSVquery::buildField(){
+    column* col = _field;
+    _field = col->next;
+    if(col != _columns) _buffer.print(_format == formatJson ? "," : ", ");
+    if(_labels){
+        if(_format == formatJson) _buffer.print('"');
+        if(col->source == 'T') _buffer.print("Time");
+        else if(col->source == 'I') _buffer.print(inputChannel[col->input]->_name);
+        else _buffer.print(col->script->name());
+        if(_format == formatJson) _buffer.print('"');
+        if(!_field){
+            _labels = false;
+            if(_format == formatJson) _buffer.print(F("],\r\n\"data\":["));
+            else _buffer.print("\r\n");
+        }
+        return;
     }
-    column* col = _columns;
-    bool first = true;
-    while(col){
-        if( ! first){
-            _buffer.print(',');
-            if(_format == formatCSV){
-                _buffer.print(' ');
-            }
-        } 
-        first = false;
-        if(_format == formatJson){
-            _buffer.print('"');
+    bool valid = _rowValid;
+    double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+    if(col->source == 'T'){
+        time_t Time = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
+        if(col->timeFormat == unix){
+            _buffer.print(Time);
         }
-        if(col->source == 'T'){
-            _buffer.print("Time");
-        }
-        else if (col->source == 'I'){
-            _buffer.print(inputChannel[col->input]->_name);
-        }
-        else if(col->source == 'O'){
-            _buffer.print(col->script->name());
-        }
-        else if(col->source == 'N'){
-            _buffer.print(col->script->name());
-        }
-        if(_format == formatJson){
-            _buffer.print('"');
-        }
-        col = col->next;
-    }
-
-    if(_format == formatJson){
-        _buffer.print("],\r\n\"data\":");
-    }
-    else if(_format == formatCSV){
-        _buffer.print("\r\n");
-    }
-    return;
-}
-
-//*****************************************************************************************
-//                  buildLine
-//*****************************************************************************************
-void CSVquery::buildLine(bool valid, double elapsedHours){
-    trace(T_CSVquery,60);
-    column* col = _columns;
-    bool first = true;
-        
-    while(col){
-        trace(T_CSVquery,61);
-
-        if( ! first){
-            if(_format == formatJson){
-                _buffer.print(',');
-            } else {
-                _buffer.print(", ");
-            }
-        } 
-        first = false;
-
-        if(col->source == 'T'){
-            time_t Time = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
-            if(col->timeFormat == unix){
-                _buffer.print(Time);
-            }
-            else {
-                trace(T_CSVquery,62);
-                _tm = gmtime(&Time); 
-                char out[80];
-                strftime(out, 80, "%FT%T", _tm);
-                if(_format == formatJson){
-                    _buffer.printf("\"%s\"", out);    
-                } else {
-                    _buffer.print(out);
-                }
-            }
-        }
-
-        else if(!valid || elapsedHours <= 0 || !isfinite(elapsedHours)){
-            trace(T_CSVquery,63);
-            if(valid && _missingZero && elapsedHours == 0){
-                _buffer.print('0');
-            }
-            else {
-                _buffer.print("null");
-            }
-        }
-
         else {
-            trace(T_CSVquery,64);
-            double value = 0.0;
-            value = col->script->run(_oldRec, _newRec, col->unit);
-            trace(T_CSVquery,65);
-            printValue(value, col->decimals);
+            trace(T_CSVquery,62);
+            _tm = gmtime(&Time);
+            char out[80];
+            strftime(out, 80, "%FT%T", _tm);
+            if(_format == formatJson){
+                _buffer.printf("\"%s\"", out);
+            } else {
+                _buffer.print(out);
+            }
         }
-
-    col = col->next;
     }
 
+    else if(!valid || elapsedHours <= 0 || !isfinite(elapsedHours)){
+        trace(T_CSVquery,63);
+        if(valid && _missingZero && elapsedHours == 0){
+            _buffer.print('0');
+        }
+        else {
+            _buffer.print("null");
+        }
+    }
+
+    else {
+        trace(T_CSVquery,64);
+        double value = col->source == 'I'
+            ? Script::runInput(col->input, _oldRec, _newRec, col->unit)
+            : col->script->run(_oldRec, _newRec, col->unit);
+        trace(T_CSVquery,65);
+        printValue(value, col->decimals);
+    }
+
+    if(!_field && _format == formatJson) _buffer.print(']');
 }
 
 void CSVquery::printValue(const double value, const int8_t decimals){
@@ -555,50 +474,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
             return 0;
         }
 
-        case show: {
-
-            trace(T_CSVquery,30);
-            if(!_lastLine){
-                char leader = '[';
-                _buffer.write("{\"series\":");
-
-                for(int j=0; j<maxInputs; j++){
-                    if(inputChannel[j]->isActive()){
-                        String units;
-                        if(inputChannel[j]->_type == channelTypeVoltage){
-                            units = "Volts";
-                        } else if(inputChannel[j]->_type == channelTypePower){
-                            units = "Watts";
-                        }
-                        else continue;
-                        _buffer.printf_P(PSTR("%c{\"name\":\"%s\",\"unit\":\"%s\"}"), leader, inputChannel[j]->_name, units.c_str());
-                        leader = ',';
-                    }
-                }
-
-                Script* script = outputs->first();
-                while(script){
-                    _buffer.printf_P(PSTR("%c{\"name\":\"%s\",\"unit\":\"%s\"}"), leader, script->name(), script->getUnits());
-                    script = script->next(); 
-                }  
-                _buffer.write("]}");
-                _lastLine = true;
-            }
-
-            int written = 0;
-            if(_buffer.available()){
-                int supply = _buffer.available();
-                int demand = len - written;
-                if(demand < supply){
-                    supply = demand;
-                }
-                _buffer.read(buf+written, supply);
-                written += supply;
-            }
-            trace(T_CSVquery,31);
-            return written;
-        }
-
+        case show:
         case select: {
 
                     // Loop to fill caller buf
@@ -628,9 +504,34 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
                     // If ended, just return zero 
                 
+                else if(_field) buildField();
                 else if(_lastLine){
                     trace(T_CSVquery,44);
                     return written;
+                }
+
+                else if(_query == show){
+                    const char* name;
+                    const char* unit;
+                    if(_input < maxInputs){
+                        auto* ch = inputChannel[_input++];
+                        if(!ch->isActive()) continue;
+                        name = ch->_name;
+                        if(ch->_type == channelTypeVoltage) unit = "Volts";
+                        else if(ch->_type == channelTypePower) unit = "Watts";
+                        else continue;
+                    } else if(_output){
+                        name = _output->name();
+                        unit = _output->getUnits();
+                        _output = _output->next();
+                    } else {
+                        _buffer.print("]}");
+                        _lastLine = true;
+                        continue;
+                    }
+                    if(!_firstLine) _buffer.print(',');
+                    _firstLine = false;
+                    _buffer.printf_P(PSTR("{\"name\":\"%s\",\"unit\":\"%s\"}"), name, unit);
                 }
 
                     // If at end of range, or limit reached
@@ -725,15 +626,9 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                             _buffer.print('[');
                         }
                         trace(T_CSVquery,54);    
-                        buildLine(valid, hours);
-                        _limit--;
-                        trace(T_CSVquery,55);
-
-                        if(_format == formatJson){
-                            trace(T_CSVquery,56);
-                            _buffer.print(']');
-                        }
-
+                        _field = _columns;
+                        _rowValid = valid;
+                        if(_limit > 0) --_limit;
                         _firstLine = false;
                     }
                     else if(++_skipped % 256 == 0){
@@ -828,7 +723,8 @@ time_t  CSVquery::nextGroup(time_t time, tUnits units, int32_t inc){
 //          browser time zone, using the IoTaWatt time zone.      
 //
 //*****************************************************************************************
-time_t  CSVquery::parseTimeArg(String timeArg){
+time_t  CSVquery::parseTimeArg(const String& timeArg){
+    if(timeArg.length() > 31) return 0;
     time_t local = localTime();
     char arg[32];
     strncpy(arg, timeArg.c_str(), 31);
@@ -914,7 +810,7 @@ time_t  CSVquery::parseTimeArg(String timeArg){
         }
         if(*ptr != '-' && *ptr != '+') return 0;
         long mult = strtol(ptr, &ptr, 10);
-        if(mult == 0) return 0;
+        if(mult == 0 || mult > INT32_MAX/16 || mult < INT32_MIN/16) return 0;
         switch (*ptr){
             default: return 0;
             case 'y': _tm->tm_year += mult; break;
