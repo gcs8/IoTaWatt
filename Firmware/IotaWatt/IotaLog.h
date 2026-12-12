@@ -86,6 +86,8 @@ class IotaLog
     FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
     bool     _degraded = false;
     bool     _resync = false;
+    bool     _partial = false;              // Known short overwrite of the oldest slot
+    bool     _ackRecovered = false;         // A reader may reconcile before the writer retries
     bool     _firstPending = false;         // Writer is still crossing a leading gap
 
     char*    _path;                         // file pathname
@@ -117,6 +119,9 @@ class IotaLog
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);
     void publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);
+
+  private:
+    int reconcile();
 };
 
 #endif

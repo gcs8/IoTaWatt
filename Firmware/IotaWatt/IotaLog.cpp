@@ -22,6 +22,8 @@ struct LogHeader {
 };
 
 bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
+	// A partial overwrite can leave a plausible header on an old payload.
+	if(_partial && pos == position(_firstSerial, _capacity)) return false;
 	return IotaFile.seekSet(pos) && IotaFile.read((uint8_t*)data, size) == size;
 }
 
@@ -44,7 +46,7 @@ int IotaLog::begin(const char* path){
 		}
 	}
 	if(!IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR)) return IO_ERROR;
-	_resync = _firstPending = false;
+	_resync = _partial = _ackRecovered = _firstPending = false;
 	int rc = recover();
 	if(rc){
 		// An I/O error says nothing about the contents. Retry without moving the file.
@@ -234,9 +236,7 @@ int IotaLog::readThrough(IotaLogRecord* rec, int32_t serial, int step){
 }
 
 int IotaLog::readKey(IotaLogRecord* callerRecord){
-	if(_degraded) return CORRUPT;
-	if(!IotaFile) return CLOSED;
-	if(_resync) return IO_ERROR;
+	if(int rc = reconcile()) return rc;
 	if(_lastSerial < 0) return OUT_OF_RANGE;
 	uint32_t key = callerRecord->UNIXtime - callerRecord->UNIXtime % _interval;
 	uint32_t lowKey = _firstKey, highKey = _lastKey;
@@ -313,9 +313,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 }
 
 int IotaLog::readNext(IotaLogRecord* callerRecord){
-	if(_degraded) return CORRUPT;
-	if(!IotaFile) return CLOSED;
-	if(_resync) return IO_ERROR;
+	if(int rc = reconcile()) return rc;
 	if(callerRecord->serial >= _lastSerial) return OUT_OF_RANGE;
 	IotaLogRecord rec;
 	if(int rc = readThrough(&rec, callerRecord->serial + 1, 1)) return rc;
@@ -351,9 +349,7 @@ uint32_t IotaLog::setDays(uint32_t days){
 }
 
 int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
-	if(_degraded) return CORRUPT;
-	if(!IotaFile) return CLOSED;
-	if(_resync) return IO_ERROR;
+	if(int rc = reconcile()) return rc;
 	if(serial < _firstSerial || serial > _lastSerial) return OUT_OF_RANGE;
 	if(serial < _firstGood) return CORRUPT;
 	if(!readAt(position(serial, _capacity), rec, _recordSize)) return IO_ERROR;
@@ -376,21 +372,27 @@ int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 	return OK;
 }
 
-int IotaLog::write(IotaLogRecord* callerRecord){
+// History may need a baseline read before retrying a failed write.
+int IotaLog::reconcile(){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
-	// A failed batch sync invalidates the provisional tail. Flush SdFat's
-	// dirty cache before trusting the file again. The retry may already be there.
-	if(_resync){
-		if(!IotaFile.sync()) return IO_ERROR;
-		if(int rc = recover()) return rc;
-		for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
-		_resync = false;
-		_syncedKey = _lastKey;
-		if(callerRecord->UNIXtime == _lastKey){
-			callerRecord->serial = _lastSerial;
-			return OK;
-		}
+	if(!_resync) return OK;
+	uint32_t previous = _lastKey;
+	if(!IotaFile.sync()) return IO_ERROR;
+	if(int rc = recover()) return rc;
+	for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
+	_ackRecovered = _lastKey > previous;
+	_syncedKey = _lastKey;
+	_resync = _partial = false;
+	return OK;
+}
+
+int IotaLog::write(IotaLogRecord* callerRecord){
+	if(int rc = reconcile()) return rc;
+	if(_ackRecovered && callerRecord->UNIXtime == _lastKey){
+		_ackRecovered = false;
+		callerRecord->serial = _lastSerial;
+		return OK;
 	}
 	if(callerRecord->UNIXtime <= _lastKey) return OUT_OF_RANGE;
 	if(_lastSerial == INT32_MAX) return CORRUPT;
@@ -403,7 +405,10 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	IotaLogRecord rec;
 	memcpy(&rec, callerRecord, _recordSize);
 	rec.serial = serial;
-	if(!IotaFile.seekSet(pos) || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
+	if(!IotaFile.seekSet(pos)) return IO_ERROR;
+	_resync = _partial = capacity != 0;
+	if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
+	_partial = false;
 	if(!capacity && pos == _physicalSize && _preformat){
 		rec = IotaLogRecord();
 		for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
@@ -414,9 +419,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	// File growth must publish the new extent. Overwrites need a directory
 	// update only once per minute of data (12 Current records, one History).
 	bool syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
-	// An overwrite may already be visible. Block reads on any subsequent
-	// failure until the retry has recovered the actual on-card bounds.
-	_resync = capacity || _lastKey != _syncedKey;
+	if(_lastKey != _syncedKey) _resync = true;
 	if(syncDue && !IotaFile.sync()) return IO_ERROR;
 
 	if(capacity){
@@ -429,7 +432,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		uint32_t minKey = _firstKey + (_firstPending || first > uint32_t(_firstGood));
 		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit);
 		IotaFile.fsetpos(&writer);
-		if(rc){ _resync = true; return rc; }
+		if(rc) return rc;
 		_capacity = capacity;
 		_firstSerial = first;
 		_firstPending = !oldest.key;
@@ -437,10 +440,10 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		if(oldest.key) _firstKey = oldest.key;
 	}
 	else if(!serial) _firstKey = callerRecord->UNIXtime;
-	_resync = false;
 	_physicalSize = IotaFile.fileSize();
 	_lastKey = callerRecord->UNIXtime;
 	callerRecord->serial = ++_lastSerial;
 	if(syncDue) _syncedKey = _lastKey;
+	_resync = _ackRecovered = false;
 	return OK;
 }

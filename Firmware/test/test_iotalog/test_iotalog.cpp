@@ -172,9 +172,12 @@ static void test_wrap_writes_stay_forward(void){
   d->shortRead = true;
   TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4900));
   TEST_ASSERT_EQUAL_INT(979, log.lastSerial());
-  d->shortRead = false;
   IotaLogRecord r;
   TEST_ASSERT_EQUAL_INT(3, log.readSerial(&r, log.firstSerial()));
+  d->shortRead = false;
+  r.serial = 979;
+  TEST_ASSERT_EQUAL_INT(0, log.readNext(&r)); // a reader can reconcile the landed write
+  TEST_ASSERT_EQUAL_INT(980, r.serial);
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4900));
   d->failSync = true;                         // previous write was synced on retry
   TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4960));
@@ -182,6 +185,23 @@ static void test_wrap_writes_stay_forward(void){
   d->failSync = false;
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4960));
   TEST_ASSERT_EQUAL_INT(981, log.lastSerial());
+}
+
+static void test_partial_overwrite_requires_recovery(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  hostSDSpace = 1;
+  int rc = put(log, T0 + 3600);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_INT(3, rc);
+  TEST_ASSERT_FALSE(log.isOpen());
+  TEST_ASSERT_EQUAL_INT(719, log.lastSerial());
+  IotaLogRecord r;
+  TEST_ASSERT_NOT_EQUAL(0, log.readSerial(&r, 0));
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1));
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
+  TEST_ASSERT_EQUAL_INT(720, log.lastSerial());
 }
 
 static void test_holes_do_not_stop_eviction(void){
@@ -675,6 +695,7 @@ int main(int, char**){
   RUN_TEST(test_reopen_reconstructs_state);
   RUN_TEST(test_failed_io_does_not_commit);
   RUN_TEST(test_wrap_writes_stay_forward);
+  RUN_TEST(test_partial_overwrite_requires_recovery);
   RUN_TEST(test_holes_do_not_stop_eviction);
   RUN_TEST(test_unreadable_head_sector);
   RUN_TEST(test_unwrapped_long_leading_gap);

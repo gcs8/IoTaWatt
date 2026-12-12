@@ -239,6 +239,33 @@ static void test_no_history_without_context(void){
   TEST_ASSERT_EQUAL_UINT32(0, History_log.fileSize());
 }
 
+static void test_history_recovers_during_carry_forward(void){
+  Current_log.end(); History_log.end();
+  Current_log.begin("/iotawatt/gap.log");
+  History_log.begin("/iotawatt/carry.log");
+  History_log.setDays(0);
+  synchronized = false;
+  IotaLogRecord r;
+  r.logHours = 12;
+  for(int i = 0; i < 60; i++){
+    r.UNIXtime = T0 + i * 60;
+    TEST_ASSERT_EQUAL_INT(0, History_log.write(&r));
+  }
+  r.UNIXtime = T0 + 3600;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  SD.data("/iotawatt/gap.log")->pages.clear(); // damage the minute after opening
+  auto d = SD.data("/iotawatt/carry.log");
+  d->failSync = true;
+  TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
+  TEST_ASSERT_EQUAL_INT(59, History_log.lastSerial());
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_TRUE(synchronized);
+  TEST_ASSERT_EQUAL_INT(60, History_log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, 60));
+  TEST_ASSERT_EQUAL_DOUBLE(12, r.logHours);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -260,5 +287,6 @@ int main(int, char**){
   RUN_TEST(test_history_waits_for_current_resync);
   RUN_TEST(test_history_passes_torn_minute);
   RUN_TEST(test_no_history_without_context);
+  RUN_TEST(test_history_recovers_during_carry_forward);
   return UNITY_END();
 }
