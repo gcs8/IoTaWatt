@@ -21,6 +21,8 @@ class messageLog: public Print {
         uint8_t     bufPos;
 };
 
+extern messageLog Message_log;
+
 // One statement (safe as the body of an unbraced if). The dead printf() lets the compiler check the
 // format against its arguments (-Wformat), which it can't through PSTR(); it generates no code.
 #define log(format,...)  do { if(0) printf((format),##__VA_ARGS__); \

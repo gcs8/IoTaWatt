@@ -72,6 +72,8 @@ static void test_left_to_right_no_precedence(void){
 static void test_divide_by_zero_is_zero(void){
   NEAR(0.0, runAs("#5/#0", "Watts"));
   NEAR(0.0, runAs("@1/(@2-@2)", "Watts"));
+  newRec.accum1[1] = oldRec.accum1[1]; newRec.accum2[1] = oldRec.accum2[1];
+  NEAR(0.0, runAs("@1", "PF")); // idle channel
 }
 
 static void test_noisy_reactive_power_is_zero_not_nan(void){
@@ -183,7 +185,7 @@ static void test_fuzz_random_scripts(void){
     for(int i = 0; i < len; i++) s[i] = alphabet[rnd() % (sizeof(alphabet) - 1)];
     s[len] = 0;
     double v = runAs(s, (rnd() % 2) ? "Watts" : "PF");
-    TEST_ASSERT_FALSE_MESSAGE(std::isnan(v), s);
+    TEST_ASSERT_TRUE_MESSAGE(std::isfinite(v), s);
   }
 }
 

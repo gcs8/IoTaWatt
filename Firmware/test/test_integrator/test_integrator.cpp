@@ -10,13 +10,18 @@
 #include "utilities.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "integrator.cpp"
+#define IOTAWATT_HOST_WEB
+#include "CSVquery.cpp"
 
 static long arrays = 0;                          // live new[] allocations
 void* operator new[](size_t n){ arrays++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
 void  operator delete[](void* p) noexcept { if(p){ arrays--; free(p); } }
 void  operator delete[](void* p, size_t) noexcept { if(p){ arrays--; free(p); } }
 
-void setUp(void){ hostServices.clear(); hostLog.clear(); }
+void setUp(void){
+  hostServices.clear(); hostLog.clear();
+  Current_log.~IotaLog(); new (&Current_log) IotaLog;
+}
 void tearDown(void){}
 
 // D3: config() on an integrator that already exists (every config save) leaked its old name, and a
@@ -35,8 +40,119 @@ static void test_reconfig_no_leak_no_second_service(void){
   hostServices.clear();
 }
 
+static void test_retry_integral_without_double_counting(){
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r; r.UNIXtime = 1700000000;
+  auto append = [&](){ r.UNIXtime += 5; r.logHours += 0.001; Current_log.write(&r); };
+  append(); append(); append();
+  Script s("Net", "Wh", "#2");
+  integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  SD.failCreate = true;
+  uint32_t retry = sb->service(sb);
+  SD.failCreate = false;
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_TRUE(sb->service(sb));
+  auto file = SD.data("/current.log");
+  file->badSectors.insert(1); // readNext fails after one good interval
+  retry = sb->service(sb); file->badSectors.clear();
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(r.UNIXtime - 5, in.get_log()->lastKey());
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  IotaLogRecord old = r; append();
+  hostSDSpace = 0; in.newLogEntry(&old, &r); hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_UINT32(old.UNIXtime, in.get_log()->lastKey());
+  sb = hostServices.back();
+  for(int i=0; i<5 && sb->service(sb); i++){}
+  IotaLogRecord sum;
+  TEST_ASSERT_EQUAL_INT(0, in.get_log()->readSerial(&sum, 2));
+  TEST_ASSERT_EQUAL_UINT32(r.UNIXtime, sum.UNIXtime);
+  TEST_ASSERT_EQUAL_DOUBLE(6, sum.logHours); // sumPositive in the short record
+  for(auto* b : hostServices) delete b;
+  hostServices.clear();
+}
+
+static void test_integral_resumes_after_nonfinite_or_unreadable_sector(){
+  IotaInputChannel ch(0); IotaInputChannel *channels[] = {&ch}; inputChannel = channels; maxInputs = 1;
+  for(bool io : {false, true}){
+    Current_log.end(); SD.reset(); Current_log.begin("/current.log"); hostLog.clear();
+    IotaLogRecord r;
+    for(int i=0; i<7; i++){
+      r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+      r.accum1[0] = !io && i == 3 ? NAN : i;
+      Current_log.write(&r);
+    }
+    if(io) SD.data("/current.log")->badSectors.insert(1); // slots 2 and 3
+    Script s("Net", "Wh", "@0"); integrator in; in.config(&s);
+    auto sb = hostServices.back(); uint32_t next = 1;
+    for(int i=0; i<30 && next; ++i) next = sb->service(sb);
+    TEST_ASSERT_EQUAL_UINT32(0, next);
+    TEST_ASSERT_EQUAL_UINT32(r.UNIXtime, in.get_log()->lastKey());
+    IotaLogRecord sum; sum.UNIXtime = r.UNIXtime;
+    TEST_ASSERT_EQUAL_INT(0, in.get_log()->readKey(&sum));
+    TEST_ASSERT_EQUAL_DOUBLE(io ? 3 : 4, sum.logHours); // only adjacent valid samples
+    unsigned gaps = 0;
+    for(auto& line : hostLog) if(line.find("skipping gap") != std::string::npos) ++gaps;
+    TEST_ASSERT_EQUAL_UINT(1, gaps);
+    delete sb; hostServices.clear();
+  }
+  inputChannel = nullptr; maxInputs = 0;
+}
+
+static void test_recover_unreadable_integration_tail(){
+  SD.reset(); Current_log.begin("/current.log");
+  struct OpenIntegrator : integrator {
+    OpenIntegrator(){ _log = new IotaLog(sizeof(intRecord), 5, 366, 32); }
+  } in;
+  Script s("Net", "Wh", "#2"); in.config(&s);
+  auto log = in.get_log();
+  const char* path = IOTA_INTEGRATIONS_DIR "Net.log";
+  TEST_ASSERT_EQUAL_INT(0, log->begin(path));
+  IotaLogRecord r;
+  for(int i=0; i<=32; i++){
+    r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+    Current_log.write(&r);
+    r.logHours = 100 + i; // sumPositive in the short record
+    if(i<32) log->write(&r);
+  }
+  SD.data(path)->badSectors.insert(1); // after open: slots 16..31, including the tail
+  auto sb = hostServices.back(); uint32_t next = 1;
+  for(int i=0; i<40 && next; i++) next = sb->service(sb);
+  delete sb; hostServices.clear();
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  TEST_ASSERT_EQUAL_INT(0, log->readSerial(&r, 32));
+  TEST_ASSERT_EQUAL_DOUBLE(117, r.logHours); // last readable sum (115) plus one interval
+}
+
+static void test_integration_selected_in_write_window(){
+  setenv("TZ", "UTC", 1); tzset();
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r;
+  for(int i=0; i<8; i++){
+    r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+    Current_log.write(&r);
+  }
+  JsonDocument cfg;
+  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  integrations = new ScriptSet(cfg.as<JsonArray>());
+  integrator in; in.config(integrations->first()); integrations->first()->setParm(&in);
+  auto sb = hostServices.back(); sb->service(sb); sb->service(sb); delete sb; hostServices.clear();
+  deserializeJson(cfg, R"([{"name":"Grid","units":"Watts","script":"!Net"}])");
+  delete outputs; outputs = new ScriptSet(cfg.as<JsonArray>());
+  hostLocalTime = hostUTC = Current_log.lastKey() + 5;
+  server.argv = {{"select","[Grid.wh]"}, {"begin","s-30s"}, {"end","s"}, {"group","all"}};
+  CSVquery q; TEST_ASSERT_TRUE(q.setup());
+  uint8_t buf[64] = {}; q.readResult(buf, sizeof buf - 1);
+  delete integrations; integrations = nullptr;
+  TEST_ASSERT_EQUAL_STRING("[[10]]", (char*)buf); // five logged intervals, two Wh each
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
+  RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
+  RUN_TEST(test_recover_unreadable_integration_tail);
+  RUN_TEST(test_integration_selected_in_write_window);
   return UNITY_END();
 }

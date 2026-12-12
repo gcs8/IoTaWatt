@@ -20,6 +20,7 @@ class  CSVquery {
         size_t  readResult(uint8_t* buf, int len);
         bool    isJson();
         bool    timedOut(){return _timedOut;}   // caller must abort the transfer (output is incomplete)
+        bool    unavailable(){return _unavailable;}
         String  failReason();
 
     private:
@@ -63,9 +64,12 @@ class  CSVquery {
         bool        _lastLine;                  // True when last line has been generated
         uint32_t    _startMs;                   // millis() when the select started (time budget)
         bool        _timedOut = false;          // Headerless JSON hit the time budget: no marker possible
+        bool        _unavailable = false;       // fail before headers, or abort a bad stream
+        bool        _newValid = false;
+        bool        _prefetched = false;
+        uint8_t     _badGroups = 0;
         bool        _missingSkip;               // Omit output line when no data
         uint32_t    _skipped = 0;           // S34: groups skipped in a row (missing=skip)
-        bool        _missingNull;               // Produce null values when no data
         bool        _missingZero;               // Produce zero values when no data
         bool        _timeOnly;                  // Query is for time only, no data needed    
 
@@ -110,7 +114,8 @@ class  CSVquery {
         void        skipToData();
         bool        parseColumn(String element, column* col);
         void        buildHeader();
-        void        buildLine();
+        bool        readEndpoint(IotaLogRecord* record, uint32_t key);
+        void        buildLine(bool valid, double elapsedHours);
         void        printValue(const double value, const int8_t decimals);
         time_t      nextGroup(time_t time, tUnits units, int32_t mult);
         time_t      parseTimeArg(String timeArg);

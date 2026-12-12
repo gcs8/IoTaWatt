@@ -256,10 +256,8 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     if(_lastPostTime < lookback || _reload){
         _lastPostTime = lookback;
     }
-    if(UTC2Local(History_log.firstKey()) > _lastPostTime){
-        _lastPostTime = UTC2Local(History_log.firstKey()) + _interval;
-        _lastPostTime -= _lastPostTime % _interval;
-    }
+    uint32_t first = UTC2Local(History_log.firstKey());
+    if(first > _lastPostTime) _lastPostTime = first + (_interval - first % _interval) % _interval;
     if(_lastPostTime < _beginPosting){
         _lastPostTime = _beginPosting;
     }
@@ -277,6 +275,7 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     reqData.flush();
     _reqEntries = 0;
     _lastReqTime = _lastPostTime;
+    _readRetry.reset();
     _state = uploadStatus;
     return 1;
     
@@ -288,6 +287,27 @@ uint32_t PVoutput_uploader::tickGotStatus(){
         // as in other services, so the posting will be delayed by interval. Another way to say that is
         // we subtract interval to get the timestamp of each status.
         // Report maximum statuses unless current where we revert to single writes.
+
+uint32_t PVoutput_uploader::postBatch(){
+    delete oldRecord;
+    oldRecord = nullptr;
+    delete newRecord;
+    newRecord = nullptr;
+    if(_reqEntries){
+        HTTPPost(FPSTR(P_addbatchstatus), checkUploadStatus);
+        _reqEntries = 0;
+    }
+    return 1;
+}
+
+uint32_t PVoutput_uploader::readFailed(){
+    if(uint32_t wait = _readRetry.delaySeconds(_lastReqTime)) return UTCtime() + wait;
+    if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
+    _readRetry.skip(_id, _lastReqTime);
+    _lastReqTime += _interval;
+    if(!_reqEntries) _lastPostTime = _lastReqTime;
+    return postBatch();
+}
 
 uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,80);
@@ -317,28 +337,8 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         return 1;
     }
     
-            // Insure base energy values for the current day are set.
+    if(_readRetry.retryAt > UTCtime()) return _readRetry.retryAt;
 
-    if(_baseTime != (_lastReqTime - _lastReqTime % UNIX_DAY)){
-        trace(T_PVoutput,83);
-        if( ! oldRecord){
-            oldRecord = new IotaLogRecord;
-        }
-        oldRecord->UNIXtime = local2UTC(_lastReqTime - _lastReqTime % UNIX_DAY);
-        History_log.readKey(oldRecord);
-        Script* script = _outputs->first();
-        while(script){
-            if(strcmp(script->name(),"generation") == 0){
-                _baseGeneration = script->run(nullptr, oldRecord, Wh);
-            }
-            else if(strcmp(script->name(),"consumption") == 0){
-                _baseConsumption = script->run(nullptr, oldRecord, Wh);
-            }
-            script = script->next();
-        }
-        _baseTime = _lastReqTime - _lastReqTime % UNIX_DAY;
-    }
-  
             // Write buffer if not empty and any one of the following is true:
             // Maximum enries per write
             // reqData larger than PV_REQDATA_LIMIT
@@ -350,13 +350,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
       (reqData.available() >= PV_REQDATA_LIMIT) ||
       (_lastReqTime + _interval) > UTC2Local(History_log.lastKey()) ||
       (_lastReqTime % UNIX_DAY) == 0)){
-        delete oldRecord;
-        oldRecord = nullptr;
-        delete newRecord;
-        newRecord = nullptr;  
-        HTTPPost(FPSTR(P_addbatchstatus), checkUploadStatus);
-        _reqEntries = 0;
-        return 1;
+        return postBatch();
     }
 
             // If up-to-date, just return.
@@ -377,6 +371,43 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         return UTCtime() + 1;
     }
 
+            // Insure base energy values for the current day are set.
+
+    uint32_t dayStart = _lastReqTime - _lastReqTime % UNIX_DAY;
+    if(_baseTime != dayStart){
+        trace(T_PVoutput,83);
+        if( ! oldRecord){
+            oldRecord = new IotaLogRecord;
+        }
+        oldRecord->UNIXtime = local2UTC(dayStart);
+        // The first retained day may start after midnight.
+        oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
+        if(History_log.readKey(oldRecord)){
+            oldRecord->UNIXtime = 0;
+            if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
+            if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
+            // Only the daily energy needs midnight. Retry this interval without it.
+            log("%s: midnight unreadable, omitting energy for %u", _id, dayStart);
+            _baseGeneration = _baseConsumption = NAN;
+            _baseTime = dayStart;
+            return 1;
+        }
+        bool validBase = true;
+        Script* script = _outputs->first();
+        while(script){
+            if(strcmp(script->name(),"generation") == 0){
+                _baseGeneration = script->run(nullptr, oldRecord, Wh);
+                if(!isfinite(_baseGeneration)) validBase = false;
+            }
+            else if(strcmp(script->name(),"consumption") == 0){
+                _baseConsumption = script->run(nullptr, oldRecord, Wh);
+                if(!isfinite(_baseConsumption)) validBase = false;
+            }
+            script = script->next();
+        }
+        if(validBase) _baseTime = dayStart;
+    }
+
             // Get the bracketing history log records (careful to convert to UTC)
 
     if( ! oldRecord){
@@ -385,26 +416,35 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     if( ! newRecord) {
         newRecord = new IotaLogRecord;
     }
-    if(oldRecord->UNIXtime != local2UTC(_lastReqTime)){
+    uint32_t first = History_log.firstKey();
+    uint32_t start = MAX(local2UTC(_lastReqTime), first);
+    if(oldRecord->UNIXtime != start){
         trace(T_PVoutput,86);
-        if(newRecord->UNIXtime == local2UTC(_lastReqTime)){
+        if(newRecord->UNIXtime == start){
             IotaLogRecord* temp = oldRecord;
             oldRecord = newRecord;
             newRecord = temp;
         } else {
-            oldRecord->UNIXtime = local2UTC(_lastReqTime);
-            History_log.readKey(oldRecord);
+            oldRecord->UNIXtime = start;
+            if(History_log.readKey(oldRecord)){
+                oldRecord->UNIXtime = 0; // a failed lookup is not a cache hit on retry
+                return readFailed();
+            }
         }
     }
-    newRecord->UNIXtime = local2UTC(_lastReqTime + _interval);
-    History_log.readKey(newRecord);
+    newRecord->UNIXtime = MAX(local2UTC(_lastReqTime + _interval), first);
+    if(History_log.readKey(newRecord)){
+        newRecord->UNIXtime = 0;
+        return readFailed();
+    }
+    _readRetry.success(_id, _lastReqTime);
 
             // See if there was any measurement during this interval
             // Skip ahead if not.
 
     trace(T_PVoutput,87);
     double elapsedHours = newRecord->logHours - oldRecord->logHours;
-    if(elapsedHours == 0.0){
+    if(elapsedHours <= 0 || !isfinite(elapsedHours)){
         _lastReqTime += _interval;
         if(_reqEntries == 0){
             _lastPostTime = _lastReqTime;
@@ -466,17 +506,14 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Add the collected data to the status
 
     trace(T_PVoutput,88);
-    if(powerGeneration >= 0){
-        reqData.printf(",%.0f,%.0f", energyGeneration, powerGeneration);
-    } else {
-        reqData.print(",,");
-    }
-    if(powerConsumption >= 0){
-        reqData.printf(",%.0f,%.0f", energyConsumption, powerConsumption);
-    } else {
-        reqData.print(",,");
-    }
-    if(voltage >= 0){
+    auto addPower = [this](double energy, double power){
+        if(!isfinite(power) || power < 0) reqData.print(",,");
+        else if(!isfinite(energy)) reqData.printf(",,%.0f", power);
+        else reqData.printf(",%.0f,%.0f", energy, power);
+    };
+    addPower(energyGeneration, powerGeneration);
+    addPower(energyConsumption, powerConsumption);
+    if(isfinite(voltage) && voltage >= 0){
         reqData.printf(",,%.1f", voltage);
     } else {
         reqData.print(",,");
@@ -484,7 +521,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     if(_donator && lastExtended >= 0){
         for(int ndx=0; ndx<=lastExtended; ndx++){
             reqData.print(',');
-            if(haveExtended[ndx]){
+            if(haveExtended[ndx] && isfinite(extended[ndx])){
                 reqData.printf("%.*f", extendedPrecision[ndx], extended[ndx]);
             }
         }

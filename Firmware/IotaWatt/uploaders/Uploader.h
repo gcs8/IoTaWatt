@@ -6,6 +6,7 @@
 #include "IotaWatt.h"
 #endif
 #include "xurl.h"
+#include "logReadRetry.h"
 
 #define DEFAULT_BUFFER_LIMIT 4000
 
@@ -102,9 +103,13 @@ class Uploader
 
                 // The two log records a write state steps through (oldRecord, newRecord).
 
+        uint32_t firstBoundary();
         bool dataForPost();             // enough is logged for the next post (with bulk send)
-        void openRecords();             // allocate them if needed; newRecord = the next interval to send
-        void nextRecord();              // oldRecord = newRecord, read the following interval into newRecord
+        LogReadRetry _readRetry;
+        uint32_t _resume = 0, _resumeAfter = 0;
+        uint32_t readFailed(uint32_t key);
+        uint32_t openRecords();         // zero when primed, otherwise a scheduler delay
+        bool nextRecord();              // oldRecord = newRecord, read the following interval into newRecord
         void freeRecords();
 
              // Parameters supplied to HTTPost                

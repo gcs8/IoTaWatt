@@ -12,8 +12,14 @@ extern tzRule* timezoneRule;
 #endif
 
 uint32_t UTC2Local(uint32_t UTCtime){
-    uint32_t result = UTCtime + localTimeDiff * 60;
+    // A negative offset near the epoch must not wrap into December 1969
+    // (signed time_t) or 2106. Check the DST adjustment before testRule too.
+    int64_t local = UTCtime + int64_t(localTimeDiff) * 60;
+    if(local < 0 || local > UINT32_MAX) return UTCtime;
+    int64_t result = local;
     if( ! timezoneRule) return result;
+    local += timezoneRule->adjMinutes * 60;
+    if(local < 0 || local > UINT32_MAX) return UTCtime;
 
     if(timezoneRule->begPeriod.month <= timezoneRule->endPeriod.month) {
       if((testRule(timezoneRule->useUTC ? UTCtime : result, timezoneRule->begPeriod) &&
@@ -30,7 +36,7 @@ uint32_t UTC2Local(uint32_t UTCtime){
         result += timezoneRule->adjMinutes * 60;
       } 
     }
-    return result;
+    return result < 0 || result > UINT32_MAX ? UTCtime : uint32_t(result);
 }
 
 uint32_t  local2UTC(uint32_t localTime){

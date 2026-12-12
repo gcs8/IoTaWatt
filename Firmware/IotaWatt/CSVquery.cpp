@@ -24,7 +24,6 @@ CSVquery::CSVquery()
     ,_firstLine(true)
     ,_lastLine(false)
     ,_missingSkip(false)
-    ,_missingNull(true)
     ,_missingZero(false)
     ,_timeOnly(false)
     ,_columns(nullptr)
@@ -80,12 +79,44 @@ bool    CSVquery::setup(){
     skipToData();
     _oldRec = new IotaLogRecord;
     _newRec = new IotaLogRecord;
-    _newRec->UNIXtime = _begin;
-    logReadKey(_newRec);
+    _newValid = readEndpoint(_newRec, _begin);
+    // A one-row client (notably Home Assistant) can still get a retryable
+    // HTTP error. Keep both reads for readResult; never re-read after the 200.
+    uint32_t end = nextGroup(_begin, _groupUnits, _groupMult);
+    if(_begin < _end && (_limit == 1 || end == _end)){
+        // The web handler can run just before the next datalog dispatch.
+        uint32_t last = Current_log.lastKey();
+        uint32_t now = UTCtime();
+        uint32_t required = MIN(end, now);
+        bool stalled = !_timeOnly && required > last && required - last > 2 * Current_log.interval();
+        if(stalled || !_newValid || !readEndpoint(_oldRec, end)){
+            _unavailable = true;
+            return false;
+        }
+        _prefetched = true;
+    }
     trace(T_CSVquery,20);
     _startMs = millis();
     _query = select;
     return true;
+}
+
+// Keep group boundaries independent of the result buffer. Before the oldest
+// sample, explicitly read the first record rather than trusting OUT_OF_RANGE.
+bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
+    record->UNIXtime = key;
+    if(_timeOnly) return true;
+    // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
+    uint32_t last = Current_log.lastKey();
+    if(last && key > last) record->UNIXtime = last;
+    int rc = logReadKey(record);
+    if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey()){
+        record->UNIXtime = logFirstKey();
+        rc = logReadKey(record);
+    }
+    bool valid = rc == IotaLog::OK && record->UNIXtime != 0;
+    record->UNIXtime = key;
+    return valid;
 }
 
         // S34: with missing=skip, groups before the first record (history or current log) write nothing. For groups
@@ -180,7 +211,6 @@ bool    CSVquery::parseOptions(){
     if(server.hasArg(F("missing"))){
         String arg = server.arg(F("missing"));
         _missingSkip = arg.equalsIgnoreCase("skip");
-        _missingNull = arg.equalsIgnoreCase("null");
         _missingZero = arg.equalsIgnoreCase("zero");
     }
     if(server.hasArg(F("header"))){
@@ -437,19 +467,13 @@ void CSVquery::buildHeader(){
 //*****************************************************************************************
 //                  buildLine
 //*****************************************************************************************
-void CSVquery::buildLine(){
+void CSVquery::buildLine(bool valid, double elapsedHours){
     trace(T_CSVquery,60);
     column* col = _columns;
-    double elapsedHours = _newRec->logHours - _oldRec->logHours;
     bool first = true;
         
     while(col){
         trace(T_CSVquery,61);
-
-        if(elapsedHours == 0 && _missingSkip && col->source != 'T'){
-            col = col->next;                    // skip this value and its separator (the old continue never advanced: endless loop)
-            continue;
-        }
 
         if( ! first){
             if(_format == formatJson){
@@ -478,12 +502,12 @@ void CSVquery::buildLine(){
             }
         }
 
-        else if(elapsedHours == 0){
+        else if(!valid || elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(T_CSVquery,63);
-            if(_missingZero){
+            if(valid && _missingZero && elapsedHours == 0){
                 _buffer.print('0');
             }
-            else if(_missingNull){
+            else {
                 _buffer.print("null");
             }
         }
@@ -502,6 +526,10 @@ void CSVquery::buildLine(){
 }
 
 void CSVquery::printValue(const double value, const int8_t decimals){
+    if(!isfinite(value)){
+        _buffer.print("null");
+        return;
+    }
     char str[40];
     int len = snprintf(str,sizeof(str),"%#.*f",decimals,value);
     if(len < 0 || len >= (int)sizeof(str)){     // too long to trim safely: print it whole
@@ -656,10 +684,17 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
                         // Read group end record
 
-                    _newRec->UNIXtime = (uint32_t)nextGroup((time_t)_oldRec->UNIXtime, _groupUnits, _groupMult);
-                    if( ! _timeOnly){
-                        trace(T_CSVquery,51);
-                        logReadKey(_newRec);
+                    bool oldValid = _newValid;
+                    trace(T_CSVquery,51);
+                    _newValid = _prefetched || readEndpoint(_newRec, nextGroup(_oldRec->UNIXtime, _groupUnits, _groupMult));
+                    _prefetched = false;
+                    // A lost boundary invalidates both adjacent groups. Allow
+                    // that pair to recover, but stop on a third bad group.
+                    bool valid = oldValid && _newValid;
+                    if(valid) _badGroups = 0;
+                    else if(++_badGroups >= 3){
+                        _unavailable = true;
+                        _lastLine = true;
                     }
 
                         // Belt and suspenders,
@@ -673,7 +708,8 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         // If there is data or not skipping missing data, 
                         // Generate a line.             
 
-                    if( _timeOnly || (! (_newRec->logHours == _oldRec->logHours && _missingSkip))){
+                    double hours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+                    if(_timeOnly || !valid || !_missingSkip || hours != 0){
                         _skipped = 0;
                         trace(T_CSVquery,53);    
                         if( ! _firstLine){
@@ -689,7 +725,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                             _buffer.print('[');
                         }
                         trace(T_CSVquery,54);    
-                        buildLine();
+                        buildLine(valid, hours);
                         _limit--;
                         trace(T_CSVquery,55);
 
