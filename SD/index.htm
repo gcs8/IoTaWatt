@@ -2357,10 +2357,10 @@
             originalRoam = config.device.roam;
             var roam = addTableRow(deviceTable, "Move to the strongest Wi-Fi access point:", "deviceRoam", "input");
             roam.setAttribute("type", "checkbox");
-            roam.checked = config.device.roam !== false;
+            roam.checked = config.device.roam === true;
             roam.title = "With several access points for the same network, move to one that is clearly stronger\n" +
                 "when the signal is weak (checked every few minutes; at most one move per 10 minutes).";
-            roam.setAttribute("onchange", "config.device.roam = this.checked ? undefined : false; checkDevice();");
+            roam.setAttribute("onchange", "config.device.roam = this.checked ? true : undefined; checkDevice();");
 
             originalSdWebui = config.device.sdwebui;
             var sdWebui = addTableRow(deviceTable, "Use web UI files from SD card:", "deviceSdWebui", "input");

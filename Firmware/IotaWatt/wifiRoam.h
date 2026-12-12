@@ -11,7 +11,7 @@
  * (any access point) apply after a restart; if the chosen access point disappears, the connection is
  * reopened without a BSSID after WIFI_ROAM_UNLOCK_S, and that access point is skipped for WIFI_ROAM_AVOID_S
  * (one that refuses this device would otherwise cost an outage every WIFI_ROAM_HOLD_S). The "roam" device
- * setting (default on) turns it off.
+ * setting (default off) turns it on.
  *
  * Everything runs in WiFiService (the loop): the scan is started asynchronously and its results are
  * polled with WiFi.scanComplete(). A scan-done callback would run in the SDK's system context, where

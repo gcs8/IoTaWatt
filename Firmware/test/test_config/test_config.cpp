@@ -259,11 +259,11 @@ static void test_sdwebui_setting(void){
   }
 }
 
-// "roam" device setting: on unless false/"false"/0.
+// Roaming is opt-in, including after a config reload.
 static void test_roam_setting(void){
   struct { const char* device; bool expect; } cases[] = {
-    {"{}", true}, {"{\"roam\":true}", true}, {"{\"roam\":false}", false}, {"{\"roam\":\"false\"}", false},
-    {"{\"roam\":0}", false}, {"{\"roam\":null}", true}, {"{\"roam\":\"no\"}", false},
+    {"{}", false}, {"{\"roam\":true}", true}, {"{\"roam\":false}", false}, {"{\"roam\":\"false\"}", false},
+    {"{\"roam\":0}", false}, {"{\"roam\":null}", false}, {"{\"roam\":\"no\"}", false},
   };
   for(auto& c : cases){
     setUp(); wifiRoam = !c.expect;

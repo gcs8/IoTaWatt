@@ -343,7 +343,7 @@ bool configDevice(const char* JsonStr){
     timeSynchInterval = interval ? constrain(interval, 300, 86400) : 3600;
   }
   webuiFromSD = jBool(device[F("sdwebui")]);                                 // web UI files from SD instead of embedded (webui.h)
-  wifiRoam = device[F("roam")].isNull() ? true : jBool(device[F("roam")]);   // default on (wifiRoam.h)
+  wifiRoam = jBool(device[F("roam")]);                     // opt-in (wifiRoam.h)
   localUpdatesAllowed = jBool(device[F("localupdates")]);   // admin opt-in for unsigned uploads (releaseFile.cpp)
 
         // Time servers: blank or missing = automatic (DHCP option 42, then the defaults).

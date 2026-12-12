@@ -51,7 +51,7 @@ Between checks the IoTaWatt keeps time with its own clock chip.
 Wi-Fi access points
 -------------------
 
-``Move to the strongest Wi-Fi access point`` (on by default): where your network has several access
+``Move to the strongest Wi-Fi access point`` (off by default): where your network has several access
 points with the same name, the IoTaWatt moves to one that is clearly stronger when its signal is weak.
 It checks every few minutes and moves at most once every 10 minutes. To change networks, see
 `Connecting to WiFi <connectWiFi.html>`_.
