@@ -199,6 +199,10 @@ static void test_holes_do_not_stop_eviction(void){
     TEST_ASSERT_EQUAL_INT(880, log.firstSerial());
     IotaLogRecord evicted; evicted.UNIXtime = T0 + 5 * 820;
     TEST_ASSERT_EQUAL_INT(1, log.readKey(&evicted));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
+    unsigned reads = d->reads;
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&evicted));
+    TEST_ASSERT_EQUAL_UINT32(reads, d->reads); // no second scan of the same gap
     log.end();
     TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
     TEST_ASSERT_TRUE(SD.data(PATH) == d);
@@ -207,6 +211,27 @@ static void test_holes_do_not_stop_eviction(void){
     TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
     IotaLogRecord r; r.UNIXtime = log.firstKey() - 5;
     TEST_ASSERT_EQUAL_INT(1, log.readKey(&r));
+  }
+}
+
+static void test_unreadable_head_sector(void){
+  for(int n : {500, 1000}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 32);
+    log.begin(PATH);
+    for(int i = 0; i < n; i++) put(log, T0 + 5 * i);
+    log.end();
+    auto d = SD.data(PATH);
+    d->badSectors.insert((n - 1) % 720 / 2);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_EQUAL_INT(n - 3, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
+    log.end();
+    hostReadFail = true;
+    int rc = log.begin(PATH);
+    hostReadFail = false;
+    TEST_ASSERT_EQUAL_INT(3, rc);
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
   }
 }
 
@@ -651,6 +676,7 @@ int main(int, char**){
   RUN_TEST(test_failed_io_does_not_commit);
   RUN_TEST(test_wrap_writes_stay_forward);
   RUN_TEST(test_holes_do_not_stop_eviction);
+  RUN_TEST(test_unreadable_head_sector);
   RUN_TEST(test_unwrapped_long_leading_gap);
   RUN_TEST(test_cluster_at_zero);
   RUN_TEST(test_cluster_at_ring_end);
