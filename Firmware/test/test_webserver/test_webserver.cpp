@@ -851,6 +851,29 @@ static void test_config_upload_needs_the_hash(void){
   TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
 }
 
+static void test_invalid_startup_config_can_be_repaired(){
+  SD.reset(); configSource() = Legacy; validConfig = false; getNewConfig = false;
+  hostAuthResult = hostAdminResult = true;
+  memset(configSHA256,0,32);
+  File broken = SD.open(IOTA_CONFIG_PATH, FILE_WRITE);
+  broken.write("{bad"); broken.close();
+  server.reset();
+  TEST_ASSERT_TRUE(loadFromSdCard(IOTA_CONFIG_PATH));
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{bad", server.content.c_str());
+  std::string hash = server.sentHeaders["X-configSHA256"];
+  SHA256 expected;
+  uint8_t digest[32];
+  expected.reset(); expected.update("{bad",4); expected.finalize(digest,32);
+  TEST_ASSERT_EQUAL_STRING(base64encode(digest,32).c_str(),hash.c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  upload(IOTA_CONFIG_NEW_PATH,"{}");
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_TRUE(getNewConfig);
+  validConfig = true;
+}
+
 // B145: with passwords set, a configuration naming another device is refused at the upload, not kept
 // half-applied: the name is the Digest realm, so it can't change, and leaving the other name on the SD
 // card would show it on the Setup page and log "name stays" at every boot.
@@ -1090,6 +1113,7 @@ int main(int, char**){
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
   RUN_TEST(test_config_upload_needs_the_hash);
+  RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
   RUN_TEST(test_graph_lists_bounded);
   RUN_TEST(test_upload_answers);

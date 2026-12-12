@@ -475,11 +475,20 @@ bool loadFromSdCard(String path){
   if(lowerPath == F(IOTA_CONFIG_PATH)){
     if(!authenticate(authAdmin)) return true;
     ConfigFile config;
+    bool repair = !validConfig && !getNewConfig;
     if(!config.open(configSource())){
-      returnFail(F("Config unavailable"), 503);
-      return true;
+      if(!repair || configSource() != Legacy || SD.exists(F(IOTA_CONFIG_PATH))){
+        returnFail(F("Config unavailable"), 503);
+        return true;
+      }
+      // A blank card has no file to hash. Export a zero-length document
+      // with its real digest so the same conditional upload can create it.
+      SHA256 empty;
+      empty.reset();
+      empty.finalize(config.hash, sizeof config.hash);
     }
-    if(memcmp(config.hash, configSHA256, sizeof config.hash)){
+    if(repair) memcpy(configSHA256, config.hash, sizeof config.hash);
+    else if(memcmp(config.hash, configSHA256, sizeof config.hash)){
       returnFail(F("Config not current"), 409);
       return true;
     }

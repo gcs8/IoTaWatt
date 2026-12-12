@@ -111,6 +111,9 @@ bool loadConfig(){
     log("Config: using config-1.txt");
     return true;
   }
+  // Keep the newest readable bytes available to the authenticated editor
+  // even when there is no configuration safe to apply.
+  configSource() = current >= 0 ? current : Legacy;
   log("Config: no valid generation.");
   return false;
 }
