@@ -257,6 +257,25 @@ static void test_skip_over_empty_range_yields(void){
   TEST_ASSERT_EQUAL_STRING(atLog.c_str(), early.c_str());
 }
 
+static void test_hole_and_bad_measurements(){
+  auto file = SD.data("/iotawatt/iotalog.log");
+  auto sample = [&](){
+    return query({{"select", "[Main.watts]"}, {"begin", U(T0)}, {"end", U(T0+20)}, {"group", "5s"}});
+  };
+  IotaLogRecord r;
+  file->readAt(256, (uint8_t*)&r, sizeof r);
+  r.UNIXtime = 0; file->writeAt(256, (uint8_t*)&r, sizeof r); // hole: readKey returns the preceding sample
+  std::string hole = sample();
+  r.UNIXtime = T0+5; r.accum1[1] = INFINITY; file->writeAt(256, (uint8_t*)&r, sizeof r);
+  std::string nonfinite = sample();
+  r.accum1[1] = 1; r.logHours = 1; file->writeAt(256, (uint8_t*)&r, sizeof r);
+  std::string backwards = sample();
+  buildLog();
+  TEST_ASSERT_EQUAL_STRING("[[null],[100],[100],[100]]", hole.c_str());
+  TEST_ASSERT_EQUAL_STRING("[[null],[null],[100],[100]]", nonfinite.c_str());
+  TEST_ASSERT_EQUAL_STRING("[[1],[null],[100],[100]]", backwards.c_str());
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();                        // mktime() as on the device (no TZ: UTC)
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -268,6 +287,7 @@ int main(int, char**){
   delete outputs; outputs = new ScriptSet(od.as<JsonArray>());
   buildLog();
   UNITY_BEGIN();
+  RUN_TEST(test_hole_and_bad_measurements);
   RUN_TEST(test_hourly_json_with_header);
   RUN_TEST(test_units_and_decimals);
   RUN_TEST(test_csv_daily_and_raw);

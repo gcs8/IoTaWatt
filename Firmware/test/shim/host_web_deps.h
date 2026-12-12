@@ -91,6 +91,7 @@ inline bool webuiFromSD = false;
 inline IotaLogRecord statRecord;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;
 inline uint32_t  programStartTime = 0, wifiConnectTime = 0;
+inline bool      RTCrunning = true;
 inline bool      RTClowBat = false, localAccess = false;
 inline uint8_t*  adminH1 = nullptr;
 inline uint8_t*  userH1 = nullptr;

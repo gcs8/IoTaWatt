@@ -119,7 +119,8 @@ uint32_t Uploader::handle_stopped_s(){
     delete[] _statusMessage;
     _statusMessage = nullptr;
     trace(T_uploader,8);
-    _lastSent = 0;
+    _lastSent = _resume = 0;
+    _readRetry.reset();
     _state = query_s;
     return 1;
 }
@@ -424,24 +425,63 @@ bool Uploader::configCB(JsonObject &) { return true; };
 /*****************************************************************************************
  *          Log records for the write states
  * **************************************************************************************/
-bool Uploader::dataForPost(){
-    return Current_log.lastKey() >= _lastSent + _interval + (_interval * _bulkSend);
+uint32_t Uploader::firstBoundary(){
+    uint32_t key = _resume && _lastSent == _resumeAfter ? _resume : _lastSent + _interval;
+    uint32_t first = Current_log.firstKey();
+    if(key < first) key = first + (_interval - first % _interval) % _interval;
+    return key;
 }
 
-void Uploader::openRecords(){
-    if(oldRecord) return;
+bool Uploader::dataForPost(){
+    return Current_log.lastKey() >= firstBoundary() + (_interval * _bulkSend);
+}
+
+uint32_t Uploader::readFailed(uint32_t key){
+    // A short post can itself fail. Rebuild it from _lastSent and only
+    // use the new baseline once the good prefix has been acknowledged.
+    uint32_t after = reqData.available() ? _lastPost : _lastSent;
+    if(_resume != key + _interval || _resumeAfter != after){
+        if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
+        if(!_readRetry.canSkip(Current_log, UTCtime())){
+            freeRecords();
+            return reqData.available() ? 0 : _readRetry.retryAt;
+        }
+        _readRetry.skip(_id, key);
+        _resumeAfter = after;
+        _resume = key + _interval;
+    }
+    freeRecords();
+    return reqData.available() ? 0 : 1; // post the prefix, or prime again
+}
+
+uint32_t Uploader::openRecords(){
+    if(oldRecord) return 0;
+    if(_readRetry.retryAt > UTCtime()) return _readRetry.retryAt;
     oldRecord = new IotaLogRecord;
     newRecord = new IotaLogRecord;
-    newRecord->UNIXtime = _lastSent + _interval;
-    Current_log.readKey(newRecord);
+    // Retention may have moved while the uploader was offline. Never
+    // advance the acknowledged cursor until the server accepts the post.
+    uint32_t key = firstBoundary();
+    newRecord->UNIXtime = key;
+    if(Current_log.readKey(newRecord)){
+        freeRecords();
+        // There is no prefix when opening a batch.
+        return readFailed(key);
+    }
+    _readRetry.success(_id, key);
+    return 0;
 }
 
-void Uploader::nextRecord(){
+bool Uploader::nextRecord(){
+    // Read into the spare. On failure keep the last valid boundary and
+    // the partial request together, so the same interval is retried.
+    oldRecord->UNIXtime = newRecord->UNIXtime + _interval;
+    if(Current_log.readKey(oldRecord)) return false;
+    _readRetry.success(_id, oldRecord->UNIXtime);
     IotaLogRecord *swap = oldRecord;
     oldRecord = newRecord;
     newRecord = swap;
-    newRecord->UNIXtime = oldRecord->UNIXtime + _interval;
-    Current_log.readKey(newRecord);
+    return true;
 }
 
 void Uploader::freeRecords(){

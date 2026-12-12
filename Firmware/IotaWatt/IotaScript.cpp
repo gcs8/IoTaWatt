@@ -320,9 +320,9 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec){
 }
 
 double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
-  double elapsedHours = 1.0;
   if(oldRec){
-    elapsedHours = newRec->logHours - oldRec->logHours;
+    double hours = newRec->logHours - oldRec->logHours;
+    if(!isfinite(hours) || hours <= 0) return NAN;
   }
   uint8_t *tokens = _tokens;
   double result;
@@ -363,7 +363,7 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
           {
             double watts = runRecursive(&tokens, oldRec, newRec, Watts);
             double va = runRecursive(&tokens, oldRec, newRec, VA);
-            result = watts / va;
+            result = va == 0 && isfinite(watts) ? 0 : watts / va;
             break;
           }
 
@@ -371,8 +371,7 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
             result = 0.0;
         }
         
-        if(result != result) return 0.0;
-        return result;
+        return isfinite(result) ? result : NAN;
                 
 }
 
@@ -403,6 +402,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
           case opMin:
           case opMax:
             result = operate(result, pendingOp, operand);
+            if(!isfinite(result)) return NAN;
             pendingOp = *token;
             operand = 0;
             if (tokenDetail == opDiv || tokenDetail == opMult)
@@ -489,7 +489,9 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
           {
             double va = accum2 / elapsedHours;
             double watts = accum1 / elapsedHours;
-            operand = sqrt(va * va - watts * watts);
+            double squared = va * va - watts * watts;
+            if(!isfinite(squared)) return NAN;
+            operand = squared < 0 ? 0 : sqrt(squared); // measurement noise near unity PF
             break;
           }
 
@@ -497,7 +499,9 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
           {
             double vah = accum2;
             double wh = accum1;
-            operand = sqrt(vah * vah - wh * wh);
+            double squared = vah * vah - wh * wh;
+            if(!isfinite(squared)) return NAN;
+            operand = squared < 0 ? 0 : sqrt(squared);
             break;
           }
 
@@ -555,8 +559,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
       }
     } // switch (tokenType)
 
-    if (operand != operand)
-      operand = 0;
+    if(!isfinite(operand)) return NAN;
 
   } while(*token++);
   return 0;

@@ -88,7 +88,6 @@ extern IotaLog History_log;
 extern IotaLog *Export_log;
 extern RTC rtc;
 extern Ticker Led_timer;
-extern messageLog Message_log;
 extern simSolar *simsolar;
 
 #define SECONDS_PER_MINUTE 60

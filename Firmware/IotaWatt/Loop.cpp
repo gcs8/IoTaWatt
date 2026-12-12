@@ -74,6 +74,7 @@ void loop()
     trace(T_LOOP,4);
     getNewConfig = false;
     if(updateConfig("config+1.txt")){
+      validConfig = true;    // allow series discovery after repairing a bad startup config
       trace(T_LOOP,4);
       copyFile("/esp_spiffs/config.txt", "config.txt");
     }

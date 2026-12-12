@@ -88,6 +88,10 @@ static void test_status_inputs_and_outputs(void){
   JsonArray out = d["outputs"];
   TEST_ASSERT_EQUAL_STRING("Total", out[0]["name"].as<const char*>());
   TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
+  statRecord.accum1[1] = INFINITY;
+  request({{"inputs", ""}, {"outputs", ""}}); handleStatus();
+  d = lastJson(); statRecord.accum1[1] = 900;
+  TEST_ASSERT_TRUE(d["inputs"][1]["Watts"].isNull() && d["outputs"][0]["value"].isNull());
 }
 
 static void test_previous_boot_stats(){
@@ -912,10 +916,113 @@ static void test_password_not_string(void){
   }
 }
 
+static void expectUnavailable(){
+  TEST_ASSERT_EQUAL_INT(1, server.responses.size());
+  TEST_ASSERT_EQUAL_INT(503, server.responses.front().code);
+  TEST_ASSERT_TRUE(server.sentHeaders.count("Retry-After"));
+  TEST_ASSERT_TRUE(server.content.empty());
+}
+
+static void test_query_readiness_and_single_group(){
+  auto poll = [](){
+    request({{"select", "[Main.watts]"}, {"begin", "s-30s"}, {"end", "s"}, {"group", "30s"}});
+    handleQuery();
+  };
+  RTCrunning = false;
+  request({{"show", "series"}}); handleQuery();
+  TEST_ASSERT_TRUE(lastJson()["series"].size() > 0);
+  poll(); RTCrunning = true;
+  expectUnavailable();
+  auto file = SD.data(IOTA_CURRENT_LOG_PATH);
+  file->badSectors.insert(Current_log.lastSerial() / 2);   // only the second endpoint fails
+  poll(); file->badSectors.clear();
+  expectUnavailable();
+  poll(); TEST_ASSERT_EQUAL_INT(500, lastJson()[0][0].as<int>());
+  Current_log.end(); poll();
+  TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  expectUnavailable();
+}
+
+static void test_query_damaged_midnight(){
+  auto daily = [](){
+    request({{"select", "[time.iso,Main.wh]"}, {"begin", "d"}, {"end", "s"}, {"group", "all"}});
+    handleQuery();
+  };
+  request({{"select", "[time.iso,Main.wh.d3]"}, {"begin", "2026-11-23T01:00:00"},
+           {"end", "2026-11-23T02:00:00"}, {"group", "all"}});
+  handleQuery();
+  TEST_ASSERT_EQUAL_STRING("[[\"2026-11-23T01:00:00\",500]]", server.content.c_str());
+  daily(); // warm the midnight lookup before replaying the bad timestamp and accumulator
+  TEST_ASSERT_EQUAL_STRING("[[\"2026-11-23T00:00:00\",1500]]", server.content.c_str());
+  auto file = SD.data(IOTA_CURRENT_LOG_PATH);
+  std::vector<uint8_t> saved(65 * 256);  // exhaust the bounded search for a readable first record
+  file->readAt(0, saved.data(), saved.size());
+  IotaLogRecord bad; bad.accum1[1] = -1.314159265358979e28;
+  for(unsigned i=0; i<65; i++) file->writeAt(i*256, (uint8_t*)&bad, 256);
+  bad.UNIXtime = T0;
+  int rc = Current_log.readKey(&bad);
+  daily(); file->writeAt(0, saved.data(), saved.size());
+  TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, rc);
+  expectUnavailable();
+}
+
+static void test_query_stream_fault_and_abort(){
+  auto stream = [](){
+    request({{"select", "[Main.watts]"}, {"begin", std::to_string(T0)}, {"end", std::to_string(T0+50)},
+             {"group", "10s"}, {"missing", "zero"}});
+    handleQuery();
+  };
+  auto file = SD.data(IOTA_CURRENT_LOG_PATH);
+  file->badSectors.insert(2); // no fresh record at +20: neither adjacent interval is valid
+  stream(); file->badSectors.clear();
+  TEST_ASSERT_EQUAL_STRING("[[500],[null],[null],[500],[500]]", server.content.c_str());
+  hostReadFail = true; stream(); hostReadFail = false;
+  TEST_ASSERT_TRUE(server.client().stopped);
+  TEST_ASSERT_EQUAL_STRING("[[null],[null],[null]", server.content.c_str());
+}
+
+static void test_ha_poll_during_log_write(){
+  auto check = [](const char* series, const char* begin, const char* end, const char* group, const char* expected){
+    request({{"select", series}, {"begin", begin}, {"end", end}, {"group", group}});
+    hostLocalTime = hostUTC = Current_log.lastKey() + 5;
+    handleQuery();
+    hostLocalTime = hostUTC = Current_log.lastKey();
+    TEST_ASSERT_EQUAL_INT(200, server.responses.front().code);
+    TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
+  };
+  check("[Main.watts]", "s-30s", "s", "30s", "[[500]]");
+  check("[Main.watts]", "s-60s", "s", "30s", "[[500],[500]]");
+  check("[time.iso,Main.wh]", "d", "s", "all", "[[\"2026-11-23T00:00:00\",1500]]");
+  check("[time.iso,Main.wh.d3]", "2026-11-23T02:59:30Z", "2026-11-23T03:00:05Z", "all", "[[\"2026-11-23T02:59:30\",4.167]]");
+}
+
+static void test_partial_groups_ending_after_device_clock(){
+  request({{"select", "[time.iso,Main.wh.d3]"}, {"begin", "2026-11-23T02:59:30Z"},
+           {"end", "2026-11-23T03:00:05Z"}, {"group", "all"}});
+  handleQuery();
+  TEST_ASSERT_EQUAL_STRING("[[\"2026-11-23T02:59:30\",4.167]]", server.content.c_str());
+  request({{"select", "[Main.wh]"}, {"begin", "d"}, {"end", "d+1d"}, {"group", "all"}});
+  handleQuery();
+  TEST_ASSERT_EQUAL_STRING("[[1500]]", server.content.c_str());
+}
+
+static void test_future_groups_complete(){
+  auto last = Current_log.lastKey();
+  for(auto missing : {"null", "zero", "skip"}){
+    request({{"select", "[Main.watts]"}, {"begin", std::to_string(last-10)}, {"end", std::to_string(last+40)},
+             {"group", "10s"}, {"missing", missing}});
+    handleQuery();
+    TEST_ASSERT_FALSE(server.client().stopped);
+    const char* expected = *missing == 'n' ? "[[500],[null],[null],[null],[null]]" :
+                           *missing == 'z' ? "[[500],[0],[0],[0],[0]]" : "[[500]]";
+    TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
-  hostUTC = T0 + 3 * 3600;
+  hostLocalTime = hostUTC = T0 + 3 * 3600;
   for(int i = 0; i < 3; i++){ chans[i] = new IotaInputChannel(i); chans[i]->_vmult = 1; chans[i]->active(true); }
   chans[0]->_type = channelTypeVoltage; chans[0]->_name = charstar("Volts");
   chans[1]->_type = channelTypePower;   chans[1]->_name = charstar("Main");
@@ -929,6 +1036,12 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_ha_poll_during_log_write);
+  RUN_TEST(test_partial_groups_ending_after_device_clock);
+  RUN_TEST(test_future_groups_complete);
+  RUN_TEST(test_query_readiness_and_single_group);
+  RUN_TEST(test_query_damaged_midnight);
+  RUN_TEST(test_query_stream_fault_and_abort);
   RUN_TEST(test_status_stats_wifi_passwords_device);
   RUN_TEST(test_status_inputs_and_outputs);
   RUN_TEST(test_status_uploaders_and_datalogs);

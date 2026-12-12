@@ -59,6 +59,8 @@ static void test_local2UTC_round_trip_away_from_transitions(void){
 
 static void test_no_rule_is_plain_offset(void){
   localTimeDiff = -330;                                    // e.g. -5:30
+  TEST_ASSERT_EQUAL_UINT32(0, UTC2Local(0));
+  TEST_ASSERT_EQUAL_UINT32(5, UTC2Local(5));
   TEST_ASSERT_EQUAL_UINT32(1795561084u - 330 * 60, UTC2Local(1795561084u));
   TEST_ASSERT_EQUAL_UINT32(1795561084u, local2UTC(1795561084u - 330 * 60));
 }

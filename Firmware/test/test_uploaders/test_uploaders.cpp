@@ -802,6 +802,79 @@ static void test_fuzz_server_replies(void){
   }
 }
 
+static void test_influx_read_faults_retry_same_interval(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  auto sb = hostServices.back();
+  for(int i=0; i<100 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  auto file = SD.data("/iotawatt/iotalog.log");
+  IotaLogRecord bad;
+  for(int i=0; i<65; i++) file->writeAt(i*256, (uint8_t*)&bad, 256);
+  bad.UNIXtime = T0 + 10;
+  int rc = Current_log.readKey(&bad);
+  uint32_t retryOpen = sb->service(sb);
+  buildLog(3); file = SD.data("/iotawatt/iotalog.log");
+  hostUTC += 60;
+  file->badSectors.insert(3); // +30: a partial batch already exists
+  uint32_t retryNext = sb->service(sb);
+  for(int i=1; i<6; i++){
+    auto retry = sb->service(sb);
+    TEST_ASSERT_TRUE(retry > retryNext); // still the same pending interval, increasing backoff
+    retryNext = retry;
+  }
+  file->badSectors.clear();
+  file->writeAt(4*256, (uint8_t*)&bad, 256); // +20 hole, lower physical sample still usable
+  double invalid[] = {INFINITY, NAN};
+  file->writeAt(8*256 + offsetof(IotaLogRecord, accum1), (uint8_t*)invalid, sizeof invalid);
+  hostUTC += 60; runUntil(sb, 3);
+  buildLog(3);
+  TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, rc);
+  TEST_ASSERT_TRUE(retryOpen > hostUTC - 120 && retryNext > hostUTC - 60);
+  TEST_ASSERT_EQUAL_INT(3, hostHttpLog.size());
+  std::string prefix = "Main value=100.00 " + std::to_string(T0+10) + "\nVolts value=120.00 " + std::to_string(T0+10) + "\n";
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(prefix) == 0);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(prefix, 1) == std::string::npos);
+  // No fields means no line at all, not even a bare timestamp.
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0+30)) == std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("inf") == std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("nan") == std::string::npos);
+}
+
+static void influxBacklog(bool outage){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  for(int i=0; i<50; i++) hostHttpReplies.push_back({204, ""});
+  auto sb = hostServices.back();
+  auto file = SD.data("/iotawatt/iotalog.log");
+  uint32_t start = hostUTC = T0 + 4*3600;
+  if(!outage) for(int i=3; i<=22; i++) file->badSectors.insert(i); // +30 through +225
+  for(int i=0; i<500; i++){
+    hostReadFail = outage && hostUTC - start < 180;
+    auto next = sb->service(sb); if(next > hostUTC) hostUTC = next;
+  }
+  hostReadFail = false; file->badSectors.clear();
+  TEST_ASSERT_TRUE(hostHttpLog.size() > 3);
+  if(!outage) TEST_ASSERT_EQUAL_INT(2, lines(hostHttpLog[2].body).size()); // good prefix
+  uint32_t expected = T0 + 10;
+  for(size_t i=2; i<hostHttpLog.size(); i++){
+    for(auto& line : lines(hostHttpLog[i].body)){
+      if(line.find("Main ") != 0) continue;
+      if(!outage && expected == T0+20) expected = T0+230; // both endpoints must be readable
+      TEST_ASSERT_EQUAL_UINT32(expected, std::stoul(line.substr(line.rfind(' ')+1)));
+      expected += 10;
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), expected);
+  unsigned gaps = 0;
+  for(auto& line : hostLog) if(line.find("log gap [") != std::string::npos) gaps++;
+  TEST_ASSERT_EQUAL_UINT(outage ? 0 : 1, gaps);
+}
+static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){ influxBacklog(false); }
+static void test_influx_whole_log_outage_preserves_backlog(){ influxBacklog(true); }
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -811,6 +884,9 @@ int main(int, char**){
   inputChannel = chans; maxInputs = 2;
   buildLog(3);
   UNITY_BEGIN();
+  RUN_TEST(test_influx_permanent_read_fault_posts_prefix_then_resumes);
+  RUN_TEST(test_influx_whole_log_outage_preserves_backlog);
+  RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);
   RUN_TEST(test_influx_escaping_v2);
