@@ -5,7 +5,7 @@
 #define DEVICE_NAME "IotaWatt"
 struct WiFiEventStationModeGotIP {};
 using WiFiEventHandler = void (*)(const WiFiEventStationModeGotIP&);
-struct DNSServer { void start(int,const char*,int){} void stop(){} void processNextRequest(){} };
+struct DNSServer { bool start(int,const char*,int){ return true; } void stop(){} void processNextRequest(){} };
 
 struct serviceBlock;
 static uint32_t wifiConnectTime, localIP, gatewayIP, subnetMask, HTTPlock, HTTPrequestStart[1];
@@ -18,7 +18,14 @@ static void wifiRoamConnected(){}
 static void wifiRoamDisconnected(uint32_t){}
 #define log(...) ((void)0)
 #define trace(...) ((void)0)
-namespace Boot { enum Tag { Wifi, Heap, Http }; static int resets; static void restart(Tag){ resets++; } }
+static uint8_t* adminH1;
+namespace Boot {
+  enum Tag { None, Wifi, Heap, Http };
+  enum Reason { PowerOn, Software };
+  static struct { Reason reason; Tag intent; } ledger;
+  static int resets;
+  static void restart(Tag tag){ ledger.intent = tag; resets++; }
+}
 static struct { int getFreeHeap(){ return 24000; } int getChipId(){ return 42; } } ESP;
 static struct Discovery {
   String name;
@@ -36,18 +43,26 @@ static struct FakeStation {
   WiFiEventHandler lease = nullptr;
   WiFiEventHandler onStationModeGotIP(WiFiEventHandler cb){ return lease = cb; }
   int softAPIP(){ return 2; }
-  bool persistentMode = true, available = false, gateway = true;
+  bool persistentMode = true, available = false, gateway = true, stuck = false;
+  bool arpCached = false;
+  int drops = 0;
   int mode = WIFI_STA, attempts = 0, writes = 0, ip = 0, statusCode = 0;
   int getMode(){ return mode; }
   int status(){ return statusCode; }
   int localIP(){ return ip; }
   int subnetMask(){ return 255; }
   int gatewayIP(){ return 1; }
-  void hostname(const char*){}
+  String host;
+  void hostname(const char* name){ host = name; }
+  const char* getHostname(){ return host.c_str(); }
+  int clients = 0;
+  int softAPgetStationNum(){ return clients; }
   void setAutoReconnect(bool){}
   bool softAP(const char*, const char*){ return true; }
   void persistent(bool p){ persistentMode = p; }
   void disconnect(bool, bool erase){
+    if(statusCode == WL_CONNECTED) drops++;
+    arpCached = false;
     ip = statusCode = 0;
     if(erase && persistentMode){ saved = ssid = ""; writes++; }
   }
@@ -71,8 +86,16 @@ static struct FakeStation {
   int encryptionType(int){ return 0; }
 } WiFi;
 
-static bool gatewayReachable(){ return WiFi.gateway; }
-static void radioMode(int mode){ WiFi.mode = mode; if(!mode) WiFi.disconnect(false,false); }
+static bool gatewayReachable(bool request){
+  bool cached = WiFi.arpCached && WiFi.gateway;
+  WiFi.arpCached = WiFi.gateway && (cached || request); // reply visible next tick
+  return cached;
+}
+static void radioMode(int mode){
+  if(WiFi.stuck && mode) return;
+  WiFi.mode = mode;
+  if(!mode) WiFi.disconnect(false,false);
+}
 struct station_config { char ssid[32], password[64]; };
 static bool wifi_station_get_config_default(station_config* c){
   strncpy(c->ssid, WiFi.saved.c_str(), 32); strncpy(c->password, WiFi.savedKey.c_str(), 64); return true;

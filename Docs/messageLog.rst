@@ -47,7 +47,6 @@ and provide a lot of information.
     1/08/19 14:39:44 Local time zone: -5:00
     1/08/19 14:39:44 Using Daylight Saving Time (BST) when in effect.
     1/08/19 14:39:44 device name: IotaWatt
-    1/08/19 14:39:47 Connecting with WiFiManager.
     1/08/19 14:39:53 MDNS responder started for hostname IotaWatt
     1/08/19 14:39:53 LLMNR responder started for hostname IotaWatt
     1/08/19 14:39:53 HTTP server started

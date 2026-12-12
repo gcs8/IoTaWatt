@@ -11,6 +11,7 @@ static const uint8_t CUR[6] = {0, 0, 0, 0, 0, 1};
 
 void setUp(void){
   linkState = {}; WiFi = {}; MDNS = {}; LLMNR = {};
+  Boot::ledger = {Boot::Software, Boot::None}; adminH1 = nullptr;
   wifiConnectTime = wifiRestarts = Boot::resets = hostMillis = 0;
   deviceName = "IotaWatt"; trialSSID = ""; gotIP = false;
   wifiStart();
@@ -109,6 +110,7 @@ static void tick(uint32_t seconds){
 }
 
 static void test_hour_offline_then_ap_returns(){
+  uint8_t admin[16]{}; adminH1 = admin;
   int last = 0, during = 0;
   for(int t = 0; t <= 3900; t++){
     if(t == 3600) WiFi.available = true;
@@ -136,24 +138,25 @@ static void test_portal_and_trial_rollback(){
   tick(60); tick(61);
   TEST_ASSERT_FALSE(wifiSwitching());
   TEST_ASSERT_EQUAL(0, WiFi.writes);
-  tick(120);
-  TEST_ASSERT_TRUE(!wifiPortalActive() && WiFi.mode == WIFI_STA);
-  tick(180);
-  TEST_ASSERT_TRUE(wifiPortalActive());
+  for(int t = 120; t <= 1000; t++){ tick(t); TEST_ASSERT_TRUE(wifiPortalActive()); }
   WiFi.available = true;
   wifiSwitchStart("new", "trialkey");
   TEST_ASSERT_EQUAL(0, WiFi.writes);
-  tick(181);
+  tick(1001);
   TEST_ASSERT_FALSE(wifiPortalActive());
   TEST_ASSERT_EQUAL_STRING("new", WiFi.saved.c_str());
-  wifiSwitchStart("new", "trialkey"); tick(182);
+  wifiSwitchStart("new", "trialkey"); tick(1002);
   WiFi.available = false;
   wifiSwitchStart("other", "badtrial");
   TEST_ASSERT_EQUAL_STRING("new", WiFi.saved.c_str()); // power loss here still boots on the confirmed network
-  tick(242); tick(243);
+  tick(1062); tick(1063);
   TEST_ASSERT_EQUAL_STRING("new", WiFi.SSID().c_str());
   TEST_ASSERT_EQUAL(1, WiFi.writes);
-  wifiForget(); tick(244);
+  wifiSwitchStart("other", "badtrial"); tick(1123);
+  WiFi.available = true;               // correct the trial before rollback dispatch
+  wifiSwitchStart("fixed", "trialkey"); tick(1124);
+  TEST_ASSERT_EQUAL_STRING("fixed", WiFi.saved.c_str());
+  wifiForget(); tick(1125);
   TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.saved == "");
 }
 
@@ -161,12 +164,54 @@ static void test_lost_dhcp_and_gateway(){
   WiFi.statusCode = WL_CONNECTED; // no lease
   for(int t = 0; t <= 301; t++) tick(t);
   TEST_ASSERT_TRUE(!wifiConnectTime && wifiRestarts == 1);
+  int drops = WiFi.drops;
   WiFi.available = true; WiFi.gateway = false;
-  for(int t = 302; t <= 530; t++) tick(t);
-  TEST_ASSERT_TRUE(wifiRestarts >= 2);
-  WiFi.gateway = true;
-  for(int t = 531; t <= 900; t++) tick(t);
-  TEST_ASSERT_TRUE(wifiConnectTime && wifiRestarts == 2);
+  for(int t = 302; t < 3902; t++) tick(t);
+  TEST_ASSERT_TRUE(wifiConnectTime && wifiRestarts == 1 && WiFi.drops - drops == 1);
+}
+
+static void test_gateway_blip_then_cold_cache(){
+  WiFi.available = true;
+  for(int t = 0; t < 600; t++){
+    WiFi.gateway = t < 200 || t >= 300;
+    tick(t);
+    if(t == 30) TEST_ASSERT_EQUAL(0, linkState.misses);
+  }
+  TEST_ASSERT_TRUE(wifiConnectTime && !wifiRestarts && WiFi.drops == 1);
+}
+
+static void test_mode_deadline_only_when_sta_is_missing(){
+  WiFi.mode = WIFI_OFF; WiFi.stuck = true;
+  for(int t = 0; t < 3600; t++) tick(t);
+  TEST_ASSERT_TRUE(wifiRestarts > 1 && wifiRestarts < 30);
+  hostMillis = 3600000; WiFiService(nullptr);
+  TEST_ASSERT_EQUAL(Boot::Wifi, Boot::ledger.intent);
+}
+
+static void test_passwordless_hotspot_needs_power_cycle(){
+  for(int t = 0; t <= 3600; t++){ tick(t); TEST_ASSERT_FALSE(wifiPortalActive()); }
+  setUp(); Boot::ledger.reason = Boot::PowerOn; wifiStart();
+  tick(0); tick(59); TEST_ASSERT_FALSE(wifiPortalActive());
+  tick(60); TEST_ASSERT_TRUE(wifiPortalActive());
+  WiFi.clients = 1;
+  int attempts = WiFi.attempts;
+  for(int t = 61; t < 960; t++) tick(t);
+  TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.attempts == attempts);
+  tick(960); TEST_ASSERT_FALSE(wifiPortalActive());
+  tick(961); tick(962); TEST_ASSERT_TRUE(WiFi.attempts > attempts);
+  tick(3000); TEST_ASSERT_FALSE(wifiPortalActive());
+}
+
+static void test_late_trial_keeps_window_but_online_consumes_boot_offer(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart();
+  tick(0); tick(60); tick(175);
+  TEST_ASSERT_TRUE(wifiPortalActive());
+  wifiSwitchStart("new", "trialkey"); tick(180);
+  TEST_ASSERT_TRUE(wifiPortalActive());
+  WiFi.available = true; WiFi.begin(); tick(181);
+  TEST_ASSERT_FALSE(wifiPortalActive());
+  WiFi.available = false; WiFi.disconnect(false,false);
+  for(int t = 182; t < 2200; t++){ tick(t); TEST_ASSERT_FALSE(wifiPortalActive()); }
 }
 
 static void test_discovery_follows_ip_and_late_sd(){
@@ -178,8 +223,9 @@ static void test_discovery_follows_ip_and_late_sd(){
   TEST_ASSERT_EQUAL_STRING("meter", LLMNR.name.c_str());
   WiFi.ip = 20; tick(3);
   WiFi.lease({}); tick(4); tick(5); // a fresh lease with the same address
-  TEST_ASSERT_EQUAL(4, MDNS.starts);
-  TEST_ASSERT_EQUAL(4, LLMNR.starts);
+  wifiRefreshName(); tick(6); // unrelated config save
+  TEST_ASSERT_EQUAL(3, MDNS.starts);
+  TEST_ASSERT_EQUAL(3, LLMNR.starts);
   TEST_ASSERT_EQUAL(1, MDNS.services);
 }
 
@@ -196,6 +242,10 @@ int main(int, char**){
   RUN_TEST(test_hour_offline_then_ap_returns);
   RUN_TEST(test_portal_and_trial_rollback);
   RUN_TEST(test_lost_dhcp_and_gateway);
+  RUN_TEST(test_gateway_blip_then_cold_cache);
+  RUN_TEST(test_mode_deadline_only_when_sta_is_missing);
+  RUN_TEST(test_passwordless_hotspot_needs_power_cycle);
+  RUN_TEST(test_late_trial_keeps_window_but_online_consumes_boot_offer);
   RUN_TEST(test_discovery_follows_ip_and_late_sd);
   return UNITY_END();
 }

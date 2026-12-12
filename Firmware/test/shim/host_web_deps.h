@@ -145,9 +145,9 @@ inline uint32_t wifiRestarts = 3;
 inline bool hostPortal = false;
 inline bool wifiPortalActive(){ return hostPortal; }
 inline void wifiForget(){ WiFi.disconnect(false); }
-inline bool   hostWifiSwitching = false;
+inline bool   hostWifiSwitching = false, hostWifiRefuse = false;
 inline String hostWifiScan;                       // "" = still scanning
-inline bool   wifiSwitchStart(const String& s, const String& p) { hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
+inline bool   wifiSwitchStart(const String& s, const String& p) { if(hostWifiRefuse) return false; hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
 inline bool   wifiSwitching() { return hostWifiSwitching; }
 inline String wifiScanJson() { return hostWifiScan; }
 inline bool getNewConfig = false;

@@ -1530,7 +1530,7 @@ void handleQuery(){
 }
 
         // Tools → Wi-Fi: switch a working IoTaWatt to another network, back to the old one if it doesn't
-        // connect (wifiSwitch.h). The answer is sent before switching, while the connection still works.
+        // connect (wifiSwitch.h). Only acknowledge an accepted trial.
 
 void handleWifiChange(){
   String ssid = server.arg(F("ssid"));
@@ -1543,10 +1543,11 @@ void handleWifiChange(){
     server.send(409, txtPlain_P, F("A network change is already under way."));
     return;
   }
-  if(wifiPortalActive()) server.send(200, txtPlain_P, F("Trying for one minute. On success the setup hotspot closes."));
-  else server.send(200, txtPlain_P, String(F("Switching to ")) + ssid + F(". If it can't connect within a minute, it goes back to ") +
-              WiFi.SSID() + F(". Then open the IoTaWatt again (its address may change on the new network)."));
-  wifiSwitchStart(ssid, psk);
+  String prior = WiFi.SSID();
+  if(!wifiSwitchStart(ssid, psk)) return unavailable();
+  if(wifiPortalActive()) server.send(202, txtPlain_P, F("Trying for one minute. On success the setup hotspot closes."));
+  else server.send(202, txtPlain_P, String(F("Switching to ")) + ssid + F(". If it can't connect within a minute, it goes back to ") +
+              prior + F(". Then open the IoTaWatt again (its address may change on the new network)."));
 }
 
 void handleWifiScan(){

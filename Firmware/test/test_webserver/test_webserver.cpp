@@ -530,8 +530,12 @@ static void test_wifi_change_and_scan(void){
   TEST_ASSERT_EQUAL_INT(400, post("", "longenough").code);
   TEST_ASSERT_EQUAL_INT(400, post("Home", "short").code);
   TEST_ASSERT_EQUAL_INT(0, (int)hostWifiSwitches.size());
+  hostWifiRefuse = true;
+  int refused = post("Home", "longenough").code;
+  hostWifiRefuse = false;
+  TEST_ASSERT_EQUAL_INT(503, refused);
   const HostResponse& ok = post("Home", "longenough");
-  TEST_ASSERT_EQUAL_INT(200, ok.code);
+  TEST_ASSERT_EQUAL_INT(202, ok.code);
   TEST_ASSERT_TRUE(ok.body.find("goes back to TestNet") != std::string::npos);
   TEST_ASSERT_EQUAL_INT(1, (int)hostWifiSwitches.size());
   TEST_ASSERT_EQUAL_STRING("Home", hostWifiSwitches[0].first.c_str());
@@ -557,18 +561,22 @@ static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
   handleRequest();
   TEST_ASSERT_EQUAL(302, server.responses.back().code);
   TEST_ASSERT_EQUAL(0, ESP.restarts);
-  auto submit = [](const char* origin){
+  request({}); server.reqHeaders["Host"] = "192.168.4.1";
+  hostAdminResult = false; handleRequest(); hostAdminResult = true;
+  TEST_ASSERT_EQUAL(401, server.responses.back().code);
+  auto submit = [](const char* origin, const char* host = "192.168.4.1"){
     request({{"ssid", "test"}}); server._uri = "/wifi"; server._method = HTTP_POST;
-    server.reqHeaders["Host"] = "192.168.4.1"; server.reqHeaders["Origin"] = origin;
+    server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
     handleRequest();
     return server.responses.back().code;
   };
   TEST_ASSERT_EQUAL(403, submit("http://other.invalid"));
+  TEST_ASSERT_EQUAL(403, submit("http://192.168.4.1", "other.invalid"));
   hostAdminResult = false;
   TEST_ASSERT_EQUAL(401, submit("http://192.168.4.1"));
   hostAdminResult = true;
   TEST_ASSERT_TRUE(hostWifiSwitches.empty());
-  TEST_ASSERT_EQUAL(200, submit("http://192.168.4.1"));
+  TEST_ASSERT_EQUAL(202, submit("http://192.168.4.1"));
   TEST_ASSERT_EQUAL(1, hostWifiSwitches.size());
 }
 

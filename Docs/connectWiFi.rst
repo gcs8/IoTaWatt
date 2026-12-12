@@ -23,11 +23,20 @@ section `Device Configuration <devConfig.html>`__
 New connection
 --------------
 
-With no saved network the IoTaWatt offers a setup hotspot for two minutes, then waits a
-minute before offering it again. With a saved network it starts measuring without waiting
-for Wi-Fi. It retries in the background and offers the hotspot only after 30 minutes offline.
-It keeps trying the saved network during setup and closes the hotspot on connection or
-after two minutes. A prolonged outage does not reboot the monitor.
+The IoTaWatt starts measuring without waiting for Wi-Fi. With no saved network, the
+setup hotspot stays open until you save a working network. With a saved network,
+it opens only in these cases:
+
+* One minute after power-on if the monitor has not connected. To change routers on
+  a unit without an administrator password, cycle the power. A software restart does
+  not open this window.
+* After 30 minutes offline if an administrator password is set.
+
+The red LED pulses while setup is available. On a configured unit an idle window lasts
+two minutes. A connected setup client or a network trial keeps it open for up to
+15 minutes total. Automatic retries pause while a setup client is connected. A
+successful trial closes the hotspot. A missing router does not reboot the monitor;
+if the radio cannot enter station mode for an hour, the monitor restarts.
 
 Connect to ``iota`` followed by a number. The password is the device name (case sensitive),
 or ``IotaWatt`` for a new unit or a name outside the 8 to 63 byte password range.

@@ -255,6 +255,7 @@ void endLedCycle(){
 }
 
 void ledBlink(){
+  if(wifiPortalActive()) return;       // loop drives the setup indication
   digitalWrite(greenLed, LOW);
   digitalWrite(redLed, LOW);
   if(ledColor[ledCount] == 0) ledCount = 0;
@@ -264,7 +265,13 @@ void ledBlink(){
 }
 
 void setLedState(){
-  if(validConfig){
+  if(wifiPortalActive()){
+    // Green is also ADC0 chip-select: leave it high while sampling. Pulse
+    // only red in the loop, never select the ADC from a timer callback.
+    digitalWrite(greenLed, HIGH);
+    digitalWrite(redLed, (millis() / 500) & 1);
+  }
+  else if(validConfig){
     digitalWrite(greenLed, HIGH);
     digitalWrite(redLed, LOW);
     if( !RTCrunning || WiFi.status() != WL_CONNECTED){
