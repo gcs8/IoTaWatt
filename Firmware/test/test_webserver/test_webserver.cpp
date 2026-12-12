@@ -1355,6 +1355,83 @@ static void test_future_groups_complete(){
   }
 }
 
+// Count requested bytes, not ASan redzones. Track only allocations born in this
+// window. No allocations in the callbacks (which also see malloc from ArduinoJson).
+namespace Heap {
+  static struct Entry { const volatile void* ptr; size_t size; } live[256];
+  static bool enabled;
+  static size_t bytes, peak, overall;
+  static void start(){ bytes = peak = overall = 0; enabled = true; }
+  static void resetPeak(){ peak = bytes; }
+  static void stop(){ enabled = false; for(auto& e : live) e = {}; }
+}
+extern "C" void __sanitizer_malloc_hook(const volatile void* p, size_t n){
+  if(!Heap::enabled || !p) return;
+  for(auto& e : Heap::live) if(!e.ptr){
+    e = {p, n}; Heap::bytes += n;
+    if(Heap::bytes > Heap::peak) Heap::peak = Heap::bytes;
+    if(Heap::peak > Heap::overall) Heap::overall = Heap::peak;
+    return;
+  }
+  abort();
+}
+extern "C" void __sanitizer_free_hook(const volatile void* p){
+  if(Heap::enabled && p) for(auto& e : Heap::live) if(e.ptr == p){
+    Heap::bytes -= e.size; e = {}; return;
+  }
+}
+
+// As on the device only one handler executes at a time. Three clients poll
+// round-robin while a backlog POST is queued, then again during HTTPwait.
+static void test_ha_with_influx(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(R"({"revision":1,"url":"http://influx.lan:8086","database":"energy","postInterval":10,"outputs":[{"name":"Main","units":"Watts","script":"@1"}]})"));
+  auto* sb = hostServices.back();
+  hostHttpReplies.push_back({200, "{\"results\":[{\"series\":[{\"name\":\"Main\",\"columns\":[\"time\",\"last\"],\"values\":[[" + std::to_string(T0) + ",1]]}]}]}"});
+  hostHttpReplies.push_back({204, ""});
+  for(int i=0; i<20 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  chans[1]->_lastPhase = chans[2]->_lastPhase = 0;
+  statRecord = IotaLogRecord(); statRecord.accum1[0] = 120.5; statRecord.accum2[0] = 60;
+  statRecord.accum1[1] = 900; statRecord.accum2[1] = 1000;
+  server.content.reserve(4096); server.responses.reserve(1);
+  Heap::start();
+  sb->service(sb);
+  TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u._state);
+  auto upload = Heap::peak;
+  for(int phase=0; phase<2; ++phase){
+    webGuard = {}; hostMillis += 30000;
+    auto poll = [&](const char* name, const char* path, auto args, const char* expected){
+      for(int client=1; client<=3; ++client){
+        request(args); server._uri = path; server._client.ip = IPAddress(10,0,0,client);
+        auto base = Heap::bytes; Heap::resetPeak();
+        handleRequest();
+        auto peak = Heap::peak - base;
+        const auto& r = server.responses.at(0);
+        const auto& body = r.body.empty() ? server.content : r.body;
+        if(!phase && client == 1) printf("HEAP %s %zu\n", name, peak);
+        TEST_ASSERT_EQUAL(200, r.code);
+        TEST_ASSERT_EQUAL_STRING(expected, body.c_str());
+      }
+    };
+    using Args = std::initializer_list<std::pair<const char*, std::string>>;
+    poll("status", "/status", Args{{"inputs","yes"},{"outputs","yes"}},
+         R"({"inputs":[{"channel":0,"Vrms":120.5,"Hz":60,"phase":0},{"channel":1,"Watts":"900","Pf":0.9,"phase":0,"lastphase":0},{"channel":2,"Watts":"0","Pf":0,"phase":0,"lastphase":0}],"outputs":[{"name":"Total","units":"Watts","value":900}]})");
+    poll("series", "/query", Args{{"show","series"}},
+         R"({"series":[{"name":"Volts","unit":"Volts"},{"name":"Main","unit":"Watts"},{"name":"Spare","unit":"Watts"},{"name":"Total","unit":"Watts"}]})");
+    poll("current", "/query", Args{{"select","[Main.watts,Spare.watts]"},{"begin","s-30s"},{"end","s"},{"group","30s"}}, "[[500,0]]");
+    poll("daily", "/query", Args{{"select","[time.iso,Main.wh]"},{"begin","d"},{"end","s"},{"group","all"}}, R"([["2026-11-23T00:00:00",1500]])");
+    poll("iso", "/query", Args{{"select","[time.iso,Main.wh.d3]"},{"begin","2026-11-23T02:59:30Z"},{"end","2026-11-23T03:00:00Z"},{"group","all"}}, R"([["2026-11-23T02:59:30",4.167]])");
+    server.reset(); Heap::resetPeak(); sb->service(sb);
+    upload = std::max(upload, Heap::peak);
+  }
+  Heap::stop();
+  printf("HEAP upload %zu replay %zu payload %zu\n", upload, Heap::overall, hostHttpLog.back().body.size());
+  TEST_ASSERT_EQUAL(Uploader::checkWrite_s, u._state);
+  hostHttpLog.clear(); delete sb; hostServices.pop_back(); webGuard = {};
+  TEST_ASSERT_LESS_THAN(6000, Heap::overall);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1373,6 +1450,7 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
   RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
+  RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);
   RUN_TEST(test_future_groups_complete);
