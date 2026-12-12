@@ -93,7 +93,8 @@ struct Dispute {
   uint32_t ip, peer;
   uint8_t votes;
 
-  bool pending(uint64_t now) const { return votes && now - last <= 90 * minute; }
+  static constexpr uint64_t maxGap = 90 * minute;
+  bool pending(uint64_t now) const { return votes && now - last <= maxGap; }
   bool confirm(uint64_t now, int64_t value, uint32_t sender, uint32_t witness){
     // Pool addresses may change. A lone source, unlike a pair, must stay the same IP.
     if(!pending(now) || bool(peer) != bool(witness) || (!witness && sender != ip) ||

@@ -347,7 +347,12 @@ uint32_t timeSync(serviceBlock*){
         clocks.collecting = 0;
         if(timeStatus().conflict){
           clocks.retryAt = now + clocks.disputeMinutes * TP::minute;
-          clocks.disputeMinutes = clocks.disputeMinutes < 30 ? clocks.disputeMinutes * 2 : 60;
+          // Fit two full source rotations inside a vote gap. Reserve four
+          // minutes per source for 5+55+55 s, DNS/UDP and dispatch jitter.
+          constexpr unsigned cap = TP::Dispute::maxGap / (2 * ntpDefault * TP::minute) - 4;
+          static_assert(cap >= 5 && 2 * ntpDefault * (cap + 4ULL) * TP::minute <= TP::Dispute::maxGap,
+                        "revisit each source before dispute votes expire");
+          clocks.disputeMinutes = min(2u * clocks.disputeMinutes, cap);
         }
       }
       return 1000;

@@ -335,6 +335,46 @@ static void test_single_then_independent_probe(){
   ntpServers=nullptr; dhcpServer=0; Current_log.key=0; timeSynchInterval=3600;
 }
 
+// A slow rotation used to expire the six-hour vote between pool visits.
+// Configured and DHCP can both be the same router. Only the pool adds IPs.
+static void test_dispute_revisits_pool(){
+  for(unsigned mode : {1,2,3}){
+    ntp = {}; clocks = {}; hostMillis = 0;
+    ntpServers = mode & 1 ? "router.lan" : nullptr;
+    dhcpServer = mode & 2;
+    timeValid = RTCrunning = true; Boot::low = false;
+    clocks.policy.status.source = TP::Rtc;
+    clocks.map.offset = 1800007200000LL; // trusted RTC two hours fast
+    uint64_t last[4] = {}, maxGap = 0;
+    unsigned queries = 0;
+    while(timeStatus().source != TP::Ntp2 && hostMillis < 390*TP::minute){
+      rtcSample = UTCtime(); rtcSampleMs = millis();
+      uint32_t delayMs = timeSync(nullptr);
+      if(ntp.phase == Resolving){
+        ++queries;
+        auto& at = last[ntp.source];
+        maxGap = std::max(maxGap, hostMillis - at);
+        at = hostMillis;
+        ip_addr_t ip = ntp.source == ntpDefault ? 10 + ntp.index % 4 : 2;
+        dns(nullptr,&ip,cookie);
+      } else if(ntp.phase == Waiting){
+        packet.data[0]=0x24; packet.data[1]=1;
+        memcpy(packet.data+24,packet.data+40,8);
+        uint32_t tx = htonl(ntpOf(1800000000 + hostMillis/1000));
+        memcpy(packet.data+40,&tx,4); memset(packet.data+44,0,4);
+        onPacket(nullptr,&pcb,&packet,&ntp.server,123);
+      }
+      hostMillis += delayMs;
+    }
+    TEST_ASSERT_EQUAL(TP::Ntp2,timeStatus().source);
+    TEST_ASSERT_TRUE(hostMillis >= 6*TP::hour && hostMillis < 390*TP::minute);
+    TEST_ASSERT_TRUE(last[ntpDefault] && maxGap <= 45*TP::minute && queries <= 130);
+    TEST_ASSERT_EQUAL(5,clocks.disputeMinutes);
+    TEST_ASSERT_UINT32_WITHIN(1,1800000000 + hostMillis/1000,UTCtime());
+  }
+  ntpServers = nullptr; dhcpServer = 0;
+}
+
 // Drive the real write-back path. Every successful trim resets the simulated
 // crystal drift, not the independent provenance of a previously trusted RTC.
 static void test_single_server_drift_keeps_veto(){
@@ -453,5 +493,6 @@ int main(int, char**){
   RUN_TEST(test_auto_rotation);
   RUN_TEST(test_rotation_drift_and_outages);
   RUN_TEST(test_low_provenance_and_offline_slew);
+  RUN_TEST(test_dispute_revisits_pool);
   return UNITY_END();
 }
