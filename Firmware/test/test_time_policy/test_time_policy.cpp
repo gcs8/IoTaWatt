@@ -182,6 +182,15 @@ static void writeback_and_label(){
       TEST_ASSERT_EQUAL_INT64(utc-62000,d.target);
     }
   }
+  for(int trim : {-61,-60,60,61}){
+    Policy one;
+    Decision d;
+    for(int i=0;i<3;++i){
+      int64_t utc = base+i*minute;
+      d = one.reply(i*minute,utc,utc,7,base+trim*1000);
+    }
+    TEST_ASSERT_TRUE(d.writeRTC && d.markLow == (magnitude(trim)>60));
+  }
   for(int sec : {2,3,900}){
     Policy real;
     auto d = pair(real,0,sec*1000);

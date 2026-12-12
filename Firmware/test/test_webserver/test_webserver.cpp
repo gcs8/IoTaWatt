@@ -225,6 +225,17 @@ static void test_shared_chain_delete(){
   TEST_ASSERT_TRUE(History_log.isOpen() && SD.exists("/alias"));
 }
 
+static void test_delete_both_with_one_log(){
+  for(auto path : {IOTA_CURRENT_LOG_PATH,IOTA_HISTORY_LOG_PATH}){
+    Current_log.end(); History_log.end(); SD.reset();
+    Boot::begin(Boot::PowerOn,"one-log");
+    auto file = SD.open(path,FILE_WRITE); file.write("one"); file.close();
+    request({{"deletelog","both"}}); handleCommand();
+    TEST_ASSERT_EQUAL_INT(200,server.responses.at(0).code);
+    TEST_ASSERT_FALSE(SD.exists(path));
+  }
+}
+
 static void test_time_status_and_rotation(){
   Boot::begin(Boot::PowerOn, "clock");
   webGuard = {};
@@ -1178,6 +1189,7 @@ int main(int, char**){
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
   RUN_TEST(test_shared_chain_delete);
+  RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);
   return UNITY_END();
 }

@@ -25,7 +25,7 @@ enum Action : uint8_t { Hold, Slew, Step };
 struct Decision {
   Action action = Hold;
   int64_t target = 0;
-  bool writeRTC = false;
+  bool writeRTC = false, markLow = false;
   bool pair = false; // provenance of this correction, independent of the sticky label
 };
 
@@ -208,7 +208,9 @@ struct Policy {
     int64_t diff = magnitude(target / 1000 - rtc / 1000);
     bool sustained = loneIP == ip && now - uncontestedSince >= 15 * minute;
     bool write = peer || (target < era1 && ((rtc && diff <= 900) || (!trusted && sustained)));
-    return {step ? Step : Slew, target, write && diff >= 3, bool(peer)};
+    // A routine trim is not the origin of an independently trusted RTC.
+    bool markLow = !peer && (!trusted || diff > 60);
+    return {step ? Step : Slew, target, write && diff >= 3, markLow, bool(peer)};
   }
 };
 

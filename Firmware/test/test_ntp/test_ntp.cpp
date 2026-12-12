@@ -295,14 +295,20 @@ static void test_dns_timeout_and_sync(){
 }
 
 static void test_single_then_independent_probe(){
-  for(auto source : {ntpConfigured, ntpDHCP}){
+  // Exercise each reason independently: warm-boot label, sticky label
+  // with a weak marker, and a future log with a daily configured interval.
+  for(auto label : {TP::RtcLow, TP::Ntp2, TP::Rtc}){
     ntp = {}; clocks = ClockState{}; hostMillis = 2000;
-    timeValid = RTCrunning = true; Boot::low = true;
+    timeValid = RTCrunning = true; Boot::low = label == TP::Ntp2;
+    auto source = label == TP::Rtc ? ntpDHCP : ntpConfigured;
     ntpServers = source == ntpConfigured ? "router.lan" : nullptr;
     dhcpServer = source == ntpDHCP ? 1 : 0;
-    clocks.policy.status.source = TP::RtcLow;
+    clocks.policy.status.source = label;
     clocks.map.offset = 1800000000000LL;
-    Current_log.key = UTCtime()+900;
+    timeSynchInterval = 86400;
+    uint32_t start = label == TP::Rtc ? 3600 : 0;
+    Current_log.key = start ? UTCtime()+start+900 : 0;
+    clocks.lastExtra = start ? 1 : 0;
     auto answer = [&](ip_addr_t ip){
       dns(nullptr,&ip,cookie); timeSync(nullptr);
       TEST_ASSERT_NOT_NULL(onPacket);
@@ -314,23 +320,55 @@ static void test_single_then_independent_probe(){
       timeSync(nullptr);
     };
     for(int seconds : {2,7,62,117,122}){
-      hostMillis = seconds*1000;
+      hostMillis = (start+seconds)*1000;
       rtcSampleMs = millis(); rtcSample = UTCtime();
       TEST_ASSERT_EQUAL_UINT(10,timeSync(nullptr));
       TEST_ASSERT_EQUAL(seconds==122 ? ntpDefault : source, ntp.source);
       answer(seconds==122 ? 2 : 1);
-      if(seconds==117) TEST_ASSERT_TRUE(Boot::low && timeStatus().source==TP::RtcLow);
+      if(seconds==117) TEST_ASSERT_EQUAL(label,timeStatus().source);
     }
     TEST_ASSERT_TRUE(!Boot::low && timeStatus().source==TP::Ntp2 && RTCrunning);
     hostMillis += 5000;
     TEST_ASSERT_EQUAL_UINT(1000,timeSync(nullptr)); // no third probe
     TEST_ASSERT_EQUAL(Idle,ntp.phase);
   }
-  ntpServers=nullptr; dhcpServer=0; Current_log.key=0;
+  ntpServers=nullptr; dhcpServer=0; Current_log.key=0; timeSynchInterval=3600;
+}
+
+// Drive the real write-back path. Every successful trim resets the simulated
+// crystal drift, not the independent provenance of a previously trusted RTC.
+static void test_single_server_drift_keeps_veto(){
+  for(int ppm : {-20,20}){
+    clocks = {}; ntp = {}; Wire = {}; Boot::low = false;
+    TEST_ASSERT_TRUE(rtc.begin());
+    clocks.policy.status.source = TP::Rtc;
+    clocks.map.offset = 1800000000000LL;
+    timeValid = true;
+    int drift = 0, writes = 0;
+    for(unsigned i=0; i<=30*24*12; ++i){
+      hostMillis = i*5*TP::minute;
+      if(i) drift += ppm*300;
+      rtcSample = (clocks.map.utc(hostMillis) + drift)/1000;
+      rtcSampleMs = millis(); RTCrunning = true;
+      ntp.server = 1; ntp.seconds = ntpOf(UTCtime());
+      consume(hostMillis,0);
+      if(!RTCrunning){ ++writes; drift = 0; }
+      TEST_ASSERT_FALSE(Boot::rtcLow());
+    }
+    TEST_ASSERT_TRUE(writes > 0);
+    hostMillis += TP::hour;
+    rtcSampleMs = millis(); rtcSample = UTCtime(); RTCrunning = true;
+    ntp.seconds = ntpOf(UTCtime()+7200);
+    for(int ip : {2,3}){
+      ntp.server = ip;
+      TEST_ASSERT_FALSE(consume(hostMillis,0));
+    }
+    TEST_ASSERT_TRUE(timeStatus().conflict && timeStatus().source == TP::Rtc);
+  }
 }
 
 static void test_auto_rotation(){
-  clocks = ClockState{}; hostMillis = 0;
+  clocks = ClockState{}; hostMillis = 0; Boot::low = false;
   timeValid = RTCrunning = true;
   clocks.map.offset = clocks.policy.pairOffset = 1800000000000LL;
   clocks.policy.status.source = TP::Ntp2;
@@ -350,7 +388,7 @@ static void test_auto_rotation(){
 
 static void test_rotation_drift_and_outages(){
   for(int ppm : {-20,20}){
-    clocks = ClockState{}; Boot::restarts = rotations = 0;
+    clocks = ClockState{}; Boot::restarts = rotations = 0; Boot::low = false;
     timeValid = RTCrunning = true; History_log.key = 1802000000;
     clocks.map.offset = clocks.policy.pairOffset = 1800000000900LL;
     clocks.policy.status.source = TP::Ntp2;
@@ -410,6 +448,7 @@ int main(int, char**){
   RUN_TEST(test_calendar_integrity);
   RUN_TEST(test_pcf_holdover);
   RUN_TEST(test_dns_timeout_and_sync);
+  RUN_TEST(test_single_server_drift_keeps_veto);
   RUN_TEST(test_single_then_independent_probe);
   RUN_TEST(test_auto_rotation);
   RUN_TEST(test_rotation_drift_and_outages);

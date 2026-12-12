@@ -31,9 +31,10 @@ Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not 
       completed takeover. Offline (no NTP), a trusted RTC may only slew system time (rule 7 rate), never step it back.
 8. RTC write-back: compare the RTC to CONFIRMED NTP time projected via millis64 (not slewing system time); write when
    |diff| ≥ 3 s (integer seconds, avoids quantization thrash): from ntp2 at any diff; from a single source only if
-   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC (never era 1), then mark rtc_low.
+   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC (never era 1). Mark rtc_low only for a
+   single-source write to an untrusted/rtc_low RTC or a single-source correction greater than 60 seconds.
    An agreeing pair clears the marker even without a write. It survives warm restarts in a CRC-covered ledger
-   spare, not loss of ESP power. On ntp1 or log_ahead, seek one extra pool witness per sync interval at most.
+   spare, not loss of ESP power. On ntp1, rtc_low or log_ahead, seek one extra pool witness per sync interval at most.
 9. log_ahead when max(Current, History lastKey) > UTCtime() + 60 s: /status flag + one log line; dataLog keeps its
    wait. If log_ahead persists 7 days with ntp2 agreeing and a trusted RTC agreeing, rotate the logs automatically
    (quarantine-rename, never delete) and log it. Agreement uses a 5 s tolerance. Missing samples pause authorization

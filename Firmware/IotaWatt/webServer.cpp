@@ -1243,6 +1243,10 @@ void handleCommand(){
     bool current = arg == F("current") || arg == F("both");
     bool history = arg == F("history") || arg == F("both");
     if(!current && !history) return returnFail(F("Specify current, history, or both."), 400);
+    if(current && history){
+      current = SD.exists(IOTA_CURRENT_LOG_PATH);
+      history = SD.exists(IOTA_HISTORY_LOG_PATH);
+    }
     // Preflight both *before* retiring either writer, then check again at unlink.
     if((current && !sdCanRemove(IOTA_CURRENT_LOG_PATH, &Current_log)) ||
        (history && !sdCanRemove(IOTA_HISTORY_LOG_PATH, &History_log)))

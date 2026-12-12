@@ -18,7 +18,7 @@ struct ClockState {
   TP::LogWatch logs;
   uint64_t retryAt = 0;
   uint32_t lastSync = 0, lastNotice = 0, lastReply = 0, lastExtra = 0;
-  uint8_t collecting = 0;
+  uint8_t collecting = 0, disputeMinutes = 5;
   bool extra = false, probeDue = false;
 };
 static_assert(sizeof(ClockState) <= 304, "time service heap budget");
@@ -249,6 +249,10 @@ void finish(){
 }
 }
 
+static uint32_t syncInterval(){
+  return timeStatus().ahead && timeSynchInterval > 3600 ? 3600 : timeSynchInterval;
+}
+
 // Consume the timestamp at receipt. A late dispatch changes its projection,
 // not its offset, RTT, or the interval between independent observations.
 static bool consume(uint64_t now, uint32_t elapsed){
@@ -270,10 +274,12 @@ static bool consume(uint64_t now, uint32_t elapsed){
   applyClock(now, d);
   ntpSynced = true;
   clocks.lastNotice = clocks.lastSync = now / 1000;
-  if(d.writeRTC) disciplineRTC(d.target / 1000, now, !d.pair);
+  if(!p.status.conflict) clocks.disputeMinutes = 5;
+  if(d.writeRTC) disciplineRTC(d.target / 1000, now, d.markLow);
   else if(d.pair && RTCrunning) Boot::setRtcLow(false); // confirmed without a write
-  clocks.probeDue = !d.pair && !clocks.extra && (p.status.source == TP::Ntp1 || p.status.ahead) &&
-                    ntpSyncDue(clocks.lastSync, clocks.lastExtra, timeSynchInterval);
+  bool weak = p.status.source == TP::Ntp1 || p.status.source == TP::RtcLow || Boot::rtcLow();
+  clocks.probeDue = !d.pair && !clocks.extra && (weak || p.status.ahead) &&
+                    ntpSyncDue(clocks.lastSync, clocks.lastExtra, syncInterval());
   return true;
 }
 
@@ -297,12 +303,11 @@ uint32_t timeSync(serviceBlock*){
       return 1;
     }
     checkLogs(now);
-    uint32_t interval = timeSynchInterval;
+    uint32_t interval = syncInterval();
     // Revisit the single-IP write-back once it is eligible; don't poll
     // a permanently failed RTC every minute after the 15-minute window.
     if(clocks.policy.loneIP && !RTCrunning && interval > 60 &&
        now - clocks.policy.uncontestedSince < 16 * TP::minute) interval = 60;
-    if(timeStatus().ahead && interval > 3600) interval = 3600;
     if(!WiFi.isConnected() || now < clocks.retryAt) return 1000;
     clocks.extra = clocks.probeDue;
     if(clocks.extra){
@@ -340,7 +345,10 @@ uint32_t timeSync(serviceBlock*){
       if(clocks.collecting == 4){
         ntp.from = ntp.source < ntpDefault ? ntp.source + 1 : ntpConfigured;
         clocks.collecting = 0;
-        if(timeStatus().conflict) clocks.retryAt = now + 5 * TP::minute;
+        if(timeStatus().conflict){
+          clocks.retryAt = now + clocks.disputeMinutes * TP::minute;
+          clocks.disputeMinutes = clocks.disputeMinutes < 30 ? clocks.disputeMinutes * 2 : 60;
+        }
       }
       return 1000;
     }
