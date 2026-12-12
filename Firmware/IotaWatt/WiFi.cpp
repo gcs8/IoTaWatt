@@ -166,6 +166,7 @@ static bool activeSetup(uint32_t now){
 }
 
 void wifiPortalPoll(){
+  webPollSetupNetwork();
   if(queuedKey){
     // This runs before handleClient(). Start the grace period on the first
     // pass *after* send(202) returns, not when the request was accepted.

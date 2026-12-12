@@ -55,7 +55,12 @@ void setUp(void){
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
-void tearDown(void){ hostPortal = false; WiFi = {}; webSetupNetwork(); }
+void tearDown(void){
+  hostPortal = false; WiFi = {};
+  const auto saved = hostMillis;
+  webPollSetupNetwork(); hostMillis += 10000; webPollSetupNetwork();
+  hostMillis = saved;
+}
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
@@ -557,6 +562,41 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = true;
 }
 
+static void checkLanStatus(){
+  request({{"stats", ""}}); server._uri = "/status";
+  server.client().ip = IPAddress(192,168,4,20);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE,
+                    webRequestHook("GET", "/status", &server.client(), nullptr));
+  handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"].is<JsonObject>());
+}
+
+static void test_routed_peer_before_setup(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  checkLanStatus();
+}
+
+static void test_station_leased_setup_address(){
+  WiFi.staIP = WiFi.softAPIP();
+  checkLanStatus();
+  webSetupNetwork(); webPollSetupNetwork(); // even during the drain, this is a live STA socket
+  checkLanStatus();
+}
+
+static void test_routed_peer_after_setup_drain(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  WiFi.mode |= WIFI_AP; webSetupNetwork();
+  hostMillis = UINT32_MAX - 5000ULL;
+  webPollSetupNetwork();
+  hostMillis += 12000;                 // mode change hasn't completed yet
+  WiFi.mode = 1; webPollSetupNetwork();
+  hostMillis += 9999; webPollSetupNetwork();
+  request({}); server.client().ip = IPAddress(192,168,4,20);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
+  hostMillis += 5001; webPollSetupNetwork();
+  checkLanStatus();
+}
+
 static void test_station_lan_overlaps_default_setup_subnet(){
   WiFi.staIP = IPAddress(192,168,4,20); wifiConnectTime = 1;
   for(bool open : {false, true}){
@@ -589,7 +629,7 @@ static void test_fallback_setup_origin(){
 }
 
 static void test_setup_peer_on_station_address(){
-  hostPortal = true; WiFi.mode |= WIFI_AP;
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
   request({{"stats", ""}}); server._uri = "/status";
   auto& client = server.client();
   client.ip = IPAddress(192,168,4,73); // local address is still the station's
@@ -602,6 +642,7 @@ static void test_setup_peer_on_station_address(){
 }
 
 static void test_buffered_setup_socket_after_close(){
+  webSetupNetwork();
   hostPortal = false; WiFi.mode = 1; // SDK already dropped the AP mode bit
   request({});
   auto& client = server.client();
@@ -616,7 +657,7 @@ static void test_buffered_setup_socket_after_close(){
 }
 
 static void test_ap_hook_preserves_lan_polling(){
-  hostPortal = true; WiFi.mode |= WIFI_AP; hostSetupUses = 0;
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork(); hostSetupUses = 0;
   request({{"stats", ""}}); server._uri = "/status";
   auto hook = [](const char* method, const char* path){
     return webRequestHook(method, path, &server.client(), nullptr);
@@ -640,7 +681,7 @@ static void test_ap_hook_preserves_lan_polling(){
 }
 
 static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
-  hostPortal = true;
+  hostPortal = true; webSetupNetwork();
   hostWifiSwitches.clear();
   request({}); server.client().local = WiFi.softAPIP(); server._uri = "/command"; server.argv["restart"] = "yes";
   handleRequest();
@@ -1331,6 +1372,7 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);
   RUN_TEST(test_future_groups_complete);
@@ -1361,6 +1403,8 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_station_leased_setup_address);
+  RUN_TEST(test_routed_peer_after_setup_drain);
   RUN_TEST(test_station_lan_overlaps_default_setup_subnet);
   RUN_TEST(test_fallback_setup_origin);
   RUN_TEST(test_setup_peer_on_station_address);

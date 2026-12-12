@@ -15,6 +15,7 @@ static const char* deviceName = "IotaWatt";
 static uint32_t UTCtime(){ return 1001 + hostMillis / 1000; }
 static void purgeAuthSessions(){}
 static bool webSetupNetwork(){ return true; }
+static void webPollSetupNetwork(){}
 static void wifiRoamConnected(){}
 static void wifiRoamDisconnected(uint32_t){}
 #define log(...) ((void)0)

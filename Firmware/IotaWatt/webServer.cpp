@@ -238,28 +238,40 @@ static void unavailable(){
   server.send(503, txtPlain_P, F("Unavailable during recovery"));
 }
 
-// Keep the AP network after shutdown: a buffered request can outlive its
-// interface. Core 3 softAPIP() reads this same SDK record, without the mask.
-static uint32_t setupIP = wifiSetupAddress(0, 0), setupMask = IPAddress(255,255,255,0);
+// A buffered request can outlive the AP, but its prefix may also be a
+// routed LAN. Reserve it only from successful setup through socket drain.
+static uint32_t setupIP = 0, setupMask = 0;
+static uint64_t setupDrainUntil = 0;
 bool webSetupNetwork(){
   ip_info ap{};
   if(wifi_get_ip_info(SOFTAP_IF, &ap) && ap.ip.addr && ap.netmask.addr){
     setupIP = ap.ip.addr;
     setupMask = ap.netmask.addr;
+    setupDrainUntil = 0;
     return true;
   }
   return false;
 }
 
+void webPollSetupNetwork(){
+  if(!setupIP) return;
+  if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
+  else if(!setupDrainUntil) setupDrainUntil = monotonicMillis() + 10000;
+  else if(monotonicMillis() >= setupDrainUntil) setupIP = setupMask = 0;
+}
+
 static bool setupClient(WiFiClient& client){
-  // lwIP may accept the station address on the AP interface.
-  if(uint32_t(client.localIP()) == setupIP) return true;
+  if(!setupIP || !setupMask) return false;
+  // lwIP may accept the station address on the AP interface. A new STA
+  // lease can also reuse the former AP address while sockets drain.
+  const uint32_t sta = WiFi.isConnected() ? uint32_t(WiFi.localIP()) : 0;
+  if(uint32_t(client.localIP()) == setupIP && setupIP != sta) return true;
   const uint32_t peer = client.remoteIP();
   if((peer ^ setupIP) & setupMask) return false;
   // The cached AP subnet can be today's LAN. If both match, the local
   // address decides; the hook still requires a live station socket.
-  const uint32_t sta = WiFi.localIP(), mask = WiFi.subnetMask();
-  return !WiFi.isConnected() || !sta || !mask || ((peer ^ sta) & mask);
+  const uint32_t mask = WiFi.subnetMask();
+  return !sta || !mask || ((peer ^ sta) & mask);
 }
 
 // Keep credential entry on the AP's own origin, never a captive probe URL.
