@@ -109,7 +109,6 @@ inline bool      RTCrunning = true;
 inline bool      RTClowBat = false, localAccess = false;
 inline uint8_t*  adminH1 = nullptr;
 inline uint8_t*  userH1 = nullptr;
-inline char*     updateClass = (char*)"NONE";
 inline ScriptSet* outputs = new ScriptSet();
 
 // ---- hooks the handlers call (recorded) ----
@@ -137,13 +136,6 @@ inline float sampleVoltage(uint8_t, float) { return hostVrms; }
 inline float samplePhase(uint8_t, uint8_t, int) { return 1.25f; }
 inline int   sampleCycle(IotaInputChannel*, IotaInputChannel*, int = 0, int = 0) { return hostSampleCycleRc; }
 inline void  getSamples() { server.send(200, "text/plain", "samples"); }
-inline bool  installUpdate(String) { return false; }
-inline int   hostUnpackCalls = 0;
-inline bool  unpackUpdate(String) { hostUnpackCalls++; return false; }
-inline std::vector<std::string> hostLocalUnpacks;     // versions handed to unpackLocalUpdate()
-inline bool  hostLocalUnpackResult = false;
-inline bool  unpackLocalUpdate(String v) { hostLocalUnpacks.push_back(v.str()); return hostLocalUnpackResult; }
-#define IOTA_UPDATE_KEY_PATH  "/iotawatt/update.key"
 #ifndef IOTAWATT_HOST_FEED                         // the real GetFeedData.cpp in its own tests
 inline uint32_t getFeedData() { return 0; }          // GetFeedData.cpp: uint32_t getFeedData()
 #else

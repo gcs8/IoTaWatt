@@ -59,12 +59,10 @@ static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 charact
 #include <Crypto.h>
 #include <AES.h>
 #include <SHA256.h>
-#include <Ed25519.h>
 
 #include "messageLog.h"
 #include "utilities.h"
 #include "webServer.h"
-#include "updater.h"
 #include "samplePower.h"
 #include "integrator.h"
 #include "auth.h"
@@ -102,21 +100,14 @@ extern simSolar *simsolar;
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #define IOTA_MESSAGE_LOG_PATH "/iotawatt/iotamsgs.txt"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
-#define IOTA_UPDATE_KEY_PATH  "/iotawatt/update.key"      // local OTA: HMAC key (never served)
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
 #define IOTA_CONFIG_OLD_PATH  "/config-1.txt"
 #define IOTA_CONFIG_BAD_PATH  "/config-bad.txt"
 #define IOTA_TABLE_PATH       "/tables.txt"
-#define IOTA_NEW_TABLE_PATH   "/table+1.txt"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
-#define IOTA_UPDATE_HOST      "iotawatt.com"
-#define IOTA_VERSIONS_PATH    "/firmware/versions.json"
-#define IOTA_VERSIONS_DIR     "/firmware/bin/"     
-#define IOTA_TABLE_DIR        "/download/tables/"
 
 extern char* deviceName;
-extern bool  localUpdatesAllowed;             // "localupdates" device setting: accept unsigned (HMAC) uploads
 extern bool  wifiRoam;                        // "roam" device setting: move to stronger access points (wifiRoam.h)
 extern bool  webuiFromSD;                     // "sdwebui" device setting: serve web UI files from SD (webui.h)
 extern char* ntpServers;                      // "ntp" device setting: time servers (nullptr = automatic)
@@ -262,7 +253,6 @@ extern tzRule*  timezoneRule;                  // Rule for DST
 extern uint32_t programStartTime;              // Time program started (UnixTime)
 extern uint32_t timeSynchInterval;             // Interval (sec) to roll NTP forward and try to refresh
 extern uint32_t statServiceInterval;           // Interval (sec) to invoke statService
-extern uint32_t updaterServiceInterval;        // Interval (sec) to check for software updates
 
 extern bool     hasRTC;
 extern bool     RTCrunning;
@@ -274,13 +264,10 @@ extern bool     sampling;                       // All channels have been sample
 extern char     ledColor[13];                   // Pattern to display led, each char is 500ms color - R, G, Blank
 extern uint8_t  ledCount;                       // Current index into cycle
 
-      // ****************************** Firmware update ****************************
+      // Encoding tables
 
-extern char*          updateClass;            // NONE, MAJOR, MINOR, BETA, ALPHA, TEST
-extern const uint8_t  publicKey[32];
 extern const char     hexcodes_P[];
 extern const char     base64codes_P[];
-extern long           tableVersion;
 
 // ************************ ADC sample pairs ************************************
 
@@ -304,7 +291,6 @@ uint32_t  statService(struct serviceBlock*);
 uint32_t  EmonService(struct serviceBlock*);
 uint32_t  influxService(struct serviceBlock*);
 uint32_t  timeSync(struct serviceBlock*);
-uint32_t  updater(struct serviceBlock*);
 void wifiStart();
 void wifiRefreshName();
 void wifiPortalPoll();

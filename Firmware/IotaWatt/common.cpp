@@ -141,7 +141,6 @@ simSolar *simsolar = nullptr;
 // Define filename Strings of system files.          
 
 char* deviceName;             
-bool  localUpdatesAllowed = false;            // "localupdates" device setting: accept unsigned (HMAC) uploads
 bool  wifiRoam = false;                        // "roam" device setting: move to stronger access points (wifiRoam.h)
 bool  webuiFromSD = false;                    // "sdwebui" device setting: serve web UI files from SD (webui.h)
 char* ntpServers = nullptr;                   // "ntp" device setting: time servers (nullptr = automatic)
@@ -241,7 +240,6 @@ tzRule*  timezoneRule = nullptr;             // Rule for DST
 uint32_t programStartTime = 0;               // Time program started (UnixTime)
 uint32_t timeSynchInterval = 3600;           // Interval (sec) to roll NTP forward and try to refresh
 uint32_t statServiceInterval = 1;            // Interval (sec) to invoke statService
-uint32_t updaterServiceInterval = 60*60;     // Interval (sec) to check for software updates 
 
 bool     hasRTC = false;
 bool     RTCrunning = false;
@@ -253,16 +251,8 @@ bool     sampling = false;                   // All channels have been sampled
 char     ledColor[13];                       // Pattern to display led, each char is 500ms color - R, G, Blank
 uint8_t  ledCount;                           // Current index into cycle
 
-      // ****************************** Firmware update ****************************
+      // Encoding tables
       
-char *updateClass = nullptr;                                   // NONE, MAJOR, MINOR, BETA, ALPHA, TEST
-long tableVersion = -1;
-
-const uint8_t publicKey[32] PROGMEM = {
-                        0x7b, 0x36, 0x2a, 0xc7, 0x74, 0x72, 0xdc, 0x54,
-                        0xcc, 0x2c, 0xea, 0x2e, 0x88, 0x9c, 0xe0, 0xea,
-                        0x3f, 0x20, 0x5a, 0x78, 0x22, 0x0c, 0xbc, 0x78,
-                        0x2b, 0xe6, 0x28, 0x5a, 0x21, 0x9c, 0xb7, 0xf3}; 
 const char hexcodes_P[] PROGMEM = "0123456789abcdef";
 const char base64codes_P[] PROGMEM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";  
 

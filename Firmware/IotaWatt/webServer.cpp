@@ -13,7 +13,8 @@
 #include "sdPath.h"
 #include "configFile.h"
 #include "sdDelete.h"
-#include "releaseVersion.h"
+#include "updateImage.h"
+#include "updatePull.h"
 
 
 /*
@@ -174,7 +175,9 @@ static const char rDSTtest[]  PROGMEM = "/DSTtest";
 static const char rWifi[]     PROGMEM = "/wifi";
 static const char rWifiScan[] PROGMEM = "/wifi/scan";
 static const char rUpdUpload[] PROGMEM = "/update/upload";
-static const char rUpdKey[]   PROGMEM = "/update/key";
+static const char rUpdMode[]  PROGMEM = "/update/mode";
+static const char rUpdSD[]    PROGMEM = "/update/sd";
+static const char rUpdURL[]   PROGMEM = "/update/url";
 
 static const webRoute webRoutes[] PROGMEM = {
   {rStatus,   HTTP_GET,    authUser,  handleStatus},
@@ -198,7 +201,9 @@ static const webRoute webRoutes[] PROGMEM = {
   {rWifi,     HTTP_POST,   authAdmin, handleWifiChange},      // control plane (wifiSwitch.h)
   {rWifiScan, HTTP_GET,    authAdmin, handleWifiScan},
   {rUpdUpload, HTTP_POST,  authAdmin, nullptr},               // local firmware update: server.on() (Setup.cpp)
-  {rUpdKey,   HTTP_POST,   authAdmin, handleUpdateKey},
+  {rUpdMode,  HTTP_POST,   authAdmin, handleUpdateMode},
+  {rUpdSD,    HTTP_POST,   authAdmin, handleUpdateSD},
+  {rUpdURL,   HTTP_POST,   authAdmin, handleUpdateURL},
 };
 
 static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
@@ -254,6 +259,7 @@ bool webSetupNetwork(){
 }
 
 void webPollSetupNetwork(){
+  OTA::expire();
   if(!setupIP) return;
   if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
   else if(!setupDrainUntil) setupDrainUntil = monotonicMillis() + 10000;
@@ -517,7 +523,7 @@ static String contentType(const String& path, const String& fallback){
 
 static bool protectedSettings(const String& lower){
   return lower.startsWith(F("/iotawatt/auth.")) || lower.startsWith(F("/iotawatt/config.")) ||
-         lower == F(IOTA_UPDATE_KEY_PATH);
+         lower.startsWith(F("/iotawatt/trust.")) || lower.startsWith(F("/iotawatt/update."));
 }
 
 bool loadFromSdCard(String path){
@@ -1100,12 +1106,13 @@ void handleStatus(){
     JsonDocument jsonDoc;
     JsonObject root = jsonDoc.to<JsonObject>();
 
+    OTA::status(root);
     if(server.hasArg(F("device"))){
       JsonObject device = root[F("device")].to<JsonObject>();
       device[F("name")] = deviceName;
       device[F("timediff")] = localTimeDiff;
       device[F("allowdst")] = timezoneRule?true:false;
-      device[F("update")] = updateClass;
+      device[F("update")] = F("NONE"); // legacy status field
     }
     
     if(!hasSD || server.hasArg(F("stats"))){
@@ -1126,6 +1133,7 @@ void handleStatus(){
       stats[F("stack")] = ESP.getFreeHeap();
       trace(T_WEB,14);
       stats[F("version")] = IOTAWATT_VERSION;
+      stats[F("build")] = Boot::ledger.build;
       stats[F("product")] = IOTAWATT_PRODUCT;
       trace(T_WEB,14);
       stats[F("frequency")] = frequency;
@@ -1608,18 +1616,9 @@ void handleWifiScan(){
     
 
 /*****************************************************************************************************
- * Local firmware update: POST /update/upload (multipart, admin) with a release file (scripts/
- * make_release.py). Stored as download/upload.tmp, renamed to download/<version>.bin from its header,
- * then checked with unpackLocalUpdate() (the release key built into this firmware, or the update-key
- * HMAC when allowed) and installed. POST /update/key sets the update key (key = 64 hex digits; empty
- * removes it).
- *
- * Both change the firmware or what it accepts, so beyond the admin check they require (S11, S13):
- *  - an admin password: without one, any page a browser on the network opens could post here;
- *  - a real Digest login: "local access without a password" (localAccess) doesn't count here;
- *  - the header X-IotaWatt-Update. Another web site can't send it: a cross-site request with a custom
- *    header needs a CORS preflight, which this server never grants. The update page sends it.
- * A release older than the running firmware is refused unless the request says ?older=yes.
+ * Every source and policy change requires an admin password, a real Digest login
+ * and a custom header (a cross-site form cannot supply it). The upload callback
+ * runs before the dispatcher and must also check at START, before writing to SD.
  ****************************************************************************************************/
 
 enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUpdateNotLoggedIn, localUpdateNoHeader };
@@ -1631,7 +1630,7 @@ enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUp
 static localUpdateRefusal localUpdateCheck(){
   if( ! adminH1) return localUpdateNoAdminPassword;
   if( ! auth(authAdmin)) return localUpdateNotLoggedIn;
-  if( ! server.hasHeader(F("X-IotaWatt-Update"))) return localUpdateNoHeader;
+  if(server.header(F("X-IotaWatt-Update")) != F("1")) return localUpdateNoHeader;
   return localUpdateOK;
 }
 
@@ -1655,14 +1654,14 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
 
 static bool uploadUnsafe = false;
 static bool uploadAuthorized = false;             // this request's upload passed localUpdateCheck()
-static String uploadRequest;                      // that request's Authorization: identifies it in the done handler
+static String uploadRequest;                      // that request's Authorization: identifies *** in the done handler
 static bool uploadReceived = false;               // and its file part was stored completely
 static uint32_t uploadSize = 0;
-static const char* uploadError = nullptr;         // why the file part wasn't stored (S16)
+static PGM_P uploadError = nullptr;         // why the file part wasn't stored (S16)
 static uint32_t uploadStartMs = 0;                // when the file part started arriving (B143)
-#define UPLOAD_MAX_BYTES 2000000                  // a release: 1 MB firmware + the web UI, with room to spare
 
-        // Room on the SD card for an upload: the file and its unpacked copy (S16). Unknown: go ahead.
+
+        // Room for a single staged image. Unknown: attempt checked writes.
 static bool sdHasRoom(uint64_t bytes){
   fs::FSInfo64 info;
   if( ! SDFS.info64(info)) return true;
@@ -1688,11 +1687,16 @@ void handleUpdateUpload(){
       uploadAuthorized = false;
       return; // the done handler answers the authorized request once
     }
-    if( ! sdHasRoom(2 * (uint64_t)UPLOAD_MAX_BYTES)){
-      uploadError = "the SD card is too full (an update needs 4 MB free)";
+    if( ! sdHasRoom(OTA::MaxBytes)){
+      uploadError = PSTR("the SD card is too full");
       return;
     }
     uploadFile = SD.open("download/upload.tmp", FILE_WRITE);
+    if(!uploadFile || uploadFile.size()){
+      if(uploadFile) uploadFile.close();
+      uploadError = PSTR("cannot create staging file");
+      return;
+    }
     uploadStartMs = millis();
           // The request is received inside one server.handleClient() call, so the sampling and logging
           // services don't run until it is done: the data has a gap for the length of the transfer, and
@@ -1712,8 +1716,8 @@ void handleUpdateUpload(){
           // data logging), and every write checked (a full card).
     if( ! uploadFile || uploadError) return;
     uploadSize += upload.currentSize;
-    if(uploadSize > UPLOAD_MAX_BYTES) uploadError = "too large for a release";
-    else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = "SD card full";
+    if(uploadSize > OTA::MaxBytes) uploadError = PSTR("too large for a release");
+    else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = PSTR("SD card full");
     if(uploadError){
       uploadFile.close();
       sdRemove("download/upload.tmp");
@@ -1734,6 +1738,22 @@ void handleUpdateUpload(){
   }
 }
 
+static void installStaged(const String& path, OTA::Intent::Source source, uint32_t expected){
+  File file = SD.open(path.c_str(),FILE_READ);
+  OTA::Intent result{};
+  int code = 400;
+  if(file && !file.isDirectory() && (source == OTA::Intent::SDCard || file.size() == expected))
+    code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result);
+  if(file) file.close();
+  if(source != OTA::Intent::SDCard) sdRemove(path);
+  if(code == 409) return returnFail(F("Older build. Allow downgrade to install."),409);
+  if(code != 200) return returnFail(F("Image rejected. Check format, signature and policy."),code);
+  server.sendHeader(F("X-IotaWatt-Build"),result.build);
+  server.send(200,txtPlain_P,F("Firmware installed, restarting."));
+  delay(1000);
+  Boot::restart(Boot::Update);
+}
+
 void handleUpdateUploadDone(){
         // The file must be this request's own (S13): an earlier request's upload whose done handler the
         // library skipped has a different Authorization. Never carried over.
@@ -1745,8 +1765,9 @@ void handleUpdateUploadDone(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   if(unsafe) return returnFail(F("Unsafe SD delete"), 409);
   if(uploadError){
-    log("Updater: upload not stored: %s.", uploadError);
-    server.send(413, txtPlain_P, String(F("Upload not stored: ")) + uploadError + ".");
+    String reason(FPSTR(uploadError));
+    log("Updater: upload not stored: %s.", reason.c_str());
+    server.send(413, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
     uploadError = nullptr;
     return;
   }
@@ -1754,80 +1775,43 @@ void handleUpdateUploadDone(){
     server.send(400, txtPlain_P, F("No release file received."));
     return;
   }
-  File f = SD.open("download/upload.tmp", FILE_READ);
-  char header[17] = {0};
-  if( ! f || f.read((uint8_t*)header, 16) != 16 || memcmp(header, "IotaWatt", 8) != 0){
-    if(f) f.close();
-    sdRemove("download/upload.tmp");
-    server.send(400, txtPlain_P, F("Not an IoTaWatt release file."));
-    return;
-  }
-  f.close();
-  String version(header + 8);
-  if( ! releaseVersionValid(version.c_str())){
-    sdRemove("download/upload.tmp");
-    server.send(400, txtPlain_P, F("Invalid version in release header."));
-    return;
-  }
-  if(releaseVersionCompare(version.c_str(), IOTAWATT_VERSION) < 0 && ! server.arg(F("older")).equals("yes")){   // B104
-    sdRemove("download/upload.tmp");
-    log("Updater: uploaded release %s is older than %s, not installed.", version.c_str(), IOTAWATT_VERSION);
-    server.send(409, txtPlain_P, F("This release is older than the installed firmware. Allow an older version to install it."));
-    return;
-  }
-  String path = "download/" + version + ".bin";
-  if(!sdRemove(path)) return returnFail(F("Unsafe SD delete"), 409);
-  if( ! SDFS.rename("download/upload.tmp", path.c_str())){
-    sdRemove("download/upload.tmp");
-    server.send(500, txtPlain_P, F("Cannot store the release on the SD card."));
-    return;
-  }
-  log("Updater: uploaded release %s", version.c_str());
-  if( ! unpackLocalUpdate(version)){
-    sdRemove(path.c_str());
-    server.send(400, txtPlain_P, F("Release not accepted (signature, update key, or format). See the message log."));
-    return;
-  }
-  if( ! installUpdate(version)){
-    server.send(500, txtPlain_P, F("Firmware update failed. See the message log."));
-    return;
-  }
-  sdRemove(path.c_str());                          // installed: the release file isn't needed any more
-  log("Updater: firmware %s installed from upload, restarting.", version.c_str());
-  server.sendHeader(F("X-IotaWatt-Version"), version);      // B139: the page compares this with what the
-  server.send(200, txtPlain_P, F("Firmware installed, restarting."));   // device reports after the restart
-  delay(1000);
-  Boot::restart(Boot::Update);
+  installStaged("download/upload.tmp", OTA::Intent::Upload, uploadSize);
 }
 
-void handleUpdateKey(){
+void handleUpdateMode(){
   if(localUpdateAnswer(localUpdateCheck())) return;
-  String key = server.arg(F("key"));
-  if(key.length() == 0){
-    if(!sdRemove(IOTA_UPDATE_KEY_PATH)) return returnFail(F("Unsafe SD delete"), 409);
-    log("Updater: update key removed.");
-    server.send(200, txtPlain_P, F("Update key removed."));
-    return;
+  int code = OTA::change(server.arg(F("mode")), server.arg(F("pem")),
+    server.arg(F("also_release")) == F("yes"), server.arg(F("persistent")) == F("yes"),
+    server.arg(F("confirm")) == F("unsigned"));
+  if(code == 200) return returnOK();
+  returnFail(F("Policy not saved. Check key, confirmation and SD card."),code);
+}
+
+void handleUpdateSD(){
+  if(localUpdateAnswer(localUpdateCheck())) return;
+  String path = server.arg(F("path"));
+  if(!sdPathSafe(path.c_str()) || !path.endsWith(F(".bin")) || path.length()!=strlen(path.c_str()))
+    return returnFail(F("Use an absolute .bin path"),400);
+  installStaged(path,OTA::Intent::SDCard,0);
+}
+
+void handleUpdateURL(){
+  if(localUpdateAnswer(localUpdateCheck())) return;
+  const String path = F("download/upload.tmp");
+  SD.mkdir("download");
+  if(!sdRemove(path)) return returnFail(F("Unsafe SD delete"),409);
+  if(!sdHasRoom(OTA::MaxBytes)) return returnFail(F("SD card full"),413);
+  File out = SD.open(path.c_str(),FILE_WRITE);
+  if(!out || out.size()) return returnFail(F("Cannot stage image"),500);
+  uint32_t length = 0;
+  log("Update: pulling HTTPS image; logging paused");
+  bool ok = OTA::pull(server.arg(F("url")),server.arg(F("tls_key")),out,length);
+  out.close();
+  if(!ok){
+    sdRemove(path);
+    return returnFail(F("HTTPS pull failed; check URL and TLS key"),502);
   }
-        // 32 random bytes as 64 hex digits (the Firmware Update page generates one). Not a passphrase:
-        // a release file made with the key must not allow guessing it offline (S12).
-  key.toLowerCase();
-  bool hex = key.length() == 64;
-  for(unsigned int i = 0; hex && i < key.length(); i++) hex = isxdigit((unsigned char)key[i]);
-  if( ! hex){
-    server.send(400, txtPlain_P, F("The update key must be 64 hexadecimal digits (32 random bytes). Use Generate."));
-    return;
-  }
-  if(!sdRemove(IOTA_UPDATE_KEY_PATH)) return returnFail(F("Unsafe SD delete"), 409);
-  File f = SD.open(IOTA_UPDATE_KEY_PATH, FILE_WRITE);
-  if( ! f){
-    server.send(500, txtPlain_P, F("Cannot write the update key."));
-    return;
-  }
-  f.write((const uint8_t*)key.c_str(), 64);
-  f.close();
-  log("Updater: update key set.");
-  server.send(200, txtPlain_P, F("Update key set."));
+  installStaged(path,OTA::Intent::HTTPS,length);
 }
 
 void handleDSTtest(){

@@ -131,8 +131,6 @@ static bool applyConfig(ConfigFile& config){
 
   //************************************** Process misc first level stuff **************************
   
-  delete[] updateClass;
-  updateClass = charstar(Config[F("update")] | "NONE");
 
   localTimeDiff = 60.0 * jFloat(Config[F("timezone")]);
     
@@ -344,7 +342,6 @@ bool configDevice(const char* JsonStr){
   }
   webuiFromSD = jBool(device[F("sdwebui")]);                                 // web UI files from SD instead of embedded (webui.h)
   wifiRoam = jBool(device[F("roam")]);                     // opt-in (wifiRoam.h)
-  localUpdatesAllowed = jBool(device[F("localupdates")]);   // admin opt-in for unsigned uploads (releaseFile.cpp)
 
         // Time servers: blank or missing = automatic (DHCP option 42, then the defaults).
 

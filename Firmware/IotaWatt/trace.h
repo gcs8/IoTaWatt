@@ -47,7 +47,7 @@ inline uint8_t traceStart(const volatile uint32_t* ring){
 #define T_LOG 2            // dataLog
 #define T_Emoncms 3        // Emoncms uploader
 #define T_GFD 4            // GetFeedData
-#define T_UPDATE 5         // updater
+// Trace ID 5 reserved for historical update traces.
 #define T_SETUP 6          // Setup
 #define T_influx 7         // influxDB
 #define T_SAMP 8           // sampleCycle

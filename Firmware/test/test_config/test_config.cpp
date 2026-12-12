@@ -70,7 +70,6 @@ static void test_full_config(void){
   TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   TEST_ASSERT_EQUAL_STRING("house", deviceName);
-  TEST_ASSERT_EQUAL_STRING("MAJOR", updateClass);
   TEST_ASSERT_EQUAL_INT32(-300, localTimeDiff);
   TEST_ASSERT_EQUAL_STRING("http://proxy.lan", HTTPSproxy);
   TEST_ASSERT_NOT_NULL(timezoneRule);

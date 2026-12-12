@@ -147,7 +147,6 @@ declare_uploaders();
 
 //************************************* Process Config file *****************************************
   deviceName = charstar(F(DEVICE_NAME));
-  updateClass = charstar(F("NONE"));
 
   if(hasSD) startSDServices();
   else authNoCard();                    // a unit that had a password stays locked until the card mounts
@@ -206,8 +205,6 @@ static void startSDServices(){
     log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",
         prior.uptimeMs, prior.minHeap, prior.minBlock, prior.reason, prior.lastTag, prior.priorTrace);
   }
-  copyUpdate(String(IOTAWATT_VERSION));
-  releaseCleanup(IOTAWATT_VERSION);
 
         // B144: the passwords first: their file records the device name they were made with (the Digest
         // realm), and a configuration naming another device mustn't change it, or every login fails.
@@ -226,7 +223,6 @@ static void startSDServices(){
   // No SD means no password file. Don't even register the upload handlers until auth is loaded.
   server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
   server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
-  NewService(updater, T_UPDATE);
   NewService(dataLog, T_datalog);
   NewService(historyLog, T_history);
 }
