@@ -52,7 +52,7 @@ void setUp(void){
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
-void tearDown(void){}
+void tearDown(void){ hostPortal = false; }
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
@@ -64,6 +64,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FLOAT_WITHIN(0.001, 643.25f, d["stats"]["cyclerate"].as<float>());
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Reimagined", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
+  TEST_ASSERT_TRUE(d["stats"]["wifi_restarts"] == 3);
   TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
   TEST_ASSERT_TRUE(d["stats"]["time_conflict"] == false);
   RTCrunning = true; RTClowBat = false;
@@ -547,6 +548,28 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = false;                                         // control plane: admin only
   TEST_ASSERT_EQUAL_INT(401, post("Home", "longenough").code);
   hostAdminResult = true;
+}
+
+static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
+  hostPortal = true;
+  hostWifiSwitches.clear();
+  request({}); server._uri = "/command"; server.argv["restart"] = "yes";
+  handleRequest();
+  TEST_ASSERT_EQUAL(302, server.responses.back().code);
+  TEST_ASSERT_EQUAL(0, ESP.restarts);
+  auto submit = [](const char* origin){
+    request({{"ssid", "test"}}); server._uri = "/wifi"; server._method = HTTP_POST;
+    server.reqHeaders["Host"] = "192.168.4.1"; server.reqHeaders["Origin"] = origin;
+    handleRequest();
+    return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(403, submit("http://other.invalid"));
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL(401, submit("http://192.168.4.1"));
+  hostAdminResult = true;
+  TEST_ASSERT_TRUE(hostWifiSwitches.empty());
+  TEST_ASSERT_EQUAL(200, submit("http://192.168.4.1"));
+  TEST_ASSERT_EQUAL(1, hostWifiSwitches.size());
 }
 
 // ---- overload guard (webGuard.cpp) ----
@@ -1245,6 +1268,7 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_setup_portal_is_only_for_local_admin_wifi_changes);
   RUN_TEST(test_guard_cost);
   RUN_TEST(test_guard_bucket);
   RUN_TEST(test_guard_per_client);

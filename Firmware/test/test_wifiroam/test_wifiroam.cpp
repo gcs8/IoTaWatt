@@ -2,14 +2,20 @@
 #include <unity.h>
 #include "wifiRoam.h"
 #include "wifiSwitch.h"
+#include "WiFi.cpp"
 
 static roamCandidate ap(uint8_t id, int32_t rssi, bool same = true, int32_t ch = 1){
   roamCandidate c{}; memset(c.bssid, 0, 6); c.bssid[5] = id; c.rssi = rssi; c.channel = ch; c.sameSSID = same; return c;
 }
 static const uint8_t CUR[6] = {0, 0, 0, 0, 0, 1};
 
-void setUp(void){}
-void tearDown(void){}
+void setUp(void){
+  linkState = {}; WiFi = {}; MDNS = {}; LLMNR = {};
+  wifiConnectTime = wifiRestarts = Boot::resets = hostMillis = 0;
+  deviceName = "IotaWatt"; trialSSID = ""; gotIP = false;
+  wifiStart();
+}
+void tearDown(void){ if(wifiPortalActive()) closePortal(0); }
 
 static void test_choose_needs_clear_gain(void){
   roamCandidate l[] = {ap(1, -80), ap(2, -73)};                  // current (-80) and one 7 dB stronger
@@ -91,6 +97,92 @@ static void test_wifi_switch(void){
   TEST_ASSERT_EQUAL_INT(wifiSwitchDone, wifiSwitchCheck(t + 600, t, true));                  // connected wins
 }
 
+// Run the firmware service against a station that can see the AP only on
+// an actual connection attempt. The fake clock advances outside the service.
+static void tick(uint32_t seconds){
+  hostMillis = uint64_t(seconds) * 1000;
+  WiFiService(nullptr);
+  wifiPortalPoll();
+  TEST_ASSERT_EQUAL_UINT64(uint64_t(seconds) * 1000, hostMillis);
+  TEST_ASSERT_FALSE(WiFi.persistentMode);
+  TEST_ASSERT_EQUAL(0, Boot::resets);
+}
+
+static void test_hour_offline_then_ap_returns(){
+  int last = 0, during = 0;
+  for(int t = 0; t <= 3900; t++){
+    if(t == 3600) WiFi.available = true;
+    int attempts = WiFi.attempts;
+    tick(t);
+    if(t < 1800) TEST_ASSERT_FALSE(wifiPortalActive());
+    if(t == 1800) TEST_ASSERT_TRUE(wifiPortalActive());
+    if(t == 1920) TEST_ASSERT_FALSE(wifiPortalActive());
+    if(attempts != WiFi.attempts){
+      TEST_ASSERT_TRUE(t - last <= 300);
+      last = t;
+      if(wifiPortalActive()) during++;
+    }
+  }
+  TEST_ASSERT_TRUE(during && wifiRestarts && wifiConnectTime);
+  TEST_ASSERT_TRUE(WiFi.attempts < 50 && WiFi.writes == 0);
+}
+
+static void test_portal_and_trial_rollback(){
+  WiFi.saved = "";
+  tick(0);
+  TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.mode == WIFI_AP_STA);
+  wifiSwitchStart("wrong", "badtrial");
+  WiFi.statusCode = WL_WRONG_PASSWORD;
+  tick(60); tick(61);
+  TEST_ASSERT_FALSE(wifiSwitching());
+  TEST_ASSERT_EQUAL(0, WiFi.writes);
+  tick(120);
+  TEST_ASSERT_TRUE(!wifiPortalActive() && WiFi.mode == WIFI_STA);
+  tick(180);
+  TEST_ASSERT_TRUE(wifiPortalActive());
+  WiFi.available = true;
+  wifiSwitchStart("new", "trialkey");
+  TEST_ASSERT_EQUAL(0, WiFi.writes);
+  tick(181);
+  TEST_ASSERT_FALSE(wifiPortalActive());
+  TEST_ASSERT_EQUAL_STRING("new", WiFi.saved.c_str());
+  wifiSwitchStart("new", "trialkey"); tick(182);
+  WiFi.available = false;
+  wifiSwitchStart("other", "badtrial");
+  TEST_ASSERT_EQUAL_STRING("new", WiFi.saved.c_str()); // power loss here still boots on the confirmed network
+  tick(242); tick(243);
+  TEST_ASSERT_EQUAL_STRING("new", WiFi.SSID().c_str());
+  TEST_ASSERT_EQUAL(1, WiFi.writes);
+  wifiForget(); tick(244);
+  TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.saved == "");
+}
+
+static void test_lost_dhcp_and_gateway(){
+  WiFi.statusCode = WL_CONNECTED; // no lease
+  for(int t = 0; t <= 301; t++) tick(t);
+  TEST_ASSERT_TRUE(!wifiConnectTime && wifiRestarts == 1);
+  WiFi.available = true; WiFi.gateway = false;
+  for(int t = 302; t <= 530; t++) tick(t);
+  TEST_ASSERT_TRUE(wifiRestarts >= 2);
+  WiFi.gateway = true;
+  for(int t = 531; t <= 900; t++) tick(t);
+  TEST_ASSERT_TRUE(wifiConnectTime && wifiRestarts == 2);
+}
+
+static void test_discovery_follows_ip_and_late_sd(){
+  WiFi.available = true;
+  tick(0); tick(1);
+  TEST_ASSERT_EQUAL(1, MDNS.starts);
+  deviceName = "meter"; wifiRefreshName(); tick(2);
+  TEST_ASSERT_EQUAL_STRING("meter", MDNS.name.c_str());
+  TEST_ASSERT_EQUAL_STRING("meter", LLMNR.name.c_str());
+  WiFi.ip = 20; tick(3);
+  WiFi.lease({}); tick(4); tick(5); // a fresh lease with the same address
+  TEST_ASSERT_EQUAL(4, MDNS.starts);
+  TEST_ASSERT_EQUAL(4, LLMNR.starts);
+  TEST_ASSERT_EQUAL(1, MDNS.services);
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_choose_needs_clear_gain);
@@ -101,5 +193,9 @@ int main(int, char**){
   RUN_TEST(test_choose_skips_avoided);
   RUN_TEST(test_avoid_and_scan_timeouts);
   RUN_TEST(test_wifi_switch);
+  RUN_TEST(test_hour_offline_then_ap_returns);
+  RUN_TEST(test_portal_and_trial_rollback);
+  RUN_TEST(test_lost_dhcp_and_gateway);
+  RUN_TEST(test_discovery_follows_ip_and_late_sd);
   return UNITY_END();
 }
