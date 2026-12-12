@@ -322,7 +322,6 @@ void      endLedCycle();
 void      ledBlink();
 void      setLedState();
 
-void      dropDead(void);
 
 bool      setConfig(const char* configPath);
 bool      updateConfig(const char *configPath);

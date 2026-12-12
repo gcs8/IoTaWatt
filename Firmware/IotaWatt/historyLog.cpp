@@ -25,13 +25,38 @@ bool synchronized = false;    // Set true when history log is synchronized with 
 
 void logtoHistory(IotaLogRecord* logRecord){
   if(synchronized && (logRecord->UNIXtime % History_log.interval() == 0)){
-    History_log.write(logRecord);
+    if(History_log.write(logRecord)){
+      // Retry from the last committed minute, including any missed while behind.
+      synchronized = false;
+      NewService(historyLog, T_history);
+    }
   }
+}
+
+// Outside the bounded hole search, carry the last minute forward. Only
+// corruption is a gap: leave transient I/O errors for the next service call.
+static int historySource(IotaLogRecord* record){
+  static bool filling = false;
+  uint32_t key = record->UNIXtime;
+  int rc = Current_log.readKey(record);
+  if(rc == IotaLog::CORRUPT){
+    if(!filling) log("historyLog: damaged Current records, filling gap at %u", key);
+    filling = true;
+    if(History_log.fileSize()){
+      record->UNIXtime = History_log.lastKey();
+      rc = History_log.readKey(record);
+    }
+    record->UNIXtime = key;
+    return rc; // hold rather than invent a zero baseline without prior history
+  }
+  if(!rc) filling = false;
+  return rc;
 }
 
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
+  static bool openFailed = false;
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   trace(T_history,0);  
@@ -43,23 +68,25 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
 
         // If iotaLog not open or empty, check back later.
 
-      if( ! Current_log.isOpen() || (Current_log.lastKey() - Current_log.firstKey()) < History_log.interval()){
+      if( ! Current_log.isOpen() || !Current_log.firstKey() || (Current_log.lastKey() - Current_log.firstKey()) < History_log.interval()){
         return UTCtime() + 5;
       }
-
-      log("historyLog: service started."); 
 
         // Initialize the historyLog class
      
       trace(T_history,2);   
       if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
-        log("historyLog: Log file open failed: %d, service halted.", rtc);
-        return 0;
+        if(!openFailed) log("historyLog: Log file open failed: %d", rtc);
+        openFailed = true;
+        return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
       
+      openFailed = false;
+      log("historyLog: service started.");
+
         // If it's not a new log, get the last entry.
      
-      if(History_log.firstKey() != 0){    
+      if(History_log.fileSize()){
         log("historyLog: Last log entry %s", localDateString(History_log.lastKey()).c_str());
       }
 
@@ -72,8 +99,8 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
             logRecord->UNIXtime += History_log.interval() - (logRecord->UNIXtime % History_log.interval());
         }
         log("historyLog: first entry %s", localDateString(logRecord->UNIXtime).c_str());
-        Current_log.readKey(logRecord);
-        History_log.write(logRecord);
+        if(historySource(logRecord)) return UTCtime() + 5;
+        if(History_log.write(logRecord)) return UTCtime() + 5;
         delete logRecord;
         logRecord = nullptr;
       }
@@ -95,11 +122,19 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     case logFill: {
       if( ! logRecord) {
         logRecord = new IotaLogRecord;
-        History_log.readSerial(logRecord, History_log.lastSerial());
+        logRecord->UNIXtime = History_log.lastKey();
+        if(int rc = History_log.readKey(logRecord)){
+          delete logRecord;
+          logRecord = nullptr;
+          if(rc != IotaLog::CORRUPT) return UTCtime() + 5;
+          log("historyLog: no readable history to carry forward, resuming from Current");
+          state = logData;
+          return 1;
+        }
       }
-      logRecord->UNIXtime += History_log.interval();
+      logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
       if(logRecord->UNIXtime < fillTarget){ 
-        History_log.write(logRecord);
+        if(History_log.write(logRecord)) return UTCtime() + 5;
       }
       else {
         delete logRecord;
@@ -116,15 +151,16 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         trace(T_history,5);
         if( ! logRecord){
           logRecord = new IotaLogRecord;
-          logRecord->UNIXtime = History_log.lastKey(); 
         }
-        logRecord->UNIXtime += History_log.interval();
-        if(Current_log.readKey(logRecord)){
-        log("historyLog: primary log file read failure. Service suspended.");
-          delete logRecord;
-          logRecord = nullptr;
-          return 0;
+        logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
+        // Current may have wrapped again while we were filling history.
+        if(logRecord->UNIXtime < Current_log.firstKey()){
+          uint32_t first = Current_log.firstKey();
+          uint32_t step = History_log.interval();
+          logRecord->UNIXtime = first + (step - first % step) % step;
+          if(logRecord->UNIXtime > Current_log.lastKey()) return UTCtime() + 5;
         }
+        if(historySource(logRecord)) return UTCtime() + 5;
         trace(T_history,7); 
         if(logRecord->UNIXtime % History_log.interval()){
           Serial.print("log file record not multiple of history interval: ");
@@ -135,7 +171,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         }
 
         trace(T_history,8); 
-        History_log.write(logRecord);
+        if(History_log.write(logRecord)) return UTCtime() + 5;
         
         if(micros() > bingoTime){
           delete logRecord;
@@ -144,6 +180,8 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         }
       }
       trace(T_history, 9);
+      delete logRecord;
+      logRecord = nullptr;
       synchronized = true;
       return 0; 
     }

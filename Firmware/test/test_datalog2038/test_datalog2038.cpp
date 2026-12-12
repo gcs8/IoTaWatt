@@ -47,6 +47,8 @@ static serviceBlock* sb;
 // Logging starts at the current time, without a "clock behind" message, instead of filling in from 1970.
 static void test_new_log_after_2038(void){
   hostLog.clear();
+  SD.create(IOTA_HISTORY_LOG_PATH)->size = 1; // no complete records, cannot quarantine
+  SD.failRename = true;
   runUntil(sb, hostUTC + 30, 20000);
   TEST_ASSERT_TRUE(logged("New current log created"));
   TEST_ASSERT_FALSE(logged("behind the last log entry"));

@@ -21,7 +21,9 @@ struct Ticker {                                  // records arming; tests decide
 inline Ticker* hostLogWDT = nullptr;             // set by dataLog's attach (see dataLog.cpp host hook)
 inline bool     RTCrunning = true, sampling = true;
 inline uint32_t HTTPlock = 0;
-inline int      hostDropDead = 0;
-inline void     dropDead() { hostDropDead++; }
-inline std::vector<uint32_t> hostHistoryCalls;
-inline void     logtoHistory(IotaLogRecord* r) { hostHistoryCalls.push_back(r->UNIXtime); }
+#ifdef IOTAWATT_HOST_HISTORY
+#define IotaWatt_h                              // historyLog.cpp: the shim above replaces IotaWatt.h
+uint32_t historyLog(serviceBlock*);
+#else
+inline void logtoHistory(IotaLogRecord*) {}
+#endif

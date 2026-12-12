@@ -108,7 +108,6 @@ uint32_t integrator::handle_initialize_s(){
         log("%s: New log starting %s", _id, localDateString(_intRec.UNIXtime).c_str());
     }
 
-    _log->writeCache(true);
     _state = integrate_s;
     return 1;
 }
@@ -167,7 +166,6 @@ uint32_t integrator::handle_integrate_s(){
     _oldRec = nullptr;
     delete _newRec;
     _newRec = nullptr;
-    _log->writeCache(false);
     _synchronized = true;
     return 0;
 }

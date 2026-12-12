@@ -2,6 +2,7 @@
 // backwards: after a restart that reads an RTC behind the log, and while running (an NTP correction).
 // Tracker B57.
 #include <unity.h>
+#define IOTAWATT_HOST_HISTORY
 #include "host_datalog_deps.h"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -10,6 +11,7 @@
 #include "splitstr.cpp"
 #include "iotaInputChannel.cpp"
 #include "dataLog.cpp"
+#include "historyLog.cpp"
 
 static IotaInputChannel* chans[2];
 static uint32_t T0;
@@ -127,6 +129,157 @@ static void test_watchdog_feed(void){
   if( ! was) wdt->detach();
 }
 
+static void test_failed_write_retries_same_interval(void){
+  TEST_ASSERT_EQUAL_UINT32(1, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  uint32_t minute = History_log.lastKey() + 60;
+  runUntil(sb, minute);
+  size_t arms = hostLogWDT->armedAt.size();
+  uint32_t lastProgress = Boot::progress.written;
+  TEST_ASSERT_NOT_EQUAL(hostMillis, lastProgress);
+  hostSDSpace = 17;
+  uint32_t retry = sb->service(sb);
+  hostSDSpace = -1;
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
+  TEST_ASSERT_EQUAL_UINT32(lastProgress, Boot::progress.written);
+  TEST_ASSERT_EQUAL_UINT32(minute - 60, History_log.lastKey());
+  simMs += uint64_t(retry - hostUTC) * 1000;
+  syncClock();
+  sb->service(sb);
+  TEST_ASSERT_EQUAL_UINT32(arms + 1, hostLogWDT->armedAt.size());
+  TEST_ASSERT_EQUAL_UINT32(hostMillis, Boot::progress.written);
+  TEST_ASSERT_EQUAL_UINT32(minute, Current_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(minute, History_log.lastKey());
+}
+
+static void test_history_retry_catches_up_from_last_commit(void){
+  uint32_t last = History_log.lastKey();
+  auto d = SD.data(IOTA_HISTORY_LOG_PATH);
+  d->failSync = true;
+  runUntil(sb, last + 65);
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(1, hostServices.size());
+  auto* retry = hostServices.back();
+  TEST_ASSERT_TRUE(retry->service(retry) > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_UINT32(0, retry->service(retry));
+  TEST_ASSERT_EQUAL_UINT32(last + 60, History_log.lastKey());
+  delete retry;
+  hostServices.clear();
+}
+
+static void test_history_overtaken_by_current(void){
+  uint32_t last = History_log.lastKey();
+  Current_log.end();
+  Current_log.begin("/iotawatt/short.log");
+  Current_log.setDays(0);
+  synchronized = false;
+  IotaLogRecord r;
+  for(int i = 1; i <= 745; i++){
+    r.UNIXtime = last + 5 * i;
+    Current_log.write(&r);
+  }
+  TEST_ASSERT_TRUE(Current_log.firstKey() > last + 60);
+  int32_t next = History_log.lastSerial() + 1;
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey() / 60 * 60, History_log.lastKey());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, next));
+  TEST_ASSERT_EQUAL_UINT32(last + 180, r.UNIXtime); // Current starts at last + 130
+}
+
+static void test_history_waits_for_current_resync(void){
+  uint32_t last = History_log.lastKey();
+  int32_t next = History_log.lastSerial() + 1;
+  Current_log.end();
+  Current_log.begin("/iotawatt/resync.log");
+  synchronized = false; // catch-up still owes the first minute
+  IotaLogRecord r;
+  for(r.UNIXtime = last; r.UNIXtime < last + 120; r.UNIXtime += 5)
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  auto d = SD.data("/iotawatt/resync.log");
+  d->failSync = true;
+  TEST_ASSERT_EQUAL_INT(3, Current_log.write(&r));
+  TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
+  TEST_ASSERT_FALSE(synchronized);
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  logtoHistory(&r);
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(last + 120, History_log.lastKey());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, next));
+  TEST_ASSERT_EQUAL_UINT32(last + 60, r.UNIXtime);
+}
+
+static void test_history_passes_torn_minute(void){
+  uint32_t start = History_log.lastKey();
+  Current_log.end();
+  Current_log.begin("/iotawatt/torn.log");
+  Current_log.setDays(1);
+  synchronized = false;
+  IotaLogRecord r;
+  for(int i = 0; i < 2000; i++){
+    r.UNIXtime = start + 5 * i;
+    r.logHours = i;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  }
+  Current_log.end();
+  auto d = SD.data("/iotawatt/torn.log");
+  uint8_t zero[512] = {};
+  d->writeAt(1980 * 256, zero, sizeof zero);
+  // A long gap must not stall the service.
+  for(int i = 600; i < 780; i += 2) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, Current_log.begin("/iotawatt/torn.log"));
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(start + 5 * 1992, History_log.lastKey());
+  r.UNIXtime = start + 5 * 1980;
+  TEST_ASSERT_EQUAL_INT(0, History_log.readKey(&r));
+  TEST_ASSERT_EQUAL_DOUBLE(1979, r.logHours);
+  r.UNIXtime = start + 5 * 696;
+  TEST_ASSERT_EQUAL_INT(0, History_log.readKey(&r));
+  TEST_ASSERT_EQUAL_DOUBLE(599, r.logHours);
+}
+
+static void test_no_history_without_context(void){
+  History_log.end();
+  History_log.begin("/iotawatt/empty.log");
+  IotaLogRecord r; r.UNIXtime = Current_log.firstKey();
+  auto d = SD.data("/iotawatt/torn.log");
+  uint8_t zero[256] = {};
+  for(int i = 0; i < 100; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_NOT_EQUAL(0, historySource(&r));
+  TEST_ASSERT_EQUAL_UINT32(0, History_log.fileSize());
+}
+
+static void test_history_recovers_during_carry_forward(void){
+  Current_log.end(); History_log.end();
+  Current_log.begin("/iotawatt/gap.log");
+  History_log.begin("/iotawatt/carry.log");
+  History_log.setDays(0);
+  synchronized = false;
+  IotaLogRecord r;
+  r.logHours = 12;
+  for(int i = 0; i < 60; i++){
+    r.UNIXtime = T0 + i * 60;
+    TEST_ASSERT_EQUAL_INT(0, History_log.write(&r));
+  }
+  r.UNIXtime = T0 + 3600;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  SD.data("/iotawatt/gap.log")->pages.clear(); // damage the minute after opening
+  auto d = SD.data("/iotawatt/carry.log");
+  d->failSync = true;
+  TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
+  TEST_ASSERT_EQUAL_INT(59, History_log.lastSerial());
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_TRUE(synchronized);
+  TEST_ASSERT_EQUAL_INT(60, History_log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, 60));
+  TEST_ASSERT_EQUAL_DOUBLE(12, r.logHours);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -142,5 +295,12 @@ int main(int, char**){
   RUN_TEST(test_clock_steps_back_while_running);
   RUN_TEST(test_clock_steps_forward);
   RUN_TEST(test_watchdog_feed);
+  RUN_TEST(test_failed_write_retries_same_interval);
+  RUN_TEST(test_history_retry_catches_up_from_last_commit);
+  RUN_TEST(test_history_overtaken_by_current);
+  RUN_TEST(test_history_waits_for_current_resync);
+  RUN_TEST(test_history_passes_torn_minute);
+  RUN_TEST(test_no_history_without_context);
+  RUN_TEST(test_history_recovers_during_carry_forward);
   return UNITY_END();
 }

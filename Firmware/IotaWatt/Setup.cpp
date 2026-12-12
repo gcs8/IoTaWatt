@@ -264,11 +264,7 @@ static void startSDServices(){
   server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
   server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
   NewService(updater, T_UPDATE);
-  NewService([](serviceBlock* service){
-    uint32_t next = dataLog(service);
-    if(!next) logFailed = true;
-    return logFailed ? 0U : next;
-  }, T_datalog);
+  NewService(dataLog, T_datalog);
   NewService(historyLog, T_history);
 }
 
@@ -287,15 +283,6 @@ static uint32_t probeSD(serviceBlock*){
   endLedCycle();
   if(!validConfig) setLedCycle(LED_BAD_CONFIG);
   return 0;
-}
-
-// Current_log.begin() is the only remaining caller. Retire with the checked log-open path.
-void dropDead(){
-  for(int retry = 0; retry < 2; retry++){
-    delay(100);
-    if(!Current_log.begin(IOTA_CURRENT_LOG_PATH)) return;
-  }
-  logFailed = true;
 }
 
 void setLedCycle(const char* pattern){

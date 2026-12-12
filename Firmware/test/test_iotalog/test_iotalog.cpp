@@ -110,7 +110,7 @@ static void test_wrap_keeps_bounds_and_reads_exact(void){
   for(uint32_t k = all.front().key; k <= all.back().key + 10; k += 5) checkRead(log, m, k, 5, "wrapped");
 }
 
-// Reopen: a new IotaLog on the same file reconstructs first/last and the wrap point (findWrap).
+// Reopen: a new IotaLog on the same file reconstructs first/last and the wrap point.
 static void test_reopen_reconstructs_state(void){
   const uint32_t cap = 720;
   for(uint32_t total : {1u, 2u, 500u, cap - 1, cap, cap + 1, cap + 359, 2 * cap - 1, 2 * cap, 5 * cap + 123}){
@@ -138,27 +138,382 @@ static void test_reopen_reconstructs_state(void){
   }
 }
 
-static void test_write_cache_matches_direct_writes(void){
-  IotaLog log(RS, 5, 1, 0);
+static void test_failed_io_does_not_commit(void){
+  IotaLog log(256, 60, 1, 2);
   log.begin(PATH);
-  std::vector<ModelRec> m;
-  for(int i = 0; i < 50; i++){ put(log, T0 + 5 * i); m.push_back({T0 + 5 * (uint32_t)i, i}); }
-  log.writeCache(true);
-  for(int i = 50; i < 333; i++){
-    put(log, T0 + 5 * i); m.push_back({T0 + 5 * (uint32_t)i, i});
-    checkRead(log, m, T0 + 5 * i, 5, "cached");                 // reads inside the write cache
+  auto d = SD.data(PATH);
+  hostSDSpace = 260;                          // only part of the preformat fits
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0));
+  TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0));
+  uint8_t zero[512] = {}, padding[512];
+  d->readAt(256, padding, sizeof padding);
+  TEST_ASSERT_EQUAL_MEMORY(zero, padding, sizeof padding);
+  for(int fault = 0; fault < 3; fault++){
+    d->failSeek = fault == 0; hostSDSpace = fault == 1 ? 17 : -1; d->failSync = fault == 2;
+    TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 60));
+    TEST_ASSERT_EQUAL_UINT32(T0, log.lastKey());
+    TEST_ASSERT_EQUAL_INT(0, log.lastSerial());
+    TEST_ASSERT_EQUAL_UINT32(256, log.fileSize());
   }
-  log.writeCache(false);
-  for(uint32_t k = T0; k <= m.back().key; k += 5) checkRead(log, m, k, 5, "after cache");
-  log.end();
-  IotaLog again(RS, 5, 1, 0);
-  again.begin(PATH);
-  checkBounds(again, m, "cache reopen");
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60));
 }
 
-// Bad input: a record whose serial doesn't follow is the device's "file damaged" path: it logs, writes a
-// diagnostic file, deletes the log and restarts.
-static void test_damaged_file_is_detected(void){
+static void test_wrap_writes_stay_forward(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  auto d = SD.data(PATH);
+  d->backwardSeeks = 0;
+  for(int i = 720; i < 980; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  TEST_ASSERT_EQUAL_UINT32(0, d->backwardSeeks); // includes two 32 KiB cluster boundaries
+  d->shortRead = true;
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4900));
+  TEST_ASSERT_EQUAL_INT(979, log.lastSerial());
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(3, log.readSerial(&r, log.firstSerial()));
+  d->shortRead = false;
+  r.serial = 979;
+  TEST_ASSERT_EQUAL_INT(0, log.readNext(&r)); // a reader can reconcile the landed write
+  TEST_ASSERT_EQUAL_INT(980, r.serial);
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4900));
+  d->failSync = true;                         // previous write was synced on retry
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4960));
+  TEST_ASSERT_EQUAL_INT(3, log.readSerial(&r, log.firstSerial()));
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4960));
+  TEST_ASSERT_EQUAL_INT(981, log.lastSerial());
+}
+
+static void test_partial_overwrite_requires_recovery(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  hostSDSpace = 1;
+  int rc = put(log, T0 + 3600);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_INT(3, rc);
+  TEST_ASSERT_FALSE(log.isOpen());
+  TEST_ASSERT_EQUAL_INT(719, log.lastSerial());
+  IotaLogRecord r;
+  TEST_ASSERT_NOT_EQUAL(0, log.readSerial(&r, 0));
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1));
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
+  TEST_ASSERT_EQUAL_INT(720, log.lastSerial());
+}
+
+static void test_holes_do_not_stop_eviction(void){
+  for(int run : {3, 90}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    log.begin(PATH);
+    for(int i = 0; i < 1500; i++) put(log, T0 + 5 * i);
+    log.end();
+    auto d = SD.data(PATH);
+    uint8_t zero[256] = {};
+    for(int i = 880; i < 880 + run; i++) d->writeAt((i % 720) * 256, zero, sizeof zero);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 1500; i < 1600; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    TEST_ASSERT_EQUAL_INT(880, log.firstSerial());
+    IotaLogRecord evicted; evicted.UNIXtime = T0 + 5 * 820;
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&evicted));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
+    unsigned reads = d->reads;
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&evicted));
+    TEST_ASSERT_EQUAL_UINT32(reads, d->reads); // no second scan of the same gap
+    log.end();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 8000));
+    TEST_ASSERT_EQUAL_INT(881, log.firstSerial());
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
+    IotaLogRecord r; r.UNIXtime = log.firstKey() - 5;
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&r));
+  }
+}
+
+static void test_unreadable_head_sector(void){
+  for(int n : {500, 1000}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 32);
+    log.begin(PATH);
+    for(int i = 0; i < n; i++) put(log, T0 + 5 * i);
+    log.end();
+    auto d = SD.data(PATH);
+    d->badSectors.insert((n - 1) % 720 / 2);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_EQUAL_INT(n - 3, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
+    log.end();
+    hostReadFail = true;
+    int rc = log.begin(PATH);
+    hostReadFail = false;
+    TEST_ASSERT_EQUAL_INT(3, rc);
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  }
+}
+
+static void test_unwrapped_long_leading_gap(void){
+  IotaLog log(256, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 200; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = 0; i < 90; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 450, log.firstKey());
+  IotaLogRecord r; r.UNIXtime = T0 - 1000;
+  TEST_ASSERT_EQUAL_INT(1, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 1000));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 450, log.firstKey());
+}
+
+// Losing a cluster at either physical end must not hide the newer lap.
+static void checkCluster(int slot, int count){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1740; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = slot; i < slot + count; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(1739, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(1020, log.firstSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * 1740));
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1739));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * 1739, r.UNIXtime);
+}
+
+static void test_cluster_at_zero(void){ checkCluster(0, 70); }
+static void test_cluster_at_ring_end(void){ checkCluster(720 - 128, 128); }
+
+static void test_cold_lookup_past_cluster(void){
+  auto key = [](int i){ return T0 + 5 * (i + i / 97 * 2 + i / 1001 * 7); };
+  IotaLog log(256, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 3000; i++) put(log, key(i));
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = 1500; i < 2524; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  IotaLogRecord r; r.UNIXtime = key(2524);
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(2524, r.serial);
+  r.UNIXtime = key(2523);
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(1499, r.serial);
+}
+
+static void test_damage_across_ring_and_padding(void){
+  IotaLog log(256, 5, 1, 32);
+  log.begin(PATH);
+  for(int i = 0; i < 1450; i++){
+    if(i == 725) log.setDays(0);
+    put(log, T0 + 5 * i);
+  }
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t sector[512]; memset(sector, 0xff, sizeof sector);
+  d->writeAt(724 * 256, sector, sizeof sector);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(1448, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(724, log.firstSerial());
+}
+
+static void test_hole_reads_use_valid_neighbours(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1000; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  double bad = NAN;
+  for(int i : {980, 981}) d->writeAt((i % 720) * 256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  IotaLogRecord r;
+  for(int i : {980, 981, 982, 980}){
+    r.UNIXtime = T0 + 5 * i;
+    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
+    TEST_ASSERT_EQUAL_INT(i == 982 ? 982 : 979, r.serial);
+  }
+  TEST_ASSERT_EQUAL_INT(0, log.readNext(&r));
+  TEST_ASSERT_EQUAL_INT(982, r.serial);
+  TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, 981));
+  // A previously cached endpoint can also tear.
+  d->writeAt((982 % 720) * 256 + 8, (uint8_t*)&bad, 8);
+  r.UNIXtime = T0 + 5 * 982;
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(979, r.serial);
+}
+
+static void test_torn_key_at_oldest(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1000; i++) put(log, T0 + 5 * i);
+  log.end();
+  // Only the key of the next overwrite landed.
+  auto d = SD.data(PATH);
+  IotaLogRecord r;
+  uint32_t next = T0 + 5 * 999; // equal to newest: the rejected header still looks in-range
+  d->writeAt(280 * 256, (uint8_t*)&next, 4);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * 281, log.firstKey());
+  TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, 280));
+}
+
+static void test_sync_failure_reconciles_batch(void){
+  IotaLog log(256, 5, 1, 24);
+  log.begin(PATH);
+  auto d = SD.data(PATH);
+  for(int i = 0; i < 12; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  TEST_ASSERT_EQUAL_UINT32(1, d->syncs);          // growth only
+  d->failSync = true;
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 60));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 55, log.lastKey());
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60));  // bytes reached the card despite failed sync
+  TEST_ASSERT_EQUAL_INT(12, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 65));
+  log.end();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(13, log.lastSerial());
+}
+
+// Keep each original record as the oracle, including bytes outside its header.
+// A missing serial is a hole, never permission to renumber the surviving data.
+enum Tear { BAD_HOURS, ZEROED, BAD_SERIAL };
+static void exerciseTear(int size, int total, int torn, int lost, Tear fault = BAD_HOURS){
+  SD.reset();
+  IotaLog log(size, 5, 0, 32);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  auto d = SD.data(PATH);
+  std::map<int, IotaLogRecord> live;
+  auto append = [&](int s){
+    IotaLogRecord r;
+    r.UNIXtime = T0 + 5 * s;
+    r.logHours = s;
+    r.accum1[0] = s + 0.5;
+    r.accum2[14] = -s;
+    TEST_ASSERT_EQUAL_INT(0, log.write(&r));
+    TEST_ASSERT_EQUAL_INT(s, r.serial);
+    live[s] = r;
+    live.erase(s - 720);
+  };
+  for(int i = 0; i < total; i++) append(i);
+  log.end();
+  for(int i = torn; i < torn + lost; i++){
+    IotaLogRecord bad;
+    if(fault == BAD_HOURS){ bad = live.at(i); bad.logHours = NAN; }
+    if(fault == BAD_SERIAL){ bad = live.at(i); bad.serial = 9999; }
+    d->writeAt((i % 720) * size, (uint8_t*)&bad, size);
+    live.erase(i);
+  }
+  int newest = live.rbegin()->first;
+  if(newest >= 720) log.setDays(1);   // increasing retention must not move a wrapped slot
+  for(int pass = 0; pass < 3; pass++){
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
+    TEST_ASSERT_EQUAL_INT(newest, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(std::max(0, newest - 719), log.firstSerial());
+    TEST_ASSERT_EQUAL_UINT32(live.begin()->second.UNIXtime, log.firstKey());
+    for(int i = log.firstSerial(); i <= newest; i++){
+      IotaLogRecord r;
+      if(!live.count(i)) TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, i));
+      else {
+        TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
+        TEST_ASSERT_EQUAL_MEMORY(&live.at(i), &r, size);
+      }
+    }
+    if(pass < 2) for(int n = 0; n <= lost; n++) append(++newest);
+    log.end();
+  }
+}
+
+static void test_unwrapped_slot_zero_is_a_hole(void){
+  for(int size : {256, 32}) exerciseTear(size, 10, 0, 1);
+  exerciseTear(32, 40, 0, 16, ZEROED);
+}
+
+static void test_torn_eof_does_not_shrink_ring(void){
+  exerciseTear(256, 1440, 1439, 1);
+  exerciseTear(256, 1440, 1438, 2, ZEROED);
+  exerciseTear(256, 721, 719, 2, ZEROED);
+  exerciseTear(256, 1700, 1439, 1, BAD_SERIAL); // physical EOF well away from newest
+}
+
+static void test_sector_holes_preserve_serial_bytes(void){
+  for(int size : {256, 32}){
+    int sector = 512 / size;
+    for(int total : {1440, 1456, 1808, 2144, 3728}){
+      for(int i = total - 64; i < total; i += sector)
+        exerciseTear(size, total, i, sector, i % (sector * 2) ? BAD_HOURS : ZEROED);
+    }
+  }
+}
+
+static void test_retention_changes_do_not_remap_a_ring(void){
+  IotaLog log(256, 5, 0, 32);
+  log.begin(PATH);
+  auto d = SD.data(PATH);
+  log.setDays(1);
+  for(int i = 0; i < 725; i++) put(log, T0 + 5 * i);
+  TEST_ASSERT_TRUE(d->size > log.fileSize());
+  log.setDays(0); // wrap at 725, not at the end of preformat
+  for(int i = 725; i < 727; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  log.end();
+  double bad = NAN;
+  d->writeAt(256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(725, log.lastSerial());
+  log.setDays(0);
+  for(int i = 726; i <= 1451; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  log.end();
+  IotaLog again(256, 5, 1, 32);
+  TEST_ASSERT_EQUAL_INT(0, again.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(727, again.firstSerial());
+  for(int i = 727; i <= 1451; i++){
+    IotaLogRecord r;
+    TEST_ASSERT_EQUAL_INT(0, again.readSerial(&r, i));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
+  }
+}
+
+static void test_failed_read_does_not_publish(void){
+  IotaLog log(256, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 3; i++) put(log, T0 + 5 * i);
+  auto d = SD.data(PATH);
+  IotaLogRecord r; r.UNIXtime = T0 + 5; r.serial = 99;
+  d->shortRead = true;
+  TEST_ASSERT_EQUAL_INT(3, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(99, r.serial);
+  d->shortRead = false;
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1));
+  log.end();
+  TEST_ASSERT_EQUAL_INT(2, log.readSerial(&r, 1));
+  d->shortRead = true;
+  TEST_ASSERT_EQUAL_INT(3, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  d->shortRead = false;
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 10, log.lastKey());
+  int32_t bogus = 42;
+  d->writeAt(256 + 4, (uint8_t*)&bogus, 4);
+  TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, 1));
+  TEST_ASSERT_EQUAL_INT(1, r.serial);
+}
+
+static void test_salvage_mismatched_serial(void){
   {
     IotaLog log(RS, 5, 1, 0);
     log.begin(PATH);
@@ -168,12 +523,45 @@ static void test_damaged_file_is_detected(void){
   int32_t bogus = 9999;                                         // corrupt the last record's serial
   SD.data(PATH)->writeAt(99 * RS + 4, (const uint8_t*)&bogus, 4);
   IotaLog again(RS, 5, 1, 0);
-  again.begin(PATH);
-  TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
-  TEST_ASSERT_FALSE(SD.exists(PATH));
-  TEST_ASSERT_TRUE(SD.exists("/iotaWatt/logDiag.txt"));
-  bool logged = false; for(auto& l : hostLog) logged |= l.find("file damaged") != std::string::npos;
-  TEST_ASSERT_TRUE(logged);
+  TEST_ASSERT_EQUAL_INT(0, again.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  TEST_ASSERT_EQUAL_INT(98, again.lastSerial());
+  TEST_ASSERT_EQUAL_UINT32(100 * RS, SD.data(PATH)->size);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  TEST_ASSERT_EQUAL_INT(0, put(again, T0 + 495));
+  again.end();
+  TEST_ASSERT_EQUAL_INT(0, again.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(99, again.lastSerial());
+}
+
+static void test_ambiguous_capacity_is_quarantined(void){
+  // Slot 720 could be padding or a torn record. Every surviving serial fits
+  // both capacities; choosing the smaller would change the next write slot.
+  auto d = SD.create(PATH);
+  d->size = 721 * RS;
+  for(int i = 0; i < 720; i++){
+    IotaLogRecord r;
+    r.serial = 720 * 721 + i;
+    r.UNIXtime = T0 + 5 * i;
+    d->writeAt(i * RS, (uint8_t*)&r, RS);
+  }
+  IotaLog log(RS, 5, 0, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) != d);
+  TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == d);
+}
+
+static void test_excessive_damage_is_quarantined(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1440; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  double bad = NAN;
+  for(int i = 660; i < 720; i++) d->writeAt(i * 256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) != d);
+  TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == d);
 }
 
 // Bad input: a file that isn't a whole number of records (e.g. power lost mid-write) must not crash.
@@ -186,7 +574,10 @@ static void test_truncated_file_does_not_crash(void){
   }
   SD.data(PATH)->size -= 7;
   IotaLog again(RS, 5, 1, 0);
-  again.begin(PATH);                                            // damaged-or-not is fine; no crash/UB
+  TEST_ASSERT_EQUAL_INT(0, again.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(38, again.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(again, T0 + 195));
+  TEST_ASSERT_EQUAL_UINT32(40 * RS, SD.data(PATH)->size);
   IotaLogRecord r; r.UNIXtime = T0 + 50;
   again.readKey(&r);
 }
@@ -223,7 +614,7 @@ static void test_fuzz_random_workload(void){
 // offset + wrap passes 4 GB for most of the log.
 static void test_huge_wrapped_log_over_2GB(void){
   const uint32_t N = 15000000, W = N - 1000;                    // physical index of the oldest record
-  const int32_t S0 = 1000;
+  const int32_t S0 = W; // the oldest serial must live at W
   auto d = SD.create(PATH);
   d->size = (uint64_t)N * 256;
   d->generator = [=](uint64_t pos, uint8_t* out, size_t len){
@@ -270,43 +661,28 @@ static void test_reopen_does_not_leak_path(void){
   TEST_ASSERT_TRUE_MESSAGE(after <= before + 64, "heap grew over 100 reopen cycles");
 }
 
-// B111: a badly damaged log (every record out of sequence, as after a zeroed or torn area) is dumped
-// with yields and at most a bounded number of lines, so the dump can't trip the watchdog before the
-// log is deleted (the device then restarted into the same damaged log, forever).
-static void test_damaged_dump_bounded(void){
-  {
-    IotaLog log(RS, 5, 1, 0);
-    log.begin(PATH);
-    for(int i = 0; i < 4000; i++) put(log, T0 + 5 * i);
-    log.end();
-  }
-  for(int i = 1; i < 4000; i += 2){ int32_t bogus = 1000000 + 7 * i; SD.data(PATH)->writeAt(i * RS + 4, (const uint8_t*)&bogus, 4); }
-  hostYields = 0;
-  IotaLog again(RS, 5, 1, 0);
-  again.begin(PATH);
-  again.end();
-  TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
-  TEST_ASSERT_FALSE(SD.exists(PATH));
-  auto d = SD.data("/iotaWatt/logDiag.txt"); TEST_ASSERT_NOT_NULL(d);
-  std::string c(d->size, 0); d->readAt(0, (uint8_t*)c.data(), d->size);
-  int lines = 0; for(char ch : c) lines += ch == '\n';
-  TEST_ASSERT_TRUE_MESSAGE(lines <= 110, "the diagnostic dump wrote a line for every discontinuity");
-  TEST_ASSERT_TRUE_MESSAGE(hostYields >= lines - 5, "the dump didn't yield after each diagnostic line");
-
-  ESP.restarts = 0; SD.reset();                                // a long log with one bad record at its end
-  {
-    IotaLog log(RS, 5, 1, 0);
-    log.begin(PATH);
-    for(int i = 0; i < 15000; i++) put(log, T0 + 5 * i);   // under a day: no wrap
-    log.end();
-  }
-  int32_t bogus = 9999999; SD.data(PATH)->writeAt(14999 * RS + 4, (const uint8_t*)&bogus, 4);
-  hostYields = 0;
-  IotaLog third(RS, 5, 1, 0);
-  third.begin(PATH);
-  third.end();
-  TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
-  TEST_ASSERT_TRUE_MESSAGE(hostYields >= 15000 / 256 - 1, "the dump didn't yield while reading the log");
+static void test_quarantine_preserves_unrecoverable_log(void){
+  IotaLog log(RS, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 4000; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  for(int i = 1; i < 4000; i += 2){ int32_t bogus = 1000000 + 7 * i; d->writeAt(i * RS + 4, (const uint8_t*)&bogus, 4); }
+  auto original = d->pages;
+  SD.failRename = true;
+  TEST_ASSERT_EQUAL_INT(4, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(4, put(log, T0 + 20000));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d && d->pages == original);
+  TEST_ASSERT_TRUE(d->reads <= 1024);
+  log.end();
+  SD.failRename = false;
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == d);
+  TEST_ASSERT_EQUAL_UINT32(0, log.fileSize());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 20000));
+  TEST_ASSERT_TRUE(d->pages == original);
 }
 
 int main(int, char**){
@@ -317,9 +693,28 @@ int main(int, char**){
   RUN_TEST(test_write_rejects_non_increasing_keys);
   RUN_TEST(test_wrap_keeps_bounds_and_reads_exact);
   RUN_TEST(test_reopen_reconstructs_state);
-  RUN_TEST(test_write_cache_matches_direct_writes);
-  RUN_TEST(test_damaged_file_is_detected);
-  RUN_TEST(test_damaged_dump_bounded);
+  RUN_TEST(test_failed_io_does_not_commit);
+  RUN_TEST(test_wrap_writes_stay_forward);
+  RUN_TEST(test_partial_overwrite_requires_recovery);
+  RUN_TEST(test_holes_do_not_stop_eviction);
+  RUN_TEST(test_unreadable_head_sector);
+  RUN_TEST(test_unwrapped_long_leading_gap);
+  RUN_TEST(test_cluster_at_zero);
+  RUN_TEST(test_cluster_at_ring_end);
+  RUN_TEST(test_cold_lookup_past_cluster);
+  RUN_TEST(test_damage_across_ring_and_padding);
+  RUN_TEST(test_hole_reads_use_valid_neighbours);
+  RUN_TEST(test_torn_key_at_oldest);
+  RUN_TEST(test_sync_failure_reconciles_batch);
+  RUN_TEST(test_unwrapped_slot_zero_is_a_hole);
+  RUN_TEST(test_torn_eof_does_not_shrink_ring);
+  RUN_TEST(test_sector_holes_preserve_serial_bytes);
+  RUN_TEST(test_retention_changes_do_not_remap_a_ring);
+  RUN_TEST(test_failed_read_does_not_publish);
+  RUN_TEST(test_ambiguous_capacity_is_quarantined);
+  RUN_TEST(test_excessive_damage_is_quarantined);
+  RUN_TEST(test_salvage_mismatched_serial);
+  RUN_TEST(test_quarantine_preserves_unrecoverable_log);
   RUN_TEST(test_truncated_file_does_not_crash);
   RUN_TEST(test_fuzz_random_workload);
   RUN_TEST(test_huge_wrapped_log_over_2GB);
