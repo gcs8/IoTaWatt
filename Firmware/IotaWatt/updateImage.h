@@ -92,24 +92,18 @@ public:
 
 inline int install(File& file, Intent::Source source, bool older, Intent& result, String& error){
   Policy policy;
-  if(!policy.load()) return 503;
+  if(!policy.load()){
+    summary.valid = false; // show locked immediately without reading SD on the next poll
+    return 503;
+  }
   const bool temporary = summary.window();
   if(temporary) policy.mode = Intent::Unsigned;
-  if(policy.mode != Intent::Unsigned && !stackAvailable()) return 503;
-  // The core changes byte 2 to the running mode while writing flash.
-  // Reject before begin(), rather than reporting a bad CRC or signature.
-  if(!file.seek(2)) return 400;
-  int mode = file.read();
-  if(mode < 0) return 400;
-  int device = ESP.getFlashChipMode();
-  if(mode != device){
-    error = String(F("image flash mode ")) + String(mode) + F(", device ") + String(device) + F("; build with ") +
-            (device == 2 ? F("dio") : device == 0 ? F("qio") : device == 1 ? F("qout") : F("dout"));
-    return 400;
-  }
   size_t size = file.size();
+  uint8_t header[3];
   uint32_t payload = 0;
-  if(size < 0x1020 || size > MaxBytes || !file.seek(0x1010) ||
+  if(size < 0x1020 || size > MaxBytes || !file.seek(0) ||
+     file.read(header,sizeof header) != sizeof header || header[0] != 0xe9 ||
+     !file.seek(0x1000) || file.read() != 0xe9 || !file.seek(0x1010) ||
      file.read((uint8_t*)&payload,4) != 4 || payload < 0x1020 || payload > 1044464 ||
      size < payload || !file.seek(0)) return 400;
   // An unsigned policy permits bare images as well as signed ones. Updater
@@ -119,6 +113,17 @@ inline int install(File& file, Intent::Source source, bool older, Intent& result
     if(size-payload < 260 || size-payload > 516) return 400;
     signature = size-payload-4;
   } else if(policy.mode != Intent::Unsigned) return 400;
+
+  // The core changes byte 2 to the running mode while writing flash.
+  // Reject before begin(), rather than reporting a bad CRC or signature.
+  int mode = header[2];
+  int device = ESP.getFlashChipMode();
+  if(mode != device){
+    error = String(F("image flash mode ")) + String(mode) + F(", device ") + String(device) + F("; build with ") +
+            (device == 2 ? F("dio") : device == 0 ? F("qio") : device == 1 ? F("qout") : F("dout"));
+    return 400;
+  }
+  if(policy.mode != Intent::Unsigned && !stackAvailable()) return 503;
 
   ImageHash image;
   Verify verifier(policy,image,signature,older,temporary);

@@ -29,10 +29,16 @@ def public_key(path, *, private=False):
     pem = subprocess.check_output(args, stderr=subprocess.DEVNULL)
     opts = ["openssl", "rsa", "-pubin", "-noout", "-text"]
     info = subprocess.check_output(opts, input=pem)
-    bits = re.search(rb"\((\d+) bit\)", info)
-    if not bits or not 2048 <= int(bits[1]) <= 4096 or b"Exponent: 65537 (" not in info:
-        raise ValueError("expected RSA 2048-4096, exponent 65537")
+    match = re.search(rb"\((\d+) bit\)", info)
+    bits = int(match[1]) if match else 0
+    if not 2048 <= bits <= 4096 or bits % 8 or b"Exponent: 65537 (" not in info:
+        raise ValueError("expected byte-aligned RSA 2048-4096, exponent 65537")
     der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem)
+    # At these sizes OpenSSL's SPKI SEQUENCE has a four-byte header. Match
+    # the AlgorithmIdentifier there (rsaEncryption + NULL), not in the modulus.
+    rsa_encryption = bytes.fromhex("300d06092a864886f70d0101010500")
+    if not der.startswith(b"\x30\x82") or not der.startswith(rsa_encryption, 4):
+        raise ValueError("expected rsaEncryption, not RSA-PSS")
     print("RSA public key SHA-256:", hashlib.sha256(der).hexdigest())
     return pem
 
@@ -64,7 +70,8 @@ def sign(image, key):
             raise ValueError("invalid core signing trailer")
         sig = Path(tmp) / "signature"
         sig.write_bytes(signature)
-        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(sig)],
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub),
+                        "-sigopt", "rsa_padding_mode:pkcs1", "-signature", str(sig)],
                        input=data, check=True)
         os.link(staged, output)  # publish atomically, never overwrite another file
     print("Signed and verified:", output)

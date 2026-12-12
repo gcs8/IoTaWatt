@@ -304,6 +304,12 @@ static void test_mount_cleans_only_unique_staging(){
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
 }
 static void test_flash_mode_preflight(){
+  auto bad = image(); bad[0] = bad[2] = 0;
+  for(auto data : {sign(bad),std::string(32,'x')}){
+    upload(&data);
+    TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+    TEST_ASSERT_NULL(strstr(server.responses.back().body.c_str(),"flash mode"));
+  }
   auto wrong = image(); wrong[2] = 0;
   auto data = sign(wrong);
   upload(&data);
@@ -374,8 +380,7 @@ static void test_lost_peer_locks_instead_of_restoring_unsigned(){
   TEST_ASSERT_EQUAL(200,post("mode",{{"mode","signed"}}));
   TEST_ASSERT_TRUE(SD.remove("/iotawatt/trust.b"));
   auto raw=image(); upload(&raw); noCopy();
-  TEST_ASSERT_EQUAL(503,lastCode()); // install re-reads the card even before the display refresh
-  webUpdateBegin();
+  TEST_ASSERT_EQUAL(503,lastCode()); // fresh read invalidates the cached status immediately
   TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"locked"));
 }
 static void test_unsigned_unstamped_needs_override(){

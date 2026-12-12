@@ -50,9 +50,11 @@ if key_path is not None:
     try:
         pem = public_key(key_path).decode("ascii")
     except (ValueError, OSError, subprocess.CalledProcessError):
-        raise SystemExit("IOTA_RELEASE_KEY_FILE must name a readable RSA public PEM (2048-4096, e=65537)")
+        raise SystemExit("IOTA_RELEASE_KEY_FILE requires a public rsaEncryption PEM "
+                         "(byte-aligned 2048-4096 bits, e=65537; not RSA-PSS)")
     key_header = "static const char releasePublicKey[] PROGMEM = " + json.dumps(pem) + ";\n"
 else:
+    print("WARNING: release key not provisioned: signed mode trusts no signer")
     key_header = '#include "release_key_placeholder.h"\n'
 key_dest = os.path.join(out_dir, "releasePublicKey.h")
 if not os.path.exists(key_dest) or open(key_dest).read() != key_header:

@@ -29,7 +29,8 @@ Choose what to trust
 Build and sign
 --------------
 
-Use RSA (2048 to 4096 bits, exponent 65537) and a ``BEGIN PUBLIC KEY`` PEM.
+Use a ``BEGIN PUBLIC KEY`` PEM with the ``rsaEncryption`` algorithm (not RSA-PSS),
+exponent 65537 and a 2048 to 4096 bit modulus whose length is a multiple of eight.
 Build for ``esp12e`` in ``dio`` flash mode. The firmware refuses mismatches
 before writing, because the core would otherwise rewrite a signed header byte.
 From ``Firmware``, with the locked core installed and the key available offline::
