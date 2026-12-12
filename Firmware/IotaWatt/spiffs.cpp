@@ -49,6 +49,10 @@ size_t spiffsWrite(const char* path, uint8_t* buf, size_t len, bool append){
     return 0;
 }
 //************************************* read a file from the SPIFFS ****************************************************
+File spiffsOpenWrite(const char* path){
+    return spiffsBegin() ? SPIFFS.open(path, "w") : File();
+}
+
 File spiffsOpenRead(const char* path){
     return spiffsBegin() ? SPIFFS.open(path, "r") : File();
 }

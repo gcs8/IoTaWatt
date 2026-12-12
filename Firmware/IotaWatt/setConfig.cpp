@@ -46,12 +46,15 @@ static bool migrateConfig(ConfigFile& config, int& source){
 static bool mirrorConfig(ConfigFile& config){
   const char tmp[] = IOTA_CONFIG_PATH ".tmp";
   if(!config.rewind()) return false;
+  auto out = spiffsOpenWrite(tmp);
+  if(!out) return false;
   uint8_t buf[256];
   for(size_t left=config.size(); left; ){
     size_t n = MIN(left, sizeof buf);
-    if(!config.read(buf,n) || spiffsWrite(tmp,buf,n,left != config.size()) != n) return false;
+    if(!config.read(buf,n) || out.write(buf,n) != n) return false;
     left -= n;
   }
+  out.close();
   File mirror = spiffsOpenRead(tmp);
   if(!mirror || mirror.size() != config.size() || !config.rewind()) return false;
   uint8_t check[256];

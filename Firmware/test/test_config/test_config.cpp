@@ -386,6 +386,54 @@ static void test_reload_does_not_leak(void){
   TEST_ASSERT_EQUAL_INT32_MESSAGE(0, (int32_t)grown, "allocations leaked per config reload");
 }
 
+static void test_reject_scalar_prefixes(){
+  unsigned accepted = 0;
+  for(const char* bad : {R"([{"channel":0"name":"Main"}])", "[trueoops]", "[0:1]"}){
+    putFile("/section", bad);
+    File file = SD.open("/section");
+    accepted += validSection(file,0,strlen(bad),true,false);
+  }
+  TEST_ASSERT_EQUAL_UINT(0,accepted);
+}
+
+static void test_section_parser_matches_arduinojson(){
+  // Mutate the interior of real section spans (the splitter supplies the
+  // outer delimiters). ArduinoJson also accepts a prefix, so check EOF.
+  putFile("/config.txt", FULL);
+  File config = SD.open("/config.txt");
+  JsonDocument summary;
+  TEST_ASSERT_FALSE(deserializeJson(summary,configSummary(config,config.size())));
+  uint32_t seed = 1307;
+  auto rnd = [&](){ seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+  const char bytes[] = "{}[]\"\\,:0123456789+-.eEtruefalsnux /*";
+  unsigned cases = 0, mismatches = 0;
+  for(JsonPair pair : summary.as<JsonObject>()){
+    JsonArray loc = pair.value().as<JsonArray>();
+    if(loc.isNull()) continue;
+    std::string fixture(FULL + loc[0].as<unsigned>(),loc[1].as<unsigned>());
+    TEST_ASSERT_GREATER_THAN(2,fixture.size());
+    for(int i=0;i<900;i++){
+      std::string text = fixture;
+      size_t at = 1 + rnd() % (text.size()-2);
+      char c = bytes[rnd() % (sizeof bytes - 1)];
+      if(i%3 == 0) text.insert(at,1,c);
+      else if(i%3 == 1) text.erase(at,1);
+      else text[at] = c;
+      putFile("/section",text);
+      File file = SD.open("/section");
+      JsonDocument doc;
+      bool expected = !deserializeJson(doc,file) && file.position() == text.size();
+      bool actual = validSection(file,0,text.size(),false,false);
+      if(expected != actual && ++mismatches <= 5)
+        printf("case %u expected %d at %zu: %s\n",cases,expected,at,text.c_str());
+      ++cases;
+    }
+  }
+  printf("section mutations: %u, disagreements: %u\n",cases,mismatches);
+  TEST_ASSERT_GREATER_THAN(5000,cases);
+  TEST_ASSERT_EQUAL_UINT(0,mismatches);
+}
+
 static void test_fuzz_mutated_config(void){
   uint32_t seed = 8080;
   auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
@@ -535,6 +583,8 @@ int main(int, char**){
   RUN_TEST(test_channels_is_the_board_count);
   RUN_TEST(test_shorter_inputs_reset_the_rest);
   RUN_TEST(test_reload_does_not_leak);
+  RUN_TEST(test_reject_scalar_prefixes);
+  RUN_TEST(test_section_parser_matches_arduinojson);
   RUN_TEST(test_fuzz_mutated_config);
   return UNITY_END();
 }

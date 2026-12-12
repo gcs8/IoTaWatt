@@ -325,6 +325,35 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.reset(); authLoadPwds();
 }
 
+static void test_initial_auth_copies_have_distinct_priority(){
+  TEST_ASSERT_TRUE(authSavePwds());
+  SD.data("/iotawatt/auth.b")->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
+  authLoadPwds();
+  TEST_ASSERT_FALSE(authUnavailable);
+  TEST_ASSERT_NOT_NULL(adminH1);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.reset();
+  TEST_ASSERT_TRUE(authSavePwds());
+  SD.data("/iotawatt/auth.a")->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
+  authLoadPwds();
+  TEST_ASSERT_TRUE(authUnavailable);
+}
+
+static void test_lost_auth_slot_cannot_revive_password(){
+  for(bool truncate : {false,true}){
+    SD.reset();
+    if(!adminH1) adminH1 = new uint8_t[16]{};
+    TEST_ASSERT_TRUE(authSavePwds());
+    adminH1[0] ^= 1;
+    TEST_ASSERT_TRUE(authSavePwds());
+    if(truncate) SD.data("/iotawatt/auth.b")->size = 12;
+    else TEST_ASSERT_TRUE(SD.remove("/iotawatt/auth.b"));
+    authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+}
+
 static void corruptPasswords(bool migrated, bool both){
   SD.mkdir("/iotawatt");
   if(migrated){
@@ -367,6 +396,8 @@ int main(int, char**){
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
+  RUN_TEST(test_initial_auth_copies_have_distinct_priority);
+  RUN_TEST(test_lost_auth_slot_cannot_revive_password);
   RUN_TEST(test_corrupt_pair_locks);
   RUN_TEST(test_corrupt_pair_ignores_legacy);
   RUN_TEST(test_corrupt_newest_cannot_revive_password);

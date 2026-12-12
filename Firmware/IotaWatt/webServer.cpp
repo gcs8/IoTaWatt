@@ -608,11 +608,11 @@ void handleUploadDone(){
 
 static void finishConfigUpload(Settings::Slots& slots){
   ConfigFile parsed;
-  if(!slots.finish() || !parsed.open(slots.staging(),slots.length())){
+  if(slots.length() && (!slots.finish() || !parsed.open(slots.staging(),slots.length()))){
     uploadFailed = true;
     return;
   }
-  if(!parsed.parse()){
+  if(!slots.length() || !parsed.parse()){
     uploadAccepted = false;
     return returnFail(F("Invalid settings file"), 400);
   }

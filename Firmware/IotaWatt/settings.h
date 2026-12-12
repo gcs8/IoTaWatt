@@ -112,6 +112,9 @@ public:
   bool ioError = false, hasRecord = false;
   explicit Slots(Kind kind) : auth(kind == Auth){
     for(int i=0; i<2; ++i) generation[i] = check(i, nullptr);
+    // Both files are allocated before publishing. A missing or truncated
+    // peer might have held a newer credential, not an interrupted setup.
+    if(hasRecord && (!allocated[0] || !allocated[1])) damaged = UINT32_MAX;
   }
   bool lostNewest() const {
     return damaged && damaged >= generation[0] && damaged >= generation[1];
@@ -160,7 +163,9 @@ public:
 
   bool publish(){
     int current = newest();
-    if(!commit(current < 0 ? 1u : generation[current]+1)) return false;
+    // Reserve generation 1 for the seed copy, so damage to that copy
+    // cannot be mistaken for loss of the most recent password.
+    if(!commit(current < 0 ? 2u : generation[current]+1)) return false;
     // The first copy is already durable. Failure to seed its twin must
     // not report the whole operation as failed and undo a password in RAM.
     if(current < 0 && !seedTwin()) log("Settings: only one initial copy saved.");

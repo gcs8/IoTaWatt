@@ -820,6 +820,11 @@ static void test_config_upload_needs_the_hash(void){
   TEST_ASSERT_EQUAL_STRING_MESSAGE("{\"old\":1}", sdText("/config+1.txt").c_str(), "the stale config was replaced");
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   server.reqHeaders["X-configSHA256"] = std::string(base64encode(configSHA256, 32).c_str());   // as the page sends it
+  upload("/config+1.txt", "");
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("Invalid settings file\r\n",server.responses.back().body.c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = base64encode(configSHA256, 32).c_str();
   upload("/config+1.txt", "{\"inputs\":[oops]}");
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
   TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt").c_str());

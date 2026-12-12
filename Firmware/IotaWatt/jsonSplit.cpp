@@ -148,14 +148,17 @@ struct SectionReader {
     }
     bool scalar(){
         if(c == '"') return quoted();
-        char token[64]; unsigned n=0;
+        // A root value can parse successfully with trailing junk. Frame it
+        // so ArduinoJson must consume the entire scalar before the ']'.
+        char token[66] = {'['}; unsigned n=1;
         while(c > 0 && !isspace(c) && c != ',' && c != ']' && c != '}' && c != '/'){
-            if(n == sizeof(token)-1) return false;
+            if(n == sizeof(token)-2) return false;
             token[n++] = c; advance();
         }
+        token[n++] = ']';
         token[n] = 0;
         JsonDocument value;
-        return n && !deserializeJson(value, token);
+        return n > 2 && !deserializeJson(value, token) && value.size() == 1;
     }
     bool container(unsigned depth){
         if(depth >= ARDUINOJSON_DEFAULT_NESTING_LIMIT) return false;

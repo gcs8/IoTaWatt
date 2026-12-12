@@ -47,10 +47,15 @@ inline bool spiffsRename(const char* from, const char* to) {
   hostSpiffs[to] = hostSpiffs[from]; hostSpiffs.erase(from); return true;
 }
 inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
-inline size_t spiffsWrite(const char* p, uint8_t* bytes, size_t n, bool append = false) {
-  if(!append) hostSpiffs[p].clear();
-  hostSpiffs[p].append((char*)bytes,n);
-  return n;
+struct HostFlashWriter {
+  std::string& file;
+  explicit operator bool() const { return true; }
+  size_t write(const uint8_t* bytes, size_t n){ file.append((const char*)bytes,n); return n; }
+  void close() {}
+};
+inline HostFlashWriter spiffsOpenWrite(const char* path){
+  hostSpiffs[path].clear();
+  return {hostSpiffs[path]};
 }
 inline size_t spiffsWrite(const char* p, String c, bool append = false) {
   if (append) hostSpiffs[p] += c.str(); else hostSpiffs[p] = c.str(); return c.length();
