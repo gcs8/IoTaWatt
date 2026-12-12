@@ -23,7 +23,7 @@ inline bool pull(String url, String tlsKey, File& out, uint32_t& length){
   tlsKey.trim();
   BearSSL::PublicKey key;
   uint8_t digest[32];
-  if(!parseKey(tlsKey,key,digest)) return false;
+  if(!parseKey(tlsKey,key,digest) || !stackAvailable()) return false;
   BearSSL::WiFiClientSecure client;
   client.setKnownKey(&key);
   client.setBufferSizes(4096,1024);

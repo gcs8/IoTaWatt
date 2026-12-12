@@ -62,6 +62,7 @@ class Verify : public UpdaterVerifyClass {
   bool matches(const String& pem, const void* sig){
     BearSSL::PublicKey key;
     if(!parseKey(pem,key,image.record.fingerprint)) return false;
+    if(!stackAvailable()){ failure = 503; return false; }
     BearSSL::SigningVerifier verifier(&key);
     return verifier.verify(&image,sig,signature);
   }
@@ -90,7 +91,7 @@ public:
 
 inline int install(File& file, Intent::Source source, bool older, Intent& result){
   Policy policy;
-  if(!policy.load()) return 503;
+  if(!policy.load() || (policy.mode != Intent::Unsigned && !stackAvailable())) return 503;
   size_t size = file.size();
   uint32_t payload = 0;
   if(size < 0x1020 || size > MaxBytes || !file.seek(0x1010) ||

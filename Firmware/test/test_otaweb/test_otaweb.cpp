@@ -280,6 +280,10 @@ static void test_untrusted_never_queues_copy(){
     upload(&bad);
     TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
   }
+  ESP.freeHeap = 6000;
+  upload(&good);
+  ESP.freeHeap = 40000;
+  TEST_ASSERT_EQUAL(503,lastCode()); noCopy();
   corruptFlash = true;
   upload(&good); noCopy();
 }

@@ -16,6 +16,11 @@ using Intent = Boot::UpdateIntent;
 constexpr uint32_t MaxBytes = 1044464 + 516; // board limit plus RSA-4096 and length
 inline uint64_t unsignedUntil;
 
+// Core 3.1.2 StackThunk.cpp aborts (not an allocation error return) if
+// either BearSSL constructor cannot reserve its 6200-byte DRAM stack.
+// Check the largest block at the call site, including client overhead.
+inline bool stackAvailable(){ return ESP.getMaxFreeBlockSize() >= 7168; }
+
 inline const char* name(Intent::Mode mode){
   return mode == Intent::Signed ? "signed" : mode == Intent::Pinned ? "pinned" : "unsigned";
 }
