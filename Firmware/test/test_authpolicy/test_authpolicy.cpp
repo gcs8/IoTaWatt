@@ -392,6 +392,28 @@ static void test_marker_torn_writes_and_compaction(){
   TEST_ASSERT_EQUAL_UINT(0, lostOutside);
 }
 
+// Issue #15: compaction rewrites the calibration bytes from its RAM copy even
+// when the marker record write fails (or the calibration write fails after a
+// good record). Only the erase itself may fail without touching flash.
+static void test_compaction_restores_calibration_on_write_failure(){
+  for(int failing = 0; failing < 2; ++failing) for(bool from : {false, true}){
+    factoryFlash();
+    for(uint32_t r = 0; r < AuthMarker::Records; ++r)  // full log: the next write compacts
+      putRecord(r, (r % 2 == 1) == from ? AuthMarker::SetTag : AuthMarker::ClearTag);
+    TEST_ASSERT_EQUAL(from, AuthMarker::isSet());
+    hostFlashFailWrite = failing == 0 ? 0x3fb000u + AuthMarker::Offset : 0x3fb000u;
+    bool ok = AuthMarker::write(!from);
+    hostFlashFailWrite = 0;
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_EQUAL_UINT(1, hostFlashErases);
+    if(failing == 0) TEST_ASSERT_EQUAL_MEMORY(calibration, hostFlash, sizeof calibration);
+    else TEST_ASSERT_EQUAL_CHAR(!from ? 'S' : 'C', lastRecord());   // the record was still written
+    TEST_ASSERT_TRUE(AuthMarker::write(!from));         // a retry appends normally
+    TEST_ASSERT_EQUAL(!from, AuthMarker::isSet());
+    if(failing == 0) TEST_ASSERT_EQUAL_MEMORY(calibration, hostFlash, sizeof calibration);
+  }
+}
+
 // The USB console command: the exact line only; refused while a committed
 // record is on the card; clears the marker and reloads otherwise.
 static void test_console_clear(){
@@ -470,6 +492,7 @@ int main(int, char**){
   RUN_TEST(test_marker_records);
   RUN_TEST(test_marker_torn_writes_and_compaction);
   RUN_TEST(test_marker_damage_fails_closed);
+  RUN_TEST(test_compaction_restores_calibration_on_write_failure);
   RUN_TEST(test_console_clear);
   RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);

@@ -69,8 +69,9 @@ struct IPAddress {
 inline uint8_t* const hostFlash = [] { static uint8_t b[4096]; memset(b, 0xff, sizeof b); return b; }();
 inline int hostFlashCut = -1;
 inline bool hostFlashReadFail = false;
+inline uint32_t hostFlashFailWrite = 0;          // a flashWrite() starting at this address fails (0: none)
 inline unsigned hostFlashErases = 0, hostFlashWrites = 0;
-inline void hostFlashReset() { memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashErases = hostFlashWrites = 0; }
+inline void hostFlashReset() { memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
 #define EEPROM_start (0x40200000u + 0x3fb000u)
 struct HostESP {
   static bool flashInRange(uint32_t a, size_t n) { return a >= 0x3fb000u && a + n <= 0x3fb000u + 4096 && !(a % 4) && !(n % 4); }
@@ -86,7 +87,7 @@ struct HostESP {
 };
 inline HostESP ESP;
 inline bool HostESP::flashWrite(uint32_t a, const uint32_t* d, size_t n) {
-  if (!flashInRange(a, n)) return false;
+  if (!flashInRange(a, n) || (hostFlashFailWrite && a == hostFlashFailWrite)) return false;
   for (size_t i = 0; i < n; i += 4) {
     uint32_t w; memcpy(&w, (const uint8_t*)d + i, 4);
     uint8_t* at = hostFlash + a - 0x3fb000u + i;
