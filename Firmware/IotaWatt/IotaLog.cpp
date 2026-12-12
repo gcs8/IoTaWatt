@@ -27,7 +27,7 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 
 int IotaLog::begin(const char* path){
 	if(_degraded) return CORRUPT;
-	if(IotaFile) return OK;
+	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
 	delete[] _path;
 	_path = charstar(path);
@@ -44,7 +44,7 @@ int IotaLog::begin(const char* path){
 		}
 	}
 	if(!IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR)) return IO_ERROR;
-	_physicalSize = IotaFile.fileSize();
+	_resync = false;
 	int rc = recover();
 	if(rc){
 		// An I/O error says nothing about the contents. Retry without moving the file.
@@ -60,7 +60,7 @@ int IotaLog::begin(const char* path){
 		if(!IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL)) return IO_ERROR;
 		_physicalSize = 0;
 	}
-	_maxFileSize = max(_fileSize, _maxFileSize);
+	_syncedKey = _lastKey;
 	for(uint32_t i=0; i<_cacheSize; i++){
 		_cacheKey[i] = _firstKey;
 		_cacheSerial[i] = _firstSerial;
@@ -69,13 +69,27 @@ int IotaLog::begin(const char* path){
 }
 
 int IotaLog::recover(){
+	_physicalSize = IotaFile.fileSize();
 	if(!_physicalSize) return OK;
-	const uint32_t slots = _physicalSize / _recordSize;
+	uint32_t slots = _physicalSize / _recordSize;
 	if(!slots) return CORRUPT;
 	LogHeader first, last, rec;
 	uint32_t start = 0;
 	if(!readAt(0, &first, sizeof(first))) return IO_ERROR;
 	if(!readAt((slots - 1) * _recordSize, &last, sizeof(last))) return IO_ERROR;
+
+	// A shorter retention can leave preformat or a damaged suffix beyond the
+	// ring. Find the predecessor of slot zero in the same bounded tail window.
+	if(first.valid() && first.serial && (!last.valid() || first.serial - 1 != last.serial)){
+		for(uint32_t i = slots > 64 ? slots - 64 : 1; i < slots; i++){
+			if(!readAt(i * _recordSize, &rec, sizeof(rec))) return IO_ERROR;
+			if(rec.valid() && rec.serial == first.serial - 1 && rec.key < first.key){
+				last = rec;
+				slots = i + 1;
+				break;
+			}
+		}
+	}
 
 	// A wrapped file has consecutive serials across EOF. Locate the older run
 	// by its serial offset: torn records just before it belong to the tail.
@@ -92,7 +106,7 @@ int IotaLog::recover(){
 		if(!readAt(start * _recordSize, &first, sizeof(first))) return IO_ERROR;
 	}
 	// A torn sector can straddle the ring boundary at byte zero.
-	else if(_physicalSize >= _maxFileSize && slots > 2){
+	else if(slots > 2 && (!first.valid() || (last.valid() && (first.key > last.key || first.serial > last.serial)))){
 		while(start < 2){
 			if(!readAt((start + 1) * _recordSize, &rec, sizeof(rec))) return IO_ERROR;
 			if(first.valid() && rec.valid() && first.key < rec.key && first.serial == rec.serial - 1) break;
@@ -100,7 +114,7 @@ int IotaLog::recover(){
 			start++;
 		}
 	}
-	if(!first.valid() || (start && _physicalSize % _recordSize)) return CORRUPT;
+	if(!first.valid()) return CORRUPT;
 
 	// One forward pass over the tail, including up to 48 preformatted records.
 	// Check a predecessor as well as the endpoint. Never skip an interior hole
@@ -130,8 +144,10 @@ int IotaLog::recover(){
 	_lastKey = last.key;
 	_lastSerial = last.serial;
 	_wrap = start * _recordSize;
+	_ringSize = slots * _recordSize;
 	_entries = entries;
 	_fileSize = entries * _recordSize;
+	_maxFileSize = max(_fileSize, _maxFileSize);
 	if(damaged) log("IotaLog: salvaged %s through serial %d", _path, _lastSerial);
 	return OK;
 }
@@ -139,6 +155,7 @@ int IotaLog::recover(){
 int IotaLog::readKey(IotaLogRecord* callerRecord){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
+	if(_resync) return IO_ERROR;
 	if(!_entries) return OUT_OF_RANGE;
 	uint32_t key = callerRecord->UNIXtime - callerRecord->UNIXtime % _interval;
 	uint32_t lowKey = _firstKey, highKey = _lastKey;
@@ -192,6 +209,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 int IotaLog::readNext(IotaLogRecord* callerRecord){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
+	if(_resync) return IO_ERROR;
 	if(callerRecord->serial >= _lastSerial) return OUT_OF_RANGE;
 	return readSerial(callerRecord, callerRecord->serial + 1);
 }
@@ -202,7 +220,7 @@ int IotaLog::end(){
 }
 
 boolean IotaLog::isOpen(){
-	return IotaFile && !_degraded;
+	return IotaFile && !_degraded && !_resync;
 }
 
 uint32_t IotaLog::firstKey(){return _firstKey;}
@@ -225,8 +243,10 @@ uint32_t IotaLog::setDays(uint32_t days){
 int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
+	if(_resync) return IO_ERROR;
 	if(serial < _firstSerial || serial > _lastSerial) return OUT_OF_RANGE;
-	uint32_t pos = ((uint64_t)(serial - _firstSerial) * _recordSize + _wrap) % _physicalSize;
+	uint32_t pos = (serial - _firstSerial) * uint32_t(_recordSize);
+	if(_wrap) pos = (uint64_t(pos) + _wrap) % _ringSize;
 	if(!readAt(pos, rec, _recordSize)) return IO_ERROR;
 	if(rec->serial != serial || rec->UNIXtime < _firstKey || rec->UNIXtime > _lastKey ||
 	   !isfinite(rec->logHours) || rec->logHours < 0) return CORRUPT;
@@ -250,22 +270,26 @@ int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 int IotaLog::write(IotaLogRecord* callerRecord){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
+	// A failed batch sync invalidates the provisional tail. Flush SdFat's
+	// dirty cache before trusting the file again. The retry may already be there.
+	if(_resync){
+		if(!IotaFile.sync()) return IO_ERROR;
+		if(int rc = recover()) return rc;
+		_resync = false;
+		_syncedKey = _lastKey;
+		if(callerRecord->UNIXtime == _lastKey){
+			callerRecord->serial = _lastSerial;
+			return OK;
+		}
+	}
 	if(callerRecord->UNIXtime <= _lastKey) return OUT_OF_RANGE;
 	if(_lastSerial == INT32_MAX) return CORRUPT;
 
-	// Fill any salvaged tail slots before evicting the oldest record. Check
-	// its successor BEFORE overwriting anything, so even a read fault can retry.
-	bool full = _wrap ? _fileSize == _physicalSize : _fileSize >= _maxFileSize;
-	uint32_t pos = _wrap ? (uint64_t(_wrap) + _fileSize) % _physicalSize : _fileSize;
-	uint32_t next = 0;
-	LogHeader oldest;
-	if(full){
-		pos = _wrap;
-		next = (_wrap + _recordSize) % _fileSize;
-		if(!readAt(next, &oldest, sizeof(oldest))) return IO_ERROR;
-		if(!oldest.valid() || oldest.serial != _firstSerial + 1 ||
-		   oldest.key <= _firstKey || oldest.key > _lastKey) return CORRUPT;
-	}
+	// Fill salvaged slots before eviction. The ring stops at the last whole
+	// record in use when wrapping starts, not necessarily at physical EOF.
+	uint32_t limit = _wrap ? _ringSize : _maxFileSize;
+	bool full = _fileSize >= limit;
+	uint32_t pos = (uint64_t(_wrap) + _fileSize) % limit;
 
 	IotaLogRecord rec;
 	memcpy(&rec, callerRecord, _recordSize);
@@ -277,20 +301,45 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 			if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
 		}
 	}
-	if(!IotaFile.sync()) return IO_ERROR;
 
-	_physicalSize = IotaFile.fileSize();
-	_lastKey = callerRecord->UNIXtime;
-	callerRecord->serial = ++_lastSerial;
+	// File growth must publish the new extent. Overwrites need a directory
+	// update only once per minute of data (12 Current records, one History).
+	bool syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
+	if(syncDue && !IotaFile.sync()){
+		if(_lastKey != _syncedKey){
+			_resync = true;
+			_fileSize = _entries = _wrap = _firstKey = _lastKey = _firstSerial = 0;
+			_lastSerial = -1;
+			for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
+		}
+		return IO_ERROR;
+	}
+
 	if(full){
+		// Read forward, then restore the exact write position. Even seeking
+		// back one header at a cluster boundary would walk the FAT from zero.
+		uint32_t next = (_wrap + _recordSize) % limit;
+		if(!IotaFile.seekSet(next)) return IO_ERROR;
+		fspos_t writer;
+		IotaFile.fgetpos(&writer);
+		LogHeader oldest;
+		if(IotaFile.read((uint8_t*)&oldest, sizeof(oldest)) != sizeof(oldest)) return IO_ERROR;
+		IotaFile.fsetpos(&writer);
+		if(!oldest.valid() || oldest.serial != _firstSerial + 1 ||
+		   oldest.key <= _firstKey || oldest.key > _lastKey) return CORRUPT;
+		_ringSize = limit;
 		_wrap = next;
 		_firstKey = oldest.key;
 		_firstSerial = oldest.serial;
 	}
 	else {
-		if(!_entries) _firstKey = _lastKey;
+		if(!_entries) _firstKey = callerRecord->UNIXtime;
 		_entries++;
 		_fileSize += _recordSize;
 	}
+	_physicalSize = IotaFile.fileSize();
+	_lastKey = callerRecord->UNIXtime;
+	callerRecord->serial = ++_lastSerial;
+	if(syncDue) _syncedKey = _lastKey;
 	return OK;
 }

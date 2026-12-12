@@ -4,6 +4,7 @@
 #include <fcntl.h>
 
 // SdFat operates on the same volume, but exposes a checked sync and exclusive create.
+struct fspos_t { uint32_t position; };
 class FatFile : public File {
  public:
   bool open(const char* path, int flags) {
@@ -15,6 +16,8 @@ class FatFile : public File {
     return false;
   }
   bool seekSet(uint32_t pos) { return seek(pos); }
+  void fgetpos(fspos_t* p) const { p->position = position(); }
+  void fsetpos(const fspos_t* p) { restorePosition(p->position); }
   uint32_t fileSize() const { return size(); }
   bool close() { bool ok = !*this || sync(); File::close(); return ok; }
 };

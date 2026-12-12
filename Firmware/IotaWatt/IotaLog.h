@@ -88,12 +88,15 @@ class IotaLog
         
     FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
     bool     _degraded = false;
+    bool     _resync = false;
 
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
     uint32_t _fileSize;                     // Logical file size in bytes
     uint32_t _physicalSize;                 // Physical file size in bytes
+    uint32_t _ringSize = 0;                 // Aligned extent while wrapped, excluding unused padding
+    uint32_t _syncedKey = 0;
     uint32_t _entries;                      // Number of entries (fileSize / recsize(256))
     uint32_t _maxFileSize;				        	// Maximum filesize in bytes
     uint32_t _firstKey;                     // Key of first logical record

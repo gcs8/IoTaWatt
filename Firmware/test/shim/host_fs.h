@@ -28,7 +28,7 @@ struct HostFileData {
   static const uint64_t PAGE = 4096;
   uint64_t size = 0;
   bool shortRead = false, failSeek = false, failSync = false;
-  unsigned reads = 0;
+  unsigned reads = 0, syncs = 0, backwardSeeks = 0;
   std::map<uint64_t, std::vector<uint8_t>> pages;
   std::function<void(uint64_t pos, uint8_t* out, size_t len)> generator;   // fills unwritten bytes
   uint8_t byteAt(uint64_t pos) const {
@@ -95,13 +95,18 @@ class File {
   size_t write(const char* buf, size_t len) { return write((const uint8_t*)buf, len); }
   size_t write(const char* s) { return s ? write((const uint8_t*)s, strlen(s)) : 0; }      // Print::write(const char*)
   size_t write(uint8_t b) { return write(&b, 1); }
-  bool seek(uint32_t pos) { if (!_d || _d->failSeek) return false; _pos = pos; return true; }
+  bool seek(uint32_t pos) {
+    if (!_d || _d->failSeek) return false;
+    if (pos && pos < _pos) _d->backwardSeeks++;
+    _pos = pos;
+    return true;
+  }
   uint32_t position() const { return (uint32_t)_pos; }
   uint32_t size() const { return _d ? (uint32_t)_d->size : 0; }     // 32-bit, as on the device
   int available() const { return _d && _pos < _d->size ? (int)std::min<uint64_t>(_d->size - _pos, 0x7fffffff) : 0; }
   String readString() { String s; int c; while((c = read()) >= 0) s += (char)c; return s; }   // Stream::readString
   void flush() {}
-  bool sync() { return _d && !_d->failSync; }
+  bool sync() { if (!_d) return false; _d->syncs++; return !_d->failSync; }
   void close() { _d.reset(); _isDir = false; }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
   bool isDirectory() const { return _isDir; }
@@ -135,6 +140,8 @@ class File {
     return n > 0 ? write((const uint8_t*)b, std::min<size_t>(n, sizeof b - 1)) : 0;
   }
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
+ protected:
+  void restorePosition(uint32_t pos) { _pos = pos; }
  private:
   std::shared_ptr<HostFileData> _d;
   bool _isDir = false; std::vector<HostDirEntry> _entries; size_t _next = 0;

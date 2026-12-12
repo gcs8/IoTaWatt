@@ -36,6 +36,10 @@ static void runUntil(serviceBlock* sb, uint32_t until){
 static void test_start_between_interval_boundaries(void){
   serviceBlock* sb = new serviceBlock(); sb->service = dataLog;
   hostUTC = T0 + 3; hostMillis = 10000;
+  History_log.begin(IOTA_HISTORY_LOG_PATH);
+  IotaLogRecord prior; prior.UNIXtime = T0; prior.logHours = 123;
+  History_log.write(&prior);
+  SD.data(IOTA_HISTORY_LOG_PATH)->shortRead = true; // optional context unavailable
   uint32_t next = sb->service(sb);                            // initialize
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(T0 + 5, next, "the first entry isn't the next boundary");
   hostMillis += 2000; hostUTC = T0 + 5;

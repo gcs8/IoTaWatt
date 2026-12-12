@@ -139,7 +139,7 @@ static void test_reopen_reconstructs_state(void){
 }
 
 static void test_failed_io_does_not_commit(void){
-  IotaLog log(256, 5, 1, 2);
+  IotaLog log(256, 60, 1, 2);
   log.begin(PATH);
   auto d = SD.data(PATH);
   hostSDSpace = 260;                          // only part of the preformat fits
@@ -152,13 +152,62 @@ static void test_failed_io_does_not_commit(void){
   TEST_ASSERT_EQUAL_MEMORY(zero, padding, sizeof padding);
   for(int fault = 0; fault < 3; fault++){
     d->failSeek = fault == 0; hostSDSpace = fault == 1 ? 17 : -1; d->failSync = fault == 2;
-    TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 5));
+    TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 60));
     TEST_ASSERT_EQUAL_UINT32(T0, log.lastKey());
     TEST_ASSERT_EQUAL_INT(0, log.lastSerial());
     TEST_ASSERT_EQUAL_UINT32(256, log.fileSize());
   }
   d->failSync = false;
-  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5));
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60));
+}
+
+static void test_wrap_writes_stay_forward(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  auto d = SD.data(PATH);
+  d->backwardSeeks = 0;
+  for(int i = 720; i < 980; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  TEST_ASSERT_EQUAL_UINT32(0, d->backwardSeeks); // includes two 32 KiB cluster boundaries
+}
+
+static void test_sync_failure_reconciles_batch(void){
+  IotaLog log(256, 5, 1, 24);
+  log.begin(PATH);
+  auto d = SD.data(PATH);
+  for(int i = 0; i < 12; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  TEST_ASSERT_EQUAL_UINT32(1, d->syncs);          // growth only
+  d->failSync = true;
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 60));
+  TEST_ASSERT_TRUE(log.lastKey() <= T0);
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60));  // bytes reached the card despite failed sync
+  TEST_ASSERT_EQUAL_INT(12, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 65));
+  log.end();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(13, log.lastSerial());
+}
+
+static void test_shrunk_ring_excludes_preformat(void){
+  IotaLog log(256, 5, 1, 32);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  auto d = SD.data(PATH);
+  TEST_ASSERT_TRUE(d->size > log.fileSize());
+  log.setDays(0);
+  for(int i = 720; i < 722; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  for(int pass = 0; pass < 2; pass++){
+    TEST_ASSERT_EQUAL_INT(2, log.firstSerial());
+    for(int i : {2, 719, 720, 721}){
+      IotaLogRecord r;
+      TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
+      TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
+    }
+    log.end();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  }
 }
 
 static void test_failed_read_does_not_publish(void){
@@ -214,6 +263,7 @@ static void test_torn_sector_at_wrap(void){
     log.begin(PATH);
     for(int i = 0; i < count; i++) put(log, T0 + 5 * i);
     log.end();
+    if(count == 721 || count == 722) log.setDays(1); // retention increased since wrap
     auto d = SD.data(PATH);
     double bad = NAN;
     for(int i = count - 2; i < count; i++){
@@ -228,11 +278,13 @@ static void test_torn_sector_at_wrap(void){
     TEST_ASSERT_EQUAL_INT(count - 3, log.lastSerial());
     TEST_ASSERT_EQUAL_INT(count - 720, log.firstSerial());
     for(int i = count - 2; i <= count; i++){
-      d->failSync = true;
+      d->shortRead = i == count;             // successor read on the first eviction
+      hostSDSpace = i == count ? -1 : 17;
       TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 5 * i));
       TEST_ASSERT_EQUAL_INT(i - 1, log.lastSerial());
       TEST_ASSERT_EQUAL_INT(count - 720, log.firstSerial());
-      d->failSync = false;
+      d->shortRead = false;
+      hostSDSpace = -1;
       TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
     }
     log.end();
@@ -372,6 +424,9 @@ int main(int, char**){
   RUN_TEST(test_wrap_keeps_bounds_and_reads_exact);
   RUN_TEST(test_reopen_reconstructs_state);
   RUN_TEST(test_failed_io_does_not_commit);
+  RUN_TEST(test_wrap_writes_stay_forward);
+  RUN_TEST(test_sync_failure_reconciles_batch);
+  RUN_TEST(test_shrunk_ring_excludes_preformat);
   RUN_TEST(test_failed_read_does_not_publish);
   RUN_TEST(test_torn_sector_at_wrap);
   RUN_TEST(test_salvage_mismatched_serial);

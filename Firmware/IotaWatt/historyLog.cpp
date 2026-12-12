@@ -36,6 +36,7 @@ void logtoHistory(IotaLogRecord* logRecord){
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
+  static bool openFailed = false;
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   trace(T_history,0);  
@@ -51,16 +52,18 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         return UTCtime() + 5;
       }
 
-      log("historyLog: service started."); 
-
         // Initialize the historyLog class
      
       trace(T_history,2);   
       if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
-        log("historyLog: Log file open failed: %d", rtc);
+        if(!openFailed) log("historyLog: Log file open failed: %d", rtc);
+        openFailed = true;
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
       
+      openFailed = false;
+      log("historyLog: service started.");
+
         // If it's not a new log, get the last entry.
      
       if(History_log.firstKey() != 0){    
@@ -126,6 +129,13 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
           logRecord = new IotaLogRecord;
         }
         logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
+        // Current may have wrapped again while we were filling history.
+        if(logRecord->UNIXtime < Current_log.firstKey()){
+          uint32_t first = Current_log.firstKey();
+          uint32_t step = History_log.interval();
+          logRecord->UNIXtime = first + (step - first % step) % step;
+          if(logRecord->UNIXtime > Current_log.lastKey()) return UTCtime() + 5;
+        }
         if(Current_log.readKey(logRecord)) return UTCtime() + 5;
         trace(T_history,7); 
         if(logRecord->UNIXtime % History_log.interval()){

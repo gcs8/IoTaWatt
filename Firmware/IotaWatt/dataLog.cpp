@@ -69,6 +69,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
   static uint32_t msThen = 0;
   static bool clockBehind = false;
   static bool pending = false;
+  static bool openFailed = false;
   static IotaLogRecord* oldRecord = nullptr;
 #ifdef IOTAWATT_HOST_TEST
   hostLogWDT = &logWDT;                 // host tests watch the watchdog
@@ -82,15 +83,16 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       if( ! RTCrunning || ! sampling) break;
 
-      log("dataLog: service started.");
-
       // Initialize the IotaLog class
       
       if(int rtc = Current_log.begin(IOTA_CURRENT_LOG_PATH)){
-        log("dataLog: Log file open failed. %d", rtc);
+        if(!openFailed) log("dataLog: Log file open failed. %d", rtc);
+        openFailed = true;
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
 
+      openFailed = false;
+      log("dataLog: service started.");
       *logRecord = IotaLogRecord();
 
       // If it's a new log,
@@ -98,14 +100,12 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
       
       if(Current_log.fileSize() == 0){
         log("dataLog: New current log created.");
-        if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
-          return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
+        int rc = History_log.begin(IOTA_HISTORY_LOG_PATH);
+        if(!rc && History_log.fileSize()){
+          rc = History_log.readSerial(logRecord, History_log.lastSerial());
+          if(!rc) log("dataLog: Last history entry: %s", datef(UTC2Local(logRecord->UNIXtime)).c_str());
         }
-        if(History_log.fileSize() > 0){
-          logRecord->UNIXtime = History_log.lastKey();
-          if(History_log.readKey(logRecord)) return UTCtime() + 5;
-          log("dataLog: Last history entry: %s", datef(UTC2Local(logRecord->UNIXtime)).c_str());
-        }
+        if(rc) log("dataLog: History unavailable (%d), starting without context", rc);
       }
       
       // If it's not a new log, get the last entry.
@@ -223,7 +223,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
         logRecord->logHours += elapsedHrs;
       }
 
-      // Retry the same snapshot. Do not forward it or feed the watchdog until synced.
+      // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
       if(int rc = Current_log.write(logRecord)){
         if(!pending) log("dataLog: write failed (%d), retrying", rc);
         pending = true;

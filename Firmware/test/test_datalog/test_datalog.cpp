@@ -127,10 +127,9 @@ static void test_failed_write_retries_same_interval(void){
   uint32_t minute = History_log.lastKey() + 60;
   runUntil(sb, minute);
   size_t arms = hostLogWDT->armedAt.size();
-  auto d = SD.data(IOTA_CURRENT_LOG_PATH);
-  d->failSync = true;
+  hostSDSpace = 17;
   uint32_t retry = sb->service(sb);
-  d->failSync = false;
+  hostSDSpace = -1;
   TEST_ASSERT_TRUE(retry > hostUTC);
   TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
@@ -158,6 +157,25 @@ static void test_history_retry_catches_up_from_last_commit(void){
   hostServices.clear();
 }
 
+static void test_history_overtaken_by_current(void){
+  uint32_t last = History_log.lastKey();
+  Current_log.end();
+  Current_log.begin("/iotawatt/short.log");
+  Current_log.setDays(0);
+  synchronized = false;
+  IotaLogRecord r;
+  for(int i = 1; i <= 745; i++){
+    r.UNIXtime = last + 5 * i;
+    Current_log.write(&r);
+  }
+  TEST_ASSERT_TRUE(Current_log.firstKey() > last + 60);
+  int32_t next = History_log.lastSerial() + 1;
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey() / 60 * 60, History_log.lastKey());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, next));
+  TEST_ASSERT_EQUAL_UINT32(last + 180, r.UNIXtime); // Current starts at last + 130
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -175,5 +193,6 @@ int main(int, char**){
   RUN_TEST(test_watchdog_feed);
   RUN_TEST(test_failed_write_retries_same_interval);
   RUN_TEST(test_history_retry_catches_up_from_last_commit);
+  RUN_TEST(test_history_overtaken_by_current);
   return UNITY_END();
 }
