@@ -4,6 +4,7 @@
 #include <new>
 #define IOTAWATT_HOST_INTEGRATOR
 #include "host_uploader_deps.h"
+#include "host_recovery.h"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
 #include "timeRules.cpp"
@@ -38,6 +39,31 @@ static void test_reconfig_no_leak_no_second_service(void){
   delete in;
   for(auto* b : hostServices) delete b;
   hostServices.clear();
+}
+
+static void test_integrator_waits_for_anchor(){
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r; r.UNIXtime = 1700000000;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  Script s("Net", "Wh", "#2");
+  integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  auto* retiring = new integrator();
+  Script old("Old", "Wh", "#2");
+  retiring->config(&old);
+  auto cleanup = hostServices.back();
+  retiring->end();
+  timeValid = false;
+  uint32_t done = cleanup->service(cleanup);
+  delete cleanup;
+  uint32_t next = sb->service(sb);
+  timeValid = true;
+  TEST_ASSERT_EQUAL_UINT32(0, done);
+  TEST_ASSERT_EQUAL_UINT32(1000, next);
+  TEST_ASSERT_NULL(in.get_log());
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  TEST_ASSERT_TRUE(in.get_log() && in.get_log()->isOpen());
+  delete sb; hostServices.clear();
 }
 
 static void test_retry_integral_without_double_counting(){
@@ -150,6 +176,7 @@ static void test_integration_selected_in_write_window(){
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
+  RUN_TEST(test_integrator_waits_for_anchor);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   RUN_TEST(test_recover_unreadable_integration_tail);

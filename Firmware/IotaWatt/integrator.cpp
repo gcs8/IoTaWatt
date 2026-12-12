@@ -29,6 +29,8 @@ uint32_t integrator_dispatch(struct serviceBlock* serviceBlock) {
 uint32_t integrator::dispatch(struct serviceBlock *serviceBlock)
 {
     trace(T_integrator,2,_state);
+    // Never open or advance an integration on a pre-anchor scheduler tick.
+    if(!timeValid && _state != end_s) return 1000;
     switch (_state) {
         case initialize_s:
             serviceBlock->priority = priorityLow;

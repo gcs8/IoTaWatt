@@ -45,7 +45,7 @@ static void test_end_running_clears_global(void){
   TEST_ASSERT_TRUE(PVoutput->config(CFG));
   serviceBlock* sb = hostServices.back();
   timeValid = false;
-  runSteps(sb, 10);
+  for(int i=0; i<10; ++i) TEST_ASSERT_EQUAL_UINT32(1000, sb->service(sb));
   timeValid = true;
   TEST_ASSERT_TRUE(hostHttpLog.empty());
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
