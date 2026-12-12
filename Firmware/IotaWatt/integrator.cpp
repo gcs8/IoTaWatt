@@ -102,6 +102,7 @@ uint32_t integrator::handle_initialize_s(){
         if(_log->readSerial((IotaLogRecord*)&start, _baseline) ||
            !isfinite(start.sumNegative) || !isfinite(start.sumNet)){
             if(uint32_t wait = _readRetry.delaySeconds(_log->lastKey())) return UTCtime() + wait;
+            if(!_readRetry.canSkip(*_log, UTCtime())) return _readRetry.retryAt;
             if(!_gap) log("%s: unreadable integration tail at %u", _id, _log->lastKey());
             _gap = true;
             if(_baseline > _log->firstSerial()){
@@ -175,13 +176,16 @@ uint32_t integrator::handle_integrate_s(){
 
 uint32_t integrator::readFailed(uint32_t key){
     if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
-    _readRetry.skip(_id, key);
-    if(!append(nullptr, nullptr)) return UTCtime() + 5;
-    _skipStart = key == _intRec.UNIXtime; // don't use a failed end as the next baseline
+    bool local = _readRetry.canSkip(Current_log, UTCtime());
+    if(local){
+        _readRetry.skip(_id, key);
+        if(!append(nullptr, nullptr)) return UTCtime() + 5;
+        _skipStart = key == _intRec.UNIXtime; // don't use a failed end as the next baseline
+    }
     delete _oldRec;
     delete _newRec;
     _oldRec = _newRec = nullptr;
-    return 1;
+    return local ? 1 : _readRetry.retryAt;
 }
 
 // The cursor and sums are one transaction. Carry the previous totals

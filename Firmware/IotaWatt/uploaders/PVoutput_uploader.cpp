@@ -302,6 +302,7 @@ uint32_t PVoutput_uploader::postBatch(){
 
 uint32_t PVoutput_uploader::readFailed(){
     if(uint32_t wait = _readRetry.delaySeconds(_lastReqTime)) return UTCtime() + wait;
+    if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
     _readRetry.skip(_id, _lastReqTime);
     _lastReqTime += _interval;
     if(!_reqEntries) _lastPostTime = _lastReqTime;
@@ -336,6 +337,8 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         return 1;
     }
     
+    if(_readRetry.retryAt > UTCtime()) return _readRetry.retryAt;
+
             // Write buffer if not empty and any one of the following is true:
             // Maximum enries per write
             // reqData larger than PV_REQDATA_LIMIT
@@ -381,7 +384,8 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
         if(History_log.readKey(oldRecord)){
             oldRecord->UNIXtime = 0;
-            if(uint32_t wait = _readRetry.delaySeconds(_lastReqTime)) return UTCtime() + wait;
+            if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
+            if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
             // Only the daily energy needs midnight. Retry this interval without it.
             log("%s: midnight unreadable, omitting energy for %u", _id, dayStart);
             _baseGeneration = _baseConsumption = NAN;

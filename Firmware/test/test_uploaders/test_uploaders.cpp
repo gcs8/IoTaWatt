@@ -842,23 +842,38 @@ static void test_influx_read_faults_retry_same_interval(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.find("nan") == std::string::npos);
 }
 
-static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){
+static void influxBacklog(bool outage){
   influxDB_uploader u;
   TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
   for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
-  for(int i=0; i<2; i++) hostHttpReplies.push_back({204, ""});
+  for(int i=0; i<50; i++) hostHttpReplies.push_back({204, ""});
   auto sb = hostServices.back();
   auto file = SD.data("/iotawatt/iotalog.log");
-  file->badSectors.insert(3); // +30 is unreadable; only +10..20 can be posted before it
-  for(int i=0; i<60 && hostHttpLog.size()<4; i++){
+  uint32_t start = hostUTC = T0 + 4*3600;
+  if(!outage) for(int i=3; i<=22; i++) file->badSectors.insert(i); // +30 through +225
+  for(int i=0; i<500; i++){
+    hostReadFail = outage && hostUTC - start < 180;
     auto next = sb->service(sb); if(next > hostUTC) hostUTC = next;
   }
-  file->badSectors.clear();
-  TEST_ASSERT_EQUAL_INT(4, hostHttpLog.size());
-  TEST_ASSERT_EQUAL_INT(2, lines(hostHttpLog[2].body).size());
-  TEST_ASSERT_TRUE(hostHttpLog[2].body.find(std::to_string(T0+10)) != std::string::npos);
-  TEST_ASSERT_TRUE(hostHttpLog[3].body.find("Main value=100.00 " + std::to_string(T0+40) + "\n") == 0);
+  hostReadFail = false; file->badSectors.clear();
+  TEST_ASSERT_TRUE(hostHttpLog.size() > 3);
+  if(!outage) TEST_ASSERT_EQUAL_INT(2, lines(hostHttpLog[2].body).size()); // good prefix
+  uint32_t expected = T0 + 10;
+  for(size_t i=2; i<hostHttpLog.size(); i++){
+    for(auto& line : lines(hostHttpLog[i].body)){
+      if(line.find("Main ") != 0) continue;
+      if(!outage && expected == T0+20) expected = T0+230; // both endpoints must be readable
+      TEST_ASSERT_EQUAL_UINT32(expected, std::stoul(line.substr(line.rfind(' ')+1)));
+      expected += 10;
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), expected);
+  unsigned gaps = 0;
+  for(auto& line : hostLog) if(line.find("log gap [") != std::string::npos) gaps++;
+  TEST_ASSERT_EQUAL_UINT(outage ? 0 : 1, gaps);
 }
+static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){ influxBacklog(false); }
+static void test_influx_whole_log_outage_preserves_backlog(){ influxBacklog(true); }
 
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
@@ -870,6 +885,7 @@ int main(int, char**){
   buildLog(3);
   UNITY_BEGIN();
   RUN_TEST(test_influx_permanent_read_fault_posts_prefix_then_resumes);
+  RUN_TEST(test_influx_whole_log_outage_preserves_backlog);
   RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);

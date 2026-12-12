@@ -442,6 +442,10 @@ uint32_t Uploader::readFailed(uint32_t key){
     uint32_t after = reqData.available() ? _lastPost : _lastSent;
     if(_resume != key + _interval || _resumeAfter != after){
         if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
+        if(!_readRetry.canSkip(Current_log, UTCtime())){
+            freeRecords();
+            return reqData.available() ? 0 : _readRetry.retryAt;
+        }
         _readRetry.skip(_id, key);
         _resumeAfter = after;
         _resume = key + _interval;
@@ -452,6 +456,7 @@ uint32_t Uploader::readFailed(uint32_t key){
 
 uint32_t Uploader::openRecords(){
     if(oldRecord) return 0;
+    if(_readRetry.retryAt > UTCtime()) return _readRetry.retryAt;
     oldRecord = new IotaLogRecord;
     newRecord = new IotaLogRecord;
     // Retention may have moved while the uploader was offline. Never
