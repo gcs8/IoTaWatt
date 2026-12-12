@@ -7,6 +7,7 @@
 #endif
 #include "auth.h"
 #include "settings.h"
+#include "authMarker.h"
 
 static bool authUnavailable = false;
 
@@ -290,16 +291,27 @@ String calcH1(const char* username, const char* realm, const char* password){
 
 char* authRealm = nullptr;
 
+// The "auth configured" marker follows the first committed record, never
+// precedes it: a reset in between boots the new record and sets it then.
+static void authMarkConfigured(){
+  if(!AuthMarker::isSet() && !AuthMarker::write(true)) log("Auth: could not record configured state in flash.");
+}
+
 bool authSavePwds(){
   Settings::Slots slots(Settings::Auth);
-  if(!adminH1) return slots.save(F("disabled\n"));
-  const char* realm = deviceName ? deviceName : "";
-  if(strchr(realm, '\n')) return false;
-  String data = String(F("realm:")) + realm + '\n' + bin2hex(adminH1,16);
-  if(userH1) data += bin2hex(userH1,16);
-  if(localAccess) data += char(1);
-  size_t expected = 7 + strlen(realm) + (userH1 ? 64 : 32) + localAccess;
-  return data.length() == expected && slots.save(data);
+  bool saved;
+  if(!adminH1) saved = slots.save(F("disabled\n"));
+  else {
+    const char* realm = deviceName ? deviceName : "";
+    if(strchr(realm, '\n')) return false;
+    String data = String(F("realm:")) + realm + '\n' + bin2hex(adminH1,16);
+    if(userH1) data += bin2hex(userH1,16);
+    if(localAccess) data += char(1);
+    size_t expected = 7 + strlen(realm) + (userH1 ? 64 : 32) + localAccess;
+    saved = data.length() == expected && slots.save(data);
+  }
+  if(saved) authMarkConfigured();
+  return saved;
 }
 
 // SD.exists() conflates missing files with I/O errors. Only a clean
@@ -311,36 +323,50 @@ static bool noLegacyPassword(){
   return dir.isDir() && !entry.open(&dir, "auth.txt", O_RDONLY) && !dir.getError();
 }
 
-static bool readPasswords(){
+enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authNoSD };
+static authLoad authLogged = authLoaded;          // the lock reason last logged: log each once
+
+static authLoad readPasswords(){
+  using Settings::Choice;
   Settings::Slots slots(Settings::Auth);
-  // An older password may have been revoked, including a legacy file.
-  if(slots.ioError || slots.lostNewest()) return false;
+  File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
+  // A lookup error counts as a legacy file: it can only lead to a lock.
+  bool legacy = file || !noLegacyPassword();
+  Choice choice = Settings::decide(slots.slot(0), slots.slot(1), AuthMarker::isSet(), legacy);
   String contents;
-  int current = slots.newest();
-  if(current >= 0){
-    if(!slots.read(current, contents)) return false;
-    if(contents == F("disabled\n")) return true;
-  } else {
-    if(slots.hasRecord) return false;
-    File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
-    if(!file) return noLegacyPassword();
-    if(file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return false;
-    contents = file.readString();
-    if(contents.length() != file.size()) return false;
-    file.close();
+  switch(choice){
+    case Choice::Locked:
+      for(int i : {0,1}) if(slots.slot(i).state == Settings::State::Damaged) return authDamaged;
+      return slots.slot(0).state == Settings::State::Valid || slots.slot(1).state == Settings::State::Valid ?
+             authDamaged : authLost;
+    case Choice::Fresh: return authLoaded;
+    case Choice::A: case Choice::B:
+      if(!slots.read(choice == Choice::A ? 0 : 1, contents)) return authUnreadable;
+      authMarkConfigured();                       // self-heal: a record exists
+      if(contents == F("disabled\n")) return authLoaded;
+      break;
+    case Choice::Migrate:
+      if(!file || file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return authUnreadable;
+      contents = file.readString();
+      if(contents.length() != file.size()) return authUnreadable;
+      file.close();
+      break;
   }
-  if(strlen(contents.c_str()) != contents.length()) return false;
+  if(strlen(contents.c_str()) != contents.length()) return authUnreadable;
   int start = 0;
   if(contents.startsWith(F("realm:"))){
     start = contents.indexOf('\n') + 1;
-    if(!start) return false;
+    if(!start) return authUnreadable;
   }
   int n = contents.length() - start;
   bool lan = n && contents[start+n-1] == 1;
   if(lan) --n;
-  if(n != 32 && n != 64) return false;
-  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return false;
-  if(current < 0 && !slots.save(contents)) log("Auth: using legacy credentials read-only.");
+  if(n != 32 && n != 64) return authUnreadable;
+  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return authUnreadable;
+  if(choice == Choice::Migrate){
+    if(slots.save(contents)) authMarkConfigured();
+    else log("Auth: using legacy credentials read-only.");
+  }
   if(start) authRealm = charstar(contents.substring(6, start-1).c_str());
   adminH1 = new uint8_t[16];
   hex2bin(adminH1, contents.c_str()+start, 16);
@@ -349,7 +375,7 @@ static bool readPasswords(){
     hex2bin(userH1, contents.c_str()+start+32, 16);
   }
   localAccess = lan;
-  return true;
+  return authLoaded;
 }
 
 void authLoadPwds(){
@@ -360,8 +386,46 @@ void authLoadPwds(){
   delete[] authRealm;
   authRealm = nullptr;
   localAccess = false;
-  authUnavailable = !readPasswords();
-  if(authUnavailable) log("Auth: credentials unavailable, access locked. Repair SD offline.");
+  authLoad result = readPasswords();
+  authUnavailable = result != authLoaded;
+  if(result == authLogged) return;
+  authLogged = result;
+  if(result == authDamaged) log("Auth: credential file damaged or missing, access locked. See README: locked credentials.");
+  if(result == authLost) log("Auth: a password was set but its record is gone, access locked. See README: locked credentials.");
+  if(result == authUnreadable) log("Auth: credentials unreadable, access locked. See README: locked credentials.");
+}
+
+// No card at boot: the credentials are unknown until it mounts (authLoadPwds then
+// decides). A unit that never had a password stays open, as before.
+void authNoCard(){
+  if(!AuthMarker::isSet()) return;
+  authUnavailable = true;
+  if(authLogged == authNoSD) return;
+  authLogged = authNoSD;
+  log("Auth: no SD card and a password was set on this unit, access locked.");
+}
+
+        // USB serial console (physical access only): a line "auth clear" clears the flash
+        // "auth configured" marker and reloads. A committed record on SD sets it again,
+        // so this only reopens a device whose credential files are gone. See README.
+
+void authConsole(){
+  static const char command[] PROGMEM = "auth clear\n";
+  static uint8_t matched = 0;
+  while(Serial.available() > 0){
+    int c = Serial.read();
+    if(c == '\r') c = '\n';
+    if(c == (int)pgm_read_byte(command + matched)) ++matched;
+    else matched = c == (int)pgm_read_byte(command) ? 1 : 0;
+    if(pgm_read_byte(command + matched)) continue;
+    matched = 0;
+    bool cleared = AuthMarker::write(false);
+    if(cleared) log("Auth: configured marker cleared from the serial console.");
+    else log("Auth: could not clear the configured marker.");
+    Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
+    authLogged = authLoaded;                    // re-evaluate and log afresh
+    authLoadPwds();
+  }
 }
 
 int     authCount(){

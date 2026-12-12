@@ -7,6 +7,33 @@
 namespace Settings {
 enum Kind { Config, Auth };
 constexpr uint32_t ConfigMagic = 0x31435749;
+// Auth record magics, COMMITTED "IWA2" and STAGING. They differ only in
+// byte 0 (complemented: 8 bits), so each switch is a single one-byte write
+// and even a write torn at byte granularity leaves one class or the other.
+constexpr uint32_t AuthCommitted = 0x32415749, AuthStaging = 0x324157b6;
+
+// Auth slot classes. Empty is a zero-length file: FAT leaves one between
+// creating a slot and its first sync. Both slots are allocated before any
+// record is committed and are never unlinked, so a committed record next to
+// an empty or missing peer means the peer was lost, not yet created.
+enum class State : uint8_t { Missing, Empty, Staging, Valid, Damaged };
+struct AuthSlot { State state; uint32_t generation; };   // generation only if Valid
+enum class Choice : uint8_t { Locked, Fresh, Migrate, A, B };
+
+// The whole credential policy (DESIGN.md "Auth state policy"). Pure, so the
+// table test can enumerate every slot x slot x marker x legacy combination.
+inline Choice decide(AuthSlot a, AuthSlot b, bool marker, bool legacy){
+  if(a.state == State::Damaged || b.state == State::Damaged) return Choice::Locked;
+  bool va = a.state == State::Valid, vb = b.state == State::Valid;
+  if(va || vb){
+    // The lost peer may have held the newer credential (or replaced an
+    // older "disabled" record): never fall back to its twin.
+    for(State s : {a.state, b.state}) if(s == State::Missing || s == State::Empty) return Choice::Locked;
+    return vb && (!va || b.generation > a.generation) ? Choice::B : Choice::A;
+  }
+  if(marker) return Choice::Locked;              // a password existed; its record is gone
+  return legacy ? Choice::Migrate : Choice::Fresh;
+}
 constexpr size_t ConfigMax = 16384, AuthMax = 1024;
 struct Header { uint32_t magic, generation, length, crc; };
 static_assert(sizeof(Header) == 16, "slot format");
@@ -34,7 +61,13 @@ class Slots {
   int target = -1;
   uint32_t written = 0, payloadCRC = ~0u;
   bool auth;
-  uint32_t magic() const { return auth ? 0x31415749 : ConfigMagic; } // IWA1 / IWC1, little endian
+  uint32_t magic() const { return auth ? AuthCommitted : ConfigMagic; } // IWA2 / IWC1, little endian
+  // Auth: generation, length and payload (the spec'd record). The magic is
+  // left out so the STAGING -> COMMITTED switch cannot change the check.
+  uint32_t headerCRC(const Header& h) const {
+    return auth ? crc32(~0u, &h.generation, 8) : crc32(~0u, &h, offsetof(Header, crc));
+  }
+  State state[2] = {State::Missing, State::Missing};
   size_t capacity() const { return auth ? AuthMax : ConfigMax; }
   const char* name(int i) const {
     if(auth) return i ? "auth.b" : "auth.a";
@@ -57,12 +90,14 @@ class Slots {
     bool ok = size <= end && file.seekSet(size);
     // Even a partial first allocation that reaches header size must be
     // distinguishable from a truncated publication after a reset.
-    uint8_t zeros[256] = {};
-    if(!size) zeros[0] = Staging;
+    // Auth tags with its whole magic; resume a torn tag where it stopped.
+    uint8_t zeros[256] = {}, tag[4] = {Staging};
+    if(auth) memcpy(tag, &AuthStaging, sizeof tag);
+    if(size < sizeof tag) memcpy(zeros, tag + size, sizeof tag - size);
     while(ok && size < end){
       size_t n = MIN(end - size, sizeof zeros);
       ok = file.write(zeros, n) == n;
-      zeros[0] = 0;
+      memset(zeros, 0, sizeof tag);
       size += n;
     }
     return file.close() && ok;
@@ -83,7 +118,42 @@ class Slots {
     return true;
   }
 
+  // Auth: never rank a slot by a header that has not passed its check.
+  uint32_t classify(int i, String* text){
+    FatFile file;
+    state[i] = State::Damaged;
+    if(!open(file, i, O_RDONLY)){
+      if(!ioError) state[i] = State::Missing;
+      return 0;
+    }
+    Header h{};
+    size_t size = file.fileSize();
+    allocated[i] = size == capacity() + sizeof h;
+    if(!size){ state[i] = State::Empty; return 0; }
+    size_t n = MIN(size, sizeof h);
+    if(file.read((uint8_t*)&h,n) != (int)n){ ioError = true; return 0; }
+    // Interrupted allocation or save. Allocation writes the tag first, so a
+    // short file holding (a prefix of) the tag is an unfinished allocation.
+    if(!memcmp(&h.magic, &AuthStaging, MIN(n, sizeof h.magic))){ state[i] = State::Staging; return 0; }
+    if(!allocated[i] || h.magic != AuthCommitted || !h.generation || !h.length || h.length > capacity()) return 0;
+    uint32_t crc = headerCRC(h);
+    uint8_t buf[256];
+    for(size_t left=h.length; left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(file.read(buf,n) != (int)n || (text && !text->concat((const char*)buf,n))){
+        ioError = true;
+        return 0;
+      }
+      crc = crc32(crc, buf, n);
+      left -= n;
+    }
+    if(~crc != h.crc) return 0;
+    state[i] = State::Valid;
+    return h.generation;
+  }
+
   uint32_t check(int i, String* text){
+    if(auth) return classify(i, text);
     FatFile file;
     if(!open(file, i, O_RDONLY)) return 0;
     Header h{};
@@ -100,7 +170,7 @@ class Slots {
       damaged = UINT32_MAX;
       return 0;
     }
-    uint32_t crc = crc32(~0u, &h, offsetof(Header, crc));
+    uint32_t crc = headerCRC(h);
     uint8_t buf[256];
     for(size_t left=h.length; left; ){
       size_t n = MIN(left, sizeof buf);
@@ -121,9 +191,10 @@ public:
   explicit Slots(Kind kind) : auth(kind == Auth){
     for(int i=0; i<2; ++i) generation[i] = check(i, nullptr);
     // Both files are allocated before publishing. A missing or truncated
-    // peer might have held a newer credential, not an interrupted setup.
+    // peer might have held a newer record, not an interrupted setup.
     if(hasRecord && (!allocated[0] || !allocated[1])) damaged = UINT32_MAX;
   }
+  AuthSlot slot(int i) const { return {state[i], generation[i]}; }
   bool lostNewest() const {
     return damaged && damaged >= generation[0] && damaged >= generation[1];
   }
@@ -139,6 +210,8 @@ public:
   size_t length() const { return written; }
   bool begin(int keep = -1){
     if(ioError || target >= 0) return false;
+    // Never overwrite credential evidence the policy locks on.
+    if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){
       if(!SD.exists(F("/iotawatt")) && !SD.mkdir("/iotawatt")) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
@@ -154,6 +227,13 @@ public:
        !out.seekSet(out.fileSize()) || !out.seekSet(0)) return false;
     NoTimestamp guard;
     Header empty{Staging,0,0,0};
+    if(auth){
+      // STAGING header (sync), payload (sync), COMMITTED header (sync).
+      // Byte 0 first: from then on the slot is STAGING, whatever follows.
+      empty.magic = AuthStaging;
+      const uint8_t* bytes = (const uint8_t*)&empty;
+      return out.write(bytes, 1) == 1 && out.write(bytes+1, sizeof empty-1) == sizeof empty-1 && out.sync();
+    }
     return out.write((const uint8_t*)&empty, sizeof empty) == sizeof empty;
   }
   bool append(const uint8_t* data, size_t n){
@@ -190,7 +270,7 @@ private:
   bool commit(uint32_t next){
     if(!written || target < 0 || out || !open(out, target, O_RDWR)) return false;
     Header h{magic(), next, written, 0};
-    uint32_t crc = crc32(~0u, &h, offsetof(Header, crc)), received = ~0u;
+    uint32_t crc = headerCRC(h), received = ~0u;
     if(out.fileSize() != capacity()+sizeof h || !out.seekSet(sizeof h)) return false;
     uint8_t buf[256];
     for(size_t left=written; left; ){

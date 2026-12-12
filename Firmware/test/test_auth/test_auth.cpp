@@ -48,7 +48,7 @@ static bool login(const String& nonce, const Login& l, authLevel level = authAdm
 }
 
 void setUp(void){
-  SD.reset(); authUnavailable = false;
+  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
   while(authSessions){ authSession* s = authSessions; authSessions = s->next; delete s; }
   delete[] adminH1; adminH1 = new uint8_t[16];
   hex2bin(adminH1, calcH1("admin", deviceName, "secret").c_str(), 16);
@@ -312,7 +312,12 @@ static void test_missing_or_corrupt_password_denies_admin(){
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin)); // directory unreadable
   hostReadFail = false;
   SD.mkdir("/iotawatt");
-  authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+  // A record was committed on this device ("disabled" above): a blank card
+  // stays locked until the flash marker is cleared from the serial console.
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  Serial.input = "auth clear\r\n"; authConsole();
+  TEST_ASSERT_FALSE(authUnavailable);
+  TEST_ASSERT_TRUE(auth(authAdmin));
   adminH1 = new uint8_t[16]{};
   TEST_ASSERT_TRUE(authSavePwds());
   hostReadFail = true;
@@ -325,18 +330,20 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.reset(); authLoadPwds();
 }
 
-static void test_initial_auth_copies_have_distinct_priority(){
-  TEST_ASSERT_TRUE(authSavePwds());
-  SD.data("/iotawatt/auth.b")->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
-  authLoadPwds();
-  TEST_ASSERT_FALSE(authUnavailable);
-  TEST_ASSERT_NOT_NULL(adminH1);
-  TEST_ASSERT_FALSE(auth(authAdmin));
-  SD.reset();
-  TEST_ASSERT_TRUE(authSavePwds());
-  SD.data("/iotawatt/auth.a")->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
-  authLoadPwds();
-  TEST_ASSERT_TRUE(authUnavailable);
+// The first save commits generation 2 and seeds its twin as generation 1.
+// Policy: any damaged slot locks, whichever copy it is.
+static void test_damage_to_either_initial_copy_locks(){
+  for(const char* path : {"/iotawatt/auth.a", "/iotawatt/auth.b"}){
+    SD.reset(); hostFlashReset(); authUnavailable = false;
+    TEST_ASSERT_TRUE(authSavePwds());
+    Settings::Slots slots(Settings::Auth);
+    TEST_ASSERT_EQUAL_INT(0, slots.newest());
+    TEST_ASSERT_EQUAL_UINT(1, slots.slot(1).generation);
+    SD.data(path)->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
 }
 
 static void test_lost_auth_slot_cannot_revive_password(){
@@ -352,6 +359,61 @@ static void test_lost_auth_slot_cannot_revive_password(){
     TEST_ASSERT_TRUE(authUnavailable);
     TEST_ASSERT_FALSE(auth(authAdmin));
   }
+}
+
+// Neon PR #14 r4: header damage that zeroes, truncates or bit-flips a slot.
+// Before the policy these opened admin access or revived an older record.
+static void test_auth_header_damage(){
+  unsigned cases = 0, failures = 0;
+  const String older = calcH1("admin", deviceName, "older"), newest = calcH1("admin", deviceName, "newest");
+  const char* A = "/iotawatt/auth.a"; const char* B = "/iotawatt/auth.b";
+  uint8_t zeros[512] = {};
+  auto zeroFile = [&](const char* path, size_t n){       // n zero bytes, as fsck or a bad card leaves it
+    auto f = SD.data(path) ? SD.data(path) : SD.create(path);
+    f->pages.clear(); f->size = n;
+  };
+  for(bool disabledPeer : {true, false}){
+    for(int fault=0; fault<8+15*17; ++fault){
+      for(bool legacy : {false, true}){
+        SD.reset(); hostFlashReset(); authUnavailable = false;
+        delete[] adminH1; adminH1 = nullptr;
+        if(!disabledPeer){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
+        TEST_ASSERT_TRUE(authSavePwds());                   // A: generation 2, older
+        delete[] adminH1; adminH1 = new uint8_t[16]; hex2bin(adminH1, newest.c_str(), 16);
+        TEST_ASSERT_TRUE(authSavePwds());                   // B: generation 3, newest
+        if(legacy){ File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE); f.write(older.c_str()); f.close(); }
+        auto a = SD.data(A), b = SD.data(B);
+        switch(fault){
+          case 0: b->writeAt(0,zeros,16); break;               // #1 newest header zeroed
+          case 1: b->writeAt(0,zeros,512); break;              // #1 newest first sector zeroed
+          case 2: a->writeAt(0,zeros,16); b->writeAt(0,zeros,16); break;   // #1 both headers zeroed
+          case 3: a->size = b->size = 0; break;                // #2b both truncated to 0
+          case 4: SD.remove(A); b->size = 0; break;            // #2b A removed, B truncated to 0
+          case 5: { uint8_t one = 1; b->writeAt(4,&one,1); break; }   // generation 3 -> 1 (CRC-bad)
+          case 6: SD.remove(A); b->writeAt(0,zeros,8); b->size = 8; break;
+          case 7: b->size = 0; break;                          // newest truncated to 0, older peer intact
+          default: {                                           // #2a 1..15 zero bytes, no valid peer
+            int k = fault - 8, n = 1 + k % 15, peer = k / 15;  // peer: 0 absent, 1..15 zero bytes, 16 zeroed full
+            zeroFile(B, n);
+            if(peer == 0) SD.remove(A);
+            else if(peer <= 15) zeroFile(A, peer);
+            else a->writeAt(0,zeros,16);
+          }
+        }
+        server.reset(); authLoadPwds();
+        bool open = auth(authAdmin);
+        bool revived = adminH1 && bin2hex(adminH1,16) == older;
+        ++cases;
+        if(!authUnavailable || open || revived){
+          ++failures;
+          if(failures < 10) printf("fault %d disabledPeer=%d legacy=%d: locked=%d open=%d revived=%d\n",
+                                   fault, disabledPeer, legacy, authUnavailable, open, revived);
+        }
+      }
+    }
+  }
+  printf("header damage cases: %u, not locked: %u\n", cases, failures);
+  TEST_ASSERT_EQUAL_UINT(0, failures);
 }
 
 static void test_short_auth_keeps_history(){
@@ -429,8 +491,9 @@ int main(int, char**){
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
-  RUN_TEST(test_initial_auth_copies_have_distinct_priority);
+  RUN_TEST(test_damage_to_either_initial_copy_locks);
   RUN_TEST(test_lost_auth_slot_cannot_revive_password);
+  RUN_TEST(test_auth_header_damage);
   RUN_TEST(test_short_auth_keeps_history);
   RUN_TEST(test_interrupted_first_allocation_is_not_history);
   RUN_TEST(test_corrupt_pair_locks);
