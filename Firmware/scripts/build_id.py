@@ -5,7 +5,7 @@
 # has uncommitted changes to tracked files, or "unknown" without git. The header is only rewritten when
 # its content changes. The clock sanity window uses UTC, never the compiler local date.
 Import("env")
-import os, subprocess
+import json, os, runpy, subprocess
 from datetime import datetime, timezone
 
 project = env.subst("$PROJECT_DIR")
@@ -41,5 +41,22 @@ path = os.path.join(out_dir, "buildId.h")
 if not os.path.exists(path) or open(path).read() != header:
     open(path, "w").write(header)
 print("build_id: %s" % build)
+
+# A missing override explicitly selects the empty placeholder, even after
+# rebuilding in a workspace which used to contain an owner's key.
+key_path = os.environ.get("IOTA_RELEASE_KEY_FILE")
+if key_path is not None:
+    public_key = runpy.run_path(os.path.join(project, "scripts", "sign_release.py"))["public_key"]
+    try:
+        pem = public_key(key_path).decode("ascii")
+    except (ValueError, OSError, subprocess.CalledProcessError):
+        raise SystemExit("IOTA_RELEASE_KEY_FILE must name a readable RSA public PEM (2048-4096, e=65537)")
+    key_header = "static const char releasePublicKey[] PROGMEM = " + json.dumps(pem) + ";\n"
+else:
+    key_header = '#include "release_key_placeholder.h"\n'
+key_dest = os.path.join(out_dir, "releasePublicKey.h")
+if not os.path.exists(key_dest) or open(key_dest).read() != key_header:
+    with open(key_dest, "w") as fh:
+        fh.write(key_header)
 
 env.Append(CPPPATH=[out_dir])

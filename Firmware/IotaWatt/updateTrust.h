@@ -8,7 +8,7 @@
 #include <Updater.h>
 #include <BearSSLHelpers.h>
 #include "buildId.h"
-#include "release_key_placeholder.h"
+#include <releasePublicKey.h>
 #endif
 
 namespace OTA {

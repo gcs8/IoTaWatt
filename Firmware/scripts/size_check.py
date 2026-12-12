@@ -12,6 +12,8 @@
 # percentages match the "RAM:" and "Flash:" lines of the build output.
 Import("env")
 import re
+import runpy
+from pathlib import Path
 import subprocess
 
 DEFAULT_FLASH_PERCENT = 85
@@ -71,3 +73,11 @@ def size_check(target, source, env):
 # After PlatformIO's own size check: on the ESP8266 that step is what narrows upload.maximum_size from
 # the flash chip to the program area of the linker script (1,044,464 bytes with eagle.flash.4m1m.ld).
 env.AddPostAction("checkprogsize", env.VerboseAction(size_check, "Checking size limits (scripts/size_check.py)"))
+
+
+def stamp_check(target, source, env):
+    check = runpy.run_path(env.subst("$PROJECT_DIR/scripts/sign_release.py"))["check_stamp"]
+    check(Path(str(target[0])).read_bytes())
+
+
+env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", stamp_check)
