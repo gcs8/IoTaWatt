@@ -179,7 +179,7 @@ static void test_sync_failure_reconciles_batch(void){
   TEST_ASSERT_EQUAL_UINT32(1, d->syncs);          // growth only
   d->failSync = true;
   TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 60));
-  TEST_ASSERT_TRUE(log.lastKey() <= T0);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 55, log.lastKey());
   d->failSync = false;
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60));  // bytes reached the card despite failed sync
   TEST_ASSERT_EQUAL_INT(12, log.lastSerial());
@@ -192,14 +192,14 @@ static void test_sync_failure_reconciles_batch(void){
 static void test_shrunk_ring_excludes_preformat(void){
   IotaLog log(256, 5, 1, 32);
   log.begin(PATH);
-  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  for(int i = 0; i < 725; i++) put(log, T0 + 5 * i);
   auto d = SD.data(PATH);
   TEST_ASSERT_TRUE(d->size > log.fileSize());
   log.setDays(0);
-  for(int i = 720; i < 722; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  for(int i = 725; i < 727; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
   for(int pass = 0; pass < 2; pass++){
     TEST_ASSERT_EQUAL_INT(2, log.firstSerial());
-    for(int i : {2, 719, 720, 721}){
+    for(int i : {2, 724, 725, 726}){
       IotaLogRecord r;
       TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
       TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
@@ -208,6 +208,41 @@ static void test_shrunk_ring_excludes_preformat(void){
     TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
     TEST_ASSERT_TRUE(SD.data(PATH) == d);
   }
+
+  // Lose one tail slot, lower retention below the ring and pass offset zero.
+  log.end();
+  double bad = NAN;
+  d->writeAt(256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(725, log.lastSerial());
+  log.setDays(0);
+  for(int i = 726; i <= 1451; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1450));
+  log.end();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(727, log.firstSerial());
+  TEST_ASSERT_EQUAL_INT(1451, log.lastSerial());
+}
+
+static void test_torn_slot_zero_with_padding(void){
+  IotaLog log(256, 5, 1, 32);
+  log.begin(PATH);
+  for(int i = 0; i < 720; i++) put(log, T0 + 5 * i);
+  log.setDays(0);
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
+  log.end();
+  auto d = SD.data(PATH);
+  TEST_ASSERT_TRUE(d->size > 720 * 256);
+  double bad = NAN;
+  d->writeAt(8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(1, log.firstSerial());
+  TEST_ASSERT_EQUAL_INT(719, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3600));
+  TEST_ASSERT_EQUAL_INT(1, log.firstSerial());
 }
 
 static void test_failed_read_does_not_publish(void){
@@ -427,6 +462,7 @@ int main(int, char**){
   RUN_TEST(test_wrap_writes_stay_forward);
   RUN_TEST(test_sync_failure_reconciles_batch);
   RUN_TEST(test_shrunk_ring_excludes_preformat);
+  RUN_TEST(test_torn_slot_zero_with_padding);
   RUN_TEST(test_failed_read_does_not_publish);
   RUN_TEST(test_torn_sector_at_wrap);
   RUN_TEST(test_salvage_mismatched_serial);

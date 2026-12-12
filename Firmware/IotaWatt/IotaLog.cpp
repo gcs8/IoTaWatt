@@ -31,7 +31,7 @@ int IotaLog::begin(const char* path){
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
 	delete[] _path;
 	_path = charstar(path);
-	_fileSize = _entries = _wrap = _firstKey = _lastKey = _firstSerial = 0;
+	_fileSize = _entries = _wrap = _ringSize = _firstKey = _lastKey = _firstSerial = 0;
 	_lastSerial = -1;
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
@@ -78,27 +78,34 @@ int IotaLog::recover(){
 	if(!readAt(0, &first, sizeof(first))) return IO_ERROR;
 	if(!readAt((slots - 1) * _recordSize, &last, sizeof(last))) return IO_ERROR;
 
-	// A shorter retention can leave preformat or a damaged suffix beyond the
-	// ring. Find the predecessor of slot zero in the same bounded tail window.
-	if(first.valid() && first.serial && (!last.valid() || first.serial - 1 != last.serial)){
-		for(uint32_t i = slots > 64 ? slots - 64 : 1; i < slots; i++){
+	// Find the last valid header even if slot zero is torn. Read the final
+	// 64 slots forward so crossing a cluster does not restart the FAT walk.
+	uint32_t end = slots;
+	if(!last.valid()){
+		LogHeader eof = last;
+		end = 0;
+		for(uint32_t i = slots > 64 ? slots - 64 : 0; i < slots - 1; i++){
 			if(!readAt(i * _recordSize, &rec, sizeof(rec))) return IO_ERROR;
-			if(rec.valid() && rec.serial == first.serial - 1 && rec.key < first.key){
+			if(rec.valid()){
 				last = rec;
-				slots = i + 1;
-				break;
+				end = i + 1;
 			}
 		}
+		if(!end) return CORRUPT;
+		// If both sides of EOF tore, a consecutive serial still identifies
+		// the damaged final slot as part of the ring, not as padding.
+		if(!first.valid() && end + 1 == slots && eof.key > last.key &&
+		   eof.serial > 0 && eof.serial - 1 == last.serial) end = slots;
 	}
 
 	// A wrapped file has consecutive serials across EOF. Locate the older run
 	// by its serial offset: torn records just before it belong to the tail.
-	if(first.valid() && last.valid() && first.key > last.key && first.serial - 1 == last.serial){
-		uint32_t lo = 0, hi = slots - 1;
+	if(first.valid() && first.key > last.key && first.serial - 1 == last.serial){
+		uint32_t lo = 0, hi = end - 1;
 		while(hi - lo > 1){
 			uint32_t mid = lo + (hi - lo) / 2;
 			if(!readAt(mid * _recordSize, &rec, sizeof(rec))) return IO_ERROR;
-			if(rec.valid() && rec.key < first.key && rec.serial == first.serial - int32_t(slots - mid)) hi = mid;
+			if(rec.valid() && rec.key < first.key && rec.serial == first.serial - int32_t(end - mid)) hi = mid;
 			else lo = mid;
 			yield();
 		}
@@ -106,7 +113,7 @@ int IotaLog::recover(){
 		if(!readAt(start * _recordSize, &first, sizeof(first))) return IO_ERROR;
 	}
 	// A torn sector can straddle the ring boundary at byte zero.
-	else if(slots > 2 && (!first.valid() || (last.valid() && (first.key > last.key || first.serial > last.serial)))){
+	else if(end > 2 && (!first.valid() || first.key > last.key || first.serial > last.serial)){
 		while(start < 2){
 			if(!readAt((start + 1) * _recordSize, &rec, sizeof(rec))) return IO_ERROR;
 			if(first.valid() && rec.valid() && first.key < rec.key && first.serial == rec.serial - 1) break;
@@ -115,6 +122,9 @@ int IotaLog::recover(){
 		}
 	}
 	if(!first.valid()) return CORRUPT;
+	// A nonzero first serial also identifies a ring between laps (start == 0).
+	bool wrapped = start || first.serial;
+	if(wrapped) slots = end;
 
 	// One forward pass over the tail, including up to 48 preformatted records.
 	// Check a predecessor as well as the endpoint. Never skip an interior hole
@@ -144,7 +154,7 @@ int IotaLog::recover(){
 	_lastKey = last.key;
 	_lastSerial = last.serial;
 	_wrap = start * _recordSize;
-	_ringSize = slots * _recordSize;
+	_ringSize = wrapped ? slots * _recordSize : 0;
 	_entries = entries;
 	_fileSize = entries * _recordSize;
 	_maxFileSize = max(_fileSize, _maxFileSize);
@@ -246,7 +256,7 @@ int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
 	if(_resync) return IO_ERROR;
 	if(serial < _firstSerial || serial > _lastSerial) return OUT_OF_RANGE;
 	uint32_t pos = (serial - _firstSerial) * uint32_t(_recordSize);
-	if(_wrap) pos = (uint64_t(pos) + _wrap) % _ringSize;
+	if(_ringSize) pos = (uint64_t(pos) + _wrap) % _ringSize;
 	if(!readAt(pos, rec, _recordSize)) return IO_ERROR;
 	if(rec->serial != serial || rec->UNIXtime < _firstKey || rec->UNIXtime > _lastKey ||
 	   !isfinite(rec->logHours) || rec->logHours < 0) return CORRUPT;
@@ -287,7 +297,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 
 	// Fill salvaged slots before eviction. The ring stops at the last whole
 	// record in use when wrapping starts, not necessarily at physical EOF.
-	uint32_t limit = _wrap ? _ringSize : _maxFileSize;
+	uint32_t limit = _ringSize ? _ringSize : _maxFileSize;
 	bool full = _fileSize >= limit;
 	uint32_t pos = (uint64_t(_wrap) + _fileSize) % limit;
 
@@ -295,7 +305,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	memcpy(&rec, callerRecord, _recordSize);
 	rec.serial = _lastSerial + 1;
 	if(!IotaFile.seekSet(pos) || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
-	if(!full && !_wrap && _fileSize == _physicalSize && _preformat){
+	if(!full && !_ringSize && _fileSize == _physicalSize && _preformat){
 		rec = IotaLogRecord();
 		for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
 			if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
@@ -307,9 +317,8 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	bool syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
 	if(syncDue && !IotaFile.sync()){
 		if(_lastKey != _syncedKey){
+			// Keep the published bounds: catch-up services must not see an empty log.
 			_resync = true;
-			_fileSize = _entries = _wrap = _firstKey = _lastKey = _firstSerial = 0;
-			_lastSerial = -1;
 			for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
 		}
 		return IO_ERROR;

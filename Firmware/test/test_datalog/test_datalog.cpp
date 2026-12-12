@@ -176,6 +176,29 @@ static void test_history_overtaken_by_current(void){
   TEST_ASSERT_EQUAL_UINT32(last + 180, r.UNIXtime); // Current starts at last + 130
 }
 
+static void test_history_waits_for_current_resync(void){
+  uint32_t last = History_log.lastKey();
+  int32_t next = History_log.lastSerial() + 1;
+  Current_log.end();
+  Current_log.begin("/iotawatt/resync.log");
+  synchronized = false; // catch-up still owes the first minute
+  IotaLogRecord r;
+  for(r.UNIXtime = last; r.UNIXtime < last + 120; r.UNIXtime += 5)
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  auto d = SD.data("/iotawatt/resync.log");
+  d->failSync = true;
+  TEST_ASSERT_EQUAL_INT(3, Current_log.write(&r));
+  TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
+  TEST_ASSERT_FALSE(synchronized);
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  logtoHistory(&r);
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(last + 120, History_log.lastKey());
+  TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, next));
+  TEST_ASSERT_EQUAL_UINT32(last + 60, r.UNIXtime);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -194,5 +217,6 @@ int main(int, char**){
   RUN_TEST(test_failed_write_retries_same_interval);
   RUN_TEST(test_history_retry_catches_up_from_last_commit);
   RUN_TEST(test_history_overtaken_by_current);
+  RUN_TEST(test_history_waits_for_current_resync);
   return UNITY_END();
 }
