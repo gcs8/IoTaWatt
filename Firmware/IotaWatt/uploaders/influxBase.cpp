@@ -1,142 +1,156 @@
 #include "influxBase.h"
 #include "influxEscape.h"
 
-/*****************************************************************************************
- *  Shared by the InfluxDB v1 and v2 uploaders: the line-protocol payload (write state),
- *  the measurement/field/tag configuration and the $name/$units/$device substitution.
- *  Each uploader supplies its write endpoint, its query and its authentication.
- * **************************************************************************************/
+// asyncHTTPrequest takes ownership of the body at send(), with no producer
+// callback. Stream the backlog as independently acknowledged, line-aligned
+// POSTs. Never split a field or advance the confirmed cursor on a retry.
+static constexpr size_t writeBytes = 768;
 
-/*****************************************************************************************
- *          handle_write_s()
- * **************************************************************************************/
+bool influxBase::point(String& line, Script* script, double value, uint32_t key, bool heap){
+    line = heap ? String(F("heap")) : lpMeasurement(varStr(_measurement, script).c_str());
+    for(auto tag = _tagSet; tag; tag = tag->next){
+        if(!line.concat(",") || !line.concat(lpKey(tag->key).c_str()) || !line.concat("=") ||
+           !line.concat(lpKey(varStr(tag->value, script).c_str()).c_str())) return false;
+    }
+    char suffix[64];
+    int n = snprintf_P(suffix, sizeof suffix, PSTR("=%.*f %u\n"), heap ? 0 : script->precision(), value, key);
+    return n > 0 && size_t(n) < sizeof suffix && line.concat(" ") &&
+           line.concat(heap ? "value" : lpKey(varStr(_fieldKey, script).c_str()).c_str()) && line.concat(suffix);
+}
+
 uint32_t influxBase::handle_write_s(){
-    trace(_traceModule,60);
-
-    // This is the predominant state of the uploader
-    // It will wait until there is enough data for the next post
-    // then build the payload and initiate the post operation.
-
-    if(_stop){
-        stop();
-        return 1;
-    }
-
-    // If not enough data to post, set wait and return.
-
-    if( ! dataForPost()){
-        reqData.flush();
-        freeRecords();
-        return UTCtime() + 1;
-    }
-
-    // If datalog buffers not allocated, do so now and prime latest.
-
-    trace(_traceModule,60);
-    if(! oldRecord){
-        trace(_traceModule,61);
+    if(_stop){ stop(); return 1; }
+    if(!oldRecord){
+        if(!dataForPost() && !_skip && !_isolateThrough) return UTCtime() + 1;
         if(uint32_t retry = openRecords()) return retry;
+        _lastPost = _lastSent;
+        _postSkip = 0;
     }
+    size_t limit = writeBytes;
+    // One rejected field at a time while diagnosing a mixed batch. Omit
+    // optional telemetry here: it must never poison a production point.
+    bool isolate = _isolateThrough != 0;
+    String heap;
+    if(_heap && !isolate && point(heap, _outputs->first(), ESP.getFreeHeap(), UTCtime(), true)
+       && heap.length() <= limit/2) limit -= heap.length();
+    else heap = "";
 
-    // Build post transaction from datalog records.
-
-    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
-
-        if(micros() > bingoTime){
-            return 10;
-        }
-        
-        // Next interval.
-
-        trace(_traceModule,60);
+    while(newRecord->UNIXtime + _interval <= Current_log.lastKey()){
+        if(micros() > bingoTime) return 10;
         if(!nextRecord()){
             if(uint32_t retry = readFailed(newRecord->UNIXtime + _interval)) return retry;
             break;
         }
+        uint32_t key = oldRecord->UNIXtime;
+        double hours = newRecord->logHours - oldRecord->logHours;
+        if(hours <= 0 || !isfinite(hours)) continue;
 
-        // Compute the time difference between log entries.
-        // If zero, don't bother.
-
-        trace(_traceModule,62);    
-        double elapsedHours = newRecord->logHours - oldRecord->logHours;
-        if(elapsedHours <= 0 || !isfinite(elapsedHours)){
-            trace(_traceModule,63);
-            if((newRecord->UNIXtime + _interval) <= Current_log.lastKey()){
+        // Prefer whole timestamps. Only a wide timestamp or a poison probe
+        // needs an intra-record cursor. Influx merges fields by series + time.
+        String row;
+        unsigned index = 0;
+        bool full = false;
+        for(Script* script = _outputs->first(); script; script = script->next()){
+            if(++index <= _skip && key == _skipKey) continue;
+            double value = script->run(oldRecord, newRecord);
+            if(!isfinite(value)) continue;
+            String line;
+            if(!point(line, script, value, key, false) || line.length() > writeBytes){
+                log("%s: point too large, stopping at %u", _id, key);
+                stop();
                 return 1;
             }
-            return UTCtime() + 1;
-        }
-
-        // Build measurements for this interval
-
-        trace(_traceModule,62); 
-        String lastMeasurement;
-        String thisMeasurement;
-        Script *script = _outputs->first();
-        while(script)
-        {
-            trace(_traceModule,63);     
-            double value = script->run(oldRecord, newRecord);
-            if(isfinite(value)){
-                trace(_traceModule,64);   
-                thisMeasurement = varStr(_measurement, script);
-                if(_staticKeySet && thisMeasurement.equals(lastMeasurement)){
-                    reqData.printf_P(PSTR(",%s=%.*f"), lpKey(varStr(_fieldKey, script).c_str()).c_str(), script->precision(), value);
-                } else {
-                    if(lastMeasurement.length()){
-                        reqData.printf(" %d\n", oldRecord->UNIXtime);
-                    }
-                    reqData.write(lpMeasurement(thisMeasurement.c_str()));
-                    if(_tagSet){
-                        trace(_traceModule,64);
-                        influxTag* tag = _tagSet;
-                        while(tag){
-                            reqData.printf_P(PSTR(",%s=%s"), lpKey(tag->key).c_str(), lpKey(varStr(tag->value, script).c_str()).c_str());
-                            tag = tag->next;
-                        }
-                    }
-                    trace(_traceModule,65);
-                    reqData.printf_P(PSTR(" %s=%.*f"), lpKey(varStr(_fieldKey, script).c_str()).c_str(), script->precision(), value);
-                }
-                lastMeasurement = thisMeasurement;
+            if(line.length() > limit){ heap = ""; limit = writeBytes; }
+            if(reqData.available() + row.length() + line.length() > limit || (isolate && row.length())){
+                full = true;
+                if(!reqData.available()) _postSkip = index - 1;
+                break;
             }
-            script = script->next();
+            if(isolate) _postField = index;
+            if(!row.concat(line.c_str())){ stop(); return 1; }
         }
-        if(lastMeasurement.length()){
-            _lastPost = oldRecord->UNIXtime;
-            reqData.printf(" %d\n", _lastPost);
+        if(full && reqData.available()) break;
+        if(!row.length()) continue;
+        if(reqData.write((const uint8_t*)row.c_str(), row.length()) != row.length()){
+            reqData.flush(); freeRecords(); return UTCtime() + backoff();
         }
+        _postKey = key;
+        if(_postSkip) break;
+        _lastPost = key;
+        if(isolate) break;
     }
-
-    if(!reqData.available()) return UTCtime() + 1;
-
-    // Add optional heap measurement
-
-    if(_heap){
-        reqData.printf_P(PSTR("heap"));
-        if(_tagSet){
-            trace(_traceModule,66);
-            Script *script = _outputs->first();
-            influxTag* tag = _tagSet;
-            while(tag){
-                reqData.printf_P(PSTR(",%s=%s"), lpKey(tag->key).c_str(), lpKey(varStr(tag->value, script).c_str()).c_str());
-                tag = tag->next;
-            }
-        }
-        reqData.printf_P(PSTR(" value=%d %d\n"), ESP.getFreeHeap(), UTCtime());
-    }       
-
-    freeRecords(); 
-
-    // Initiate HTTP post.
-
+    if(!reqData.available()){
+        // Keep the scan position across an all-missing run, but not the
+        // two log records while waiting for the next sample.
+        _resumeAfter = _lastSent;
+        _resume = newRecord->UNIXtime;
+        freeRecords();
+        return UTCtime() + 1;
+    }
+    if(heap.length() && reqData.available() + heap.length() <= writeBytes &&
+       reqData.write(heap.c_str()) != heap.length()){
+        reqData.flush(); freeRecords(); return UTCtime() + backoff();
+    }
+    freeRecords();
     HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
     return 1;
 }
 
-/*****************************************************************************************
- *          configLineProtocol(): the settings both uploaders share
- * **************************************************************************************/
+uint32_t influxBase::transportRetry(){
+    // open() can retry the queued bytes, but a failed send() consumed them.
+    if(!reqData.available()){
+        _state = _POSTrequest->completionState == checkWrite_s ? write_s : query_s;
+        delete _POSTrequest;
+        _POSTrequest = nullptr;
+    }
+    return backoff();
+}
+
+uint32_t influxBase::backoff(unsigned first){
+    unsigned seconds = first << _failures;
+    if(_failures < 6) ++_failures;
+    return MIN(seconds, 300U);
+}
+
+uint32_t influxBase::handle_checkWrite_s(){
+    int code = _request->responseHTTPcode();
+    bool pointError = false;
+    if(code == 400){
+        char reason[192];
+        size_t n = _request->responseRead((uint8_t*)reason, sizeof reason - 1);
+        reason[n] = 0;
+        // A generic 400 (database, proxy, policy...) is not evidence of a bad point.
+        pointError = strstr_P(reason, PSTR("field type conflict")) || strstr_P(reason, PSTR("unable to parse")) ||
+                     strstr_P(reason, PSTR("bad point")) || strstr_P(reason, PSTR("bad line"));
+    }
+    delete _request;
+    _request = nullptr;
+    _state = write_s;
+    delete[] _statusMessage;
+    _statusMessage = nullptr;
+    if(_isolateThrough && (_badKey != _postKey || _badField != _postField)) _bad = 0;
+    _badKey = _postKey;
+    _badField = _postField;
+    if(!pointError) _bad = 0;
+    else if(++_bad == 2 && !_isolateThrough){
+        _isolateThrough = _postKey;
+        _bad = 0;
+    }
+    if(code != 204 && _bad < 3){
+        char msg[40];
+        snprintf_P(msg, sizeof msg, PSTR("Post failed %d"), code);
+        _statusMessage = charstar(msg);
+        return UTCtime() + backoff(code == 429 ? 30 : 10);
+    }
+    if(code != 204) log("%s: skipping rejected field %u at %u (HTTP 400)", _id, _postField, _postKey);
+    _bad = _failures = 0;
+    _lastSent = _lastPost;
+    _skip = _postSkip;
+    _skipKey = _postKey;
+    if(_lastSent >= _isolateThrough) _isolateThrough = 0;
+    return 1;
+}
+
 bool influxBase::configLineProtocol(JsonObject& config){
     _heap = jBool(config[F("heap")]);
 
@@ -162,7 +176,15 @@ bool influxBase::configLineProtocol(JsonObject& config){
     delete _tagSet;
     _tagSet = nullptr;
     JsonArray tagset = config[F("tagset")];
-    _staticKeySet = true;
+    // A new configuration invalidates both the field cursor and queued bytes.
+    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
+    delete _request; _request = nullptr;
+    delete _POSTrequest; _POSTrequest = nullptr;
+    reqData.flush(); freeRecords();
+    _state = initialize_s;
+    _readRetry.reset();
+    _lastSent = _resume = _isolateThrough = _skip = _bad = _failures = 0;
+    if(tagset.size() > 16) return false;
     if ( ! tagset.isNull())
     {
         trace(_traceModule, 103);
@@ -179,11 +201,29 @@ bool influxBase::configLineProtocol(JsonObject& config){
                 log("%s: tagset entry needs a key and a value", _id);
                 return false;
             }
-            if ((strstr(tag->value, "$units") != nullptr) || (strstr(tag->value, "$name") != nullptr))
-                _staticKeySet = false;
         }
     }
     
+    // Bound substitution BEFORE sorting or building either resume query. In
+    // particular a repeated $name can amplify a small config many times.
+    for(auto script = _outputs->first(); script; script = script->next()){
+        unsigned bytes = 0;
+        auto fits = [&](const char* p){
+            while(*p){
+                if(!strncmp(p, "$device", 7)){ bytes += strlen(deviceName); p += 7; }
+                else if(!strncmp(p, "$name", 5)){ bytes += strlen(script->name()); p += 5; }
+                else if(!strncmp(p, "$units", 6)){ bytes += strlen(script->getUnits()); p += 6; }
+                else { ++bytes; ++p; }
+                if(bytes > 320) return false;
+            }
+            return true;
+        };
+        if(!fits(_measurement) || !fits(_fieldKey)) return false;
+        for(auto tag = _tagSet; tag; tag = tag->next){
+            bytes += strlen(tag->key) + 2;
+            if(bytes > 320 || !fits(tag->value)) return false;
+        }
+    }
     // sort the measurements by measurement name
 
     _outputs->sort([this](Script* a, Script* b)->int {

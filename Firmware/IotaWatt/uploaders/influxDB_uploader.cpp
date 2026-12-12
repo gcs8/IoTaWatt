@@ -76,7 +76,7 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
         delete[] _statusMessage;                // B136: it was replaced without freeing the old one
         _statusMessage = charstar(message);
         _script = nullptr;
-        delay(5, query_s);
+        delay(backoff(5), query_s);
         return 15;
     }
 
@@ -118,6 +118,7 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     }
     trace(T_influx1,37);
 
+    _failures = 0;
     _lastSent = MAX(_lastSent, _uploadStartDate);
     if(_lastSent == 0){
         _lastSent = Current_log.lastKey();
@@ -145,37 +146,6 @@ String influxDB_uploader::writeEndpoint(){
     return endpoint;
 }
 
-/*****************************************************************************************
- *          handle_checkWrite_s()
- * **************************************************************************************/
-uint32_t influxDB_uploader::handle_checkWrite_s(){
-    trace(T_influx1,91);
-
-    // Check the result of a write transaction.
-    // Usually success (204) just note the lastSent and
-    // return to buildPost.
-
-    if(_request->responseHTTPcode() == 204){
-        delete[] _statusMessage;
-        _statusMessage = nullptr;
-        _lastSent = _lastPost; 
-        _state = write_s;
-        trace(T_influx1,93);
-        return 1;
-    }
-
-    // Deal with failure.
-
-    trace(T_influx1,92);
-    char msg[100];
-    sprintf_P(msg, PSTR("Post failed %d"), _request->responseHTTPcode());
-    delete[] _statusMessage;
-    _statusMessage = charstar(msg);
-    delete _request;
-    _request = nullptr;
-    _state = write_s;
-    return UTCtime() + 10;
-}
 
 /*****************************************************************************************
  *          setRequestHeaders()
@@ -215,6 +185,7 @@ bool influxDB_uploader::configCB(JsonObject& config){
     _pwd = charstar(jStr(config[F("pwd")]));
     delete[] _retention;                // was delete: allocated with new[] (charstar)
     _retention = charstar(jStr(config[F("retp")]));
+    if(!_database || strlen(_database) > 128 || (_retention && strlen(_retention) > 128)) return false;
     if( ! configLineProtocol(config)) return false;
 
     // If port wasn't specified, set influxDB_v1 default port.

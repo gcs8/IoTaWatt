@@ -239,7 +239,7 @@ uint32_t Uploader::handle_HTTPpost_s(){
             HTTPrelease(_HTTPtoken);
             delete _request;
             _request = nullptr;
-            return UTCtime() + 5;
+            return UTCtime() + transportRetry();
         }
     }
     if(_useProxyServer){
@@ -264,7 +264,7 @@ uint32_t Uploader::handle_HTTPpost_s(){
         delete _request;
         _request = nullptr;
         _lastPost = _lastSent;
-        return UTCtime() + 5;
+        return UTCtime() + transportRetry();
     }
     reqData.flush();
     trace(T_uploader,126);

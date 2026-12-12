@@ -39,13 +39,15 @@ class influxDB2_uploader : public influxBase
     private:
 
         uint32_t _lookbackHours;
+        uint32_t _rangeBegin = 0, _rangeStop = 0;
+        uint32_t queryComplete(uint32_t latest = 0);
+        uint32_t transportRetry() override;
         char *_orgID;
         char *_bucket;
         char *_token;
 
         uint32_t handle_query_s();
         uint32_t handle_checkQuery_s();
-        uint32_t handle_checkWrite_s();
         String writeEndpoint();
         bool configCB(JsonObject &);
 

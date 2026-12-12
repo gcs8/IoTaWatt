@@ -22,7 +22,6 @@ class influxBase : public Uploader
             :_tagSet(nullptr)
             ,_measurement(nullptr)
             ,_fieldKey(nullptr)
-            ,_staticKeySet(false)
             ,_heap(false)
             ,_traceModule(traceModule)
             {}
@@ -53,7 +52,15 @@ class influxBase : public Uploader
 
         char *_measurement;
         char *_fieldKey;
-        bool _staticKeySet;
+        uint32_t _skipKey = 0, _postKey = 0, _isolateThrough = 0;
+        unsigned _skip = 0, _postSkip = 0;
+        uint8_t _failures = 0, _bad = 0;
+        uint32_t _badKey = 0;
+        unsigned _badField = 0, _postField = 0;
+        uint32_t backoff(unsigned first = 10);
+        uint32_t transportRetry() override;
+        bool point(String&, Script*, double, uint32_t, bool);
+        uint32_t handle_checkWrite_s() override;
         bool _heap;
         const uint8_t _traceModule;                         // T_influx1 or T_influx2
 

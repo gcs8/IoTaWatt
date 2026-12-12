@@ -625,7 +625,7 @@ static long allocsAfterFailures(serviceBlock* sb, int status, const char* body, 
     runUntil(sb, 1);
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, hostHttpLog.size(), "the uploader stopped retrying");
     for(int k = 0; k < 20; k++) sb->service(sb);               // it takes the reply in and sets the message
-    hostHttpLog.clear(); hostLog.clear(); hostUTC += 60;       // the recorder's copies are the harness's memory
+    hostHttpLog.clear(); hostLog.clear(); hostUTC += 300;      // the recorder's copies are the harness's memory
   }
   return liveAllocs.load();
 }
@@ -869,16 +869,78 @@ static void test_influx_read_faults_retry_same_interval(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.find("nan") == std::string::npos);
 }
 
+// Reject a mixed batch, then one field repeatedly. Accept its sibling
+// and every later timestamp. A request-wide failure must not consume data.
+static void test_influx_isolate_bad_point(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  auto sb = hostServices.back();
+  runUntil(sb, 2);
+  auto send = [&](int code, const char* reason){
+    hostHttpReplies.push_back({code, reason});
+    runUntil(sb, hostHttpLog.size()+1);
+    sb->service(sb);
+    auto next = sb->service(sb);
+    auto wait = next > hostUTC ? next - hostUTC : 0;
+    hostUTC += wait;
+    return wait;
+  };
+  for(unsigned delay : {10,20,40,80,160,300,300}){
+    TEST_ASSERT_EQUAL_UINT(delay, send(503, "unavailable"));
+    TEST_ASSERT_TRUE(hostHttpLog.back().body == hostHttpLog[2].body);
+  }
+  for(int i=0; i<4; ++i) send(400, "invalid database");
+  TEST_ASSERT_TRUE(hostHttpLog.back().body == hostHttpLog[2].body);
+  TEST_ASSERT_LESS_OR_EQUAL(768, hostHttpLog[2].body.size());
+  auto batch = lines(hostHttpLog[2].body);
+  TEST_ASSERT_TRUE(batch.size() > 2);
+  for(int i=0; i<2; ++i) send(400, "partial write: field type conflict");
+  for(int i=0; i<3; ++i){
+    send(400, "partial write: field type conflict");
+    TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[0] + "\n");
+  }
+  TEST_ASSERT_TRUE(logged("skipping rejected field"));
+  send(204, "");
+  TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[1] + "\n");
+  TEST_ASSERT_EQUAL_UINT(10, send(500, "down"));
+  TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == batch[2]);
+}
+
+static void test_influx_wide_record_retry(){
+  influxDB_uploader u;
+  auto cfg = influxV1Config();
+  cfg.erase(cfg.find(OUTPUTS));
+  cfg += "[";
+  for(int i=0; i<40; ++i){
+    if(i) cfg += ",";
+    cfg += "{\"name\":\"meter-" + std::to_string(100+i) + "\",\"script\":\"@1\"}";
+    hostHttpReplies.push_back({200, influxSeries("meter", T0)});
+  }
+  TEST_ASSERT_TRUE(u.config((cfg+"]}").c_str()));
+  for(int code : {204,503,204}) hostHttpReplies.push_back({code,""});
+  runUntil(hostServices.back(), 43);
+  TEST_ASSERT_EQUAL(43, hostHttpLog.size());
+  TEST_ASSERT_TRUE(hostHttpLog[41].body == hostHttpLog[42].body);
+  for(int i=40; i<=42; ++i) TEST_ASSERT_LESS_OR_EQUAL(768, hostHttpLog[i].body.size());
+  auto points = lines(hostHttpLog[40].body + hostHttpLog[42].body);
+  TEST_ASSERT_EQUAL(40, points.size());
+  for(int i=0; i<40; ++i){
+    auto expected = "meter-" + std::to_string(100+i) + " value=100.00 " + std::to_string(T0+10);
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), points[i].c_str());
+  }
+}
+
 static void influxBacklog(bool outage){
   influxDB_uploader u;
   TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
   for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
-  for(int i=0; i<50; i++) hostHttpReplies.push_back({204, ""});
+  for(int i=0; i<120; i++) hostHttpReplies.push_back({204, ""});
   auto sb = hostServices.back();
   auto file = SD.data("/iotawatt/iotalog.log");
   uint32_t start = hostUTC = T0 + 4*3600;
   if(!outage) for(int i=3; i<=22; i++) file->badSectors.insert(i); // +30 through +225
-  for(int i=0; i<500; i++){
+  for(int i=0; i<800; i++){
     hostReadFail = outage && hostUTC - start < 180;
     auto next = sb->service(sb); if(next > hostUTC) hostUTC = next;
   }
@@ -914,6 +976,8 @@ int main(int, char**){
   RUN_TEST(test_influx_permanent_read_fault_posts_prefix_then_resumes);
   RUN_TEST(test_influx_whole_log_outage_preserves_backlog);
   RUN_TEST(test_influx_read_faults_retry_same_interval);
+  RUN_TEST(test_influx_isolate_bad_point);
+  RUN_TEST(test_influx_wide_record_retry);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);
   RUN_TEST(test_influx_escaping_v2);
