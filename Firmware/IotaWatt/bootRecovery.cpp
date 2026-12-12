@@ -85,6 +85,29 @@ void retry(){
   }
 }
 
+// Publish the extension first, then bind its checksum in the CRC-protected
+// ledger. An interrupted write must never attribute an old record to a new boot.
+void planUpdate(const UpdateIntent& record){
+  uint32_t words[sizeof record / 4];
+  memcpy(words, &record, sizeof words);
+  volatile uint32_t* dest = RTC_USER_MEM + 64;
+  for(size_t i=0; i<sizeof words/4; ++i) dest[i] = words[i];
+  ledger.reserved[0] = Ledger::checksum(words, sizeof words);
+  ledger.reserved[1] = ~ledger.reserved[0];
+  ledger.intent = Update;
+  save();
+}
+
+bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
+  if(snapshot.intent != Update || !snapshot.valid() || snapshot.reserved[0] != ~snapshot.reserved[1]) return false;
+  uint32_t words[sizeof record / 4];
+  volatile uint32_t* src = RTC_USER_MEM + 64;
+  for(size_t i=0; i<sizeof words/4; ++i) words[i] = src[i];
+  if(Ledger::checksum(words, sizeof words) != snapshot.reserved[0]) return false;
+  memcpy(&record, words, sizeof words);
+  return true;
+}
+
 void restart(Tag tag){
   if(restarting) return;
   restarting = true;                     // a SYS timer can run during ESP.restart()'s suspend

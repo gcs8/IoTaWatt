@@ -9,6 +9,18 @@ enum Tag : uint8_t { None, Admin, Update, Wifi, Calendar, DataStall, Heap, Http,
 enum Tier : uint8_t { Normal, Restricted, QueryTrial, UploadTrial };
 enum Phase : uint8_t { Probation, Healthy };
 
+// Optional RTC extension for planned updates. Words 0..31 belong to eboot,
+// 32..63 to the two ledgers, 64..95 are free, 96..127 hold the trace.
+struct UpdateIntent {
+  uint32_t epoch;
+  char build[12];
+  uint8_t fingerprint[32];
+  enum Source : uint8_t { Upload, HTTPS, SDCard } source;
+  enum Mode : uint8_t { Signed, Pinned, Unsigned } mode; // Unsigned => no fingerprint
+  uint8_t padding[2];
+};
+static_assert(sizeof(UpdateIntent) == 52, "update intent layout");
+
 struct Ledger {
   uint32_t magic;                       // includes schema version
   uint32_t generation;
@@ -27,10 +39,11 @@ struct Ledger {
 
   uint64_t uptime() const { return (uint64_t(uptimeHigh) << 32) | uptimeMs; }
 
-  uint32_t checksum() const {
+  uint32_t checksum() const { return checksum(this, offsetof(Ledger, crc)); }
+  static uint32_t checksum(const void* data, size_t length){
     uint32_t c = UINT32_MAX;
-    auto bytes = reinterpret_cast<const uint8_t*>(this);
-    for(size_t i = 0; i < offsetof(Ledger, crc); i++){
+    auto bytes = reinterpret_cast<const uint8_t*>(data);
+    for(size_t i = 0; i < length; i++){
       c ^= bytes[i];
       for(int bit = 0; bit < 8; bit++) c = (c >> 1) ^ ((c & 1) ? 0xedb88320U : 0);
     }
@@ -141,6 +154,8 @@ void dispatched();
 void recorded();
 void retry();
 void restart(Tag tag);
+void planUpdate(const UpdateIntent& record);
+bool updateIntent(const Ledger& snapshot, UpdateIntent& record);
 void supervise();
 bool rtcLow();
 void setRtcLow(bool low);

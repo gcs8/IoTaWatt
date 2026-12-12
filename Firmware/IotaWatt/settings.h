@@ -5,7 +5,7 @@
 // pointing at free clusters. Never unlink, rename or truncate either slot.
 // All names are 8.3 inside the protected system directory.
 namespace Settings {
-enum Kind { Config, Auth };
+enum Kind { Config, Auth, Trust };
 constexpr uint32_t ConfigMagic = 0x31435749;
 // Auth record magics, COMMITTED "IWA2" and STAGING. They differ only in
 // byte 0 (complemented: 8 bits), so each switch is a single one-byte write
@@ -62,8 +62,12 @@ class Slots {
   FatFile out;
   int target = -1;
   uint32_t written = 0, payloadCRC = ~0u;
-  bool auth;
-  uint32_t magic() const { return auth ? AuthCommitted : ConfigMagic; } // IWA2 / IWC1, little endian
+  Kind kind;
+  bool auth; // Auth and update trust both require strict peer classification.
+  uint32_t magic() const {
+    return kind == Trust ? 0x31545749 : auth ? AuthCommitted : ConfigMagic;
+  }
+  uint32_t stagingMagic() const { return magic() ^ 0xff; }
   // Auth: generation, length and payload (the spec'd record). The magic is
   // left out so the STAGING -> COMMITTED switch cannot change the check.
   uint32_t headerCRC(const Header& h) const {
@@ -72,6 +76,7 @@ class Slots {
   State state[2] = {State::Missing, State::Missing};
   size_t capacity() const { return auth ? AuthMax : ConfigMax; }
   const char* name(int i) const {
+    if(kind == Trust) return i ? "trust.b" : "trust.a";
     if(auth) return i ? "auth.b" : "auth.a";
     return i ? "config.b" : "config.a";
   }
@@ -97,7 +102,8 @@ class Slots {
     // distinguishable from a truncated publication after a reset.
     // Auth tags with its whole magic (always from byte 0, above).
     uint8_t zeros[256] = {}, tag[4] = {Staging};
-    if(auth) memcpy(tag, &AuthStaging, sizeof tag);
+    uint32_t mark = stagingMagic();
+    if(auth) memcpy(tag, &mark, sizeof tag);
     if(size < sizeof tag) memcpy(zeros, tag + size, sizeof tag - size);
     while(ok && size < end){
       size_t n = MIN(end - size, sizeof zeros);
@@ -141,12 +147,12 @@ class Slots {
     if(!allocated[i]){
       // Allocation writes the tag, then zeros: a short file holding a prefix
       // of that (or only zeros) is unfinished. Anything else was truncated.
-      Header tag{AuthStaging,0,0,0}, zero{};
+      Header tag{stagingMagic(),0,0,0}, zero{};
       if(!memcmp(&h, &tag, n) || !memcmp(&h, &zero, n)) state[i] = State::Empty;
       return 0;
     }
-    if(h.magic == AuthStaging){ state[i] = State::Staging; return 0; }   // a save in progress
-    if(h.magic != AuthCommitted || !h.generation || !h.length || h.length > capacity()) return 0;
+    if(h.magic == stagingMagic()){ state[i] = State::Staging; return 0; }   // a save in progress
+    if(h.magic != magic() || !h.generation || !h.length || h.length > capacity()) return 0;
     uint32_t crc = headerCRC(h);
     uint8_t buf[256];
     for(size_t left=h.length; left; ){
@@ -199,7 +205,7 @@ class Slots {
 
 public:
   bool ioError = false, hasRecord = false;
-  explicit Slots(Kind kind) : auth(kind == Auth){
+  explicit Slots(Kind kind) : kind(kind), auth(kind != Config){
     for(int i=0; i<2; ++i) generation[i] = check(i, nullptr);
     // Both files are allocated before publishing. A missing or truncated
     // peer might have held a newer record, not an interrupted setup.
@@ -241,7 +247,7 @@ public:
     if(auth){
       // STAGING header (sync), payload (sync), COMMITTED header (sync).
       // Byte 0 first: from then on the slot is STAGING, whatever follows.
-      empty.magic = AuthStaging;
+      empty.magic = stagingMagic();
       const uint8_t* bytes = (const uint8_t*)&empty;
       return out.write(bytes, 1) == 1 && out.write(bytes+1, sizeof empty-1) == sizeof empty-1 && out.sync();
     }
@@ -304,7 +310,7 @@ private:
   bool seedTwin(){
     FatFile first;
     if(!open(first,target,O_RDONLY) || !first.seekSet(sizeof(Header))) return false;
-    Slots twin(auth ? Auth : Config);
+    Slots twin(kind);
     if(twin.newest() != target || !twin.begin(target)) return false;
     uint8_t buf[256];
     for(size_t left=written; left; ){

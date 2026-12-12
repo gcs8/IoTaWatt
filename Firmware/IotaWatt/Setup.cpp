@@ -30,7 +30,13 @@ static uint32_t probeSD(serviceBlock*);
 
 void setup()
 {
-  Boot::begin(ESP.getResetInfoPtr()->reason, IOTAWATT_BUILD);
+  // Part of the signed sketch, not metadata provided by the transport.
+  // Git hashes identify builds but do not order them. Compare UTC build IDs.
+  static const struct { uint32_t magic[2], epoch; char id[12]; } stamp PROGMEM =
+    {{0x31545749, 0x21444942}, IOTAWATT_BUILD_UTC, IOTAWATT_BUILD};
+  char build[sizeof stamp.id];
+  memcpy_P(build, stamp.id, sizeof build);
+  Boot::begin(ESP.getResetInfoPtr()->reason, build);
   supervisor.attach(10, Boot::supervise);
 
   //*************************************** Start Serial connection (if any)***************************
@@ -278,4 +284,4 @@ void setLedState(){
       digitalWrite(redLed, HIGH);
     }
   }
-} 
+}
