@@ -65,6 +65,7 @@ void loop()
     trace(T_LOOP,3);
     yield();
   }
+  authConsole();                        // physical-access recovery command (README)
 
   // Config is updated asynchronously in web-server ISRs.
   // Upon closing an updated config file, getNewConfig is set.

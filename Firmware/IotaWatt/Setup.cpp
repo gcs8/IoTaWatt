@@ -35,7 +35,8 @@ void setup()
 
   //*************************************** Start Serial connection (if any)***************************
    
-  Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
+  Serial.setRxBufferSize(32);           // receive only the recovery command (authConsole)
+  Serial.begin(115200, SERIAL_8N1, SERIAL_FULL);
   delay(250);
 
   //*************************************** Start SPI *************************************************
@@ -158,6 +159,7 @@ declare_uploaders();
   updateClass = charstar(F("NONE"));
 
   if(hasSD) startSDServices();
+  else authNoCard();                    // a unit that had a password stays locked until the card mounts
 
 #ifdef IOTAWATT_EMBED_WEBUI
   log("webui: %s web UI %s", webuiFromSD ? "SD card (embedded as fallback)," : "embedded", WEBUI_ID);

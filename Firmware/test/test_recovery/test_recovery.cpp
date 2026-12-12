@@ -15,6 +15,7 @@ static unsigned samples, calls;
 static void setLedState() {}
 static void samplePower(int, int) { samples++; }
 static void authRequestReset() {}
+static void authConsole() {}
 static struct { void handleClient() {} } server;
 static bool updateConfig() { return false; }
 static uint32_t UTCtime() { return 1700000000; }

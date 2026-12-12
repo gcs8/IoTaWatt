@@ -149,13 +149,37 @@ before trusting readings if the flash burden override was unavailable.
 If a startup configuration fails to parse, an administrator can still download the stored bytes
 and upload a correction using the `X-configSHA256` returned by GET. Uploads over 16 KiB get HTTP 413.
 
-The newest auth slot records the passwords or an explicit reset. If the latest committed record
-is corrupt, access locks instead of restoring an older password. The firmware consults legacy
-`/iotawatt/auth.txt` only without committed slot history. A clean lookup with no history and no
-legacy file permits fresh setup. Unreadable credentials or directory errors lock access.
+### Locked credentials
+
+Each auth slot is classified at boot as valid, staging (a save or the first allocation was
+interrupted), missing, or damaged (wrong size, zeros, failed CRC, unknown header). The firmware
+also keeps an "auth configured" marker in the ESP's flash, in the sector that holds the factory
+calibration block (bytes 2048-4095; the calibration bytes are left as they are). The marker is
+set once a password record (or an explicit "no password" record) has been committed to the card.
+
+- Any damaged slot locks access.
+- Otherwise the newest valid slot is used. A valid slot next to a missing or empty one also
+  locks: both files exist from the first save on, so the other one may have held a newer password.
+- With no valid slot, a set marker locks access. The password existed and its record is gone.
+- Otherwise a legacy `/iotawatt/auth.txt` is imported, or the unit starts open, as a new one does.
+
+A power cut during a save gives the old or the new password. During the very first save it
+gives the new password or a still-unconfigured unit, never a lock. A locked unit logs the reason
+once. Every request that needs a login is refused, including the password page.
+
+To recover a locked unit you need physical access:
+
+1. Power down and put the card in a computer. Image it first if you may need its data.
+2. Delete `/iotawatt/auth.a` and `/iotawatt/auth.b` (and `/iotawatt/auth.txt` unless you want
+   that old password imported). Put the card back.
+3. Connect USB, open a serial terminal at 115200 baud, power up and type `auth clear` followed
+   by Enter. The unit answers `auth marker cleared`, logs it, and reloads credentials. With no
+   credential files it is open, as a new unit is. Set a password straight away.
+
+`auth clear` does nothing while a valid record is on the card (the marker comes straight back),
+and cannot open a unit whose slots are damaged. A flash read error counts as a set marker.
 Keep **both slots and the old card files** private: they may contain old password hashes or API
-keys. If the card is damaged, power down, image it and restore a trusted backup offline.
-Do not downgrade with a migrated card without accounting for the stale legacy settings.
+keys. Do not downgrade with a migrated card without accounting for the stale legacy settings.
 
 ## Contributing
 
