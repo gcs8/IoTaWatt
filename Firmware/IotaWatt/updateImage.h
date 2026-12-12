@@ -36,9 +36,18 @@ public:
     }
     if(!(offset & 16383)) yield();
   }
-  bool complete() const {
-    if(bad || offset != size || crc != expected || !stamp || offset < stamp+16 ||
-       !record.epoch || !record.build[0] || record.build[11]) return false;
+  bool complete(bool allowUnstamped){
+    if(bad || offset != size || crc != expected) return false;
+    // A third-party core image has no build order. Only an explicit
+    // unsigned install with downgrade permission can take it. Log its
+    // SHA-256 prefix instead of accepting an identity from the request.
+    if(!stamp && allowUnstamped){
+      String prefix = bin2hex(static_cast<const uint8_t*>(hash()),4);
+      if(prefix.length()!=8) return false;
+      memcpy(record.build,prefix.c_str(),8);
+      return true;
+    }
+    if(!stamp || offset < stamp+16 || !record.epoch || !record.build[0] || record.build[11]) return false;
     for(char c : record.build) if(c && c!='+' && !isalnum((unsigned char)c)) return false;
     return true;
   }
@@ -62,7 +71,7 @@ public:
     : policy(p), image(h), signature(len), older(downgrade) {}
   uint32_t length() override { return signature; }
   bool verify(UpdaterHashClass*, const void* sig, uint32_t len) override {
-    if(!image.complete() || signature != len) return false;
+    if(!image.complete(policy.mode == Intent::Unsigned) || signature != len) return false;
     if(policy.mode != Intent::Unsigned){
       if(!sig || !len) return false;
       bool ok = policy.mode == Intent::Pinned && matches(policy.pem,sig);

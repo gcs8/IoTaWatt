@@ -37,7 +37,7 @@ void setUp(void){
 }
 void tearDown(void){ adminH1 = nullptr; }
 
-static std::string release(const char* version){                // header + some bytes (unpack is stubbed)
+static std::string release(const char* version){                // legacy bytes for transport-only tests
   return std::string("IotaWatt") + version + std::string(200, 'x');
 }
 
@@ -218,7 +218,7 @@ static std::string readFixture(const char* file){
 static std::string image(uint32_t epoch=IOTAWATT_BUILD_UTC){
   std::string raw(8192,0);
   raw[0] = raw[4096] = (char)0xe9;
-  raw.replace(4216,8,"IWT1BID!"); // straddle a flash read boundary
+  if(epoch) raw.replace(4216,8,"IWT1BID!"); // straddle a flash read boundary
   memcpy(&raw[4224],&epoch,4);
   raw.replace(4228,8,"abc123de");
   uint32_t crc = ~0u, length = raw.size();
@@ -325,6 +325,21 @@ static void test_window_and_confirmation(){
   upload(&raw); TEST_ASSERT_EQUAL(200,lastCode());
   TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"mode=unsigned key=unsigned"));
 }
+static void test_lost_peer_locks_instead_of_restoring_unsigned(){
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"},{"persistent","yes"},{"confirm","unsigned"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","signed"}}));
+  TEST_ASSERT_TRUE(SD.remove("/iotawatt/trust.b"));
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"locked"));
+  auto raw=image(); upload(&raw); noCopy();
+}
+static void test_unsigned_unstamped_needs_override(){
+  auto raw = image(0);
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  upload(&raw); TEST_ASSERT_EQUAL(409,lastCode()); noCopy();
+  upload(&raw,true,"yes"); TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_TRUE(hostCopy == raw);
+}
 static void test_sd_downgrade(){
   auto old=sign(image(IOTAWATT_BUILD_UTC-1));
   File f=SD.open("/old.bin",FILE_WRITE); f.write(old.data(),old.size()); f.close();
@@ -353,13 +368,17 @@ int main(int, char**){
   if(system("openssl genrsa -out release 2048 && openssl genrsa -out owner 2048 && "
             "openssl pkey -in release -pubout -out release.pem && openssl pkey -in owner -pubout -out owner.pem && "
             "openssl pkey -in release -pubout -outform DER | openssl dgst -sha256 >fp")) return 1;
-  strcpy(releasePublicKey,readFixture("release.pem").c_str());
+  auto pem = readFixture("release.pem");
+  if(pem.size() >= sizeof releasePublicKey) return 1;
+  memcpy(releasePublicKey,pem.c_str(),pem.size()+1);
   UNITY_BEGIN();
   RUN_TEST(test_signed_install_receipt);
   RUN_TEST(test_untrusted_never_queues_copy);
   RUN_TEST(test_pinned_trust_and_fallback);
   RUN_TEST(test_policy_admission);
   RUN_TEST(test_window_and_confirmation);
+  RUN_TEST(test_lost_peer_locks_instead_of_restoring_unsigned);
+  RUN_TEST(test_unsigned_unstamped_needs_override);
   RUN_TEST(test_sd_downgrade);
   RUN_TEST(test_url_verifies_image_independently);
   RUN_TEST(test_upload_logs_the_pause);
