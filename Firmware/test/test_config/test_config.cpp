@@ -432,9 +432,78 @@ static void test_section_parser_matches_arduinojson(){
       ++cases;
     }
   }
+  // Top-level scalars pass through configSummary before ArduinoJson;
+  // also compare the original bytes through the section reader.
+  for(const char* gap : {" ","\n","\t","\r\n","  \t "}){
+    for(const char* value : {"12","true","-1","1e3","0.2"}){
+      for(size_t at=1; at<strlen(value); ++at){
+        std::string text = "{\"a\": " + std::string(value).insert(at,gap) + "}";
+        JsonDocument doc;
+        bool expected = !deserializeJson(doc,text);
+        putFile("/config.txt",text);
+        File file = SD.open("/config.txt");
+        ConfigFile source;
+        bool accepted = source.open(Legacy) && source.parse();
+        if(accepted != expected || validSection(file,0,text.size(),false,true) != expected) ++mismatches;
+        ++cases;
+      }
+    }
+  }
   printf("section mutations: %u, disagreements: %u\n",cases,mismatches);
   TEST_ASSERT_GREATER_THAN(5000,cases);
   TEST_ASSERT_EQUAL_UINT(0,mismatches);
+}
+
+// Top-level bytes reach ArduinoJson through configSummary, which used to
+// drop whitespace and so joined "1 2" into 12. Mutate the root object's own
+// bytes (outside sections): whitespace and comments inside and between
+// tokens, and single-byte edits; compare the whole config path with a full
+// parse that must consume the input.
+static void test_top_level_matches_arduinojson(){
+  std::string fixture = FULL;
+  std::vector<size_t> top;
+  int depth = 0; bool quoted = false;
+  for(size_t i=0; i<fixture.size(); ++i){
+    char c = fixture[i];
+    if(depth == 1) top.push_back(i);
+    if(quoted){ if(c == '\\') ++i; else if(c == '"') quoted = false; continue; }
+    if(c == '"') quoted = true;
+    else if(c == '{' || c == '[') ++depth;
+    else if(c == '}' || c == ']') --depth;
+  }
+  TEST_ASSERT_GREATER_THAN(100, top.size());
+  const char* gaps[] = {" ", "\n", "\t", "\r\n", "/**/", "// x\n", " /* y */ "};
+  const char bytes[] = "{}[]\",:0123456789+-.eEtruefalsnux /*";
+  uint32_t seed = 2026;
+  auto rnd = [&](){ seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+  unsigned cases = 0, mismatches = 0, joined = 0;
+  for(int i=0; i<4000; ++i){
+    std::string text = fixture;
+    size_t at = top[rnd() % top.size()];
+    switch(i % 4){
+      case 0: case 1: text.insert(at, gaps[rnd() % 7]); break;
+      case 2: text.insert(at, 1, bytes[rnd() % (sizeof bytes - 1)]); break;
+      case 3: text[at] = bytes[rnd() % (sizeof bytes - 1)]; break;
+    }
+    JsonDocument doc;
+    bool expected = !deserializeJson(doc, "[" + text + "\n]") && doc.size() == 1;
+    putFile("/config.txt", text);
+    ConfigFile config;
+    bool actual = config.open(Legacy) && config.parse();
+    if(!expected) ++joined;
+    if(actual != expected && ++mismatches <= 5) printf("top case %d expected %d: ...%s...\n", i, expected,
+                                                       text.substr(at > 20 ? at-20 : 0, 50).c_str());
+    ++cases;
+  }
+  // Neon r4: separated scalars at the top level.
+  for(const char* text : {"{\"timezone\": 1 2}", "{\"a\":tr ue}", "{\"a\":1/**/2}", "{\"a\":-\n1}"}){
+    putFile("/config.txt", text);
+    ConfigFile config;
+    if(config.open(Legacy) && config.parse()){ ++mismatches; printf("accepted %s\n", text); }
+    ++cases;
+  }
+  printf("top-level mutations: %u (%u invalid), disagreements: %u\n", cases, joined, mismatches);
+  TEST_ASSERT_EQUAL_UINT(0, mismatches);
 }
 
 static void test_comment_boundaries_match_arduinojson(){
@@ -622,6 +691,7 @@ int main(int, char**){
   RUN_TEST(test_reject_scalar_prefixes);
   RUN_TEST(test_section_parser_matches_arduinojson);
   RUN_TEST(test_comment_boundaries_match_arduinojson);
+  RUN_TEST(test_top_level_matches_arduinojson);
   RUN_TEST(test_fuzz_mutated_config);
   return UNITY_END();
 }

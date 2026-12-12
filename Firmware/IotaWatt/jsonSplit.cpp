@@ -39,6 +39,7 @@ static String summarize(Reader& file, int depth, bool raw){
     char    _char;
     bool    string = false;
     bool    escape = false;
+    bool    gap = false;           // raw: whitespace or a comment since the last token byte
     int     varBeg = 0;
     int     varLen = 0;
     xbuf    JsonOut;
@@ -63,10 +64,11 @@ static String summarize(Reader& file, int depth, bool raw){
             }
             else if(raw && c == '/'){
                 if(!skipComment(file)) return String();
-                if(level < depth) JsonOut.print(' '); // never join adjacent tokens
+                gap = true;
                 continue;
             }
             else if(isspace(c)){
+                gap = raw;
                 varLen--;
                 continue;
             } 
@@ -97,7 +99,12 @@ static String summarize(Reader& file, int depth, bool raw){
                 }
             }
         }
-        if(level < depth) JsonOut.print(_char);
+        // Never join adjacent tokens: "1 2" must not become "12".
+        if(level < depth){
+            if(gap) JsonOut.print(' ');
+            JsonOut.print(_char);
+        }
+        gap = false;
         if(level < 0){
             while(file.available()){
                 int tail = file.read();
