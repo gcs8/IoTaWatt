@@ -45,7 +45,9 @@ wait up to 24 hours.
 
 Connect to ``iota`` followed by a number. The password is the device name (case sensitive),
 or ``IotaWatt`` for a new unit or a name outside the 8 to 63 byte password range.
-Open ``http://192.168.4.1/`` if the setup page does not appear. Use the administrator
+If setup does not appear, open the hotspot's gateway address in a browser using HTTP.
+``Tools → Wi-Fi`` shows the address before you forget the network. The monitor picks
+an address outside the current or last known LAN subnet. Use the administrator
 login if one is set. The SD card must be available to check the login. Set an administrator
 password in normal use: the hotspot password alone is not private.
 

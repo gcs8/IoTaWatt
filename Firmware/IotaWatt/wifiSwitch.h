@@ -12,6 +12,24 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <Arduino.h>
+#ifndef IOTAWATT_HOST_TEST
+#include <IPAddress.h>
+#endif
+
+// Both networks overlap if they agree on the shorter prefix. A station
+// subnet can be wider or narrower than the setup AP's /24.
+inline bool setupOverlap(uint32_t ap, uint32_t sta, uint32_t mask){
+  return sta && !((ap ^ sta) & mask & uint32_t(IPAddress(255,255,255,0)));
+}
+
+inline IPAddress wifiSetupAddress(uint32_t sta, uint32_t mask){
+  for(auto ip : {IPAddress(192,168,4,1), IPAddress(192,168,244,1),
+                 IPAddress(172,31,244,1), IPAddress(10,0,244,1)}){
+    if(!setupOverlap(ip, sta, mask)) return ip;
+  }
+  return IPAddress();                   // no usable prefix: don't start the AP
+}
 
 #define WIFI_SWITCH_TIMEOUT_S 60
 
@@ -41,7 +59,6 @@ inline wifiSwitchStep wifiSwitchCheck(uint32_t now, uint32_t started, bool conne
 }
 
 #ifndef IOTAWATT_HOST_TEST
-#include <Arduino.h>
 bool   wifiSwitchStart(const String& ssid, const String& psk);   // false if a switch is under way
 bool   wifiSwitching();
 String wifiScanJson();                  // the scan's networks as JSON, or "" while it runs (started if needed)

@@ -5,7 +5,7 @@
 #define DEVICE_NAME "IotaWatt"
 struct WiFiEventStationModeGotIP {};
 using WiFiEventHandler = void (*)(const WiFiEventStationModeGotIP&);
-struct DNSServer { bool start(int,const char*,int){ return true; } void stop(){} void processNextRequest(){} };
+struct DNSServer { uint32_t address = 0; bool start(int,const char*,uint32_t ip){ address = ip; return true; } void stop(){} void processNextRequest(){} };
 
 struct serviceBlock;
 static uint32_t wifiConnectTime, localIP, gatewayIP, subnetMask, HTTPlock, HTTPrequestStart[1];
@@ -14,7 +14,7 @@ constexpr int HTTPrequestMax = 1;
 static const char* deviceName = "IotaWatt";
 static uint32_t UTCtime(){ return 1001 + hostMillis / 1000; }
 static void purgeAuthSessions(){}
-static void webSetupNetwork(){}
+static bool webSetupNetwork(){ return true; }
 static void wifiRoamConnected(){}
 static void wifiRoamDisconnected(uint32_t){}
 #define log(...) ((void)0)
@@ -42,7 +42,14 @@ static struct FakeStation {
   String saved = "house", ssid = saved, savedKey, key;
   WiFiEventHandler lease = nullptr;
   WiFiEventHandler onStationModeGotIP(WiFiEventHandler cb){ return lease = cb; }
-  int softAPIP(){ return 2; }
+  IPAddress apIP{192,168,4,1};
+  uint32_t mask = IPAddress(255,255,255,0);
+  bool apConfigured = false, configuredBeforeStart = false;
+  IPAddress softAPIP(){ return apIP; }
+  bool softAPConfig(IPAddress addr, IPAddress gw, IPAddress netmask){
+    apIP = addr;
+    return apConfigured = (addr == gw && netmask == IPAddress(255,255,255,0));
+  }
   bool persistentMode = true, available = false, gateway = true, stuck = false;
   bool arpCached = false;
   int drops = 0;
@@ -50,7 +57,7 @@ static struct FakeStation {
   int getMode(){ return mode; }
   int status(){ return statusCode; }
   int localIP(){ return ip; }
-  int subnetMask(){ return 255; }
+  uint32_t subnetMask(){ return mask; }
   int gatewayIP(){ return 1; }
   String host;
   void hostname(const char* name){ host = name; }
@@ -58,7 +65,7 @@ static struct FakeStation {
   int clients = 0;
   int softAPgetStationNum(){ return clients; }
   void setAutoReconnect(bool){}
-  bool softAP(const char*, const char*){ return true; }
+  bool softAP(const char*, const char*){ configuredBeforeStart = apConfigured; return true; }
   void persistent(bool p){ persistentMode = p; }
   void disconnect(bool, bool erase){
     if(statusCode == WL_CONNECTED) drops++;

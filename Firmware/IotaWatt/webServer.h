@@ -14,7 +14,7 @@ extern const char txtJson_P[];
 
  typedef std::function<void(void)> genericHandler;
 
-void webSetupNetwork();
+bool webSetupNetwork();
 void handleRequest();
 bool authenticate(authLevel);
 authLevel webLevel(const String& uri, HTTPMethod method);   // S37: the login level a request needs

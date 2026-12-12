@@ -131,10 +131,36 @@ static void test_hour_offline_then_ap_returns(){
   TEST_ASSERT_TRUE(WiFi.attempts < 50 && WiFi.writes == 0);
 }
 
+static void test_hotspot_avoids_last_station_network(){
+  WiFi.statusCode = WL_CONNECTED; WiFi.ip = IPAddress(192,168,4,20);
+  tick(0); wifiForget(); tick(1);
+  TEST_ASSERT_TRUE(wifiPortalActive());
+  TEST_ASSERT_EQUAL_UINT32(IPAddress(192,168,244,1), WiFi.softAPIP());
+  TEST_ASSERT_TRUE(WiFi.configuredBeforeStart);
+  TEST_ASSERT_EQUAL_UINT32(WiFi.softAPIP(), portalDNS->address);
+}
+
+static void test_late_lease_cannot_share_the_setup_subnet(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart(); tick(0); tick(60);
+  TEST_ASSERT_TRUE(wifiPortalActive());
+  wifiPortalUsed();
+  WiFi.statusCode = WL_CONNECTED; WiFi.ip = IPAddress(192,168,4,20); WiFi.lease({});
+  wifiPortalPoll();                      // before the next dispatch
+  TEST_ASSERT_FALSE(wifiPortalActive());
+}
+
+static void test_hotspot_avoids_wide_station_network(){
+  WiFi.statusCode = WL_CONNECTED; WiFi.ip = IPAddress(192,168,9,40);
+  WiFi.mask = IPAddress(255,255,0,0);
+  tick(0); wifiForget(); tick(1);
+  TEST_ASSERT_EQUAL_UINT32(IPAddress(172,31,244,1), WiFi.softAPIP());
+}
+
 static void test_portal_and_trial_rollback(){
   WiFi.saved = "";
   tick(0);
   TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.mode == WIFI_AP_STA);
+  TEST_ASSERT_EQUAL_UINT32(IPAddress(192,168,4,1), WiFi.softAPIP());
   wifiSwitchStart("wrong", "badtrial");
   WiFi.statusCode = WL_WRONG_PASSWORD;
   tick(60); tick(61);
@@ -296,6 +322,9 @@ int main(int, char**){
   RUN_TEST(test_avoid_and_scan_timeouts);
   RUN_TEST(test_wifi_switch);
   RUN_TEST(test_hour_offline_then_ap_returns);
+  RUN_TEST(test_hotspot_avoids_last_station_network);
+  RUN_TEST(test_late_lease_cannot_share_the_setup_subnet);
+  RUN_TEST(test_hotspot_avoids_wide_station_network);
   RUN_TEST(test_portal_and_trial_rollback);
   RUN_TEST(test_lost_dhcp_and_gateway);
   RUN_TEST(test_gateway_blip_then_cold_cache);

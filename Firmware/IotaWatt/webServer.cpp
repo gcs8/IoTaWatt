@@ -240,25 +240,33 @@ static void unavailable(){
 
 // Keep the AP network after shutdown: a buffered request can outlive its
 // interface. Core 3 softAPIP() reads this same SDK record, without the mask.
-static uint32_t setupIP = IPAddress(192,168,4,1), setupMask = IPAddress(255,255,255,0);
-void webSetupNetwork(){
+static uint32_t setupIP = wifiSetupAddress(0, 0), setupMask = IPAddress(255,255,255,0);
+bool webSetupNetwork(){
   ip_info ap{};
   if(wifi_get_ip_info(SOFTAP_IF, &ap) && ap.ip.addr && ap.netmask.addr){
     setupIP = ap.ip.addr;
     setupMask = ap.netmask.addr;
+    return true;
   }
+  return false;
 }
 
 static bool setupClient(WiFiClient& client){
   // lwIP may accept the station address on the AP interface.
-  return uint32_t(client.localIP()) == setupIP ||
-         (uint32_t(client.remoteIP()) & setupMask) == (setupIP & setupMask);
+  if(uint32_t(client.localIP()) == setupIP) return true;
+  const uint32_t peer = client.remoteIP();
+  if((peer ^ setupIP) & setupMask) return false;
+  // The cached AP subnet can be today's LAN. If both match, the local
+  // address decides; the hook still requires a live station socket.
+  const uint32_t sta = WiFi.localIP(), mask = WiFi.subnetMask();
+  return !WiFi.isConnected() || !sta || !mask || ((peer ^ sta) & mask);
 }
 
 // Keep credential entry on the AP's own origin, never a captive probe URL.
 static void setupPage(){
-  if(server.hostHeader() != F("192.168.4.1") || server.uri() != F("/")){
-    server.sendHeader(F("Location"), F("http://192.168.4.1/"));
+  const String host = IPAddress(setupIP).toString();
+  if(!host.length() || server.hostHeader() != host || server.uri() != F("/")){
+    server.sendHeader(F("Location"), String(F("http://")) + host + '/');
     server.send(302, txtPlain_P, "");
     return;
   }
@@ -291,8 +299,10 @@ void handleRequest(){
   if(setupClient(server.client())){
     if(!wifiPortalActive()) return server.client().stop();
     if(method == HTTP_GET) return setupPage();
-    if(method != HTTP_POST || uri != F("/wifi") || server.hostHeader() != F("192.168.4.1") ||
-       server.header(F("Origin")) != F("http://192.168.4.1")){
+    const String host = IPAddress(setupIP).toString();
+    const String origin = server.header(F("Origin"));
+    if(method != HTTP_POST || uri != F("/wifi") || !host.length() || server.hostHeader() != host ||
+       !origin.startsWith(F("http://")) || origin.length() != 7 + host.length() || !origin.endsWith(host)){
       server.send(403, txtPlain_P, F("Use the setup page."));
       return;
     }
@@ -1254,6 +1264,8 @@ void handleStatus(){
         wifi[F("SSID")] = WiFi.SSID();
         String ip = WiFi.localIP().toString();
         wifi[F("IP")] = ip;
+        const IPAddress ap = wifiPortalActive() ? IPAddress(setupIP) : wifiSetupAddress(WiFi.localIP(), WiFi.subnetMask());
+        if(uint32_t(ap)) wifi[F("setupIP")] = ap.toString();
         wifi[F("channel")] = WiFi.channel();
         wifi[F("RSSI")] = WiFi.RSSI();
         wifi[F("mac")] = WiFi.macAddress();

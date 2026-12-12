@@ -52,7 +52,7 @@ Current state. Each section is included when its parameter is present (any value
 ``outputs``
     An array: per output ``name``, ``units``, ``value``.
 ``wifi``
-    ``connecttime``, ``SSID``, ``IP``, ``channel``, ``RSSI``, ``mac``.
+    ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (hotspot address for this LAN), ``channel``, ``RSSI``, ``mac``.
 ``datalogs``
     An array: per log (``Current``, ``History``, integrators) ``id``, ``firstkey``, ``lastkey``
     (UNIX times), ``size`` (bytes), ``interval`` (seconds).

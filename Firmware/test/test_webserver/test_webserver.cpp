@@ -55,7 +55,7 @@ void setUp(void){
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
-void tearDown(void){ hostPortal = false; WiFi.mode = 1; }
+void tearDown(void){ hostPortal = false; WiFi = {}; webSetupNetwork(); }
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
@@ -555,6 +555,37 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = false;                                         // control plane: admin only
   TEST_ASSERT_EQUAL_INT(401, post("Home", "longenough").code);
   hostAdminResult = true;
+}
+
+static void test_station_lan_overlaps_default_setup_subnet(){
+  WiFi.staIP = IPAddress(192,168,4,20); wifiConnectTime = 1;
+  for(bool open : {false, true}){
+    hostPortal = open;
+    if(open){ WiFi.apIP = IPAddress(192,168,244,1); webSetupNetwork(); }
+    request({{"stats", ""}, {"wifi", ""}}); server._uri = "/status";
+    server.client().ip = IPAddress(192,168,4,50);
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &server.client(), nullptr));
+    handleRequest();
+    auto status = lastJson();
+    TEST_ASSERT_TRUE(status["stats"].is<JsonObject>());
+    TEST_ASSERT_EQUAL_STRING("192.168.244.1", status["wifi"]["setupIP"].as<const char*>());
+  }
+  server.client().ip = IPAddress(192,168,244,50);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
+}
+
+static void test_fallback_setup_origin(){
+  hostPortal = true; WiFi.apIP = IPAddress(192,168,244,1); webSetupNetwork();
+  auto submit = [](const char* host, const char* origin){
+    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
+    server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
+    handleRequest(); return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(202, submit("192.168.244.1", "http://192.168.244.1"));
+  TEST_ASSERT_EQUAL(403, submit("192.168.4.1", "http://192.168.244.1"));
+  TEST_ASSERT_EQUAL(403, submit("192.168.244.1", "http://192.168.4.1"));
+  request({}); server.client().local = WiFi.softAPIP(); handleRequest();
+  TEST_ASSERT_EQUAL_STRING("http://192.168.244.1/", server.sentHeaders["Location"].c_str());
 }
 
 static void test_setup_peer_on_station_address(){
@@ -1330,6 +1361,8 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_station_lan_overlaps_default_setup_subnet);
+  RUN_TEST(test_fallback_setup_origin);
   RUN_TEST(test_setup_peer_on_station_address);
   RUN_TEST(test_buffered_setup_socket_after_close);
   RUN_TEST(test_ap_hook_preserves_lan_polling);

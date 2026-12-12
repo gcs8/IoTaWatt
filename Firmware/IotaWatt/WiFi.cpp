@@ -13,7 +13,7 @@
 static constexpr uint32_t portalWait = 30 * 60, portalDuration = 120, portalCap = 15 * 60;
 static struct {
   uint32_t offline, attempted, restarted, portalSince, checked, trialSince;
-  uint32_t lastSTA, gatewayDrop, setupUsed;
+  uint32_t lastSTA, gatewayDrop, setupUsed, lastIP;
   uint16_t backoff, modeWait;
   uint8_t misses;
   bool configured, pending, portal, cycling, mdns, llmnr;
@@ -173,22 +173,29 @@ void wifiPortalPoll(){
     if(!launchAfter) launchAfter = now + 500;
     else if(now >= launchAfter) launchTrial();
   }
+  // DHCP can complete between service ticks. Retire a conflicting AP
+  // before handleClient() sees the new LAN.
+  if(gotIP && wifiPortalActive() && setupOverlap(WiFi.softAPIP(), WiFi.localIP(), WiFi.subnetMask()))
+    closePortal(monotonicMillis() / 1000);
   if(portalDNS) portalDNS->processNextRequest();
   else if(linkState.portal && !wifiPortalActive() && WiFi.getMode() == WIFI_AP_STA){
     String ssid = String(F("iota")) + ESP.getChipId();
     size_t len = strlen(deviceName);
     const char* password = len >= 8 && len <= 63 ? deviceName : DEVICE_NAME;
-    if(WiFi.softAP(ssid.c_str(), password)){
-      webSetupNetwork();
+    const uint32_t sta = WiFi.status() == WL_CONNECTED ? uint32_t(WiFi.localIP()) : 0;
+    const IPAddress ap = sta ? wifiSetupAddress(sta, WiFi.subnetMask())
+                             : wifiSetupAddress(linkState.lastIP, subnetMask);
+    if(uint32_t(ap) && WiFi.softAPConfig(ap, ap, IPAddress(255,255,255,0)) &&
+       WiFi.softAP(ssid.c_str(), password) && WiFi.softAPIP() == ap && webSetupNetwork()){
       linkState.portalReady = true;
-      log("WiFi: setup hotspot open at 192.168.4.1.");
+      log("WiFi: setup hotspot open at %s.", ap.toString().c_str());
       portalDNS = new (std::nothrow) DNSServer;
-      if(!portalDNS || !portalDNS->start(53, F("*"), WiFi.softAPIP())){
+      if(!portalDNS || !portalDNS->start(53, F("*"), ap)){
         delete portalDNS;
         portalDNS = nullptr;             // manual access by address still works
         log("WiFi: captive DNS unavailable.");
       }
-    } else linkState.portal = false;
+    } else closePortal(monotonicMillis() / 1000);
   }
 }
 
@@ -343,7 +350,9 @@ static void pollStation(uint32_t now){
   }
 
   trace(T_WiFi,1);
-  if(s.portal && (trial || !activeSetup(now))) closePortal(now);
+  // A lease acquired after setup started may reveal an unknown network.
+  if(s.portal && (trial || !activeSetup(now) || setupOverlap(WiFi.softAPIP(), ip, WiFi.subnetMask())))
+    closePortal(now);
   s.powerOffer = false;
   if(!wifiConnectTime || ip != localIP || gotIP){
     gotIP = false;
@@ -352,7 +361,7 @@ static void pollStation(uint32_t now){
       wifiConnectTime = UTCtime();
       log("WiFi connected. SSID=%s, IP=%s, channel=%d, RSSI %ddb", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
     }
-    localIP = ip;
+    s.lastIP = localIP = ip;           // keep the last network for offline setup
     gatewayIP = WiFi.gatewayIP();
     subnetMask = WiFi.subnetMask();
   }
