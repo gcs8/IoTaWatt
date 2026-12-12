@@ -173,7 +173,112 @@ static void test_wrap_writes_stay_forward(void){
   TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4900));
   TEST_ASSERT_EQUAL_INT(979, log.lastSerial());
   d->shortRead = false;
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(3, log.readSerial(&r, log.firstSerial()));
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4900));
+  d->failSync = true;                         // previous write was synced on retry
+  TEST_ASSERT_EQUAL_INT(3, put(log, T0 + 4960));
+  TEST_ASSERT_EQUAL_INT(3, log.readSerial(&r, log.firstSerial()));
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 4960));
+  TEST_ASSERT_EQUAL_INT(981, log.lastSerial());
+}
+
+static void test_holes_do_not_stop_eviction(void){
+  for(int run : {3, 90}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    log.begin(PATH);
+    for(int i = 0; i < 1500; i++) put(log, T0 + 5 * i);
+    log.end();
+    auto d = SD.data(PATH);
+    uint8_t zero[256] = {};
+    for(int i = 880; i < 880 + run; i++) d->writeAt((i % 720) * 256, zero, sizeof zero);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 1500; i < 1600; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    TEST_ASSERT_EQUAL_INT(880, log.firstSerial());
+    log.end();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_TRUE(SD.data(PATH) == d);
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 8000));
+    TEST_ASSERT_EQUAL_INT(881, log.firstSerial());
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
+    IotaLogRecord r; r.UNIXtime = log.firstKey() - 5;
+    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+    TEST_ASSERT_EQUAL_INT(880 + run, r.serial);
+  }
+}
+
+static void test_unwrapped_long_leading_gap(void){
+  IotaLog log(256, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 200; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = 0; i < 90; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 1000));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 450, log.firstKey());
+}
+
+static void test_damage_across_ring_and_padding(void){
+  IotaLog log(256, 5, 1, 32);
+  log.begin(PATH);
+  for(int i = 0; i < 1450; i++){
+    if(i == 725) log.setDays(0);
+    put(log, T0 + 5 * i);
+  }
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t sector[512]; memset(sector, 0xff, sizeof sector);
+  d->writeAt(724 * 256, sector, sizeof sector);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(1448, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(724, log.firstSerial());
+}
+
+static void test_hole_reads_use_valid_neighbours(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1000; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  double bad = NAN;
+  for(int i : {980, 981}) d->writeAt((i % 720) * 256 + 8, (uint8_t*)&bad, 8);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  IotaLogRecord r;
+  for(int i : {980, 981, 982, 980}){
+    r.UNIXtime = T0 + 5 * i;
+    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * i, r.UNIXtime);
+    TEST_ASSERT_EQUAL_INT(i == 982 ? 982 : 979, r.serial);
+  }
+  TEST_ASSERT_EQUAL_INT(0, log.readNext(&r));
+  TEST_ASSERT_EQUAL_INT(982, r.serial);
+  TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, 981));
+  // A previously cached endpoint can also tear.
+  d->writeAt((982 % 720) * 256 + 8, (uint8_t*)&bad, 8);
+  r.UNIXtime = T0 + 5 * 982;
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(979, r.serial);
+}
+
+static void test_torn_key_at_oldest(void){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1000; i++) put(log, T0 + 5 * i);
+  log.end();
+  // Only the key of the next overwrite landed.
+  auto d = SD.data(PATH);
+  IotaLogRecord r;
+  uint32_t next = T0 + 5000;
+  d->writeAt(280 * 256, (uint8_t*)&next, 4);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * 281, log.firstKey());
+  TEST_ASSERT_EQUAL_INT(4, log.readSerial(&r, 280));
 }
 
 static void test_sync_failure_reconciles_batch(void){
@@ -501,6 +606,11 @@ int main(int, char**){
   RUN_TEST(test_reopen_reconstructs_state);
   RUN_TEST(test_failed_io_does_not_commit);
   RUN_TEST(test_wrap_writes_stay_forward);
+  RUN_TEST(test_holes_do_not_stop_eviction);
+  RUN_TEST(test_unwrapped_long_leading_gap);
+  RUN_TEST(test_damage_across_ring_and_padding);
+  RUN_TEST(test_hole_reads_use_valid_neighbours);
+  RUN_TEST(test_torn_key_at_oldest);
   RUN_TEST(test_sync_failure_reconciles_batch);
   RUN_TEST(test_unwrapped_slot_zero_is_a_hole);
   RUN_TEST(test_torn_eof_does_not_shrink_ring);

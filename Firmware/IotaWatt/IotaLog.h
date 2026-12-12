@@ -98,7 +98,7 @@ class IotaLog
     int32_t  _firstSerial;                  // Serial of...
     uint32_t _lastKey;                      // Key of last logical record
     int32_t  _lastSerial;                   // Serial of...
-    int32_t  _firstGood = 0;                // Serial of _firstKey, past any leading holes
+    int32_t  _firstGood = 0;                // First readable serial, or next slot to inspect
     uint32_t _preformat;                    // Number of records to preformat (or 0)
 
     uint32_t  _cacheSize = 10;
@@ -112,6 +112,7 @@ class IotaLog
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
                    uint32_t minKey = 1, uint32_t maxKey = UINT32_MAX);
     int recover();
+    int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);
     void publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);

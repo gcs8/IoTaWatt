@@ -199,6 +199,35 @@ static void test_history_waits_for_current_resync(void){
   TEST_ASSERT_EQUAL_UINT32(last + 60, r.UNIXtime);
 }
 
+static void test_history_passes_torn_minute(void){
+  uint32_t start = History_log.lastKey();
+  Current_log.end();
+  Current_log.begin("/iotawatt/torn.log");
+  Current_log.setDays(1);
+  synchronized = false;
+  IotaLogRecord r;
+  for(int i = 0; i < 2000; i++){
+    r.UNIXtime = start + 5 * i;
+    r.logHours = i;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  }
+  Current_log.end();
+  auto d = SD.data("/iotawatt/torn.log");
+  uint8_t zero[512] = {};
+  d->writeAt(1980 * 256, zero, sizeof zero);
+  // A second gap too wide for the bounded lookup must not stall the service.
+  for(int i = 600; i < 780; i += 2) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, Current_log.begin("/iotawatt/torn.log"));
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(start + 5 * 1992, History_log.lastKey());
+  r.UNIXtime = start + 5 * 1980;
+  TEST_ASSERT_EQUAL_INT(0, History_log.readKey(&r));
+  TEST_ASSERT_EQUAL_DOUBLE(1979, r.logHours);
+  r.UNIXtime = start + 5 * 696;
+  TEST_ASSERT_EQUAL_INT(0, History_log.readKey(&r));
+  TEST_ASSERT_EQUAL_DOUBLE(599, r.logHours);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -218,5 +247,6 @@ int main(int, char**){
   RUN_TEST(test_history_retry_catches_up_from_last_commit);
   RUN_TEST(test_history_overtaken_by_current);
   RUN_TEST(test_history_waits_for_current_resync);
+  RUN_TEST(test_history_passes_torn_minute);
   return UNITY_END();
 }
