@@ -254,7 +254,7 @@ void handleRequest(){
   }
   if(requestChangesState(uri) && ! requestConfirmed()) return;      // S28
   if((Boot::ledger.tier == Boot::Restricted || logFailed) &&
-     (uri == F("/query") || uri == F("/feed") || uri.startsWith(F("/feed/")))){
+     (uri == F("/feed") || uri.startsWith(F("/feed/")))){
     unavailable();
     return;
   }
@@ -998,7 +998,8 @@ void handleStatus(){
           }
           else if(inputChannel[i]->_type == channelTypePower){
             if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
-            channelObject[F("Watts")] = String(statRecord.accum1[i],0);
+            if(isfinite(statRecord.accum1[i])) channelObject[F("Watts")] = String(statRecord.accum1[i],0);
+            else channelObject[F("Watts")] = nullptr;
             double pf = statRecord.accum2[i];
             if(pf != 0){
               pf = statRecord.accum1[i] / pf;
@@ -1333,11 +1334,18 @@ void sendMsgFile(File &dataFile, int32_t relPos){
 
 void handleQuery(){
   // Also reached through the legacy ?download=yes alias.
-  if(!hasSD || logFailed || Boot::ledger.tier == Boot::Restricted) return unavailable();
+  if(!hasSD || !validConfig) return unavailable();
+  // Series discovery uses configuration only, even during log recovery.
+  if(!server.arg(F("show")).equalsIgnoreCase("series") &&
+     (logFailed || Boot::ledger.tier == Boot::Restricted || !RTCrunning || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
   CSVquery* query = new CSVquery();
   if( ! query->setup()){
     trace(T_WEB,51);
+    if(query->unavailable()){
+      delete query;
+      return unavailable();
+    }
     String response("{\"error\":\"invalid query. ");
     response += query->failReason() + "\"}";
     server.send(400, txtPlain_P, response);
@@ -1375,8 +1383,8 @@ void handleQuery(){
       yield();
     }
     trace(T_WEB,56);
-    if( ! clientGone && query->timedOut()){
-      log("query: time limit reached, transfer aborted (incomplete JSON array).");
+    if(!clientGone && (query->timedOut() || query->unavailable())){
+      log("query: %s, transfer aborted.", query->timedOut() ? "time limit reached" : "log read failed");
       server.client().stop();                 // no final chunk: the client sees an error, not partial data
     }
     delete[] buf;

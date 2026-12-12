@@ -75,6 +75,7 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
 
   static IotaLogRecord* logRecord = nullptr;
   static IotaLogRecord* lastRecord = nullptr;
+  static bool lastValid;
   static size_t   chunkSize = 1600;
   static char* buf = nullptr;
   static size_t bufPos = 0;
@@ -185,7 +186,7 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
       } else {
         lastRecord->UNIXtime = History_log.firstKey();
       }
-      logReadKey(lastRecord);
+      lastValid = logReadKey(lastRecord) == IotaLog::OK;
       
           // Using String for a large buffer abuses the heap
           // and takes up a lot of time. We will build 
@@ -215,64 +216,39 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
         int rtc = logReadKey(logRecord);
         trace(T_GFD,2);
         *replyData += '[';  //  + String(UnixTime) + "000,";
-        double elapsedHours = logRecord->logHours - lastRecord->logHours;
+        double elapsedHours = lastValid && !rtc ? logRecord->logHours - lastRecord->logHours : 0;
         req* reqPtr = reqRoot;
         while((reqPtr = reqPtr->next) != nullptr){
           int channel = reqPtr->channel;
-          if(rtc || logRecord->logHours == lastRecord->logHours){
-            *replyData +=  "null";
-          }
-  
-            // input channel
-
-          else if(channel >= 0){
-            trace(T_GFD,3);       
-            if(reqPtr->queryType == 'V') {
-              *replyData += String((logRecord->accum1[channel] - lastRecord->accum1[channel]) / elapsedHours,1);
-            } 
-            else if(reqPtr->queryType == 'P') {
-              *replyData += String((logRecord->accum1[channel] - lastRecord->accum1[channel]) / elapsedHours,1);
+          double value = NAN;
+          int precision = 1;
+          if(elapsedHours > 0 && isfinite(elapsedHours)){
+            char type = reqPtr->queryType;
+            if(type == 'E') precision = 3;
+            if(channel >= 0){
+              trace(T_GFD,3);
+              if(type == 'V' || type == 'P') value = (logRecord->accum1[channel] - lastRecord->accum1[channel]) / elapsedHours;
+              else if(type == 'E') value = logRecord->accum1[channel] / 1000.0;
             }
-            else if(reqPtr->queryType == 'E') {
-                *replyData += String((logRecord->accum1[channel] / 1000.0),3);              
-            } 
-            else {
-              *replyData += "null";
-            } 
-          }
-  
-           // output channel
-          
-          else {
-            trace(T_GFD,4);
-            if(reqPtr->output == nullptr){
-              *replyData += "null";
-            }
-            else if(reqPtr->queryType == 'V'){
-              *replyData += String(reqPtr->output->run(lastRecord, logRecord, Volts), 1);
-            }
-            else if(reqPtr->queryType == 'P'){
-              *replyData += String(reqPtr->output->run(lastRecord, logRecord, Watts), 1);
-            }
-            else if(reqPtr->queryType == 'E'){
-                *replyData += String(reqPtr->output->run(nullptr, logRecord, kWh), 3);
-            }
-            else if(reqPtr->queryType == 'O'){
-              *replyData += String(reqPtr->output->run(lastRecord, logRecord), reqPtr->output->precision());
-            }
-            else {
-              *replyData += "null";
+            else if(reqPtr->output){
+              trace(T_GFD,4);
+              if(type == 'V') value = reqPtr->output->run(lastRecord, logRecord, Volts);
+              else if(type == 'P') value = reqPtr->output->run(lastRecord, logRecord, Watts);
+              else if(type == 'E') value = reqPtr->output->run(nullptr, logRecord, kWh);
+              else if(type == 'O'){
+                value = reqPtr->output->run(lastRecord, logRecord);
+                precision = reqPtr->output->precision();
+              }
             }
           }
-          if(replyData->endsWith("NaN") || replyData->endsWith("inf")){
-            replyData->remove(replyData->length()-3);
-            *replyData += "null";
-          }
+          if(isfinite(value)) *replyData += String(value, precision);
+          else *replyData += "null";
           *replyData += ',';
         } 
            
         replyData->setCharAt(replyData->length()-1,']');
         IotaLogRecord* swapRecord = lastRecord;
+        lastValid = !rtc;
         lastRecord = logRecord;
         logRecord = swapRecord;
         UnixTime += intervalSeconds;
