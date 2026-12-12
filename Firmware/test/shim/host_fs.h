@@ -27,6 +27,8 @@
 struct HostFileData {
   static const uint64_t PAGE = 4096;
   uint64_t size = 0;
+  bool shortRead = false, failSeek = false, failSync = false;
+  unsigned reads = 0;
   std::map<uint64_t, std::vector<uint8_t>> pages;
   std::function<void(uint64_t pos, uint8_t* out, size_t len)> generator;   // fills unwritten bytes
   uint8_t byteAt(uint64_t pos) const {
@@ -80,6 +82,8 @@ class File {
     if (hostReadFail) return -1;                    // a card read error, as SDFS reports it
     if (!_d || _pos >= _d->size) return 0;
     size_t n = std::min<uint64_t>(len, _d->size - _pos);
+    _d->reads++;
+    if (_d->shortRead && n) n--;
     _d->readAt(_pos, buf, n); _pos += n; return (int)n;
   }
   size_t write(const uint8_t* buf, size_t len) {
@@ -91,12 +95,13 @@ class File {
   size_t write(const char* buf, size_t len) { return write((const uint8_t*)buf, len); }
   size_t write(const char* s) { return s ? write((const uint8_t*)s, strlen(s)) : 0; }      // Print::write(const char*)
   size_t write(uint8_t b) { return write(&b, 1); }
-  bool seek(uint32_t pos) { if (!_d) return false; _pos = pos; return true; }
+  bool seek(uint32_t pos) { if (!_d || _d->failSeek) return false; _pos = pos; return true; }
   uint32_t position() const { return (uint32_t)_pos; }
   uint32_t size() const { return _d ? (uint32_t)_d->size : 0; }     // 32-bit, as on the device
   int available() const { return _d && _pos < _d->size ? (int)std::min<uint64_t>(_d->size - _pos, 0x7fffffff) : 0; }
   String readString() { String s; int c; while((c = read()) >= 0) s += (char)c; return s; }   // Stream::readString
   void flush() {}
+  bool sync() { return _d && !_d->failSync; }
   void close() { _d.reset(); _isDir = false; }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
   bool isDirectory() const { return _isDir; }
@@ -172,6 +177,7 @@ class SDClass {
   bool remove(const char* path) { return _files.erase(norm(path)) > 0; }
   bool remove(const String& path) { return remove(path.c_str()); }
   bool rename(const char* from, const char* to) {
+    if (failRename) return false;
     auto it = _files.find(norm(from)); if (it == _files.end()) return false;
     auto d = it->second; _files.erase(it); _files[norm(to)] = d; return true;
   }
@@ -181,8 +187,8 @@ class SDClass {
   // test helpers
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
-  void reset() { _files.clear(); _dirs.clear(); failCreate = false; hostSDSpace = -1; }
-  bool failCreate = false;
+  void reset() { _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  bool failCreate = false, failRename = false;
  private:
   // FAT matches names case-insensitively (the device's SD card holds e.g. INDEX.HTM): resolve to an
   // existing entry's stored name when one matches ignoring case, else keep the name as given.

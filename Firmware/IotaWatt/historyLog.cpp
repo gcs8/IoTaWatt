@@ -25,7 +25,11 @@ bool synchronized = false;    // Set true when history log is synchronized with 
 
 void logtoHistory(IotaLogRecord* logRecord){
   if(synchronized && (logRecord->UNIXtime % History_log.interval() == 0)){
-    History_log.write(logRecord);
+    if(History_log.write(logRecord)){
+      // Retry from the last committed minute, including any missed while behind.
+      synchronized = false;
+      NewService(historyLog, T_history);
+    }
   }
 }
 
@@ -53,8 +57,8 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
      
       trace(T_history,2);   
       if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
-        log("historyLog: Log file open failed: %d, service halted.", rtc);
-        return 0;
+        log("historyLog: Log file open failed: %d", rtc);
+        return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
       
         // If it's not a new log, get the last entry.
@@ -72,8 +76,8 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
             logRecord->UNIXtime += History_log.interval() - (logRecord->UNIXtime % History_log.interval());
         }
         log("historyLog: first entry %s", localDateString(logRecord->UNIXtime).c_str());
-        Current_log.readKey(logRecord);
-        History_log.write(logRecord);
+        if(Current_log.readKey(logRecord)) return UTCtime() + 5;
+        if(History_log.write(logRecord)) return UTCtime() + 5;
         delete logRecord;
         logRecord = nullptr;
       }
@@ -95,11 +99,15 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     case logFill: {
       if( ! logRecord) {
         logRecord = new IotaLogRecord;
-        History_log.readSerial(logRecord, History_log.lastSerial());
+        if(History_log.readSerial(logRecord, History_log.lastSerial())){
+          delete logRecord;
+          logRecord = nullptr;
+          return UTCtime() + 5;
+        }
       }
-      logRecord->UNIXtime += History_log.interval();
+      logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
       if(logRecord->UNIXtime < fillTarget){ 
-        History_log.write(logRecord);
+        if(History_log.write(logRecord)) return UTCtime() + 5;
       }
       else {
         delete logRecord;
@@ -116,15 +124,9 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         trace(T_history,5);
         if( ! logRecord){
           logRecord = new IotaLogRecord;
-          logRecord->UNIXtime = History_log.lastKey(); 
         }
-        logRecord->UNIXtime += History_log.interval();
-        if(Current_log.readKey(logRecord)){
-        log("historyLog: primary log file read failure. Service suspended.");
-          delete logRecord;
-          logRecord = nullptr;
-          return 0;
-        }
+        logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
+        if(Current_log.readKey(logRecord)) return UTCtime() + 5;
         trace(T_history,7); 
         if(logRecord->UNIXtime % History_log.interval()){
           Serial.print("log file record not multiple of history interval: ");
@@ -135,7 +137,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         }
 
         trace(T_history,8); 
-        History_log.write(logRecord);
+        if(History_log.write(logRecord)) return UTCtime() + 5;
         
         if(micros() > bingoTime){
           delete logRecord;
@@ -144,6 +146,8 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         }
       }
       trace(T_history, 9);
+      delete logRecord;
+      logRecord = nullptr;
       synchronized = true;
       return 0; 
     }

@@ -2,6 +2,7 @@
 // backwards: after a restart that reads an RTC behind the log, and while running (an NTP correction).
 // Tracker B57.
 #include <unity.h>
+#define IOTAWATT_HOST_HISTORY
 #include "host_datalog_deps.h"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -10,6 +11,7 @@
 #include "splitstr.cpp"
 #include "iotaInputChannel.cpp"
 #include "dataLog.cpp"
+#include "historyLog.cpp"
 
 static IotaInputChannel* chans[2];
 static uint32_t T0;
@@ -119,6 +121,43 @@ static void test_watchdog_feed(void){
   if( ! was) wdt->detach();
 }
 
+static void test_failed_write_retries_same_interval(void){
+  TEST_ASSERT_EQUAL_UINT32(1, historyLog(nullptr));
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  uint32_t minute = History_log.lastKey() + 60;
+  runUntil(sb, minute);
+  size_t arms = hostLogWDT->armedAt.size();
+  auto d = SD.data(IOTA_CURRENT_LOG_PATH);
+  d->failSync = true;
+  uint32_t retry = sb->service(sb);
+  d->failSync = false;
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
+  TEST_ASSERT_EQUAL_UINT32(minute - 60, History_log.lastKey());
+  setUTC(retry);
+  sb->service(sb);
+  TEST_ASSERT_EQUAL_UINT32(minute, Current_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(minute, History_log.lastKey());
+}
+
+static void test_history_retry_catches_up_from_last_commit(void){
+  uint32_t last = History_log.lastKey();
+  auto d = SD.data(IOTA_HISTORY_LOG_PATH);
+  d->failSync = true;
+  runUntil(sb, last + 65);
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(1, hostServices.size());
+  auto* retry = hostServices.back();
+  TEST_ASSERT_TRUE(retry->service(retry) > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  d->failSync = false;
+  TEST_ASSERT_EQUAL_UINT32(0, retry->service(retry));
+  TEST_ASSERT_EQUAL_UINT32(last + 60, History_log.lastKey());
+  delete retry;
+  hostServices.clear();
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -134,5 +173,7 @@ int main(int, char**){
   RUN_TEST(test_clock_steps_back_while_running);
   RUN_TEST(test_clock_steps_forward);
   RUN_TEST(test_watchdog_feed);
+  RUN_TEST(test_failed_write_retries_same_interval);
+  RUN_TEST(test_history_retry_catches_up_from_last_commit);
   return UNITY_END();
 }

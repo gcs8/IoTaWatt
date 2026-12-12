@@ -8,7 +8,6 @@
 #include "SPI.h"
 #include "SD.h"
 
-#define IOTALOG_BLOCK_SIZE 512
 #define IOTALOG_PREFORMAT_RECORDS 24
 
 /*******************************************************************************************************
@@ -34,15 +33,13 @@ struct IotaLogRecord {
           double accum2[15];
         };
       };
-      IotaLogRecord()
-      :UNIXtime(0)
-      ,serial(0)
-      ,logHours(0){};
-    };    
+      IotaLogRecord() : UNIXtime(0), serial(0), logHours(0), accum1{}, accum2{} {}
+    };
 
 class IotaLog
 {
   public:
+    enum Result { OK = 0, OUT_OF_RANGE = 1, CLOSED = 2, IO_ERROR = 3, CORRUPT = 4 };
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
       :_path(0)
@@ -50,21 +47,13 @@ class IotaLog
       ,_recordSize(recordSize)
       ,_fileSize(0)
       ,_physicalSize(0)
-      ,_lastReadKey(0)
-      ,_lastReadSerial(0)
-      ,_readKeyIO(0)
-      ,_wrap(0)
-      ,_preformat(preformat)
+      ,_entries(0)
       ,_firstKey(0)
       ,_firstSerial(0)
       ,_lastKey(0)
       ,_lastSerial(-1)
-      ,_entries(0)
-      ,_cacheSize(10)
-      ,_cacheWrap(0)
-      ,_writeCacheBuf(0)
-      ,_writeCachePos(-IOTALOG_BLOCK_SIZE)
-      ,_writeCache(false)
+      ,_wrap(0)
+      ,_preformat(preformat)
     {
     _cacheKey = new uint32_t[_cacheSize];
     _cacheSerial = new int32_t[_cacheSize];
@@ -76,7 +65,6 @@ class IotaLog
     delete[] _path;
     delete[] _cacheKey;
     delete[] _cacheSerial;
-    delete[] _writeCacheBuf;
   }
 	      
     int begin (const char* /* filepath */);
@@ -84,7 +72,6 @@ class IotaLog
     int readKey (IotaLogRecord* /* pointer to caller's buffer */);
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
-    void writeCache(bool on);
     int end();
     
     boolean  isOpen();
@@ -96,11 +83,11 @@ class IotaLog
     uint32_t interval();
     uint32_t setDays(uint32_t); 
 	 	      
-    void     dumpFile();
 
   protected:
         
-	  File 	 IotaFile;
+    FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
+    bool     _degraded = false;
 
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
@@ -121,19 +108,10 @@ class IotaLog
     uint32_t* _cacheKey;
     int32_t*  _cacheSerial;
   
-    uint32_t _lastReadKey;           	      // Key of last record read with readKey
-    int32_t  _lastReadSerial;         	    // Serial of last...
-    uint32_t _readKeyIO;              	    // Running count of I/Os for keyed reads
-
-    uint8_t *_writeCacheBuf;
-    uint32_t _writeCachePos;
-    bool     _writeCache;
-
-    uint32_t  findWrap(uint32_t highPos, uint32_t highKey, uint32_t lowPos, uint32_t lowKey);
-    void      searchKey(IotaLogRecord* callerRecord, const uint32_t key,
-                        const uint32_t lowKey, const int32_t lowSerial, 
-                        const uint32_t highKey, const int32_t highSerial);
-      
+    int recover();
+    bool readAt(uint32_t pos, void* data, uint16_t size);
+    int readRecord(IotaLogRecord* rec, int32_t serial);
+    void publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);
 };
 
 #endif

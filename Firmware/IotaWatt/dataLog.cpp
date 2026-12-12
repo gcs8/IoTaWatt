@@ -68,6 +68,8 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
   static double accum2Then [MAXINPUTS];
   static uint32_t msThen = 0;
   static bool clockBehind = false;
+  static bool pending = false;
+  static IotaLogRecord* oldRecord = nullptr;
 #ifdef IOTAWATT_HOST_TEST
   hostLogWDT = &logWDT;                 // host tests watch the watchdog
 #endif
@@ -86,24 +88,22 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
       
       if(int rtc = Current_log.begin(IOTA_CURRENT_LOG_PATH)){
         log("dataLog: Log file open failed. %d", rtc);
-        dropDead();
+        return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
 
-      // Initialize the IotaLogRecord accums in case no context.
-
-      for(int i=0; i<MAXINPUTS; i++){
-        logRecord->accum1[i] = 0.0;
-        logRecord->accum2[i] = 0.0;
-      }
+      *logRecord = IotaLogRecord();
 
       // If it's a new log,
       // Check to see if there is a history log for context.
       
       if(Current_log.fileSize() == 0){
         log("dataLog: New current log created.");
-        if(History_log.begin(IOTA_HISTORY_LOG_PATH) == 0 && History_log.fileSize() > 0){
+        if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
+          return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
+        }
+        if(History_log.fileSize() > 0){
           logRecord->UNIXtime = History_log.lastKey();
-          History_log.readKey(logRecord);
+          if(History_log.readKey(logRecord)) return UTCtime() + 5;
           log("dataLog: Last history entry: %s", datef(UTC2Local(logRecord->UNIXtime)).c_str());
         }
       }
@@ -112,7 +112,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       else {
         logRecord->UNIXtime = Current_log.lastKey();
-        Current_log.readKey(logRecord);
+        if(Current_log.readKey(logRecord)) return UTCtime() + 5;
         log("dataLog: Last log entry %s", datef(UTC2Local(Current_log.lastKey())).c_str());
       }
  
@@ -192,8 +192,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       // Save the old record if there are integration logs to update
 
-      IotaLogRecord *oldRecord = nullptr;
-      if(integrations->count()){
+      if(!pending && integrations->count()){
         oldRecord = new IotaLogRecord;
         memcpy(oldRecord, logRecord, sizeof(IotaLogRecord));
         oldRecord->UNIXtime -= Current_log.interval();
@@ -201,7 +200,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       // If log is up to date, update the entry with latest data.
 
-      if(logRecord->UNIXtime >= UTCtime()){
+      if(!pending && logRecord->UNIXtime >= UTCtime()){
         uint32_t msNow = millis();
         double elapsedHrs = double((uint32_t)(msNow - msThen)) / MS_PER_HOUR;
         for(int i=0; i<maxInputs; i++){
@@ -224,9 +223,13 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
         logRecord->logHours += elapsedHrs;
       }
 
-      // Write the record
-      
-      Current_log.write(logRecord);
+      // Retry the same snapshot. Do not forward it or feed the watchdog until synced.
+      if(int rc = Current_log.write(logRecord)){
+        if(!pending) log("dataLog: write failed (%d), retrying", rc);
+        pending = true;
+        return UTCtime() + Current_log.interval();
+      }
+      pending = false;
 
       // Courtesy call to History Log handler.
       // Will write appropriate records when synchronized.
@@ -236,13 +239,14 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
       // If there are integrations,
       // Call their handlers to add new integration records.
 
-      if(integrations->count()){
+      if(oldRecord){
         Script *integration = integrations->first();
         while(integration){ 
           ((integrator*)integration->getParm())->newLogEntry(oldRecord, logRecord);
           integration = integration->next();
         }
         delete oldRecord;
+        oldRecord = nullptr;
       }
 
       // Logging data is the primary purpose of IoTaWatt.
