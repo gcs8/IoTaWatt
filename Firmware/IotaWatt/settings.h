@@ -55,10 +55,14 @@ class Slots {
     const size_t end = sizeof(Header) + capacity();
     size_t size = file.fileSize();
     bool ok = size <= end && file.seekSet(size);
+    // Even a partial first allocation that reaches header size must be
+    // distinguishable from a truncated publication after a reset.
     uint8_t zeros[256] = {};
+    if(!size) zeros[0] = Staging;
     while(ok && size < end){
       size_t n = MIN(end - size, sizeof zeros);
       ok = file.write(zeros, n) == n;
+      zeros[0] = 0;
       size += n;
     }
     return file.close() && ok;
@@ -82,13 +86,17 @@ class Slots {
   uint32_t check(int i, String* text){
     FatFile file;
     if(!open(file, i, O_RDONLY)) return 0;
-    Header h;
-    if(file.fileSize() != capacity() + sizeof h) return 0;
-    allocated[i] = true;
-    if(file.read((uint8_t*)&h, sizeof h) != sizeof h){ ioError = true; return 0; }
-    if((h.magic & 255) == Staging || !(h.magic | h.generation | h.length | h.crc)) return 0;
+    Header h{};
+    size_t size = file.fileSize();
+    allocated[i] = size == capacity() + sizeof h;
+    size_t n = MIN(size, sizeof h);
+    if(n && file.read((uint8_t*)&h,n) != (int)n){ ioError = true; return 0; }
+    if((h.magic & 255) == Staging) return 0;
+    // Preserve a partial committed prefix as history even without a peer.
+    // An empty prefix or an old, fully preallocated blank is not a record.
+    if((n < sizeof h || allocated[i]) && !(h.magic | h.generation | h.length | h.crc)) return 0;
     hasRecord = true;
-    if(h.magic != magic() || !h.generation || !h.length || h.length > capacity()){
+    if(!allocated[i] || h.magic != magic() || !h.generation || !h.length || h.length > capacity()){
       damaged = UINT32_MAX;
       return 0;
     }

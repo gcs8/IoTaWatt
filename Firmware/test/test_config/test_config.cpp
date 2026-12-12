@@ -149,10 +149,13 @@ static void test_channel_count_change_restarts(void){
 }
 
 static void test_comments_accepted(void){
-  // Block comments only: JsonSummary strips newlines, so a // comment runs to the end of the summary
-  // (the same with ArduinoJson 5; tracker L1).
   std::string c = FULL; c.insert(1, " /* edited by hand */ ");
   c.insert(c.find("\"outputs\""), "/* outputs follow */\n ");
+  for(const char* tail : {" /* unterminated", " // notes\n{}", " /", " /* notes */ junk"}){
+    putFile("/config.txt", c + tail);
+    TEST_ASSERT_FALSE(activate(Legacy, false, false));
+  }
+  c += " /* calibration notes */ // more notes";
   putFile("/config.txt", c);
   TEST_ASSERT_TRUE(activate(Legacy, false, false));
   TEST_ASSERT_EQUAL_INT(2, outputs->count());
@@ -434,6 +437,39 @@ static void test_section_parser_matches_arduinojson(){
   TEST_ASSERT_EQUAL_UINT(0,mismatches);
 }
 
+static void test_comment_boundaries_match_arduinojson(){
+  // Insert comments around punctuation outside strings, including both
+  // ends of the root. Frame the oracle so it must consume the suffix.
+  std::string fixture = FULL;
+  std::vector<size_t> boundaries;
+  bool quoted = false;
+  for(size_t i=0; i<fixture.size(); ++i){
+    if(quoted && fixture[i] == '\\'){ ++i; continue; }
+    if(fixture[i] == '"') quoted = !quoted;
+    if(!quoted && strchr("{}[],:",fixture[i])){
+      boundaries.push_back(i); boundaries.push_back(i+1);
+    }
+  }
+  uint32_t seed = 491;
+  unsigned mismatches = 0;
+  for(int i=0; i<1200; ++i){
+    seed = seed * 1664525u + 1013904223u;
+    std::string text = fixture;
+    text.insert(boundaries[(seed >> 8) % boundaries.size()], i%2 ? "/* ] } */" : "// { [\n");
+    if(i%3 == 0) text += " // notes";
+    if(i%3 == 1) text += " /* notes */";
+    if(i%5 == 0) text += "\n!";
+    JsonDocument doc;
+    bool expected = !deserializeJson(doc, "[" + text + "\n]") && doc.size() == 1;
+    putFile("/config.txt",text);
+    ConfigFile config;
+    bool actual = config.open(Legacy) && config.parse();
+    if(actual != expected) ++mismatches;
+  }
+  printf("comment mutations: 1200, disagreements: %u\n",mismatches);
+  TEST_ASSERT_EQUAL_UINT(0,mismatches);
+}
+
 static void test_fuzz_mutated_config(void){
   uint32_t seed = 8080;
   auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
@@ -585,6 +621,7 @@ int main(int, char**){
   RUN_TEST(test_reload_does_not_leak);
   RUN_TEST(test_reject_scalar_prefixes);
   RUN_TEST(test_section_parser_matches_arduinojson);
+  RUN_TEST(test_comment_boundaries_match_arduinojson);
   RUN_TEST(test_fuzz_mutated_config);
   return UNITY_END();
 }

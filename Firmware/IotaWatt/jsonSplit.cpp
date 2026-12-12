@@ -15,6 +15,23 @@
  * depth are represented by a JsonArray with the position and condensed (no whitespace) length.
  * JsonDetail will return the condensed object or array in a char*.
  * ************************************************************************************************/
+// The initial slash was consumed. Respect the logical payload end, not
+// the unused tail of a slot. A line comment can end at EOF; a block cannot.
+template<class Reader>
+static bool skipComment(Reader& file){
+    if(!file.available()) return false;
+    int kind = file.read();
+    if(kind != '/' && kind != '*') return false;
+    int prev = 0;
+    while(file.available()){
+        int c = file.read();
+        if(c <= 0) return false;
+        if(kind == '/' ? c == '\n' : prev == '*' && c == '/') return true;
+        prev = c;
+    }
+    return kind == '/';
+}
+
 template<class Reader>
 static String summarize(Reader& file, int depth, bool raw){
     int     level = -1;
@@ -43,6 +60,11 @@ static String summarize(Reader& file, int depth, bool raw){
                 else if(_char == '\\'){
                     escape = true;
                 }
+            }
+            else if(raw && c == '/'){
+                if(!skipComment(file)) return String();
+                if(level < depth) JsonOut.print(' '); // never join adjacent tokens
+                continue;
             }
             else if(isspace(c)){
                 varLen--;
@@ -79,7 +101,9 @@ static String summarize(Reader& file, int depth, bool raw){
         if(level < 0){
             while(file.available()){
                 int tail = file.read();
-                if(tail < 0 || !isspace(tail)) return String();
+                if(tail == '/'){
+                    if(!skipComment(file)) return String();
+                } else if(tail < 0 || !isspace(tail)) return String();
             }
             return JsonOut.readString();
         }

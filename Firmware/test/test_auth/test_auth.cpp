@@ -354,6 +354,39 @@ static void test_lost_auth_slot_cannot_revive_password(){
   }
 }
 
+static void test_short_auth_keeps_history(){
+  delete[] adminH1; adminH1 = nullptr;
+  TEST_ASSERT_TRUE(authSavePwds()); // older generation explicitly disabled
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  auto newest = SD.data("/iotawatt/auth.b");
+  newest->size = sizeof(Settings::Header) + 1;
+  authLoadPwds();
+  TEST_ASSERT_TRUE(authUnavailable);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  // The peer guard alone is insufficient if neither file is full-sized.
+  SD.remove("/iotawatt/auth.a");
+  for(unsigned n : {17u, 16u, 4u, 1u}){
+    newest->size = n;
+    authLoadPwds();
+    TEST_ASSERT_TRUE(authUnavailable);
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+}
+
+static void test_interrupted_first_allocation_is_not_history(){
+  hostSDSpace = 256;
+  TEST_ASSERT_FALSE(authSavePwds());
+  hostSDSpace = -1;
+  authLoadPwds();
+  TEST_ASSERT_TRUE(auth(authAdmin));
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_FALSE(authUnavailable);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+}
+
 static void corruptPasswords(bool migrated, bool both){
   SD.mkdir("/iotawatt");
   if(migrated){
@@ -398,6 +431,8 @@ int main(int, char**){
   RUN_TEST(test_password_commit_cuts);
   RUN_TEST(test_initial_auth_copies_have_distinct_priority);
   RUN_TEST(test_lost_auth_slot_cannot_revive_password);
+  RUN_TEST(test_short_auth_keeps_history);
+  RUN_TEST(test_interrupted_first_allocation_is_not_history);
   RUN_TEST(test_corrupt_pair_locks);
   RUN_TEST(test_corrupt_pair_ignores_legacy);
   RUN_TEST(test_corrupt_newest_cannot_revive_password);
