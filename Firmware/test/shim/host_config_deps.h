@@ -1,5 +1,5 @@
 // Host test stand-ins for what setConfig.cpp uses beyond scripts: device globals, paths, the uploader
-// registry and PVOutput (fakes that record their config), SPIFFS (in memory) and hashFile (no-op).
+// registry and PVOutput (fakes that record their config), SPIFFS (in memory).
 #pragma once
 #include <map>
 #include "host_iotawatt.h"
@@ -38,10 +38,6 @@ inline IotaLog   Current_log;
 
 String JsonSummary(File file, int depth);
 char*  JsonDetail(File file, JsonArray locator);
-#ifndef IOTAWATT_HOST_REAL_UTILITIES
-inline bool hashFile(uint8_t* sha, File) { memset(sha, 0, 32); return true; }
-#endif
-
 // SPIFFS in memory
 inline std::map<std::string, std::string> hostSpiffs;
 inline bool   spiffsFileExists(const char* p) { return hostSpiffs.count(p); }

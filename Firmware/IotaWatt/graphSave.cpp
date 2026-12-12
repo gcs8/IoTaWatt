@@ -5,7 +5,6 @@
 #endif
 
 #include <new>
-#include "settings.h"
 #define graphDir "graphs"
 #define GRAPH_FILE_MAX 8192            // S32: bigger than any graph the pages save
 #define GRAPH_CHUNK    1024
@@ -13,9 +12,16 @@ String hashName(const char* name);
 
 void handleGraphCreate(){
   File graphFile = SD.open(graphDir);
-  if(graphFile ? !graphFile.isDirectory() : !SD.mkdir(graphDir))
-    return server.send(500, txtPlain_P, F("Graph directory unavailable."));
-  graphFile.close();
+  if(graphFile){
+    if( ! graphFile.isDirectory()){
+      graphFile.close();
+      SD.remove(graphDir);
+      SD.mkdir(graphDir);
+    }
+  }
+  else {
+    SD.mkdir(graphDir);
+  }
   
   trace(T_uploadGraph,11);
   if(server.arg("data").length() > GRAPH_FILE_MAX){       // S32: the lists skip bigger files
@@ -32,15 +38,14 @@ void handleGraphCreate(){
   String filePath = graphDir;
   String fileName = hashName(graph["name"].as<const char*>());
   filePath += "/" + fileName + ".txt";
-  Json.clear();
-  const String& data = server.arg("data");
-  if(!Settings::stage(filePath, (const uint8_t*)data.c_str(), data.length()))
-    return server.send(500, txtPlain_P, F("Couldn't write graph."));
-  graphFile = SD.open(filePath + F(".tmp"));
-  String stored = graphFile ? graphFile.readString() : String();
+  SD.remove(filePath);
+  graphFile = SD.open(filePath, FILE_WRITE);
+  if( ! graphFile){
+    server.send(500, txtPlain_P, F("Couldn't create file."));
+    return;
+  } 
+  graphFile.write(server.arg("data").c_str());
   graphFile.close();
-  if(stored != data || deserializeJson(Json, stored) || !Settings::publish(filePath))
-    return server.send(500, txtPlain_P, F("Couldn't save graph."));
   String response(F("{\"success\":true,\"message\":\"graph saved id:"));
   response += fileName + "\"}";
   server.send(200, appJson_P, response);  
@@ -68,7 +73,7 @@ void handleGraphDelete(){
     return;
   }
   filePath += "/" + fileName;
-  if(!Settings::erase(filePath)) return server.send(500, txtPlain_P, F("Delete failed."));
+  SD.remove(filePath);
   server.send(200, txtJson_P, F("{\"success\":true,\"message\":\"deleted\"}"));
 }
 
@@ -90,17 +95,6 @@ static void sendGraphList(std::function<bool(File& file, char* contents, uint32_
     File graphFile;
     while((graphFile = directory.openNextFile())){
       yield();                            // skipped files send nothing: keep the watchdog fed
-      String name = graphFile.name();
-      if(name.endsWith(F(".prev"))){
-        graphFile.close();
-        name.remove(name.length()-5);
-        String path = String(F("graphs/")) + name;
-        if(!graphIdValid(name) || SD.exists(path)) continue;
-        Settings::recover(path);
-        graphFile = SD.open(path);
-        if(!graphFile) continue;
-      }
-      if(name.endsWith(F(".tmp"))){ graphFile.close(); continue; }
       uint32_t fileSize = graphFile.size();
       char* bufr = fileSize <= GRAPH_FILE_MAX ? new (std::nothrow) char[fileSize + 1] : nullptr;
       if(bufr){

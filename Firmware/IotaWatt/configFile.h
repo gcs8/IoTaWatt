@@ -1,28 +1,40 @@
 #pragma once
-#include <memory>
+#include "settings.h"
+#include <SHA256.h>
 
-// JsonSummary alone doesn't parse the nested sections. Check each section
-// with the real parser before touching live settings; retain only its compact
-// text, not another document tree. Applying then needs no further SD reads.
+String configSummary(const String& text);
+
+// A source is pinned only after successful validation. Negative values
+// denote a read-only fallback, including when migration could not allocate.
+enum ConfigSource { Legacy = -1, Older = -2, Flash = -3, FlashPrev = -4 };
+inline int& configSource(){ static int source = Legacy; return source; }
+
+inline bool readConfig(int source, String& data){
+  if(source >= 0) return Settings::Slots(Settings::Config).read(source, data);
+  if(source == Flash || source == FlashPrev){
+    data = spiffsRead(source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
+    return data.length() != 0;
+  }
+  File file = SD.open(source == Legacy ? IOTA_CONFIG_PATH : IOTA_CONFIG_OLD_PATH);
+  if(!file || file.isDirectory() || !file.size() || file.size() > Settings::ConfigMax) return false;
+  data = file.readString();
+  return data.length() == file.size();
+}
+
+// Keep the raw JSON for the header hash, slot write and browser. Once
+// validated, split this same buffer into NUL-terminated sections in place.
 class ConfigFile {
-  struct Section {
-    int offset;
-    std::unique_ptr<char[]> text;
-  };
-  std::unique_ptr<Section[]> sections;
-  size_t count = 0;
+  String& data;
 public:
   JsonDocument top;
-  bool parse(File& file){
-    if(!file || file.isDirectory() || !file.seek(0)) return false;
-    String summary = JsonSummary(file, 1);
-    if(deserializeJson(top, summary) || !top.is<JsonObject>()) return false;
-    sections.reset(new(std::nothrow) Section[top.size()]);
-    if(!sections) return false;
+  explicit ConfigFile(String& text) : data(text) {}
+  bool parse(){
+    if(!data.length() || data.length() > Settings::ConfigMax ||
+       deserializeJson(top, configSummary(data)) || !top.is<JsonObject>()) return false;
     for(JsonPair item : top.as<JsonObject>()){
       const char* name = item.key().c_str();
       bool array = !strcmp_P(name,PSTR("inputs")) || !strcmp_P(name,PSTR("outputs")) ||
-                   !strcmp_P(name,PSTR("integrators")) || !strcmp_P(name,PSTR("VT")) || !strcmp_P(name,PSTR("CT"));
+                   !strcmp_P(name,PSTR("integrators"));
       bool object = !strcmp_P(name,PSTR("device")) || !strcmp_P(name,PSTR("dstrule")) ||
                     !strcmp_P(name,PSTR("simsolar"));
       JsonArray location = item.value().as<JsonArray>();
@@ -30,25 +42,24 @@ public:
         if((array || object) && !item.value().isNull()) return false;
         continue;
       }
-      Section& section = sections[count++];
-      section.offset = location[0].as<int>();
-      section.text.reset(JsonDetail(file, location));
+      unsigned start = location[0], length = location[1];
       JsonDocument check;
-      if(!section.text || deserializeJson(check, section.text.get())) return false;
+      if(start >= data.length() || length < 2 || length >= data.length() - start ||
+         deserializeJson(check, data.c_str()+start, length)) return false;
       if((array && !check.is<JsonArray>()) || (object && !check.is<JsonObject>())) return false;
     }
     return true;
   }
-
-  bool tables() const {
-    return top[F("version")].is<const char*>() && top[F("CT")].is<JsonArrayConst>() &&
-           top[F("VT")].is<JsonArrayConst>();
-  }
-
-  char* take(JsonArray location){
-    for(size_t i=0; i<count; i++){
-      if(sections[i].offset == location[0].as<int>()) return sections[i].text.release();
-    }
-    return nullptr;
+  const char* take(JsonArray location){
+    unsigned start = location[0], length = location[1];
+    data.setCharAt(start + length, 0);
+    return data.c_str() + start;
   }
 };
+
+inline void configHash(const String& data, uint8_t* hash){
+  SHA256 sha;
+  sha.reset();
+  sha.update(data.c_str(), data.length());
+  sha.finalize(hash, 32);
+}

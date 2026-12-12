@@ -19,7 +19,7 @@
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
-#define IOTA_TABLE_PATH       "/tables.txt"
+#define IOTA_CONFIG_OLD_PATH  "/config-1.txt"
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
 

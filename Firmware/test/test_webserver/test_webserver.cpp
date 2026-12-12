@@ -812,7 +812,7 @@ static void test_upload_without_file_challenges_first(void){
 // B129: an upload of the pending configuration (/config+1.txt) must carry the hash of the configuration its
 // sender saw, which the web page always sends; without it a stale copy could be put in place.
 static void test_config_upload_needs_the_hash(void){
-  SD.reset(); hostAuthResult = hostAdminResult = true;
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
   auto c = SD.create("/config+1.txt"); c->writeAt(0, (const uint8_t*)"{\"old\":1}", 9); c->size = 9;
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   upload("/config+1.txt", "{\"new\":1}");                                  // no X-configSHA256 header
@@ -827,15 +827,21 @@ static void test_config_upload_needs_the_hash(void){
   server.reqHeaders["X-configSHA256"] = base64encode(configSHA256, 32).c_str();
   upload("/config+1.txt", "{\"new\":1}");
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
-  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", sdText("/config+1.txt").c_str());
-  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt.prev").c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt").c_str()); // legacy staging untouched
+  TEST_ASSERT_FALSE(SD.exists("/config+1.txt.part"));
+  std::string hash = server.sentHeaders["X-configSHA256"];
+  server.reset();
+  TEST_ASSERT_TRUE(loadFromSdCard("/CONFIG.TXT"));
+  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{\"new\":1}", server.responses.back().body.c_str());
+  TEST_ASSERT_EQUAL_STRING(hash.c_str(), server.sentHeaders["X-configSHA256"].c_str());
 }
 
 // B145: with passwords set, a configuration naming another device is refused at the upload, not kept
 // half-applied: the name is the Digest realm, so it can't change, and leaving the other name on the SD
 // card would show it on the Setup page and log "name stays" at every boot.
 static void test_config_upload_from_another_device(void){
-  SD.reset(); hostAuthResult = hostAdminResult = true;
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
   getNewConfig = false;
   String mine = "{\"device\":{\"name\":\"IotaWatt\"},\"inputs\":[{\"channel\":0}]}";
   String theirs = "{\"device\":{\"name\":\"Other\"},\"inputs\":[{\"channel\":0}]}";
@@ -900,11 +906,14 @@ static void test_upload_answers(void){
 
 // B107: a request for the auth file gets one 403, not 403 and then 404.
 static void test_protected_file_one_answer(void){
-  SD.reset(); auto a = SD.create("/iotawatt/auth.txt"); a->writeAt(0, (const uint8_t*)"S", 1); a->size = 1;
-  server.reset(); server._uri = "/iotawatt/auth.txt";
-  handleRequest();
-  TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "answered twice");
-  TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+  SD.reset();
+  for(const char* path : {"/iotawatt/auth.txt", "/IoTaWatt/AUTH.A", "/iotawatt/auth.b", "/iotawatt/config.a"}){
+    auto a = SD.create(path); a->writeAt(0, (const uint8_t*)"S", 1); a->size = 1;
+    server.reset(); server._uri = path;
+    handleRequest();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "answered twice");
+    TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+  }
 }
 
 // B108: a "newadmin" that isn't a string is refused, and the passwords stay.

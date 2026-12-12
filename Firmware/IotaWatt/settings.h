@@ -1,75 +1,140 @@
 #pragma once
 #include <SD.h>
 
-// One writer at a time. SD's File::flush/close lose SdFat errors. Use the
-// mounted volume directly and never open a committed generation for write.
+// FAT rename and remove can leave two names for one chain, or a name
+// pointing at free clusters. Never unlink, rename or truncate either slot.
+// All names are 8.3 inside the protected system directory.
 namespace Settings {
-inline bool begin(FatFile& out, const String& tmp){
-  return tmp.length() && (!SD.exists(tmp) || SD.remove(tmp.c_str())) &&
-         out.open(tmp.c_str(), O_RDWR | O_CREAT | O_EXCL);
-}
+enum Kind { Config, Auth };
+constexpr size_t ConfigMax = 16384, AuthMax = 1024;
+struct Header { uint32_t magic, generation, length, crc; };
+static_assert(sizeof(Header) == 16, "slot format");
 
-inline bool finish(FatFile& out){
-  bool synced = out.sync();
-  return out.close() && synced;
-}
-
-inline bool stage(const String& path, const uint8_t* bytes, size_t size){
-  FatFile out;
-  String tmp = path + F(".tmp");
-  if(!path.length() || tmp.length() != path.length()+4 || !begin(out, tmp)) return false;
-  bool written = out.write(bytes, size) == size;
-  return finish(out) && written;
-}
-
-inline bool stage(const String& path, File& source){
-  FatFile out;
-  String tmp = path + F(".tmp");
-  if(!source || !path.length() || tmp.length() != path.length()+4 || !begin(out, tmp)) return false;
-  uint8_t buf[256];
-  size_t left = source.size();
-  while(left){
-    size_t n = left < sizeof buf ? left : sizeof buf;
-    if((size_t)source.read(buf, n) != n || out.write(buf, n) != n) break;
-    left -= n;
+inline uint32_t crc32(uint32_t crc, const void* bytes, size_t length){
+  auto data = static_cast<const uint8_t*>(bytes);
+  while(length--){
+    crc ^= *data++;
+    for(int i=0; i<8; ++i) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
   }
-  return finish(out) && !left;
+  return crc;
 }
 
-// Only after validation of the closed tmp. Retire the oldest backup while
-// the current name still exists. A reset between renames leaves .prev.
-inline bool publish(const String& path){
-  String tmp = path + F(".tmp"), prev = path + F(".prev");
-  if(!path.length() || tmp.length() != path.length()+4 || prev.length() != path.length()+5) return false;
-  bool rotate = SD.exists(path);
-  if(rotate){
-    if(SD.exists(prev) && !SD.remove(prev.c_str())) return false;
-    if(!SDFS.rename(path, prev)) return false;
+// SDFS installs a global clock callback. SdFat marks even a same-size
+// overwrite directory-dirty if that callback is set (FatFile::write).
+// Suppress it only during the synchronous overwrite; restore on every exit.
+struct NoTimestamp {
+  decltype(FsDateTime::callback) saved = FsDateTime::callback;
+  NoTimestamp(){ FsDateTime::callback = nullptr; }
+  ~NoTimestamp(){ FsDateTime::callback = saved; }
+};
+
+class Slots {
+  bool auth;
+  uint32_t magic() const { return auth ? 0x31415749 : 0x31435749; } // IWA1 / IWC1, little endian
+  size_t capacity() const { return auth ? AuthMax : ConfigMax; }
+  const char* name(int i) const {
+    if(auth) return i ? "auth.b" : "auth.a";
+    return i ? "config.b" : "config.a";
   }
-  if(SDFS.rename(tmp, path)) return true;
-  if(rotate && !SDFS.rename(prev, path)) log("Settings: restore %s failed", path.c_str());
-  return false;
-}
+  uint32_t generation[2] = {};
+  bool allocated[2] = {};
 
-inline bool replace(const String& path, const char* bytes, size_t size){
-  return stage(path, (const uint8_t*)bytes, size) && publish(path);
-}
-
-// Explicit deletion: retire the backups first so recovery never undoes it.
-inline bool erase(const String& path){
-  if(!path.length()) return false;
-  for(String suffix : {String(F(".tmp")), String(F(".prev"))}){
-    String sidecar = path + suffix;
-    if(!suffix.length() || sidecar.length() != path.length()+suffix.length() ||
-       (SD.exists(sidecar) && !SD.remove(sidecar.c_str()))) return false;
+  // Complete interrupted initial allocation by extending only. Never
+  // advertise a record until the full allocation has been synced.
+  bool allocate(int i){
+    FatFile file;
+    if(!open(file, i, O_RDWR | O_CREAT)) return false;
+    const size_t end = sizeof(Header) + capacity();
+    size_t size = file.fileSize();
+    bool ok = size <= end && file.seekSet(size);
+    uint8_t zeros[256] = {};
+    while(ok && size < end){
+      size_t n = MIN(end - size, sizeof zeros);
+      ok = file.write(zeros, n) == n;
+      size += n;
+    }
+    return file.close() && ok;
   }
-  return !SD.exists(path) || SD.remove(path.c_str());
-}
 
-inline void recover(const String& path){
-  if(!path.length() || SD.exists(path)) return;
-  String prev = path + F(".prev");
-  if(prev.length() == path.length()+5 && SD.exists(prev) && !SDFS.rename(prev, path))
-    log("Settings: restore %s failed", path.c_str());
-}
+  bool open(FatFile& file, int i, int flags){
+    FatFile root, dir;
+    if(!root.open("/", O_RDONLY)){ ioError = true; return false; }
+    if(!dir.open(&root, "iotawatt", O_RDONLY)){
+      if(root.getError()) ioError = true;
+      return false;
+    }
+    if(!dir.isDir() || !file.open(&dir, name(i), flags)){
+      if(!dir.isDir() || dir.getError()) ioError = true;
+      return false;
+    }
+    if(file.isDir()){ ioError = true; return false; }
+    return true;
+  }
+
+  uint32_t check(int i, String* text){
+    FatFile file;
+    if(!open(file, i, O_RDONLY)) return 0;
+    Header h;
+    if(file.fileSize() != capacity() + sizeof h) return 0;
+    allocated[i] = true;
+    if(file.read((uint8_t*)&h, sizeof h) != sizeof h){ ioError = true; return 0; }
+    if(h.magic) hasRecord = true;
+    if(h.magic != magic() || !h.generation || !h.length || h.length > capacity()) return 0;
+    uint32_t crc = crc32(~0u, &h, offsetof(Header, crc));
+    uint8_t buf[256];
+    for(size_t left=h.length; left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(file.read(buf,n) != (int)n || (text && !text->concat((const char*)buf,n))){
+        ioError = true;
+        return 0;
+      }
+      crc = crc32(crc, buf, n);
+      left -= n;
+    }
+    return ~crc == h.crc ? h.generation : 0;
+  }
+
+public:
+  bool ioError = false, hasRecord = false;
+  explicit Slots(Kind kind) : auth(kind == Auth){
+    for(int i=0; i<2; ++i) generation[i] = check(i, nullptr);
+  }
+  int newest() const {
+    if(!generation[0] && !generation[1]) return -1;
+    return generation[1] > generation[0] ? 1 : 0;
+  }
+  bool read(int i, String& text){
+    text = String();
+    return i >= 0 && i <= 1 && generation[i] && check(i, &text) == generation[i];
+  }
+  bool save(const String& text, int keep = -1){
+    if(ioError || !text.length() || text.length() > capacity()) return false;
+    if(!allocated[0] || !allocated[1]){
+      if(!SD.exists(F("/iotawatt")) && !SD.mkdir("/iotawatt")) return false;
+      for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
+    }
+    int current = newest();
+    uint32_t next = current < 0 ? 1 : generation[current] + 1;
+    if(!next) return false; // never wrap into an older generation
+    // Config can reject the newest CRC-valid record on JSON validation.
+    // In that case keep the older usable record, not the rejected one.
+    if(keep >= 0 && (keep > 1 || !generation[keep])) return false;
+    int target = (keep < 0 ? current : keep) == 0 ? 1 : 0;
+    Header h{magic(), next, (uint32_t)text.length(), 0};
+    h.crc = ~crc32(crc32(~0u, &h, offsetof(Header, crc)), text.c_str(), h.length);
+    FatFile file;
+    if(!open(file, target, O_RDWR) || file.fileSize() != capacity()+sizeof h ||
+       !file.seekSet(file.fileSize()) || !file.seekSet(0)) return false;
+    NoTimestamp guard;
+    // Publish the header last. A cut before this sync can only damage the
+    // inactive generation, including when the old and new lengths differ.
+    Header empty{};
+    bool ok = file.write((const uint8_t*)&empty, sizeof empty) == sizeof empty &&
+              file.write((const uint8_t*)text.c_str(), h.length) == h.length && file.sync() &&
+              file.seekSet(0) && file.write((const uint8_t*)&h, sizeof h) == sizeof h && file.sync();
+    if(!file.close() || !ok || check(target, nullptr) != next) return false;
+    generation[target] = next;
+    return true;
+  }
+};
 }

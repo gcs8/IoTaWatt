@@ -290,62 +290,44 @@ String calcH1(const char* username, const char* realm, const char* password){
 
 char* authRealm = nullptr;
 
-// Sticky evidence for first saves and legacy cards (which have no .prev).
-// A deliberate reset is an explicit committed record, never a missing file.
-static bool markProtected(){
-  String marker(F(IOTA_AUTH_PATH ".set"));
-  if(SD.exists(marker)) return true;
-  FatFile out;
-  return out.open(marker.c_str(), O_RDWR | O_CREAT | O_EXCL) && Settings::finish(out);
-}
-
 bool authSavePwds(){
-  String path(F(IOTA_AUTH_PATH));
-  if(!adminH1) return Settings::replace(path, "disabled\n", 9);
+  Settings::Slots slots(Settings::Auth);
+  if(!adminH1) return slots.save(F("disabled\n"));
   const char* realm = deviceName ? deviceName : "";
   if(strchr(realm, '\n')) return false;
   String data = String(F("realm:")) + realm + '\n' + bin2hex(adminH1,16);
   if(userH1) data += bin2hex(userH1,16);
   if(localAccess) data += char(1);
   size_t expected = 7 + strlen(realm) + (userH1 ? 64 : 32) + localAccess;
-  return expected <= 1024 && data.length() == expected &&
-         Settings::stage(path, (const uint8_t*)data.c_str(), expected) &&
-         markProtected() && Settings::publish(path);
+  return data.length() == expected && slots.save(data);
 }
 
-// SD.exists() also returns false on an I/O error. Only grant first-boot
-// access after a clean directory lookup, including the parent directory.
-static bool noPasswordHistory(){
+// SD.exists() conflates missing files with I/O errors. Only a clean
+// directory lookup can establish the absence of legacy credentials.
+static bool noLegacyPassword(){
   FatFile root, dir, entry;
   if(!root.open("/", O_RDONLY)) return false;
   if(!dir.open(&root, "iotawatt", O_RDONLY)) return !root.getError();
-  if(!dir.isDir()) return false;
-  for(const char* name : {"auth.txt", "auth.txt.set", "auth.txt.prev", "auth.txt.tmp"}){
-    if(entry.open(&dir, name, O_RDONLY) || dir.getError()) return false;
-  }
-  return true;
+  return dir.isDir() && !entry.open(&dir, "auth.txt", O_RDONLY) && !dir.getError();
 }
 
 static bool readPasswords(){
-  String path(F(IOTA_AUTH_PATH));
-  bool interrupted = !SD.exists(path) && SD.exists(F(IOTA_AUTH_PATH ".tmp"));
-  // Don't resurrect a revoked password (or an earlier reset) just because
-  // the current file was lost. Only roll back an interrupted rotation.
-  if(interrupted && SD.exists(F(IOTA_AUTH_PATH ".prev"))){
-    File prev = SD.open(F(IOTA_AUTH_PATH ".prev"));
-    if(!prev || prev.size() < 32) return false;
-    prev.close();
-    Settings::recover(path);
+  Settings::Slots slots(Settings::Auth);
+  if(slots.ioError) return false;
+  String contents;
+  int current = slots.newest();
+  if(current >= 0){
+    if(!slots.read(current, contents)) return false;
+    if(contents == F("disabled\n")) return true;
+  } else {
+    File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
+    if(!file) return noLegacyPassword();
+    if(file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return false;
+    contents = file.readString();
+    if(contents.length() != file.size()) return false;
+    file.close();
   }
-  File file = SD.open(path, FILE_READ);
-  if(!file){
-    return !interrupted && noPasswordHistory();
-  }
-  if(file.isDirectory() || !file.size() || file.size() > 1024) return false;
-  String contents = file.readString();
-  if(contents.length() != file.size() || strlen(contents.c_str()) != file.size()) return false;
-  file.close();
-  if(contents == F("disabled\n")) return !interrupted;
+  if(strlen(contents.c_str()) != contents.length()) return false;
   int start = 0;
   if(contents.startsWith(F("realm:"))){
     start = contents.indexOf('\n') + 1;
@@ -356,7 +338,7 @@ static bool readPasswords(){
   if(lan) --n;
   if(n != 32 && n != 64) return false;
   for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return false;
-  if(!markProtected()) log("Auth: cannot persist password marker.");
+  if(current < 0 && !slots.save(contents)) log("Auth: using legacy credentials read-only.");
   if(start) authRealm = charstar(contents.substring(6, start-1).c_str());
   adminH1 = new uint8_t[16];
   hex2bin(adminH1, contents.c_str()+start, 16);

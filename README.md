@@ -131,21 +131,26 @@ settings. The Status page reminds you when none is set. Setting one is recommend
 
 ## Recovering settings
 
-On the SD card, `.tmp` is staging space and `.prev` is the previous generation. Keep both when
-copying a damaged card. Boot tries `config.txt`, its previous generation, then the SPIFFS mirror
-and its previous generation. A missing primary can also be repaired from a complete temporary.
-The older `config-1.txt` and pending `config+1.txt` remain last resorts. Check the message log
-for the source and for any rejected file saved as `config-bad.txt` or a numbered variant.
-If SPIFFS won't mount, firmware leaves it unformatted. Check calibration before relying on readings:
-the flash burden override may be unavailable even though the SD configuration loads.
+The first boot with a valid legacy configuration imports `config.txt` into `/iotawatt/config.a`
+and reserves `/iotawatt/config.b`. Passwords use `/iotawatt/auth.a` and `/iotawatt/auth.b`.
+Each pair alternates between fixed-size files. A 16-byte header covers the generation number,
+payload length and CRC32. The payload limits are 16 KiB for config and 1 KiB for credentials.
+Larger files are not truncated or imported. Leave space on the SD card for both pairs.
 
-Setting an admin password leaves a sticky `/iotawatt/auth.txt.set` marker on the card. Boot also
-creates it for a readable legacy password file. A fresh card with no credential history still starts
-open. Missing or unreadable credentials with evidence of a password lock access, except that an
-interrupted rotation can roll back to the complete password file in `.prev`. Clearing passwords
-from Setup writes an explicit reset record. Keep all generations private. To repair a locked unit,
-power it down, image the card and restore a known-good `auth.txt` offline. A replaced card or a
-legacy card that lost all evidence before migration cannot be distinguished from a fresh card.
+**Back up the current configuration through Setup or GET `/config.txt`.** The old files on the
+card are migration inputs, not updated copies. Changing them after migration will not override
+valid slots. The browser still uploads `config+1.txt` to `/edit`; no pending SD file is needed.
+Boot tries the newest valid configuration, its alternate, then the SPIFFS mirror and its previous
+generation. The mirror can run directly from flash if the card is full or read-only. Check the
+message log for the source. A failed flash mount never triggers a format. Verify the calibration
+before trusting readings if the flash burden override was unavailable.
+
+The newest valid auth slot records the passwords or an explicit reset. When no slot is valid,
+firmware checks the legacy `/iotawatt/auth.txt`. An unreadable credential file or directory
+locks access; a clean lookup with no valid record and no legacy file permits fresh setup.
+Keep **both slots and the old card files** private: they may contain old password hashes or API
+keys. If the card is damaged, power down, image it and restore a trusted backup offline.
+Do not downgrade with a migrated card without accounting for the stale legacy settings.
 
 ## Contributing
 

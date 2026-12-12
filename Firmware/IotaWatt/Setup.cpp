@@ -253,13 +253,7 @@ static void startSDServices(){
     delete[] deviceName;
     deviceName = charstar(authRealm);
   }
-  validConfig = setConfig(IOTA_CONFIG_PATH);
-  if(validConfig) log("Using config.txt");
-  if(! validConfig){
-    log("config file invalid, attempting recovery.");
-    validConfig = recoverConfig();
-    log("configuration recovery %ssuccessful.", validConfig ? "" : "un");
-  }
+  validConfig = loadConfig();
 
   log("Local time zone: %+d:%02d%s", (int)localTimeDiff/60, (int)localTimeDiff%60, timezoneRule ? ", using DST/BST when in effect." : "");
   log("device name: %s", deviceName);

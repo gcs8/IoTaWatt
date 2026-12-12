@@ -4,7 +4,6 @@
 #include "IotaWatt.h"
 #include "uploaders/Uploader_Registry.h"
 #endif
-#include "settings.h"
 #include "configFile.h"
 
 bool configDevice(const char*);
@@ -27,69 +26,72 @@ static float configPhase(float phase, int channel){
 }
 bool configSimSolar(const char *);
 
-static bool loadConfig(const char* path, bool promote, bool recovering = false);
+static float factoryVref;
+static bool applyConfig(ConfigFile& config);
 
-bool updateConfig(const char* newConfig){
-  File candidate = SD.open(newConfig, FILE_READ);
-  if(!candidate || candidate.isDirectory() || !Settings::stage(F(IOTA_CONFIG_PATH), candidate)) return false;
-  candidate.close();
-  return loadConfig(IOTA_CONFIG_PATH ".tmp", true);
+static bool activate(int source, bool migrate, bool mirror){
+  String data;
+  if(!readConfig(source, data) && !readConfig(source, data)) return false; // retry a transient read once
+  ConfigFile config(data);
+  if(!config.parse()) return false;
+  if(migrate){
+    Settings::Slots slots(Settings::Config);
+    if(!slots.hasRecord && slots.save(data)) source = slots.newest();
+    else log("Config: using fallback read-only.");
+  }
+  if(mirror){
+    const char tmp[] = IOTA_CONFIG_PATH ".tmp";
+    if(spiffsWrite(tmp, data) != data.length() || spiffsRead(tmp) != data ||
+       !spiffsRename(tmp, IOTA_CONFIG_PATH)) log("Config: flash mirror not updated.");
+  }
+  configSource() = source;
+  configHash(data, configSHA256);
+  return applyConfig(config);
 }
 
-bool recoverConfig(){
-  // Prefer the last committed generation. An interrupted first save may
-  // have only a temporary. Never promote a partial staging upload.
-  if(loadConfig(IOTA_CONFIG_PATH ".prev", false, true)) return true;
-  if(!SD.exists(F(IOTA_CONFIG_PATH)) && loadConfig(IOTA_CONFIG_PATH ".tmp", false, true)) return true;
-  for(const char* path : {IOTA_CONFIG_PATH, IOTA_CONFIG_PATH ".prev"}){
-    String backup = spiffsRead(path);
-    if(backup.length() && Settings::stage(F(IOTA_CONFIG_PATH), (const uint8_t*)backup.c_str(), backup.length())){
-      backup = String();
-      if(loadConfig(IOTA_CONFIG_PATH ".tmp", false, true)){
-        log("Recovered SPIFFS %s", path);
+// The web handler has already committed the new generation before HTTP
+// success. Apply outside the request, after the upload buffer is released.
+bool updateConfig(){
+  Settings::Slots slots(Settings::Config);
+  int current = slots.newest();
+  return !slots.ioError && current >= 0 && activate(current, false, true);
+}
+
+bool loadConfig(){
+  factoryVref = VrefVolts; // Setup has just loaded the EEPROM reference
+  Settings::Slots slots(Settings::Config);
+  if(slots.ioError) slots = Settings::Slots(Settings::Config);
+  int current = slots.newest();
+  if(current >= 0){
+    for(int i : {current, 1-current}){
+      if(activate(i, false, false)){
+        log("Config: using slot %c%s", 'A'+i, i == current ? "" : " (fallback)");
         return true;
       }
     }
+  } else if(!slots.hasRecord && !slots.ioError){
+    if(activate(Legacy, true, false)){
+      log("Config: using config.txt");
+      return true;
+    }
   }
-  // Pre-upgrade backup name and the legacy pending upload.
-  return loadConfig(IOTA_CONFIG_OLD_PATH, false, true) || loadConfig(IOTA_CONFIG_NEW_PATH, false, true);
-}
-
-bool setConfig(const char* path){
-  Settings::recover(F(IOTA_CONFIG_NEW_PATH));
-  Settings::recover(F(IOTA_TABLE_PATH));
-  return loadConfig(path, false);
-}
-
-static bool repairConfigName(const char* path){
-  if(SD.exists(F(IOTA_CONFIG_PATH))){
-    String bad(F(IOTA_CONFIG_BAD_PATH));
-    for(int i = 1; i <= 9 && SD.exists(bad); ++i) bad = String(F(IOTA_CONFIG_BAD_PATH)) + String(i);
-    if(!bad.length() || SD.exists(bad) || !SDFS.rename(F(IOTA_CONFIG_PATH), bad)) return false;
-    log("Rejected config kept as %s", bad.c_str());
+  for(int source : {Flash, FlashPrev}){
+    if(activate(source, true, false)){
+      log("Config: using SPIFFS %s", source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
+      return true;
+    }
   }
-  return SDFS.rename(path, IOTA_CONFIG_PATH);
+  // Never revive a pending upload, or a stale legacy file after migration.
+  if(!slots.hasRecord && !slots.ioError && activate(Older, true, false)){
+    log("Config: using config-1.txt");
+    return true;
+  }
+  log("Config: no valid generation.");
+  return false;
 }
 
-static bool loadConfig(const char* path, bool promote, bool recovering){
+static bool applyConfig(ConfigFile& config){
   trace(T_CONFIG,0);
-  File file = SD.open(path, FILE_READ);
-  if(!file || file.isDirectory()) return false;
-  ConfigFile config;
-  uint8_t hash[32];
-  if(!hashFile(hash, file) || !config.parse(file)){
-    log("Invalid configuration: %s", path);
-    return false;
-  }
-  file.close();
-  if(promote && !Settings::publish(F(IOTA_CONFIG_PATH))) return false;
-  if(recovering){
-    // Even on read-only media the complete fallback can run. Never clobber
-    // the damaged file or an earlier quarantine to repair the name.
-    if(!repairConfigName(path)) log("Config: SD name repair failed");
-    log("Using recovery generation %s", path);
-  }
-  memcpy(configSHA256, hash, sizeof hash);
   JsonObject Config = config.top.as<JsonObject>();
   trace(T_CONFIG,4);
 
@@ -109,9 +111,8 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
   trace(T_CONFIG,5);
   JsonArray deviceArray = Config[F("device")];
   if( ! deviceArray.isNull()){
-    char* deviceStr = config.take(deviceArray);
+    const char* deviceStr = config.take(deviceArray);
     configDevice(deviceStr);
-    delete[] deviceStr;
   }
   else {
     configDevice("{}");               // no "device" section: use defaults, so the input channels exist
@@ -124,9 +125,8 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
   timezoneRule = nullptr;
   JsonArray dstruleArray = Config[F("dstrule")];
   if( ! dstruleArray.isNull()){
-    char* dstruleStr = config.take(dstruleArray);
+    const char* dstruleStr = config.take(dstruleArray);
     configDST(dstruleStr);
-    delete[] dstruleStr;
   }  
 
   //************************************ Configure input channels ***************************
@@ -134,9 +134,8 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
   trace(T_CONFIG,15);
   JsonArray inputsArray = Config[F("inputs")];
   if( ! inputsArray.isNull()){
-    char* inputsStr = config.take(inputsArray);
+    const char* inputsStr = config.take(inputsArray);
     configInputs(inputsStr);
-    delete[] inputsStr;
   }
 
   //************************************ Lookup phase shift in tables ***********************
@@ -149,14 +148,13 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
   {      
     trace(T_CONFIG,25);
     JsonArray integratorsArray = Config[F("integrators")];
-    char* integratorsStr;
+    const char* integratorsStr;
     if( ! integratorsArray.isNull()){
       integratorsStr = config.take(integratorsArray);
     } else {
-      integratorsStr = charstar("[]");
+      integratorsStr = "[]";
     }
     configIntegrators(integratorsStr);
-    delete[] integratorsStr;
   }
 
   // ************************************ configure outputs *******************************
@@ -167,11 +165,11 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
     outputs = nullptr;
     trace(T_CONFIG,30,1);
     JsonArray outputsArray = Config[F("outputs")];
-    char* outputsStr;
+    const char* outputsStr;
     if( ! outputsArray.isNull()){
       outputsStr = config.take(outputsArray);
     } else {
-      outputsStr = charstar("[]");
+      outputsStr = "[]";
     }
     trace(T_CONFIG,30,2);
     configOutputs(outputsStr);
@@ -179,7 +177,6 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
       outputs = new ScriptSet();
     }
     trace(T_CONFIG,30,3);
-    delete[] outputsStr;
   }
   
     // *************************** configure Uploader based uploaders ***********************
@@ -196,7 +193,7 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
       JsonArray uploader_array = Config[uploader_name_lower];
       if( ! uploader_array.isNull()){
         trace(T_CONFIG,35,1);
-        char* config_json = config.take(uploader_array);
+        const char* config_json = config.take(uploader_array);
         trace(T_CONFIG,35,2);
         Uploader * uploader = new_uploader(uploader_names[i]);
         trace(T_CONFIG,35,3);
@@ -205,7 +202,6 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
           delete_uploader(uploader_names[i]);       // ends it: B113, a second end() would use it after it's freed
         }
         trace(T_CONFIG,35);
-        delete[] config_json;
       }
       else{
         delete_uploader(uploader_names[i]);
@@ -220,14 +216,13 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
     trace(T_CONFIG,50);
     JsonArray PVoutputArray = Config[F("pvoutput")];
     if( ! PVoutputArray.isNull()){
-      char* PVoutputStr = config.take(PVoutputArray);
+      const char* PVoutputStr = config.take(PVoutputArray);
       if(! PVoutput){
         PVoutput = new PVoutput_uploader();
       }
       if( ! PVoutput->config(PVoutputStr)){
         log("PVoutput: Invalid configuration."); 
       } 
-      delete[] PVoutputStr;
     }   
     else if(PVoutput){
       PVoutput->end();
@@ -239,9 +234,8 @@ static bool loadConfig(const char* path, bool promote, bool recovering){
     trace(T_CONFIG,55);
     JsonArray simSolarArray = Config[F("simsolar")];
     if( ! simSolarArray.isNull()){
-      char* simSolarStr = config.take(simSolarArray);
+      const char* simSolarStr = config.take(simSolarArray);
       configSimSolar(simSolarStr);
-      delete[] simSolarStr;
     } 
     else {
       delete simsolar;
@@ -276,7 +270,7 @@ bool configSimSolar(const char* JsonStr){
 bool configDevice(const char* JsonStr){
 
   hasRTC = true;
-  // VrefVolts starts with the EEPROM calibration (or the board default).
+  VrefVolts = factoryVref; // dropping a live override restores the factory value
   ADC_selectPin[0] = pin_CS_ADC0;
   ADC_selectPin[1] = pin_CS_ADC1;
 

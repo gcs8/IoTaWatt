@@ -9,7 +9,6 @@
 #include "webGuard.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
-#include "settings.h"
 #include "configFile.h"
 #include "releaseVersion.h"
 
@@ -433,6 +432,11 @@ static String contentType(const String& path, const String& fallback){
   return fallback;
 }
 
+static bool protectedSettings(const String& lower){
+  return lower.startsWith(F("/iotawatt/auth.")) || lower.startsWith(F("/iotawatt/config.")) ||
+         lower == F(IOTA_UPDATE_KEY_PATH);
+}
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
   if( ! path.startsWith("/")) path = '/' + path;
@@ -463,9 +467,28 @@ bool loadFromSdCard(String path){
 
   String lowerPath = path;              // S3: the SD card (FAT) ignores case, so must these checks
   lowerPath.toLowerCase();
-  if(lowerPath.startsWith(F(IOTA_AUTH_PATH)) || lowerPath.startsWith(F(IOTA_UPDATE_KEY_PATH))){
+  if(protectedSettings(lowerPath)){
     returnFail(F("Protected"), 403);
     return true;                          // B107: answered (false made the caller add a 404)
+  }
+
+  if(lowerPath == F(IOTA_CONFIG_PATH)){
+    if(!authenticate(authAdmin)) return true;
+    String data;
+    uint8_t hash[32];
+    if(!readConfig(configSource(), data)){
+      returnFail(F("Config unavailable"), 503);
+      return true;
+    }
+    configHash(data, hash);
+    if(memcmp(hash, configSHA256, sizeof hash)){
+      returnFail(F("Config not current"), 409);
+      return true;
+    }
+    if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");
+    server.sendHeader(F("X-configSHA256"), base64encode(hash, 32));
+    server.send(200, dataType, data);
+    return true;
   }
 
   File dataFile = SD.open(path.c_str());
@@ -515,9 +538,6 @@ bool loadFromSdCard(String path){
   }
 
   else {
-    if(path.equalsIgnoreCase(F("/config.txt"))){
-      server.sendHeader(F("X-configSHA256"), base64encode(configSHA256, 32));
-    }
     size_t sent = server.streamFile(dataFile, dataType);
     if ( sent != dataFile.size()) {
       Serial.printf_P(PSTR("Server: sent less data than expected. file %s, sent %d, expected %d\r\n"), dataFile.name(), sent, dataFile.size());
@@ -571,14 +591,45 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
+static void finishConfigUpload(String& data){
+  ConfigFile parsed(data);
+  if(!parsed.parse()){
+    uploadAccepted = false;
+    return returnFail(F("Invalid settings file"), 400);
+  }
+  // B145: a different device name would change the Digest realm.
+  JsonArray device = parsed.top[F("device")];
+  if(adminH1 && deviceName && !device.isNull()){
+    JsonDocument doc;
+    auto invalid = deserializeJson(doc, data.c_str()+device[0].as<unsigned>(), device[1].as<unsigned>());
+    String name = jStr(doc[F("name")]);
+    if(invalid || (name.length() && !name.equals(deviceName))){
+      log("Restore refused: passwords bind the device name.");
+      uploadAccepted = false;
+      return returnFail(F("Remove passwords before changing the device name."), 409);
+    }
+  }
+  Settings::Slots slots(Settings::Config);
+  if(!slots.save(data, configSource())){
+    uploadFailed = true;
+    return;
+  }
+  configSource() = slots.newest();
+  configHash(data, configSHA256);
+  server.sendHeader(F("X-configSHA256"), base64encode(configSHA256, 32));
+  getNewConfig = true;
+}
+
 void handleFileUpload(){
   trace(T_WEB, 11);
-  static std::unique_ptr<FatFile> uploadFile;
+  static File uploadFile;
+  static std::unique_ptr<String> pendingConfig;
   static String partPath;
   HTTPUpload& upload = server.upload();
   trace(T_WEB, 11, upload.status);
   if(upload.status == UPLOAD_FILE_START){
-    uploadFile.reset();
+    pendingConfig.reset();
+    uploadFile.close();
     uploadStarted = true;                 // uploadFailed stays: a failed earlier file of this POST counts
     uploadAccepted = false;
   }
@@ -604,7 +655,6 @@ void handleFileUpload(){
     }
     if(upload.filename.startsWith(F(IOTA_CONFIG_PATH)) ||
        upload.filename.startsWith(F(IOTA_CONFIG_NEW_PATH ".")) ||
-       upload.filename.startsWith(F(IOTA_TABLE_PATH ".")) ||
        upload.filename.startsWith(F(IOTA_SYSTEM_DIR))){
       returnFail(F("Protected"), 403);
       return;
@@ -615,73 +665,66 @@ void handleFileUpload(){
         server.send(409, txtPlain_P, F("Config not current"));            // configuration; without it a stale
         return;                                                           // copy could be put in place
       }
+      // config+1.txt is the wire name only. Never create a FAT staging
+      // file: deleting it later could free a chain reused by the datalog.
+      pendingConfig.reset(new(std::nothrow) String);
+      uploadAccepted = true;
+      if(!pendingConfig) uploadFailed = true;
+      return;
     }
-    bool settings = upload.filename == F(IOTA_CONFIG_NEW_PATH) || upload.filename == F(IOTA_TABLE_PATH);
-    partPath = upload.filename + (settings ? F(".tmp") : F(".part"));
-    uploadFile.reset(new(std::nothrow) FatFile);
-    if(!uploadFile || partPath.length() != upload.filename.length() + (settings ? 4 : 5) ||
-       !Settings::begin(*uploadFile, partPath)){
-      uploadFile.reset();
+    partPath = upload.filename + F(".part");
+    SD.remove(partPath.c_str());
+    if( ! (uploadFile = SD.open(partPath.c_str(), FILE_WRITE))){
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
     }
     uploadAccepted = true;
   }
+
   else if(upload.status == UPLOAD_FILE_WRITE){
-    if(uploadFile && uploadFile->write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
+    if(pendingConfig){
+      if(upload.currentSize > Settings::ConfigMax - pendingConfig->length() ||
+         !pendingConfig->concat((const char*)upload.buf, upload.currentSize)) uploadFailed = true;
+    } else if(uploadFile) {
+      if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
+    }
   }
-  else if(upload.status == UPLOAD_FILE_END && uploadFile){
-    if(!Settings::finish(*uploadFile)) uploadFailed = true;
-    uploadFile.reset();
-    bool config = upload.filename == F(IOTA_CONFIG_NEW_PATH);
-    if(!uploadFailed && (config || upload.filename == F(IOTA_TABLE_PATH))){
-      File candidate = SD.open(partPath);
-      ConfigFile parsed;
-      uint8_t hash[32];
-      if(!parsed.parse(candidate) || (config ? !hashFile(hash, candidate) : !parsed.tables())){
-        candidate.close();
+
+  else if(upload.status == UPLOAD_FILE_END && pendingConfig){
+    if(!uploadFailed) finishConfigUpload(*pendingConfig);
+    pendingConfig.reset();
+  }
+  else if(upload.status == UPLOAD_FILE_END){
+    if(uploadFile){
+      uploadFile.close();
+      if(uploadFailed){
         SD.remove(partPath.c_str());
-        uploadAccepted = false;
-        return returnFail(F("Invalid settings file"), 400);
+        return;
       }
-      candidate.close();
-      // B145: reject a different Digest realm before rotating even the pending file.
-      JsonArray device = parsed.top[F("device")];
-      if(config && adminH1 && deviceName && !device.isNull()){
-        std::unique_ptr<char[]> text(parsed.take(device));
-        JsonDocument doc;
-        bool invalid = deserializeJson(doc, text.get()) != DeserializationError::Ok;
-        String name = jStr(doc[F("name")]);
-        if(invalid || (name.length() && !name.equals(deviceName))){
-          log("Restore refused: passwords bind the device name.");
+      if(SD.exists(upload.filename.c_str())){
+        File old = SD.open(upload.filename.c_str());
+        bool directory = old && old.isDirectory();
+        if(old) old.close();
+        if(directory){                    // a directory of that name: refuse, keep everything as it was
           SD.remove(partPath.c_str());
-          uploadAccepted = false;
-          server.send(409, txtPlain_P, F("This configuration is for another device (a different name). With passwords set, the name can't change: remove the passwords to restore it."));
+          uploadFailed = true;
           return;
         }
+        SD.remove(upload.filename.c_str());
       }
-      uploadFailed = !Settings::publish(upload.filename);
-      if(config && !uploadFailed){
-        server.sendHeader(F("X-configSHA256"), base64encode(hash, 32));
-        getNewConfig = true; // Loop changes the live hash only after config.txt commits
+      if( ! uploadPutInPlace(partPath.c_str(), upload.filename.c_str())){
+        SD.remove(partPath.c_str());
+        uploadFailed = true;
+        return;
       }
-    } else if(!uploadFailed){
-      if(SD.exists(upload.filename)){
-        File old = SD.open(upload.filename);
-        uploadFailed = !old || old.isDirectory();
-        old.close();
-        if(!uploadFailed) uploadFailed = !SD.remove(upload.filename.c_str());
-      }
-      if(!uploadFailed) uploadFailed = !uploadPutInPlace(partPath.c_str(), upload.filename.c_str());
     }
-    if(uploadFailed) SD.remove(partPath.c_str());
   } else if(upload.status == UPLOAD_FILE_ABORTED){
+    pendingConfig.reset();
     if(uploadFile){
-      uploadFile->close();
-      uploadFile.reset();
+      uploadFile.close();
       SD.remove(partPath.c_str());
     }
-    uploadAccepted = uploadFailed = uploadStarted = false;
+    uploadAccepted = uploadFailed = uploadStarted = false;      // the core calls no final handler after this
     log("WebServer: Upload aborted: %s", upload.filename.c_str());
   }
 }
@@ -756,7 +799,7 @@ void handleDelete(){
   if(lowerPath.startsWith(F(IOTA_CONFIG_PATH)) ||
      lowerPath == (F(IOTA_CURRENT_LOG_PATH)) ||
      lowerPath == (F(IOTA_HISTORY_LOG_PATH)) ||
-     lowerPath.startsWith(F(IOTA_AUTH_PATH)) || lowerPath.startsWith(F(IOTA_UPDATE_KEY_PATH)) ||
+     protectedSettings(lowerPath) ||
      lowerPath == F("/iotawatt") || lowerPath == F(IOTA_SYSTEM_DIR))   // the directory holding all of them
   {
     returnFail(F("Restricted File"), 403);
@@ -779,6 +822,10 @@ void handleCreate(){
     return;
   } 
 
+  String lower = path;
+  lower.toLowerCase();
+  if(protectedSettings(lower) || lower == F(IOTA_CONFIG_PATH) || lower == F(IOTA_CONFIG_NEW_PATH))
+    return returnFail(F("Protected"), 403);
   if(path == "/" || SD.exists((char *)path.c_str())) {
     returnFail(F("BAD PATH"), 400);
     return;
@@ -1611,7 +1658,7 @@ void handleUpdateKey(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String key = server.arg(F("key"));
   if(key.length() == 0){
-    if(!Settings::erase(F(IOTA_UPDATE_KEY_PATH))) return returnFail(F("Cannot remove key"), 500);
+    SD.remove(IOTA_UPDATE_KEY_PATH);
     log("Updater: update key removed.");
     server.send(200, txtPlain_P, F("Update key removed."));
     return;
@@ -1625,10 +1672,14 @@ void handleUpdateKey(){
     server.send(400, txtPlain_P, F("The update key must be 64 hexadecimal digits (32 random bytes). Use Generate."));
     return;
   }
-  if(!Settings::replace(F(IOTA_UPDATE_KEY_PATH), key.c_str(), 64)){
+  SD.remove(IOTA_UPDATE_KEY_PATH);
+  File f = SD.open(IOTA_UPDATE_KEY_PATH, FILE_WRITE);
+  if( ! f){
     server.send(500, txtPlain_P, F("Cannot write the update key."));
     return;
   }
+  f.write((const uint8_t*)key.c_str(), 64);
+  f.close();
   log("Updater: update key set.");
   server.send(200, txtPlain_P, F("Update key set."));
 }

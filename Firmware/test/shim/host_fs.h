@@ -64,24 +64,23 @@ struct HostFileData {
   }
 };
 
-// Stop at a byte boundary or just before a metadata operation. The test
+// Stop at a byte boundary. The test
 // abandons the caller (no rollback) and boots again on the same card.
 struct PowerCut {};
-inline int cutBytes = -1, cutRename = -1, failSyncAt = -1;
+inline int cutBytes = -1, failSyncAt = -1;
 inline bool hostReadFail = false;                   // File::read() fails (-1) while set
 class File;
 inline int64_t hostSDSpace = -1;                  // bytes the card can still take; -1 = unlimited (a full card)
-// Negative iterations cover a short write, sync/close errors and the
-// two rename boundaries. Nonnegative ones stop after exactly N bytes.
+// Negative iterations cover a short write and sync/close errors;
+// nonnegative iterations stop after exactly N bytes, including headers.
 template<class Save> bool interruptedSave(int cut, Save save){
   if(cut >= 0) cutBytes = cut;
-  else if(cut >= -2) cutRename = cut + 2;
-  else if(cut >= -4) failSyncAt = cut + 4;
+  else if(cut >= -3) failSyncAt = cut + 3;
   else hostSDSpace = 3;
   bool stopped;
-  try { stopped = !save() && cut < -2; }
-  catch(PowerCut&) { stopped = cut >= -2; }
-  cutBytes = cutRename = failSyncAt = hostSDSpace = -1;
+  try { stopped = !save() && cut < 0; }
+  catch(PowerCut&) { stopped = cut >= 0; }
+  cutBytes = failSyncAt = hostSDSpace = -1;
   return stopped;
 }
 struct HostDirEntry { std::string name; bool isDir; };
@@ -209,7 +208,6 @@ class SDClass {
   bool remove(const char* path) { return _files.erase(norm(path)) > 0; }
   bool remove(const String& path) { return remove(path.c_str()); }
   bool rename(const char* from, const char* to) {
-    if (cutRename >= 0 && cutRename-- == 0) throw PowerCut{};
     if (failRename) return false;
     auto it = _files.find(norm(from)); if (it == _files.end()) return false;
     auto d = it->second; _files.erase(it); _files[norm(to)] = d; return true;
@@ -222,7 +220,7 @@ class SDClass {
   // test helpers
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
-  void reset() { cutBytes = cutRename = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  void reset() { cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
   bool failCreate = false, failRename = false;
  private:
   // FAT matches names case-insensitively (the device's SD card holds e.g. INDEX.HTM): resolve to an

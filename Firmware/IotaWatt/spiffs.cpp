@@ -34,7 +34,7 @@ bool spiffsRename(const char* from, const char* to){
     return SPIFFS.rename(from, to);
 }
 //************************************* Write a file to the SPIFFS****************************************************
-size_t spiffsWrite(const char* path, String contents, bool append){
+size_t spiffsWrite(const char* path, const String& contents, bool append){
     return spiffsWrite(path, (uint8_t*)contents.c_str(), contents.length(), append);
 }
 

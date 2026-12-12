@@ -48,7 +48,7 @@ static bool login(const String& nonce, const Login& l, authLevel level = authAdm
 }
 
 void setUp(void){
-  SD.reset();
+  SD.reset(); authUnavailable = false;
   while(authSessions){ authSession* s = authSessions; authSessions = s->next; delete s; }
   delete[] adminH1; adminH1 = new uint8_t[16];
   hex2bin(adminH1, calcH1("admin", deviceName, "secret").c_str(), 16);
@@ -67,7 +67,8 @@ static void test_password_file_keeps_its_realm(void){
   hex2bin(userH1, calcH1("user", "house", "viewer").c_str(), 16);
   localAccess = true;
   TEST_ASSERT_TRUE(authSavePwds());
-  String file = SD.open("/IoTaWatt/auth.txt").readString();
+  String file;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, file));
   TEST_ASSERT_TRUE_MESSAGE(file.startsWith("realm:house\n"), file.c_str());
   authLoadPwds();                                              // frees what it replaces
   TEST_ASSERT_EQUAL_STRING("house", authRealm);
@@ -91,6 +92,10 @@ static void test_password_file_without_realm_still_loads(void){
   TEST_ASSERT_EQUAL_STRING(calcH1("user", "house", "viewer").c_str(), bin2hex(userH1, 16).c_str());
   TEST_ASSERT_TRUE(localAccess);
   SD.remove("/IoTaWatt/auth.txt");
+  authLoadPwds();
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_NOT_NULL(adminH1);
+  TEST_ASSERT_EQUAL_STRING(calcH1("admin", "house", "secret").c_str(), bin2hex(adminH1, 16).c_str());
 }
 
 // The way browsers and Home Assistant log in: qop=auth, the request target with its query.
@@ -258,13 +263,13 @@ static void test_no_admin_password_is_open(void){
 }
 
 static void test_password_commit_cuts(){
-  const char* path = "/iotawatt/auth.txt";
   const String old = bin2hex(adminH1,16), next = calcH1("admin",deviceName,"changed");
   userH1 = new uint8_t[16]{};
   localAccess = true;
   TEST_ASSERT_TRUE(authSavePwds());
-  int length = SD.open(path).size();
-  for(int cut = -5; cut <= length; ++cut){
+  String saved;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, saved));
+  for(int cut = -4; cut <= (int)(saved.length()+2*sizeof(Settings::Header)); ++cut){
     SD.reset();
     hex2bin(adminH1, old.c_str(), 16);
     TEST_ASSERT_TRUE(authSavePwds());
@@ -276,7 +281,7 @@ static void test_password_commit_cuts(){
     TEST_ASSERT_TRUE(bin2hex(adminH1,16) == old || bin2hex(adminH1,16) == next);
     TEST_ASSERT_NOT_NULL(userH1);
     TEST_ASSERT_TRUE(localAccess);
-    TEST_ASSERT_EQUAL_INT(length, SD.open(path).size());
+    TEST_ASSERT_FALSE(SD.exists("/iotawatt/auth.txt"));
   }
   hex2bin(adminH1, next.c_str(), 16);
   TEST_ASSERT_TRUE(authSavePwds());
@@ -290,6 +295,16 @@ static void test_password_commit_cuts(){
 
 static void test_missing_or_corrupt_password_denies_admin(){
   server.reset(); authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin)); // fresh
+  for(bool disabled : {false, true}){
+    SD.reset();
+    if(disabled) TEST_ASSERT_TRUE(authSavePwds());
+    adminH1 = new uint8_t[16]{};
+    hostSDSpace = 7; // first allocation or overwrite of the alternate slot
+    TEST_ASSERT_FALSE(authSavePwds());
+    hostSDSpace = -1;
+    authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+  }
+  SD.reset();
   hostReadFail = true;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin)); // directory unreadable
   hostReadFail = false;
@@ -300,8 +315,8 @@ static void test_missing_or_corrupt_password_denies_admin(){
   hostReadFail = true;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   hostReadFail = false;
-  SD.remove("/iotawatt/auth.txt");
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.reset(); SD.mkdir("/iotawatt");
   SD.create("/iotawatt/auth.txt")->size = 4;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   SD.reset(); authLoadPwds();

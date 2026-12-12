@@ -1,5 +1,4 @@
-// JsonSummary() and JsonDetail(): moved unchanged from utilities.cpp so they can be unit tested on the
-// host (test/test_jsonsplit). setConfig() and the updater use them to parse config.txt and tables.txt in parts.
+// Split JSON into sections to avoid retaining a full document tree on the device.
 #ifdef IOTAWATT_HOST_TEST
 #include "host_iotawatt.h"           // host unit tests (Firmware/test/shim)
 #include "host_xbuf.h"
@@ -16,7 +15,8 @@
  * depth are represented by a JsonArray with the position and condensed (no whitespace) length.
  * JsonDetail will return the condensed object or array in a char*.
  * ************************************************************************************************/
-String  JsonSummary(File file, int depth){
+template<class Reader>
+static String summarize(Reader& file, int depth, bool raw){
     int     level = -1;
     char    delim[20];
     char    _char;
@@ -70,7 +70,7 @@ String  JsonSummary(File file, int depth){
             else if(level >= 0 && _char == delim[level]){         // was delim[-1] before any opening bracket
                 level--;
                 if(level == depth - 1){
-                    JsonOut.printf_P(PSTR("[%d,%d"), varBeg, varLen+1);
+                    JsonOut.printf_P(PSTR("[%d,%d"), varBeg, raw ? int(file.position()) - varBeg : varLen+1);
                     _char = ']';
                 }
             }
@@ -85,6 +85,21 @@ String  JsonSummary(File file, int depth){
         }
     }
     return String();
+}
+
+String JsonSummary(File file, int depth){ return summarize(file, depth, false); }
+
+// The memory reader records raw spans: validate them before applying any
+// section, then terminate them in place instead of holding a second copy.
+String configSummary(const String& text){
+    struct Reader {
+        const String& text;
+        unsigned pos = 0;
+        bool available() const { return pos < text.length(); }
+        int read(){ return (unsigned char)text[pos++]; }
+        unsigned position() const { return pos; }
+    } reader{text};
+    return summarize(reader, 1, true);
 }
 
 char*  JsonDetail(File file, JsonArray locator){

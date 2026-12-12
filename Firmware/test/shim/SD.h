@@ -2,6 +2,7 @@
 #pragma once
 #include "host_fs.h"
 #include <fcntl.h>
+namespace FsDateTime { inline void (*callback)() = nullptr; }
 #include "Arduino.h"
 
 // SdFat operates on the same volume, but exposes a checked sync and exclusive create.

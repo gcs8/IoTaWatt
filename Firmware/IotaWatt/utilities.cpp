@@ -253,40 +253,6 @@ int32_t HHMMSS2daytime(const char* HHMMSS, const char* format){
     return -1;
 }
 
-/**************************************************************************************************
- *     Get SHA256 hash of a file.                                                                 *  
- * ************************************************************************************************/
-bool hashFile(uint8_t* sha, File file){
-  SHA256 sha256;
-  uint8_t buff[256];
-  size_t pos = file.position();
-  if(!file.seek(0)) return false;
-  sha256.reset();
-  while(file.available()){
-    size_t n = MIN((size_t)file.available(), sizeof buff);
-    if((size_t)file.read(buff,n) != n) return false;
-    sha256.update(buff, n);
-  }
-  if(!file.seek(pos)) return false;
-  sha256.finalize(sha,32);
-  return true;
-}
-
-// Loop mirrors a committed config. Never truncate the only flash backup.
-bool copyFile(const char* dest, const char* source){
-  File in = SD.open(source, FILE_READ);
-  if(!in || !in.size() || !String(dest).startsWith(F("/esp_spiffs/"))) return false;
-  String tmp = String(dest + 11) + F(".tmp");
-  if(tmp.length() != strlen(dest + 11) + 4) return false;
-  uint8_t buf[256];
-  for(size_t left = in.size(); left; ){
-    size_t n = MIN(left, sizeof buf);
-    if((size_t)in.read(buf,n) != n || spiffsWrite(tmp.c_str(), buf, n, left != in.size()) != n) return false;
-    left -= n;
-  }
-  return spiffsRename(tmp.c_str(), dest + 11);
-}
-
 int32_t parseSemanticVersion(const char * ver){
     if(! ver){
         return -1;
