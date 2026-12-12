@@ -1,6 +1,7 @@
 // Web server handlers (webServer.cpp, graphSave.cpp) against a fake ESP8266WebServer that records every
 // response: /status, /vcal, /command, passwords, feed list, graphs, directory listing and /query.
 #include <unity.h>
+#define CORE_3_0                             // exercise the real request hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
 #include "host_web_deps.h"
 #include "IotaLog.cpp"
@@ -22,6 +23,8 @@
 #include <zlib.h>
 #include <fstream>
 #include <sstream>
+void authRequestReset(){}
+String authChallenge(){ return "challenge"; }
 static bool hostAdminResult = true;                     // auth.cpp isn't under test here: logged in, at
 bool auth(authLevel l) { return l == authAdmin ? hostAuthResult && hostAdminResult : hostAuthResult; }   // which level
 
@@ -52,7 +55,12 @@ void setUp(void){
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
-void tearDown(void){}
+void tearDown(void){
+  hostPortal = false; WiFi = {};
+  const auto saved = hostMillis;
+  webPollSetupNetwork(); hostMillis += 10000; webPollSetupNetwork();
+  hostMillis = saved;
+}
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
@@ -64,6 +72,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FLOAT_WITHIN(0.001, 643.25f, d["stats"]["cyclerate"].as<float>());
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Reimagined", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
+  TEST_ASSERT_TRUE(d["stats"]["wifi_restarts"] == 3);
   TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
   TEST_ASSERT_TRUE(d["stats"]["time_conflict"] == false);
   RTCrunning = true; RTClowBat = false;
@@ -529,8 +538,12 @@ static void test_wifi_change_and_scan(void){
   TEST_ASSERT_EQUAL_INT(400, post("", "longenough").code);
   TEST_ASSERT_EQUAL_INT(400, post("Home", "short").code);
   TEST_ASSERT_EQUAL_INT(0, (int)hostWifiSwitches.size());
+  hostWifiRefuse = true;
+  int refused = post("Home", "longenough").code;
+  hostWifiRefuse = false;
+  TEST_ASSERT_EQUAL_INT(503, refused);
   const HostResponse& ok = post("Home", "longenough");
-  TEST_ASSERT_EQUAL_INT(200, ok.code);
+  TEST_ASSERT_EQUAL_INT(202, ok.code);
   TEST_ASSERT_TRUE(ok.body.find("goes back to TestNet") != std::string::npos);
   TEST_ASSERT_EQUAL_INT(1, (int)hostWifiSwitches.size());
   TEST_ASSERT_EQUAL_STRING("Home", hostWifiSwitches[0].first.c_str());
@@ -547,6 +560,150 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = false;                                         // control plane: admin only
   TEST_ASSERT_EQUAL_INT(401, post("Home", "longenough").code);
   hostAdminResult = true;
+}
+
+static void checkLanStatus(){
+  request({{"stats", ""}}); server._uri = "/status";
+  server.client().ip = IPAddress(192,168,4,20);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE,
+                    webRequestHook("GET", "/status", &server.client(), nullptr));
+  handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"].is<JsonObject>());
+}
+
+static void test_routed_peer_before_setup(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  checkLanStatus();
+}
+
+static void test_station_leased_setup_address(){
+  WiFi.staIP = WiFi.softAPIP();
+  checkLanStatus();
+  webSetupNetwork(); webPollSetupNetwork(); // even during the drain, this is a live STA socket
+  checkLanStatus();
+}
+
+static void test_routed_peer_after_setup_drain(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  WiFi.mode |= WIFI_AP; webSetupNetwork();
+  hostMillis = UINT32_MAX - 5000ULL;
+  webPollSetupNetwork();
+  hostMillis += 12000;                 // mode change hasn't completed yet
+  WiFi.mode = 1; webPollSetupNetwork();
+  hostMillis += 9999; webPollSetupNetwork();
+  request({}); server.client().ip = IPAddress(192,168,4,20);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
+  hostMillis += 5001; webPollSetupNetwork();
+  checkLanStatus();
+}
+
+static void test_station_lan_overlaps_default_setup_subnet(){
+  WiFi.staIP = IPAddress(192,168,4,20); wifiConnectTime = 1;
+  for(bool open : {false, true}){
+    hostPortal = open;
+    if(open){ WiFi.apIP = IPAddress(192,168,244,1); webSetupNetwork(); }
+    request({{"stats", ""}, {"wifi", ""}}); server._uri = "/status";
+    server.client().ip = IPAddress(192,168,4,50);
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &server.client(), nullptr));
+    handleRequest();
+    auto status = lastJson();
+    TEST_ASSERT_TRUE(status["stats"].is<JsonObject>());
+    TEST_ASSERT_EQUAL_STRING("192.168.244.1", status["wifi"]["setupIP"].as<const char*>());
+  }
+  server.client().ip = IPAddress(192,168,244,50);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
+}
+
+static void test_fallback_setup_origin(){
+  hostPortal = true; WiFi.apIP = IPAddress(192,168,244,1); webSetupNetwork();
+  auto submit = [](const char* host, const char* origin){
+    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
+    server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
+    handleRequest(); return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(202, submit("192.168.244.1", "http://192.168.244.1"));
+  TEST_ASSERT_EQUAL(403, submit("192.168.4.1", "http://192.168.244.1"));
+  TEST_ASSERT_EQUAL(403, submit("192.168.244.1", "http://192.168.4.1"));
+  request({}); server.client().local = WiFi.softAPIP(); handleRequest();
+  TEST_ASSERT_EQUAL_STRING("http://192.168.244.1/", server.sentHeaders["Location"].c_str());
+}
+
+static void test_setup_peer_on_station_address(){
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
+  request({{"stats", ""}}); server._uri = "/status";
+  auto& client = server.client();
+  client.ip = IPAddress(192,168,4,73); // local address is still the station's
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &client, nullptr));
+  handleRequest();
+  TEST_ASSERT_EQUAL(302, server.responses.back().code); // captive redirect, not LAN data
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("POST", "/wifi", &client, nullptr));
+  for(auto path : {"/edit", "/update/upload", "/auth"})
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", path, &client, nullptr));
+}
+
+static void test_buffered_setup_socket_after_close(){
+  webSetupNetwork();
+  hostPortal = false; WiFi.mode = 1; // SDK already dropped the AP mode bit
+  request({});
+  auto& client = server.client();
+  auto hook = [&](){ return webRequestHook("GET", "/", &client, nullptr); };
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook()); // live LAN
+  client.local = WiFi.softAPIP();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
+  client.local = WiFi.localIP(); client.ip = IPAddress(192,168,4,254);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
+  client.ip = IPAddress(192,168,5,1);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook());
+}
+
+static void test_ap_hook_preserves_lan_polling(){
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork(); hostSetupUses = 0;
+  request({{"stats", ""}}); server._uri = "/status";
+  auto hook = [](const char* method, const char* path){
+    return webRequestHook(method, path, &server.client(), nullptr);
+  };
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("GET", "/status"));
+  handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"].is<JsonObject>());
+  TEST_ASSERT_EQUAL(0, hostSetupUses);
+  server.client().local = IPAddress(); // not a valid STA endpoint during a mode change
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("GET", "/status"));
+  request({}); server.client().local = WiFi.softAPIP();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/update/upload"));
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/edit"));
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("GET", "/"));
+  server.reqHeaders["Host"] = "192.168.4.1"; handleRequest();
+  TEST_ASSERT_EQUAL(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL(1, hostSetupUses);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("POST", "/wifi"));
+  hostPortal = false; // AP mode still draining
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/wifi"));
+}
+
+static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
+  hostPortal = true; webSetupNetwork();
+  hostWifiSwitches.clear();
+  request({}); server.client().local = WiFi.softAPIP(); server._uri = "/command"; server.argv["restart"] = "yes";
+  handleRequest();
+  TEST_ASSERT_EQUAL(302, server.responses.back().code);
+  TEST_ASSERT_EQUAL(0, ESP.restarts);
+  request({}); server.client().local = WiFi.softAPIP(); server.reqHeaders["Host"] = "192.168.4.1";
+  hostAdminResult = false; handleRequest(); hostAdminResult = true;
+  TEST_ASSERT_EQUAL(401, server.responses.back().code);
+  auto submit = [](const char* origin, const char* host = "192.168.4.1"){
+    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
+    server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
+    handleRequest();
+    return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(403, submit("http://other.invalid"));
+  TEST_ASSERT_EQUAL(403, submit("http://192.168.4.1", "other.invalid"));
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL(401, submit("http://192.168.4.1"));
+  hostAdminResult = true;
+  TEST_ASSERT_TRUE(hostWifiSwitches.empty());
+  TEST_ASSERT_EQUAL(202, submit("http://192.168.4.1"));
+  TEST_ASSERT_EQUAL(1, hostWifiSwitches.size());
 }
 
 // ---- overload guard (webGuard.cpp) ----
@@ -1215,6 +1372,7 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);
   RUN_TEST(test_future_groups_complete);
@@ -1245,6 +1403,14 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_station_leased_setup_address);
+  RUN_TEST(test_routed_peer_after_setup_drain);
+  RUN_TEST(test_station_lan_overlaps_default_setup_subnet);
+  RUN_TEST(test_fallback_setup_origin);
+  RUN_TEST(test_setup_peer_on_station_address);
+  RUN_TEST(test_buffered_setup_socket_after_close);
+  RUN_TEST(test_ap_hook_preserves_lan_polling);
+  RUN_TEST(test_setup_portal_is_only_for_local_admin_wifi_changes);
   RUN_TEST(test_guard_cost);
   RUN_TEST(test_guard_bucket);
   RUN_TEST(test_guard_per_client);

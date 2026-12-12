@@ -142,7 +142,7 @@ simSolar *simsolar = nullptr;
 
 char* deviceName;             
 bool  localUpdatesAllowed = false;            // "localupdates" device setting: accept unsigned (HMAC) uploads
-bool  wifiRoam = true;                        // "roam" device setting: move to stronger access points (wifiRoam.h)
+bool  wifiRoam = false;                        // "roam" device setting: move to stronger access points (wifiRoam.h)
 bool  webuiFromSD = false;                    // "sdwebui" device setting: serve web UI files from SD (webui.h)
 char* ntpServers = nullptr;                   // "ntp" device setting: time servers (nullptr = automatic)
                        

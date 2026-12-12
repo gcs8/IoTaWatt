@@ -18,10 +18,6 @@
           "sha256": "8a94c0d8c34fd558dd47db0a2f768d32316136d3f3544bf3b907e041dfcea61c",
           "version": "2.6.1"
         },
-        "WiFiManager": {
-          "sha256": "452fb38ca2b452d352727848c8a6d222298a0d4d512f9db45bce4c076cb8b2ec",
-          "version": "2.0.17"
-        },
         "asyncHTTPrequest": {
           "sha256": "e7a907d642b1032f5b6af50de3e542c717136624dcecb24d1e24fd63c71846be",
           "version": "1.2.2"

@@ -66,14 +66,11 @@ firmware.
 Led Sequences
 -------------
 
-red-green-green
-^^^^^^^^^^^^^^^
+Pulsing red over green
+^^^^^^^^^^^^^^^^^^^^^^
 
-IoTaWatt is having trouble connecting to the WiFi network. 
-If this is a new IoTaWatt, or the network has changed, 
-you will need to specify a new network. 
-Otherwise, wait several minutes and the LED pattern 
-should change to a new code. Follow the advice for that code.
+The setup hotspot is open. See `Connecting to WiFi <connectWiFi.html>`_ for
+when it opens and how to enter a new network. The monitor continues measuring.
 
 red-green-red
 ^^^^^^^^^^^^^

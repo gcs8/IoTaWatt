@@ -44,7 +44,7 @@ Current state. Each section is included when its parameter is present (any value
 ``stats``
     ``version`` (firmware, e.g. ``01_00_00``), ``product`` (``IoTaWatt Reimagined``), ``starttime``,
     ``currenttime``, ``runseconds``, ``stack`` (free memory, bytes), ``frequency`` (Hz),
-    ``cyclerate``, ``chanrate``, ``lowbat`` (RTC battery low).
+    ``cyclerate``, ``chanrate``, ``lowbat`` (RTC battery low), ``wifi_restarts`` (radio restart attempts since boot).
 ``inputs``
     An array of the active inputs: per input ``channel``; for a voltage input ``Vrms``, ``Hz`` and
     ``phase``; for a power input ``Watts`` (a string, whole watts), ``Pf``, ``phase``, ``lastphase``,
@@ -52,7 +52,7 @@ Current state. Each section is included when its parameter is present (any value
 ``outputs``
     An array: per output ``name``, ``units``, ``value``.
 ``wifi``
-    ``connecttime``, ``SSID``, ``IP``, ``channel``, ``RSSI``, ``mac``.
+    ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (hotspot address for this LAN), ``channel``, ``RSSI``, ``mac``.
 ``datalogs``
     An array: per log (``Current``, ``History``, integrators) ``id``, ``firstkey``, ``lastkey``
     (UNIX times), ``size`` (bytes), ``interval`` (seconds).

@@ -40,11 +40,17 @@ inline size_t    spiffsWrite(const char*, String, bool = false) { hostSpiffsWrit
 inline size_t    spiffsWrite(const char*, uint8_t*, size_t len, bool = false) { hostSpiffsWrites++; return len; }
 
 // ---- WiFi, HTTP tokens, scheduler ----
+constexpr int WIFI_AP = 2;
 struct HostWiFi {
+  int mode = 1;
+  int getMode(){ return mode; }
+  IPAddress apIP{192,168,4,1}, staIP{192,168,1,50};
+  IPAddress softAPIP(){ return apIP; }
+  IPAddress subnetMask(){ return IPAddress(255,255,255,0); }
   bool connected = true; int disconnects = 0;
   bool isConnected() { return connected; }
   String SSID() { return String("TestNet"); }
-  IPAddress localIP() { return IPAddress(192, 168, 1, 50); }
+  IPAddress localIP() { return staIP; }
   int channel() { return 6; }
   int RSSI() { return -61; }
   String macAddress() { return String("AA:BB:CC:DD:EE:FF"); }

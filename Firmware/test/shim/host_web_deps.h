@@ -29,7 +29,16 @@ enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH
 #define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
 enum HTTPUploadStatus { UPLOAD_FILE_START, UPLOAD_FILE_WRITE, UPLOAD_FILE_END, UPLOAD_FILE_ABORTED };
 struct HTTPUpload { HTTPUploadStatus status; String filename, name, type; size_t totalSize = 0, currentSize = 0; uint8_t buf[2048]; };
+struct ESP8266WebServer {
+  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE };
+  using ContentTypeFunction = void*;
+};
 struct HostClient {
+  IPAddress local = WiFi.localIP();
+  IPAddress localIP(){ return local; }
+  const char* peekBuffer(){ return received.data(); }
+  size_t peekAvailable(){ return received.size(); }
+  void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
   bool gone = false;                               // a client that disappeared mid-reply (B127)
   bool connected() { return ! stopped && ! gone; }
@@ -63,6 +72,7 @@ class HostWebServer {
   int args() { return (int)argv.size(); }
   String arg(int i) { if(i < 0 || i >= (int)argv.size()) return String(); auto it = argv.begin(); std::advance(it, i); return String(it->second); }
   String uri() { return String(_uri); }
+  String hostHeader() { return header("Host"); }
   HTTPMethod method() { return _method; }
   void send(int code, const char* type, const String& body) { responses.push_back({code, type ? type : "", body.str()}); }
   void send(int code, const String& type, const String& body) { send(code, type.c_str(), body); }
@@ -140,9 +150,22 @@ inline uint32_t getFeedData() { return 0; }          // GetFeedData.cpp: uint32_
 uint32_t getFeedData();
 #endif
 inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // wifiSwitchStart() calls (WiFi.cpp)
-inline bool   hostWifiSwitching = false;
+inline uint32_t wifiRestarts = 3;
+constexpr int SOFTAP_IF = 1;
+struct ip_info { struct { uint32_t addr; } ip, netmask; };
+inline bool wifi_get_ip_info(int, ip_info* ap){
+  ap->ip.addr = WiFi.softAPIP();
+  ap->netmask.addr = IPAddress(255,255,255,0);
+  return true;
+}
+inline bool hostPortal = false;
+inline bool wifiPortalActive(){ return hostPortal; }
+inline int hostSetupUses = 0;
+inline void wifiPortalUsed(){ hostSetupUses++; }
+inline void wifiForget(){ WiFi.disconnect(false); }
+inline bool   hostWifiSwitching = false, hostWifiRefuse = false;
 inline String hostWifiScan;                       // "" = still scanning
-inline bool   wifiSwitchStart(const String& s, const String& p) { hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
+inline bool   wifiSwitchStart(const String& s, const String& p) { if(hostWifiRefuse) return false; hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
 inline bool   wifiSwitching() { return hostWifiSwitching; }
 inline String wifiScanJson() { return hostWifiScan; }
 inline bool getNewConfig = false;

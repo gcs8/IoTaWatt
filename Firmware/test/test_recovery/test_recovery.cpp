@@ -16,6 +16,8 @@ static void setLedState() {}
 static void samplePower(int, int) { samples++; }
 static void authRequestReset() {}
 static void authConsole() {}
+static void wifiPortalPoll() {}
+static void wifiRefreshName() {}
 static struct { void handleClient() {} } server;
 static bool updateConfig() { return false; }
 static uint32_t UTCtime() { return 1700000000 + micros64() / 1000000; }

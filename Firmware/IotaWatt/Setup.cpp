@@ -65,7 +65,7 @@ void setup()
   //*************************************** Check RTC   *****************************
   
   // First snapshot only. timeSync verifies advancement before logging.
-  const bool rtcCandidate = checkRTC();
+  checkRTC();
   
     //**************************************** Display the trace ****************************************
   if(powerFailRestart){
@@ -151,42 +151,15 @@ declare_uploaders();
 #endif 
 
 //*************************************** Start the WiFi  connection *****************************
-  WiFi.hostname(deviceName);
-  WiFi.setAutoConnect(true);
-  WiFi.setAutoReconnect(true);
   sntp_servermode_dhcp(1);              // accept time servers from DHCP option 42 (read by timeSync)
-  WiFi.begin();
-  if(WiFi.status() != WL_CONNECTED){
-    WiFi.reconnect();
-  }
-
-        // If the RTC is not running or power fail restart
-        // Use the WiFi Manager.
-
-  if(hasSD && Boot::ledger.tier == Boot::Normal && (!rtcCandidate || powerFailRestart)){
-    uint32_t autoConnectTimeout = millis() + 3000UL;
-    while(WiFi.status() != WL_CONNECTED){
-      if(millis() > autoConnectTimeout){
-        setLedCycle(LED_CONNECT_WIFI);
-        WiFiManager wifiManager;
-        wifiManager.setDebugOutput(false);
-        wifiManager.setConfigPortalTimeout(120);
-        String ssid = "iota" + String(ESP.getChipId());
-        log("Connecting with WiFiManager.");
-        wifiManager.autoConnect(ssid.c_str(), deviceName);
-        endLedCycle();
-        if(!WiFi.isConnected()) WiFi.reconnect();
-        break;
-      }
-      yield();
-    }
-  }
+  wifiStart();                         // association and setup run alongside logging
 
  //*************************************** Start the web server ****************************
 
   server.onNotFound(handleRequest);
   const char * headerkeys[] = {
     "X-configSHA256",
+    "Origin",                        // setup form must originate on the hotspot
     "Accept-Encoding",               // embedded web UI: gzip or not (webServer.cpp)
     "X-IotaWatt-Request",            // a page confirms a change (S28, webServer.cpp)
     "Sec-Fetch-Site",                // where a browser request comes from (S28)
@@ -199,7 +172,6 @@ declare_uploaders();
 #endif
   server.begin();
   log("HTTP server started");
-  WiFi.mode(WIFI_STA);
   
  //*************************************** Start the logging services *********************************
 
@@ -264,7 +236,7 @@ static uint32_t probeSD(serviceBlock*){
   }
   hasSD = true;
   startSDServices();
-  WiFi.hostname(deviceName);
+  wifiRefreshName();
   endLedCycle();
   if(!validConfig) setLedCycle(LED_BAD_CONFIG);
   return 0;
@@ -283,6 +255,7 @@ void endLedCycle(){
 }
 
 void ledBlink(){
+  if(wifiPortalActive()) return;       // loop drives the setup indication
   digitalWrite(greenLed, LOW);
   digitalWrite(redLed, LOW);
   if(ledColor[ledCount] == 0) ledCount = 0;
@@ -292,7 +265,13 @@ void ledBlink(){
 }
 
 void setLedState(){
-  if(validConfig){
+  if(wifiPortalActive()){
+    // Green is also ADC0 chip-select: leave it high while sampling. Pulse
+    // only red in the loop, never select the ADC from a timer callback.
+    digitalWrite(greenLed, HIGH);
+    digitalWrite(redLed, (millis() / 500) & 1);
+  }
+  else if(validConfig){
     digitalWrite(greenLed, HIGH);
     digitalWrite(redLed, LOW);
     if( !RTCrunning || WiFi.status() != WL_CONNECTED){

@@ -1,5 +1,9 @@
 #include "IotaWatt.h"
 #include "wifiRoam.h"
+#include "monotonic.h"
+
+// Zero means never. A clock sync must not expire the ten-minute hold.
+static uint32_t roamSeconds(){ return monotonicMillis() / 1000 + 1; }
 
 static uint32_t roamLastScan = 0;
 static uint32_t roamLastMove = 0;
@@ -25,7 +29,7 @@ static void roamScanDone(int found){
     list[i].channel = WiFi.channel(i);
     list[i].sameSSID = WiFi.SSID(i) == ssid;
   }
-  const uint8_t* avoid = roamStillAvoided(UTCtime(), roamAvoidSince) ? roamAvoid : nullptr;
+  const uint8_t* avoid = roamStillAvoided(roamSeconds(), roamAvoidSince) ? roamAvoid : nullptr;
   int pick = roamChoose(current, currentRssi, list, n, avoid);
   if(pick < 0) return;
   log("WiFi: roaming from %s (%ddb, ch %d) to %s (%ddb, ch %d)", WiFi.BSSIDstr().c_str(), currentRssi, WiFi.channel(),
@@ -33,11 +37,10 @@ static void roamScanDone(int found){
   String psk = WiFi.psk();
   WiFi.scanDelete();
   memcpy(roamTarget, list[pick].bssid, 6);
-  roamLastMove = UTCtime();
+  roamLastMove = roamSeconds();
   roamLocked = true;
   WiFi.persistent(false);               // a move isn't a new configuration: don't write flash
   WiFi.begin(ssid.c_str(), psk.c_str(), list[pick].channel, list[pick].bssid);
-  WiFi.persistent(true);
 }
 
         // A scan in progress: take its results, or give up on it. Results are always freed.
@@ -45,7 +48,7 @@ static void roamScanDone(int found){
 static void roamPollScan(bool connected){
   int found = WiFi.scanComplete();
   if(found == WIFI_SCAN_RUNNING){
-    if( ! roamScanOverdue(UTCtime(), roamLastScan)) return;
+    if( ! roamScanOverdue(roamSeconds(), roamLastScan)) return;
     log("WiFi: roaming scan didn't complete, abandoned.");
   }
   roamScanning = false;
@@ -55,12 +58,13 @@ static void roamPollScan(bool connected){
 
 void wifiRoamConnected(){
   if(roamScanning){
-    roamPollScan(true);
+    roamPollScan(wifiRoam);
     return;
   }
+  if(!wifiRoam) return;
   if(WiFi.scanComplete() >= 0) WiFi.scanDelete();   // results of a scan given up on that finished later
-  if( ! roamShouldScan(wifiRoam, WiFi.RSSI(), UTCtime(), roamLastScan, roamLastMove)) return;
-  roamLastScan = UTCtime();
+  if( ! roamShouldScan(wifiRoam, WiFi.RSSI(), roamSeconds(), roamLastScan, roamLastMove)) return;
+  roamLastScan = roamSeconds();
   roamScanning = WiFi.scanNetworks(true, false) == WIFI_SCAN_RUNNING;     // async; polled above
 }
 
@@ -69,12 +73,11 @@ void wifiRoamDisconnected(uint32_t disconnectedSeconds){
   if( ! roamLocked || disconnectedSeconds < WIFI_ROAM_UNLOCK_S) return;
   roamLocked = false;
   memcpy(roamAvoid, roamTarget, 6);
-  roamAvoidSince = UTCtime();
+  roamAvoidSince = roamSeconds();
   log("WiFi: access point from the last roam not reachable, reconnecting to any (skipping it for %d hours).",
       WIFI_ROAM_AVOID_S / 3600);
   String ssid = WiFi.SSID();
   String psk = WiFi.psk();
   WiFi.persistent(false);
   WiFi.begin(ssid.c_str(), psk.c_str());          // no BSSID: any access point of the network
-  WiFi.persistent(true);
 }

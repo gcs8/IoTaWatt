@@ -323,9 +323,9 @@
                 <p id="wifiChangeMsg"></p>
                 <h3>Forget Wi-Fi (setup mode)</h3>
                 <p>
-                    Disconnect from the current network. The IoTaWatt keeps measuring without it; to choose a
-                    network again, unplug it and plug it back in: when it starts and can't connect, it offers its
-                    own setup hotspot (<code>iota</code> and a number; the password is the device name).
+                    Forget the current network and start the setup hotspot (<code>iota</code> and a number).
+                    The IoTaWatt keeps measuring. Join the hotspot and open <code id="wifiSetupUrl">its gateway address</code>.
+                    Use the device name as the hotspot password, or <code>IotaWatt</code> if the name is outside 8 to 63 bytes.
                 </p>
                 <h3 id="WiFiMsg"></h3>
                 <button id="WiFiButton" class="btn btn-outline-danger actionDelete" onclick="sendDisconnect()">Disconnect</button>
@@ -1226,8 +1226,13 @@
             EbyId("wifiChangeMsg").textContent = "";
             EbyId("wifiChangeOpen").style.display = "";
             EbyId("wifiChangeForm").style.display = "none";
+            EbyId("wifiSetupUrl").textContent = "its gateway address";
             readFile("/status?wifi", function(r) {
-                try { var w = JSON.parse(r).wifi; EbyId("wifiNow").textContent = "Connected to " + w.SSID + " (" + w.RSSI + " dBm, channel " + w.channel + ", " + w.IP + ")."; } catch (e) {}
+                try {
+                    var w = JSON.parse(r).wifi;
+                    EbyId("wifiNow").textContent = "Connected to " + w.SSID + " (" + w.RSSI + " dBm, channel " + w.channel + ", " + w.IP + ").";
+                    if (w.setupIP) EbyId("wifiSetupUrl").textContent = "http://" + w.setupIP + "/";
+                } catch (e) {}
             });
             EbyId("WiFiMsg").innerHTML = "";
             currentBodyPush("divWiFi");
@@ -2357,10 +2362,10 @@
             originalRoam = config.device.roam;
             var roam = addTableRow(deviceTable, "Move to the strongest Wi-Fi access point:", "deviceRoam", "input");
             roam.setAttribute("type", "checkbox");
-            roam.checked = config.device.roam !== false;
+            roam.checked = config.device.roam === true;
             roam.title = "With several access points for the same network, move to one that is clearly stronger\n" +
                 "when the signal is weak (checked every few minutes; at most one move per 10 minutes).";
-            roam.setAttribute("onchange", "config.device.roam = this.checked ? undefined : false; checkDevice();");
+            roam.setAttribute("onchange", "config.device.roam = this.checked ? true : undefined; checkDevice();");
 
             originalSdWebui = config.device.sdwebui;
             var sdWebui = addTableRow(deviceTable, "Use web UI files from SD card:", "deviceSdWebui", "input");

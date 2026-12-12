@@ -55,14 +55,6 @@ inline void delay(unsigned long) {}
 #define strncpy_P strncpy
 inline HostSerial Serial;
 
-struct IPAddress {
-  uint8_t b[4] = {0, 0, 0, 0};
-  IPAddress() {}
-  IPAddress(uint8_t a, uint8_t c, uint8_t d, uint8_t e) { b[0] = a; b[1] = c; b[2] = d; b[3] = e; }
-  String toString() const { char s[16]; snprintf(s, sizeof s, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]); return String(s); }
-  operator uint32_t() const { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
-};
-
 // One 4 KiB flash sector (the EEPROM sector): NOR semantics, a write only clears bits.
 // hostFlashCut stops after that many 4-byte words have been programmed (PowerCut), the
 // last one torn (some of its bits cleared); an erase counts as one step that blanks the sector.

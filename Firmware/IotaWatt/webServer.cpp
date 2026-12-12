@@ -238,6 +238,67 @@ static void unavailable(){
   server.send(503, txtPlain_P, F("Unavailable during recovery"));
 }
 
+// A buffered request can outlive the AP, but its prefix may also be a
+// routed LAN. Reserve it only from successful setup through socket drain.
+static uint32_t setupIP = 0, setupMask = 0;
+static uint64_t setupDrainUntil = 0;
+bool webSetupNetwork(){
+  ip_info ap{};
+  if(wifi_get_ip_info(SOFTAP_IF, &ap) && ap.ip.addr && ap.netmask.addr){
+    setupIP = ap.ip.addr;
+    setupMask = ap.netmask.addr;
+    setupDrainUntil = 0;
+    return true;
+  }
+  return false;
+}
+
+void webPollSetupNetwork(){
+  if(!setupIP) return;
+  if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
+  else if(!setupDrainUntil) setupDrainUntil = monotonicMillis() + 10000;
+  else if(monotonicMillis() >= setupDrainUntil) setupIP = setupMask = 0;
+}
+
+static bool setupClient(WiFiClient& client){
+  if(!setupIP || !setupMask) return false;
+  // lwIP may accept the station address on the AP interface. A new STA
+  // lease can also reuse the former AP address while sockets drain.
+  const uint32_t sta = WiFi.isConnected() ? uint32_t(WiFi.localIP()) : 0;
+  if(uint32_t(client.localIP()) == setupIP && setupIP != sta) return true;
+  const uint32_t peer = client.remoteIP();
+  if((peer ^ setupIP) & setupMask) return false;
+  // The cached AP subnet can be today's LAN. If both match, the local
+  // address decides; the hook still requires a live station socket.
+  const uint32_t mask = WiFi.subnetMask();
+  return !sta || !mask || ((peer ^ sta) & mask);
+}
+
+// Keep credential entry on the AP's own origin, never a captive probe URL.
+static void setupPage(){
+  const String host = IPAddress(setupIP).toString();
+  if(!host.length() || server.hostHeader() != host || server.uri() != F("/")){
+    server.sendHeader(F("Location"), String(F("http://")) + host + '/');
+    server.send(302, txtPlain_P, "");
+    return;
+  }
+  if(!hasSD) return unavailable();
+  if(!authenticate(authAdmin)) return;
+  wifiPortalUsed();
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.sendHeader(F("X-Frame-Options"), F("DENY"));
+  server.send(200, F("text/html"), F(
+    "<!doctype html><html lang=en><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>IoTaWatt Wi-Fi</title><style>body{font:1rem system-ui;margin:2rem auto;"
+    "max-width:22rem;padding:1rem}input,button{display:block;margin:.4rem 0 1rem;"
+    "padding:.6rem;font:inherit;width:100%;box-sizing:border-box}</style>"
+    "<h1>IoTaWatt Wi-Fi</h1><p>Connect to a 2.4 GHz network. Settings are saved only after a successful connection.</p>"
+    "<form method=post action=/wifi><label>Network name<input name=ssid maxlength=32 required autocapitalize=none></label>"
+    "<label>Password (blank for open networks)<input name=psk type=password maxlength=64 autocomplete=off></label>"
+    "<button>Connect</button></form></html>"));
+}
+
 void handleRequest(){
         // B142: only the heap is checked before the login. A 401 challenge reaches no handler, so it
         // costs the caller nothing: Home Assistant authenticates every request, and the guard used to
@@ -247,6 +308,17 @@ void handleRequest(){
   String uri = server.uri();
   HTTPMethod method = server.method();
   if(webGuardRefuse(uri, false)) return;                            // B142: heap only
+  if(setupClient(server.client())){
+    if(!wifiPortalActive()) return server.client().stop();
+    if(method == HTTP_GET) return setupPage();
+    const String host = IPAddress(setupIP).toString();
+    const String origin = server.header(F("Origin"));
+    if(method != HTTP_POST || uri != F("/wifi") || !host.length() || server.hostHeader() != host ||
+       !origin.startsWith(F("http://")) || origin.length() != 7 + host.length() || !origin.endsWith(host)){
+      server.send(403, txtPlain_P, F("Use the setup page."));
+      return;
+    }
+  }
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
   if(!hasSD){
     // The password file is on the card. Only public, embedded assets and diagnostics are available.
@@ -391,6 +463,14 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
   authRequestReset();                                   // a new request: nothing of the last one carries over
+  // Upload handlers bypass handleRequest(). Do not expose them (or other
+  // maintenance routes) on the setup network, even during mode changes.
+  if(setupClient(*client)){
+    if(!wifiPortalActive() || !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
+      return ESP8266WebServer::CLIENT_MUST_STOP;
+  } else if(!WiFi.isConnected() || !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
+    return ESP8266WebServer::CLIENT_MUST_STOP;
+  }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
                                         (uint32_t)client->remoteIP(), headerLength);
@@ -1041,6 +1121,7 @@ void handleStatus(){
       stats[F("currenttime")] = timeValid ? UTCtime() : 0;
       trace(T_WEB,14);
       stats[F("runseconds")] = monotonicMillis() / 1000;
+      stats[F("wifi_restarts")] = wifiRestarts;
       trace(T_WEB,14);
       stats[F("stack")] = ESP.getFreeHeap();
       trace(T_WEB,14);
@@ -1195,6 +1276,8 @@ void handleStatus(){
         wifi[F("SSID")] = WiFi.SSID();
         String ip = WiFi.localIP().toString();
         wifi[F("IP")] = ip;
+        const IPAddress ap = wifiPortalActive() ? IPAddress(setupIP) : wifiSetupAddress(WiFi.localIP(), WiFi.subnetMask());
+        if(uint32_t(ap)) wifi[F("setupIP")] = ap.toString();
         wifi[F("channel")] = WiFi.channel();
         wifi[F("RSSI")] = WiFi.RSSI();
         wifi[F("mac")] = WiFi.macAddress();
@@ -1304,7 +1387,7 @@ void handleCommand(){
     trace(T_WEB,6); 
     server.send(200, txtPlain_P, "ok");
     log("Disconnect command received.");
-    WiFi.disconnect(false);
+    wifiForget();
     return;
   }
   if(server.hasArg(F("deletelog"))) {
@@ -1490,9 +1573,11 @@ void handleQuery(){
 }
 
         // Tools → Wi-Fi: switch a working IoTaWatt to another network, back to the old one if it doesn't
-        // connect (wifiSwitch.h). The answer is sent before switching, while the connection still works.
+        // connect (wifiSwitch.h). Only acknowledge an accepted trial.
 
 void handleWifiChange(){
+  const bool setup = setupClient(server.client());
+  if(setup) wifiPortalUsed();
   String ssid = server.arg(F("ssid"));
   String psk = server.arg(F("psk"));
   if( ! wifiCredentialsValid(ssid.c_str(), psk.c_str())){
@@ -1503,9 +1588,11 @@ void handleWifiChange(){
     server.send(409, txtPlain_P, F("A network change is already under way."));
     return;
   }
-  server.send(200, txtPlain_P, String(F("Switching to ")) + ssid + F(". If it can't connect within a minute, it goes back to ") +
-              WiFi.SSID() + F(". Then open the IoTaWatt again (its address may change on the new network)."));
-  wifiSwitchStart(ssid, psk);
+  String prior = WiFi.SSID();
+  if(!wifiSwitchStart(ssid, psk)) return unavailable();
+  if(setup) server.send(202, txtPlain_P, F("Trying for one minute. On success the setup hotspot closes."));
+  else server.send(202, txtPlain_P, String(F("Switching to ")) + ssid + F(". If it can't connect within a minute, it goes back to ") +
+              prior + F(". Then open the IoTaWatt again (its address may change on the new network)."));
 }
 
 void handleWifiScan(){

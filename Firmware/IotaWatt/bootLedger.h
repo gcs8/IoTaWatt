@@ -22,7 +22,7 @@ struct Ledger {
   uint8_t failures;
   uint8_t priorTrace;
   uint32_t uptimeMs, minHeap, minBlock;
-  uint32_t uptimeHigh, rtcLowMarker, reserved[3]; // zero-initialized spares in schema 1
+  uint32_t uptimeHigh, rtcLowMarker, wifiBackoff, reserved[2]; // zero-initialized spares in schema 1
   uint32_t crc;
 
   uint64_t uptime() const { return (uint64_t(uptimeHigh) << 32) | uptimeMs; }
@@ -57,6 +57,10 @@ struct Ledger {
     }
     reason = reset;
     lastTag = reset == Software ? intent : None;
+    // Consecutive planned radio restarts are not crash streaks. Reuse a
+    // CRC-covered spare without changing the RTC slot layout.
+    if(lastTag != Wifi) wifiBackoff = 0;
+    else if(wifiBackoff < 5) wifiBackoff++;
     intent = None;
     bool fault = reset == HardwareWDT || reset == Exception || reset == SoftWDT ||
                  (reset == Software && (lastTag >= DataStall || (lastTag == None && phase == Probation)));
