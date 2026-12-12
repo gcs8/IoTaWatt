@@ -190,6 +190,60 @@ static void test_status_uploaders_and_datalogs(void){
   delete integrations; integrations = new ScriptSet();
 }
 
+static void test_time_status_and_rotation(){
+  Boot::begin(Boot::PowerOn, "clock");
+  webGuard = {};
+  hostTime.source = TimePolicy::Ntp2;
+  hostTime.ahead = true;
+  hostTime.step = {hostUTC, -3600, TimePolicy::Ntp2, hostMillis + TimePolicy::week};
+  request({{"stats", ""}}); handleStatus();
+  auto data = lastJson();
+  auto stats = data["stats"];
+  TEST_ASSERT_TRUE(stats["time_source"] == "ntp2" && stats["log_ahead"] == true);
+  TEST_ASSERT_TRUE(stats["rtc_lowbat"] == RTClowBat && stats["time_step"]["delta"] == -3600);
+  TEST_ASSERT_TRUE(stats["time_step"]["source"] == "ntp2" && stats["time_step"]["when"] == hostUTC);
+  hostMillis = hostTime.step.expires;
+  request({{"stats", ""}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["time_step"].isNull());
+
+  Current_log.end(); History_log.end(); SD.reset();
+  TEST_ASSERT_EQUAL_INT(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  auto current = SD.data(IOTA_CURRENT_LOG_PATH), history = SD.data(IOTA_HISTORY_LOG_PATH);
+  auto rotate = [](bool crossSite){
+    request({{"rotatelogs","yes"}}); server._uri = "/command";
+    if(crossSite) server.reqHeaders["Sec-Fetch-Site"] = "cross-site";
+    handleRequest();
+    return server.responses.at(0).code;
+  };
+  TEST_ASSERT_EQUAL_INT(403,rotate(false)); // no admin password
+  adminH1 = new uint8_t[16]{};
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL_INT(401,rotate(false));
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(403,rotate(true));
+  TEST_ASSERT_EQUAL_INT(0,ESP.restarts);
+  auto suffix = std::string(".ahead-") + std::to_string(hostUTC);
+  auto c = std::string(IOTA_CURRENT_LOG_PATH) + suffix;
+  auto prior = SD.create(c.c_str());
+  TEST_ASSERT_FALSE(rotateLogs(hostUTC));
+  TEST_ASSERT_TRUE(SD.data(c.c_str()) == prior && SD.data(IOTA_CURRENT_LOG_PATH) == current);
+  ++hostUTC;
+  SD.failRename = true;
+  TEST_ASSERT_FALSE(rotateLogs(hostUTC));
+  SD.failRename = false;
+  TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == current && SD.data(IOTA_HISTORY_LOG_PATH) == history);
+  TEST_ASSERT_EQUAL_INT(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(200,rotate(false));
+  TEST_ASSERT_EQUAL_INT(1,ESP.restarts);
+  suffix = std::string(".ahead-") + std::to_string(hostUTC);
+  TEST_ASSERT_TRUE(SD.data((IOTA_CURRENT_LOG_PATH + suffix).c_str()) == current);
+  TEST_ASSERT_TRUE(SD.data((IOTA_HISTORY_LOG_PATH + suffix).c_str()) == history);
+  TEST_ASSERT_FALSE(SD.exists(IOTA_CURRENT_LOG_PATH) || SD.exists(IOTA_HISTORY_LOG_PATH));
+  hostTime = {};
+}
+
 static void test_vcal(void){
   request({{"channel", "0"}}); handleVcal();
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);            // missing cal
@@ -1088,5 +1142,6 @@ int main(int, char**){
   RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
+  RUN_TEST(test_time_status_and_rotation);
   return UNITY_END();
 }

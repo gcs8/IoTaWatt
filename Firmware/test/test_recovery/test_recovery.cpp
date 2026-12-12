@@ -102,6 +102,12 @@ static void test_rtc_slots(){
   begin(HardwareWDT, "test");
   TEST_ASSERT_EQUAL_UINT(0, ledger.streak);
   for(int i = 0; i < 96; i++) if(i < 32 || i >= 64) TEST_ASSERT_EQUAL_HEX32(0xaaaaaaaa, RTC_USER_MEM[i]);
+  TEST_ASSERT_FALSE(rtcLow());
+  setRtcLow(true);
+  begin(Software, "test");
+  TEST_ASSERT_TRUE(rtcLow() && previous.valid() && ledger.valid());
+  setRtcLow(false);
+  TEST_ASSERT_FALSE(rtcLow());
 }
 
 static void test_reset_classes(){

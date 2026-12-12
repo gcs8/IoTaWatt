@@ -11,7 +11,12 @@ Progress progress;
 static int slot;
 static volatile bool restarting;
 
-// RTC_USER_MEM is word addressed. Never touch eboot (0..31), spare (64..95) or trace (96..127).
+// Word 64 is outside both CRC slots (32..63), eboot (0..31) and trace (96..127).
+// A single aligned marker survives warm resets, not removal of ESP power.
+static constexpr uint32_t lowMarker = 0x4c4f5701;
+bool rtcLow(){ return RTC_USER_MEM[64] == lowMarker; }
+void setRtcLow(bool low){ RTC_USER_MEM[64] = low ? lowMarker : 0; }
+
 static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
 
 // Also called in Ticker/SYS context. No allocation, logging, yielding or peripheral I/O.

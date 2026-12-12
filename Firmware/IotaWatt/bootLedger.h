@@ -138,4 +138,6 @@ void recorded();
 void retry();
 void restart(Tag tag);
 void supervise();
+bool rtcLow();
+void setRtcLow(bool low);
 }

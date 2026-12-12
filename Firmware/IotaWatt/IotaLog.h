@@ -70,6 +70,9 @@ class IotaLog
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
     int end();
+    // isOpen() also tests logical health. Even a degraded reader may own a handle.
+    bool closeForRotation(){ return !IotaFile || end() == OK; }
+    static bool quarantine(const char* path, const char* backup);
 
 #ifdef IOTAWATT_HOST_TEST
     // Successful readAt: logical FAT steps (upper bound on flagged contiguous

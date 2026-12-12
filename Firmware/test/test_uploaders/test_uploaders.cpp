@@ -292,6 +292,12 @@ static void test_influxdb_v2_query_and_write(void){
     "\"measurement\":\"$name\",\"fieldkey\":\"value\",\"tagset\":[{\"key\":\"device\",\"value\":\"$device\"}],\"outputs\":" + OUTPUTS + "}";
   influxDB2_uploader* u = new influxDB2_uploader;
   TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+  // The resume query must not underflow its lookback on tagged uptime.
+  uint32_t real = hostUTC;
+  timeValid = false; hostUTC = 1002;
+  runUntil(hostServices.back(), 1, 10);
+  timeValid = true; hostUTC = real;
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
   uint32_t resume = T0 + 3600;
   char csv[200]; snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n", resume);
   hostHttpReplies.push_back({200, csv});

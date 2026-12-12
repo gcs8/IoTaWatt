@@ -8,6 +8,7 @@
 #endif
 #include "webGuard.h"
 #include "monotonic.h"
+#include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
 #include "releaseVersion.h"
@@ -128,7 +129,7 @@ bool requestChangesState(const String& uri){
     if(uri == F("/update")) return true;                          // installs a release
     if(uri == F("/command")){
       return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
-             server.hasArg(F("deletelog")) || server.hasArg(F("safemode"));
+             server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode"));
     }
   }
   return false;
@@ -926,6 +927,16 @@ void handlePasswords(){
   return;
 }
 
+static String timeSourceName(TimePolicy::Source source){
+  switch(source){
+    case TimePolicy::Rtc:    return F("rtc");
+    case TimePolicy::RtcLow: return F("rtc_low");
+    case TimePolicy::Ntp1:   return F("ntp1");
+    case TimePolicy::Ntp2:   return F("ntp2");
+    default:                 return F("none");
+  }
+}
+
 static void bootStats(JsonObject stats, const Boot::Ledger& boot){
   stats[F("uptime_ms")] = boot.uptime();
   stats[F("min_heap")] = boot.minHeap;
@@ -974,7 +985,17 @@ void handleStatus(){
       trace(T_WEB,14);
       stats[F("lowbat")] = RTClowBat;
       stats[F("rtc_ok")] = RTCrunning;
-      stats[F("time_conflict")] = timeConflict;
+      stats[F("rtc_lowbat")] = RTClowBat;
+      const auto& clock = timeStatus();
+      stats[F("time_source")] = timeSourceName(clock.source);
+      stats[F("time_conflict")] = clock.conflict;
+      stats[F("log_ahead")] = clock.ahead;
+      if(monotonicMillis() < clock.step.expires){
+        JsonObject step = stats[F("time_step")].to<JsonObject>();
+        step[F("when")] = clock.step.when;
+        step[F("delta")] = clock.step.delta;
+        step[F("source")] = timeSourceName(clock.step.source);
+      } else stats[F("time_step")] = nullptr;
       stats[F("time_valid")] = timeValid;
       stats[F("ntp_synced")] = ntpSynced;
       stats[F("sd_ok")] = hasSD;
@@ -1147,6 +1168,17 @@ void handleVcal(){
 }
 
 void handleCommand(){
+  if(server.arg(F("rotatelogs")) == F("yes")){
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    if(!timeValid || !timeStatus().ahead) return returnFail(F("No log ahead"), 409);
+    if(rotateLogs(UTCtime())) returnOK();
+    else {
+      log("Clock recovery: log rotation failed");
+      returnFail(F("Log rotation failed"), 500);
+    }
+    delay(100);
+    return Boot::restart(Boot::Admin);
+  }
   trace(T_WEB,2); 
   if(server.arg(F("safemode")) == F("exit")){
     // authAdmin alone also admits an unconfigured device. Require an actual Digest login.

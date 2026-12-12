@@ -88,6 +88,8 @@ inline bool serverAvailable = true;
 inline bool webuiFromSD = false;
 
 // ---- status globals ----
+inline TimePolicy::Status hostTime;
+inline const TimePolicy::Status& timeStatus(){ return hostTime; }
 inline IotaLogRecord statRecord;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;
 inline uint32_t  programStartTime = 0, wifiConnectTime = 0;

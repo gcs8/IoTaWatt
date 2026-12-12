@@ -58,7 +58,7 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 {
     trace(T_uploader,2,_state);
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
-    if(!Boot::ledger.uploads()){
+    if(!timeValid || !Boot::ledger.uploads()){
         if(_end) return handle_stopped_s();
         if(_stop && _state != stopped_s) stop();
         return 1000;

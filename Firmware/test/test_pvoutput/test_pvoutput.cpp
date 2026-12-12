@@ -44,6 +44,10 @@ static void test_end_running_clears_global(void){
   PVoutput = new PVoutput_uploader();
   TEST_ASSERT_TRUE(PVoutput->config(CFG));
   serviceBlock* sb = hostServices.back();
+  timeValid = false;
+  runSteps(sb, 10);
+  timeValid = true;
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
   runSteps(sb, 20);
