@@ -90,7 +90,7 @@ void PVoutput_uploader::getStatusJson(JsonObject& status){
 //******************************************************************************************************************/
 uint32_t PVoutput_uploader::tick(struct serviceBlock* serviceBlock){
     trace(T_PVoutput,0);
-    if(!Boot::ledger.uploads()){
+    if(!timeValid || !Boot::ledger.uploads()){
         if(_end) return handle_stopped_s();
         if(_stop && _state != stopped) return tickUploadStatus();  // stop branch only
         return 1000;

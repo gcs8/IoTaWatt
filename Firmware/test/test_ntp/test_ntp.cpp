@@ -1,9 +1,78 @@
-// ntpReplyPlausible(): NTP reply validation in timeSync (Tracker B1).
+// Exercise the time service with fake lwIP and Wire. See test_time_policy for the decision matrix.
 // ntpServerName(): which time server timeSync asks (configured, then DHCP option 42, then defaults).
 #include <unity.h>
 #include <string>
 #include <string.h>
-#include "ntpCheck.h"
+#include <algorithm>
+using std::min;
+#define F(s) (s)
+#define PROGMEM
+#define pgm_read_byte(p) (*(const uint8_t*)(p))
+#define memcpy_P memcpy
+#define PSTR(x) x
+#define snprintf_P snprintf
+class __FlashStringHelper;
+#include "RTC.cpp"
+#include <arpa/inet.h>
+#include "timeServices.h"
+#define IotaWatt_h
+#define trace(...) ((void)0)
+static int alarms;
+#define log(...) (++alarms)
+constexpr int pin_I2C_SDA=4, pin_I2C_SCL=5, INPUT_PULLUP=2, OUTPUT_OPEN_DRAIN=3, LOW=0, HIGH=1;
+static void pinMode(int,int){}
+static void digitalWrite(int,int){}
+static int digitalRead(int){ return 1; }
+static void delayMicroseconds(unsigned){}
+static RTC rtc;
+static bool RTCrunning, RTClowBat, powerFailRestart;
+static uint32_t programStartTime, wifiConnectTime, timeSynchInterval=3600;
+static const char* ntpServers = nullptr;
+struct serviceBlock;
+static struct { bool connected = true; bool isConnected(){ return connected; } } WiFi;
+static bool hasSD = true;
+static struct Log {
+  uint32_t key = 0;
+  bool open = true;
+  bool isOpen(){ return open; }
+  uint32_t lastKey(){ return key; }
+} Current_log, History_log;
+namespace Boot { enum { Calendar, Admin }; int restarts; void restart(int tag){ TEST_ASSERT_EQUAL(Admin,tag); ++restarts; } }
+uint32_t UTC2Local(uint32_t v){ return v; }
+uint32_t local2UTC(uint32_t v){ return v; }
+
+// Capture the real lwIP callback registrations. Nothing advances until the test drives it.
+using ip_addr_t = uint32_t;
+constexpr int SNTP_MAX_SERVERS=1, ERR_OK=0, ERR_INPROGRESS=-5, PBUF_RAM=0, PBUF_TRANSPORT=0;
+static ip_addr_t dhcpServer;
+static const ip_addr_t* sntp_getserver(int){ return &dhcpServer; }
+#define IP_IS_V4(p) true
+#define ip4_addr_get_u32(p) (*(p))
+#define ip_2_ip4(p) (p)
+#define ip_addr_cmp(a,b) (*(a)==*(b))
+static void (*dns)(const char*, const ip_addr_t*, void*);
+static void* cookie;
+static int dns_gethostbyname(const char*, ip_addr_t*, decltype(dns) cb, void* arg){
+  dns = cb; cookie = arg; return ERR_INPROGRESS;
+}
+struct udp_pcb {} pcb;
+struct pbuf { uint8_t data[48]; } packet;
+static void (*onPacket)(void*, udp_pcb*, pbuf*, const ip_addr_t*, uint16_t);
+static udp_pcb* udp_new(){ return &pcb; }
+static int udp_connect(udp_pcb*, ip_addr_t*, int){ return 0; }
+static pbuf* pbuf_alloc(int,int,int){ return &packet; }
+static int pbuf_take(pbuf* p, void* data, int n){ memcpy(p->data,data,n); return 0; }
+static int pbuf_copy_partial(pbuf* p, void* dst, int n, int){ memcpy(dst,p->data,n); return n; }
+static void pbuf_free(pbuf*){}
+static void udp_recv(udp_pcb*, decltype(onPacket) cb, void*){ onPacket=cb; }
+static int udp_send(udp_pcb*, pbuf*){ return 0; }
+static void udp_remove(udp_pcb*){ onPacket=nullptr; }
+#define IOTAWATT_BUILD_UTC 1797033600UL
+#define IOTAWATT_BUILD_UNTIL 2743804800UL
+static int rotations;
+static bool rotateLogs(uint32_t){ ++rotations; return true; }
+namespace Boot { static bool low; bool rtcLow(){ return low; } void setRtcLow(bool v){ low = v; } }
+#include "timeServices.cpp"
 
 static uint32_t ntpOf(uint64_t unixTime){ return (uint32_t)(unixTime + NTP_UNIX_OFFSET); }
 
@@ -65,38 +134,6 @@ static void test_overlong_and_bad_names(void){
 }
 
 
-static void test_accepts_2018_through_2106(void){
-  const uint64_t ok[] = {1527811200ULL,   // 2018-06-01
-                         1795561084ULL,   // 2026-11-24
-                         1830384000ULL,   // 2028-01-02 (rejected before the fix)
-                         2208988800ULL,   // 2040-01-01, NTP era 1
-                         4102444800ULL};  // 2100-01-01
-  for(uint64_t t : ok){
-    TEST_ASSERT_TRUE(ntpReplyPlausible(0x24, ntpOf(t)));
-    TEST_ASSERT_EQUAL_UINT32((uint32_t)t, ntpOf(t) - NTP_UNIX_OFFSET);   // uint32 math recovers UNIX time
-  }
-}
-static void test_rejects_before_2018(void){
-  TEST_ASSERT_FALSE(ntpReplyPlausible(0x24, ntpOf(1514678400ULL)));    // 2017-12-31
-}
-static void test_rejects_unsynchronized_server(void){
-  TEST_ASSERT_FALSE(ntpReplyPlausible(0xE4, ntpOf(1795561084ULL)));    // leap indicator 3
-}
-static void test_rejects_zero_transmit_time(void){
-  TEST_ASSERT_FALSE(ntpReplyPlausible(0x24, 0));
-}
-
-// Every flags value and a sweep of transmit times: only LI=3, zero and pre-2018 are rejected.
-static void test_exhaustive_flags_and_sweep(void){
-  for(int flags = 0; flags < 256; flags++){
-    for(uint64_t t = 1400000000ULL; t < 4294967296ULL; t += 97000003ULL){
-      bool expect = ((flags >> 6) != 3) && (t >= UNIX2018);
-      TEST_ASSERT_EQUAL_INT(expect, ntpReplyPlausible((uint8_t)flags, ntpOf(t)));
-    }
-    TEST_ASSERT_FALSE(ntpReplyPlausible((uint8_t)flags, 0));
-  }
-}
-
 // B72: a source whose servers never answer is left after NTP_FALLBACK_FAILURES failures in a row, in
 // order configured -> DHCP -> defaults -> configured again; a success goes back to the preferred order.
 // Simulates timeSync: each attempt asks ntpServerName(from), fails or not, then ntpFallback().
@@ -150,13 +187,296 @@ static void test_sync_due(void){
   TEST_ASSERT_TRUE(ntpSyncDue(5, 0xFFFFFF00u, 3600) == false);   // across the uint32 wrap: 261 s
 }
 
+static void test_unset_clock_deadlines(){
+  hostMillis = 100000;
+  uint32_t when = UTCtime() + 60;
+  TEST_ASSERT_GREATER_THAN_UINT32(1000, when);
+  TEST_ASSERT_EQUAL_UINT64(hostMillis + 60000, millisAtUTCTime(when));
+  hostMillis = 0;
+}
+
+static void test_calendar_integrity(){
+  Wire = {};
+  RTC chip;
+  TEST_ASSERT_TRUE(chip.begin());
+  TEST_ASSERT_TRUE(chip.adjust(DateTime(2028,2,29,0,0,12)));
+  TEST_ASSERT_TRUE(Wire.stoppedWrite && !(Wire.reg[0] & 0x20));
+  Wire.reg[2] = 0x60; // restore standard power management, leave clock running
+  bool low, switched; uint32_t epoch;
+  TEST_ASSERT_TRUE(chip.readTime(epoch, low, switched));
+  TEST_ASSERT_EQUAL_UINT8(0, Wire.reg[2]);
+  RTC older;
+  Wire.m41 = true;
+  TEST_ASSERT_TRUE(older.begin());
+  TEST_ASSERT_TRUE(older.adjust(DateTime(2028,2,29,0,0,12)));
+  TEST_ASSERT_TRUE(older.readTime(epoch, low, switched));
+  Wire.reg[15] = 4;
+  TEST_ASSERT_FALSE(older.readTime(epoch, low, switched));
+}
+
+static void test_pcf_holdover(){
+  Wire = {};
+  TEST_ASSERT_TRUE(rtc.begin());
+  TEST_ASSERT_TRUE(rtc.adjust(DateTime(2028,2,29,0,0,12)));
+  auto r = Wire.reg;
+  r[3] = 0x92;                            // OS with otherwise valid seconds
+  TEST_ASSERT_FALSE(checkRTC());
+  r[3] = 0x1a;                            // used to decode as 20 seconds
+  TEST_ASSERT_FALSE(checkRTC());
+  r[3] = 0x12; r[2] = 4;
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(RTClowBat);
+  r[2] = 0; Wire.shortRead = true;
+  TEST_ASSERT_FALSE(checkRTC()); Wire.shortRead = false;
+  TEST_ASSERT_EQUAL_INT(1, alarms);
+  r[2] = 8;                               // switchover, not oscillator stop
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(powerFailRestart);
+  TEST_ASSERT_FALSE(RTCrunning || timeValid || RTClowBat);
+  hostMillis += 1200;
+  TEST_ASSERT_FALSE(checkRTC());          // stuck
+  TEST_ASSERT_TRUE(checkRTC());
+  Current_log.open = false;
+  History_log.key = DateTime(2028,2,29,0,1,14).unixtime();
+  hostMillis += 1200; r[3]++;
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(timeValid); // even with future History and unavailable Current
+  hostMillis += 60998; r[4] = 1; r[3] = 0x15; // 62 ticks near a phase boundary
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(RTCrunning && timeValid && !ntpSynced);
+  Current_log.open = true; History_log.key = 0;
+  uint64_t epochMs = clocks.map.utc(hostMillis);
+  TEST_ASSERT_EQUAL_UINT(TP::Rtc, timeStatus().source);
+  hostMillis += 2ULL << 32;
+  TEST_ASSERT_EQUAL_UINT32((epochMs + (2ULL << 32)) / 1000, UTCtime());
+  TEST_ASSERT_FALSE(checkRTC());
+  TEST_ASSERT_TRUE(timeValid && !RTCrunning);
+}
+
+static void test_dns_timeout_and_sync(){
+  hostMillis = 2000; rtcSampleMs = millis(); rtcSample = 0;
+  timeValid = false; clocks = ClockState{}; Wire.nack = true;
+  ip_addr_t server = 1;
+  TEST_ASSERT_EQUAL_UINT(10, timeSync(nullptr));
+  auto stale = cookie;
+  hostMillis += 2999; TEST_ASSERT_EQUAL_UINT(10, timeSync(nullptr));
+  hostMillis++; TEST_ASSERT_EQUAL_UINT(1000, timeSync(nullptr));
+  hostMillis += 5000; timeSync(nullptr);
+  dns(nullptr, &server, stale);
+  timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
+  dns(nullptr, &server, cookie); timeSync(nullptr);
+  TEST_ASSERT_TRUE(onPacket != nullptr);
+  hostMillis += 3000; timeSync(nullptr);
+  TEST_ASSERT_TRUE(!onPacket && !timeValid);
+  hostMillis += 5000; timeSync(nullptr);
+  auto reply = [&](uint32_t epoch, uint8_t flags = 0x24, uint8_t stratum = 1){
+    dns(nullptr, &server, cookie); timeSync(nullptr);
+    TEST_ASSERT_TRUE(onPacket != nullptr);
+    packet.data[0] = flags; packet.data[1] = stratum;
+    memcpy(packet.data+24, packet.data+40, 8);
+    uint32_t tx = htonl(ntpOf(epoch));
+    memcpy(packet.data+40, &tx, 4); memset(packet.data+44, 0, 4);
+    onPacket(nullptr, &pcb, &packet, &server, 123);
+    timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
+  };
+  const uint32_t rollover = uint32_t(0 - NTP_UNIX_OFFSET);
+  reply(rollover); TEST_ASSERT_FALSE(timeValid);        // zero transmit time
+  hostMillis += 5000; timeSync(nullptr); reply(rollover + 3);
+  TEST_ASSERT_FALSE(timeValid);                         // era 1 with 2026 build
+  Current_log.open = History_log.open = false;          // A6: failed logs never gate time
+  hostMillis += 5000; timeSync(nullptr); reply(1800000000);
+  TEST_ASSERT_FALSE(timeValid);
+  server = 2;
+  hostMillis += 5000; timeSync(nullptr); reply(1800000005);
+  TEST_ASSERT_TRUE(timeValid && ntpSynced && !RTCrunning);
+  TEST_ASSERT_EQUAL_UINT32(1800000005, UTCtime());
+  TEST_ASSERT_EQUAL_UINT(TP::Ntp2, timeStatus().source);
+  Current_log.open = History_log.open = true;
+  Current_log.key = UTCtime() + 500;
+  timeSync(nullptr); TEST_ASSERT_TRUE(timeStatus().ahead);
+  Current_log.key = 0;
+  timeSync(nullptr); TEST_ASSERT_FALSE(timeStatus().ahead);
+}
+
+static void test_single_then_independent_probe(){
+  // Exercise each reason independently: warm-boot label, sticky label
+  // with a weak marker, and a future log with a daily configured interval.
+  for(auto label : {TP::RtcLow, TP::Ntp2, TP::Rtc}){
+    ntp = {}; clocks = ClockState{}; hostMillis = 2000;
+    timeValid = RTCrunning = true; Boot::low = label == TP::Ntp2;
+    auto source = label == TP::Rtc ? ntpDHCP : ntpConfigured;
+    ntpServers = source == ntpConfigured ? "router.lan" : nullptr;
+    dhcpServer = source == ntpDHCP ? 1 : 0;
+    clocks.policy.status.source = label;
+    clocks.map.offset = 1800000000000LL;
+    timeSynchInterval = 86400;
+    uint32_t start = label == TP::Rtc ? 3600 : 0;
+    Current_log.key = start ? UTCtime()+start+900 : 0;
+    clocks.lastExtra = start ? 1 : 0;
+    auto answer = [&](ip_addr_t ip){
+      dns(nullptr,&ip,cookie); timeSync(nullptr);
+      TEST_ASSERT_NOT_NULL(onPacket);
+      packet.data[0]=0x24; packet.data[1]=1;
+      memcpy(packet.data+24,packet.data+40,8);
+      uint32_t tx = htonl(ntpOf(UTCtime()));
+      memcpy(packet.data+40,&tx,4); memset(packet.data+44,0,4);
+      onPacket(nullptr,&pcb,&packet,&ip,123);
+      timeSync(nullptr);
+    };
+    for(int seconds : {2,7,62,117,122}){
+      hostMillis = (start+seconds)*1000;
+      rtcSampleMs = millis(); rtcSample = UTCtime();
+      TEST_ASSERT_EQUAL_UINT(10,timeSync(nullptr));
+      TEST_ASSERT_EQUAL(seconds==122 ? ntpDefault : source, ntp.source);
+      answer(seconds==122 ? 2 : 1);
+      if(seconds==117) TEST_ASSERT_EQUAL(label,timeStatus().source);
+    }
+    TEST_ASSERT_TRUE(!Boot::low && timeStatus().source==TP::Ntp2 && RTCrunning);
+    hostMillis += 5000;
+    TEST_ASSERT_EQUAL_UINT(1000,timeSync(nullptr)); // no third probe
+    TEST_ASSERT_EQUAL(Idle,ntp.phase);
+  }
+  ntpServers=nullptr; dhcpServer=0; Current_log.key=0; timeSynchInterval=3600;
+}
+
+// A slow rotation used to expire the six-hour vote between pool visits.
+// Configured and DHCP can both be the same router. Only the pool adds IPs.
+static void test_dispute_revisits_pool(){
+  for(unsigned mode : {1,2,3}){
+    ntp = {}; clocks = {}; hostMillis = 0;
+    ntpServers = mode & 1 ? "router.lan" : nullptr;
+    dhcpServer = mode & 2;
+    timeValid = RTCrunning = true; Boot::low = false;
+    clocks.policy.status.source = TP::Rtc;
+    clocks.map.offset = 1800007200000LL; // trusted RTC two hours fast
+    uint64_t last[4] = {}, maxGap = 0;
+    unsigned queries = 0;
+    while(timeStatus().source != TP::Ntp2 && hostMillis < 390*TP::minute){
+      rtcSample = UTCtime(); rtcSampleMs = millis();
+      uint32_t delayMs = timeSync(nullptr);
+      if(ntp.phase == Resolving){
+        ++queries;
+        auto& at = last[ntp.source];
+        maxGap = std::max(maxGap, hostMillis - at);
+        at = hostMillis;
+        ip_addr_t ip = ntp.source == ntpDefault ? 10 + ntp.index % 4 : 2;
+        dns(nullptr,&ip,cookie);
+      } else if(ntp.phase == Waiting){
+        packet.data[0]=0x24; packet.data[1]=1;
+        memcpy(packet.data+24,packet.data+40,8);
+        uint32_t tx = htonl(ntpOf(1800000000 + hostMillis/1000));
+        memcpy(packet.data+40,&tx,4); memset(packet.data+44,0,4);
+        onPacket(nullptr,&pcb,&packet,&ntp.server,123);
+      }
+      hostMillis += delayMs;
+    }
+    TEST_ASSERT_EQUAL(TP::Ntp2,timeStatus().source);
+    TEST_ASSERT_TRUE(hostMillis >= 6*TP::hour && hostMillis < 390*TP::minute);
+    TEST_ASSERT_TRUE(last[ntpDefault] && maxGap <= 45*TP::minute && queries <= 130);
+    TEST_ASSERT_EQUAL(5,clocks.disputeMinutes);
+    TEST_ASSERT_UINT32_WITHIN(1,1800000000 + hostMillis/1000,UTCtime());
+  }
+  ntpServers = nullptr; dhcpServer = 0;
+}
+
+// Drive the real write-back path. Every successful trim resets the simulated
+// crystal drift, not the independent provenance of a previously trusted RTC.
+static void test_single_server_drift_keeps_veto(){
+  for(int ppm : {-20,20}){
+    clocks = {}; ntp = {}; Wire = {}; Boot::low = false;
+    TEST_ASSERT_TRUE(rtc.begin());
+    clocks.policy.status.source = TP::Rtc;
+    clocks.map.offset = 1800000000000LL;
+    timeValid = true;
+    int drift = 0, writes = 0;
+    for(unsigned i=0; i<=30*24*12; ++i){
+      hostMillis = i*5*TP::minute;
+      if(i) drift += ppm*300;
+      rtcSample = (clocks.map.utc(hostMillis) + drift)/1000;
+      rtcSampleMs = millis(); RTCrunning = true;
+      ntp.server = 1; ntp.seconds = ntpOf(UTCtime());
+      consume(hostMillis,0);
+      if(!RTCrunning){ ++writes; drift = 0; }
+      TEST_ASSERT_FALSE(Boot::rtcLow());
+    }
+    TEST_ASSERT_TRUE(writes > 0);
+    hostMillis += TP::hour;
+    rtcSampleMs = millis(); rtcSample = UTCtime(); RTCrunning = true;
+    ntp.seconds = ntpOf(UTCtime()+7200);
+    for(int ip : {2,3}){
+      ntp.server = ip;
+      TEST_ASSERT_FALSE(consume(hostMillis,0));
+    }
+    TEST_ASSERT_TRUE(timeStatus().conflict && timeStatus().source == TP::Rtc);
+  }
+}
+
+static void test_auto_rotation(){
+  clocks = ClockState{}; hostMillis = 0; Boot::low = false;
+  timeValid = RTCrunning = true;
+  clocks.map.offset = clocks.policy.pairOffset = 1800000000000LL;
+  clocks.policy.status.source = TP::Ntp2;
+  History_log.key = 1802000000; Current_log.key = 0;
+  int notices = alarms;
+  for(int i = 0; i <= 168; ++i){
+    hostMillis = i * TP::hour;
+    clocks.policy.lastPair = rtcSampleMs = hostMillis;
+    rtcSample = UTCtime();
+    checkLogs(hostMillis);
+    TEST_ASSERT_EQUAL_INT(i == 168, rotations);
+  }
+  TEST_ASSERT_EQUAL_INT(notices + 1, alarms);
+  TEST_ASSERT_EQUAL_INT(1, Boot::restarts);
+  History_log.key = 0;
+}
+
+static void test_rotation_drift_and_outages(){
+  for(int ppm : {-20,20}){
+    clocks = ClockState{}; Boot::restarts = rotations = 0; Boot::low = false;
+    timeValid = RTCrunning = true; History_log.key = 1802000000;
+    clocks.map.offset = clocks.policy.pairOffset = 1800000000900LL;
+    clocks.policy.status.source = TP::Ntp2;
+    int drift = 0;
+    for(int h=0;h<=169;++h){
+      hostMillis = h*TP::hour;
+      bool online = h%24 != 10 && h%24 != 11;
+      WiFi.connected = online;
+      if(online) clocks.policy.lastPair = hostMillis;
+      if(h) drift += ppm*3600/1000;
+      rtcSampleMs = hostMillis;
+      rtcSample = (clocks.map.utc(hostMillis) + drift)/1000;
+      if(online && TP::magnitude(int64_t(rtcSample)-UTCtime())>=3){
+        rtcSample = UTCtime(); drift = 0;
+      }
+      checkLogs(hostMillis);
+      TEST_ASSERT_EQUAL_INT(h>=168, rotations);
+    }
+    TEST_ASSERT_EQUAL_INT(1,Boot::restarts);
+    History_log.key = 0;
+  }
+}
+
+static void test_low_provenance_and_offline_slew(){
+  clocks = ClockState{}; Wire = {}; hostMillis = 0;
+  timeValid = ntpSynced = RTCrunning = false; rtcSample = 0;
+  disciplineRTC(1800000000, 0, true);
+  TEST_ASSERT_TRUE(Boot::rtcLow());
+  rtcSample = 0;                                 // warm restart
+  TEST_ASSERT_TRUE(checkRTC());
+  hostMillis = 1200; Wire.reg[3]++;
+  TEST_ASSERT_TRUE(checkRTC());
+  TEST_ASSERT_EQUAL_UINT(TP::RtcLow, timeStatus().source);
+  TEST_ASSERT_EQUAL_UINT32(1800000001, UTCtime());
+  disciplineRTC(1800000010, hostMillis, false);
+  TEST_ASSERT_FALSE(Boot::rtcLow());
+  WiFi.connected = false;
+  hostMillis += 1200;
+  Wire.reg[3]++;
+  auto before = clocks.map.utc(hostMillis);
+  TEST_ASSERT_TRUE(checkRTC());
+  TEST_ASSERT_EQUAL_INT64(before,clocks.map.utc(hostMillis)); // no offline step
+  TEST_ASSERT_TRUE(clocks.map.change > 0);
+  WiFi.connected = true;
+}
+
 int main(int, char**){
   UNITY_BEGIN();
-  RUN_TEST(test_accepts_2018_through_2106);
-  RUN_TEST(test_rejects_before_2018);
-  RUN_TEST(test_rejects_unsynchronized_server);
-  RUN_TEST(test_rejects_zero_transmit_time);
-  RUN_TEST(test_exhaustive_flags_and_sweep);
   RUN_TEST(test_default_servers_rotate);
   RUN_TEST(test_dhcp_servers);
   RUN_TEST(test_configured_servers_win);
@@ -164,5 +484,15 @@ int main(int, char**){
   RUN_TEST(test_fallback_when_a_source_never_answers);
   RUN_TEST(test_fallback_skips_empty_sources);
   RUN_TEST(test_sync_due);
+  RUN_TEST(test_unset_clock_deadlines);
+  RUN_TEST(test_calendar_integrity);
+  RUN_TEST(test_pcf_holdover);
+  RUN_TEST(test_dns_timeout_and_sync);
+  RUN_TEST(test_single_server_drift_keeps_veto);
+  RUN_TEST(test_single_then_independent_probe);
+  RUN_TEST(test_auto_rotation);
+  RUN_TEST(test_rotation_drift_and_outages);
+  RUN_TEST(test_low_provenance_and_offline_slew);
+  RUN_TEST(test_dispute_revisits_pool);
   return UNITY_END();
 }

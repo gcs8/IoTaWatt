@@ -13,7 +13,7 @@ enum priorities: byte { priorityLow=2,
 typedef std::function<uint32_t(struct serviceBlock*)> Service;
 struct serviceBlock {                  // Scheduler/Dispatcher list item (see comments in Loop)
   serviceBlock* next;                  // Next serviceBlock in list
-  uint32_t scheduleTime;               // Time in millis to dispatch
+  uint64_t scheduleTime;               // Monotonic deadline while queued
   Service service;                     // the Service function
   void *serviceParm;                   // Service specific parameter
   priorities priority;                 // All things equal tie breaker

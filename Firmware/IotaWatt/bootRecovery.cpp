@@ -2,6 +2,7 @@
 #include "IotaWatt.h"
 #endif
 #include "bootLedger.h"
+#include "monotonic.h"
 
 namespace Boot {
 Ledger ledger;
@@ -10,20 +11,30 @@ Progress progress;
 static int slot;
 static volatile bool restarting;
 
-// RTC_USER_MEM is word addressed. Never touch eboot (0..31), spare (64..95) or trace (96..127).
 static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
 
 // Also called in Ticker/SYS context. No allocation, logging, yielding or peripheral I/O.
 static void save(){
   ledger.magic = Ledger::schema;
   ledger.generation++;
-  ledger.uptimeMs = millis();
+  const uint64_t now = monotonicMillis();
+  ledger.uptimeMs = now;
+  ledger.uptimeHigh = now >> 32;
   ledger.crc = ledger.checksum();
   uint32_t words[16];
   memcpy(words, &ledger, sizeof words);
   slot ^= 1;
   volatile uint32_t* dest = address(slot);
   for(int i = 0; i < 16; i++) dest[i] = words[i];    // CRC last; previous slot remains valid
+}
+
+// Use an existing CRC-covered spare. Cleared by Ledger::begin on power-on.
+static constexpr uint32_t lowMarker = 0x4c4f5701;
+bool rtcLow(){ return ledger.rtcLowMarker == lowMarker; }
+void setRtcLow(bool low){
+  if(restarting || low == rtcLow()) return;
+  ledger.rtcLowMarker = low ? lowMarker : 0;
+  save();
 }
 
 void begin(uint8_t reason, const char* build){
@@ -55,12 +66,12 @@ void begin(uint8_t reason, const char* build){
   save();
 }
 
-void recorded(){ progress.record(millis()); }
+void recorded(){ progress.record(monotonicMillis()); }
 
 void dispatched(){
-  uint32_t now = millis();
+  uint64_t now = monotonicMillis();
   bool changed = progress.dispatch(ledger, now);
-  if(!restarting && (changed || now - ledger.uptimeMs >= 1000)){
+  if(!restarting && (changed || now - ledger.uptime() >= 1000)){
     ledger.minHeap = min(ledger.minHeap, uint32_t(ESP.getFreeHeap()));
     ledger.minBlock = min(ledger.minBlock, uint32_t(ESP.getMaxFreeBlockSize()));
     save();
@@ -87,6 +98,6 @@ void restart(Tag tag){
 
 void supervise(){
   // Cover setup and yielding handlers even before logging starts. Allow the bounded OTA lease.
-  if(millis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
+  if(monotonicMillis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
 }
 }

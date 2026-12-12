@@ -228,20 +228,14 @@ class RTC {
         TwoWire *RTCWireBus;
         RTCmodel _model = unknown;
         uint8_t _RTCaddr = PCF8523_ADDR;
-        void readBytes(uint8_t memoryAddress, uint8_t len = 1);
+        bool readBytes(uint8_t reg, uint8_t* data, uint8_t len);
+        bool writeBytes(const uint8_t* data, uint8_t len);
 
     public:
-        boolean begin(TwoWire *wireInstance = &Wire);
-        boolean isRunning();
-        boolean lostPower();
-        void resetLostPower();
-        void adjust(const DateTime &dt);
-        DateTime now();
-        boolean lowBattery();
-        void stop();
+        bool begin(TwoWire* wireInstance = &Wire);
+        bool readTime(uint32_t& epoch, bool& low, bool& switched);
+        bool adjust(const DateTime& dt);
         String model();
         boolean isPCF8525();
         boolean isM41T81();
-
-        void dumpRegs(TwoWire *wireInstance = &Wire);
 };

@@ -7,8 +7,11 @@
 #include "uploaders/Uploader_Registry.h"
 #endif
 #include "webGuard.h"
+#include "monotonic.h"
+#include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
+#include "sdDelete.h"
 #include "releaseVersion.h"
 
 
@@ -127,7 +130,7 @@ bool requestChangesState(const String& uri){
     if(uri == F("/update")) return true;                          // installs a release
     if(uri == F("/command")){
       return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
-             server.hasArg(F("deletelog")) || server.hasArg(F("safemode"));
+             server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode"));
     }
   }
   return false;
@@ -612,7 +615,7 @@ void handleFileUpload(){
       }
     }
     partPath = upload.filename + F(".part");
-    SD.remove(partPath.c_str());
+    if(!sdRemove(partPath)) return returnFail(F("Unsafe SD delete"), 409);
     if( ! (uploadFile = SD.open(partPath.c_str(), FILE_WRITE))){
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
@@ -630,7 +633,7 @@ void handleFileUpload(){
     if(uploadFile){
       uploadFile.close();
       if(uploadFailed){
-        SD.remove(partPath.c_str());
+        sdRemove(partPath.c_str());
         return;
       }
       if(SD.exists(upload.filename.c_str())){
@@ -638,14 +641,17 @@ void handleFileUpload(){
         bool directory = old && old.isDirectory();
         if(old) old.close();
         if(directory){                    // a directory of that name: refuse, keep everything as it was
-          SD.remove(partPath.c_str());
+          sdRemove(partPath.c_str());
           uploadFailed = true;
           return;
         }
-        SD.remove(upload.filename.c_str());
+        if(!sdRemove(upload.filename)){
+          uploadAccepted = false;
+          return returnFail(F("Unsafe SD delete"), 409);
+        }
       }
       if( ! uploadPutInPlace(partPath.c_str(), upload.filename.c_str())){
-        SD.remove(partPath.c_str());
+        sdRemove(partPath.c_str());
         uploadFailed = true;
         return;
       }
@@ -674,7 +680,7 @@ void handleFileUpload(){
           }
           if(nameKept){
             newConfig.close();
-            SD.remove(upload.filename.c_str());
+            sdRemove(upload.filename.c_str());
             uploadAccepted = false;                  // handleUploadDone() sends nothing more
             server.send(409, txtPlain_P, F("This configuration is for another device (a different name). With passwords set, the name can't change: remove the passwords to restore it."));
             return;
@@ -689,7 +695,7 @@ void handleFileUpload(){
   } else if(upload.status == UPLOAD_FILE_ABORTED){
     if(uploadFile){
       uploadFile.close();
-      SD.remove(partPath.c_str());
+      sdRemove(partPath.c_str());
     }
     uploadAccepted = uploadFailed = uploadStarted = false;      // the core calls no final handler after this
     log("WebServer: Upload aborted: %s", upload.filename.c_str());
@@ -719,31 +725,22 @@ void handleSpiffsUpload(){
   }
 }
 
-void deleteRecursive(String path){
-  File file = SD.open((char *)path.c_str());
+bool deleteRecursive(String path){
+  File file = SD.open(path.c_str());
   if(!file.isDirectory()){
     file.close();
-    SD.remove((char *)path.c_str());
-    return;
+    return sdRemove(path);
   }
-
   file.rewindDirectory();
-  while(true) {
-    File entry = file.openNextFile();
-    if (!entry) break;
-    String entryPath = path + "/" +entry.name();
-    if(entry.isDirectory()){
-      entry.close();
-      deleteRecursive(entryPath);
-    } else {
-      entry.close();
-      SD.remove((char *)entryPath.c_str());
-    }
+  while(File entry = file.openNextFile()){
+    String child = path + "/" + entry.name();
+    bool directory = entry.isDirectory();
+    entry.close();
+    if(!(directory ? deleteRecursive(child) : sdRemove(child))) return false;
     yield();
   }
-
-  SD.rmdir((char *)path.c_str());
   file.close();
+  return SD.rmdir(path.c_str());
 }
 
 void handleDelete(){
@@ -772,7 +769,7 @@ void handleDelete(){
     returnFail("Restricted File", 403);
     return;
   }
-  deleteRecursive(path);
+  if(!deleteRecursive(path)) return returnFail(F("Unsafe SD delete"), 409);
   returnOK();
 }
 
@@ -925,8 +922,18 @@ void handlePasswords(){
   return;
 }
 
+static auto timeSourceName(TimePolicy::Source source){
+  switch(source){
+    case TimePolicy::Rtc:    return F("rtc");
+    case TimePolicy::RtcLow: return F("rtc_low");
+    case TimePolicy::Ntp1:   return F("ntp1");
+    case TimePolicy::Ntp2:   return F("ntp2");
+    default:                 return F("none");
+  }
+}
+
 static void bootStats(JsonObject stats, const Boot::Ledger& boot){
-  stats[F("uptime_ms")] = boot.uptimeMs;
+  stats[F("uptime_ms")] = boot.uptime();
   stats[F("min_heap")] = boot.minHeap;
   stats[F("min_block")] = boot.minBlock;
   stats[F("reset_reason")] = boot.reason;
@@ -960,9 +967,9 @@ void handleStatus(){
       trace(T_WEB,14);
       stats[F("starttime")] = programStartTime;
       trace(T_WEB,14);
-      stats[F("currenttime")] = UTCtime();
+      stats[F("currenttime")] = timeValid ? UTCtime() : 0;
       trace(T_WEB,14);
-      stats[F("runseconds")] = UTCtime()-programStartTime;
+      stats[F("runseconds")] = monotonicMillis() / 1000;
       trace(T_WEB,14);
       stats[F("stack")] = ESP.getFreeHeap();
       trace(T_WEB,14);
@@ -972,10 +979,24 @@ void handleStatus(){
       stats[F("frequency")] = frequency;
       trace(T_WEB,14);
       stats[F("lowbat")] = RTClowBat;
+      stats[F("rtc_ok")] = RTCrunning;
+      stats[F("rtc_lowbat")] = RTClowBat;
+      const auto& clock = timeStatus();
+      stats[F("time_source")] = timeSourceName(clock.source);
+      stats[F("time_conflict")] = clock.conflict;
+      stats[F("log_ahead")] = clock.ahead;
+      if(monotonicMillis() < clock.step.expires){
+        JsonObject step = stats[F("time_step")].to<JsonObject>();
+        step[F("when")] = clock.step.when;
+        step[F("delta")] = clock.step.delta;
+        step[F("source")] = timeSourceName(clock.step.source);
+      } else stats[F("time_step")] = nullptr;
+      stats[F("time_valid")] = timeValid;
+      stats[F("ntp_synced")] = ntpSynced;
       stats[F("sd_ok")] = hasSD;
       stats[F("log_failed")] = logFailed;
       stats[F("log_pending")] = Boot::progress.logPending;
-      if(Boot::progress.haveRecord) stats[F("log_age_s")] = uint32_t(millis() - Boot::progress.written) / 1000;
+      if(Boot::progress.haveRecord) stats[F("log_age_s")] = (monotonicMillis() - Boot::progress.written) / 1000;
       else stats[F("log_age_s")] = nullptr;
       stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
       stats[F("tier")] = uint8_t(Boot::ledger.tier);
@@ -1098,7 +1119,7 @@ void handleStatus(){
     if(hasSD && server.hasArg(F("wifi"))){
       trace(T_WEB,19,1);
       JsonObject wifi = root[F("wifi")].to<JsonObject>();
-      wifi[F("connecttime")] = wifiConnectTime;
+      wifi[F("connecttime")] = timeValid ? wifiConnectTime : 0;
       if(wifiConnectTime){
         wifi[F("SSID")] = WiFi.SSID();
         String ip = WiFi.localIP().toString();
@@ -1142,6 +1163,17 @@ void handleVcal(){
 }
 
 void handleCommand(){
+  if(server.arg(F("rotatelogs")) == F("yes")){
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    if(!timeValid || !timeStatus().ahead) return returnFail(F("No log ahead"), 409);
+    if(rotateLogs(UTCtime())) returnOK();
+    else {
+      log("Clock recovery: log rotation failed");
+      returnFail(F("Log rotation failed"), 500);
+    }
+    delay(100);
+    return Boot::restart(Boot::Admin);
+  }
   trace(T_WEB,2); 
   if(server.arg(F("safemode")) == F("exit")){
     // authAdmin alone also admits an unconfigured device. Require an actual Digest login.
@@ -1208,30 +1240,23 @@ void handleCommand(){
     trace(T_WEB,21); 
     String arg = server.arg(F("deletelog"));
     log("deletelog=%s command received.", arg.c_str());
-    if(arg == "current"){
-      trace(T_WEB,21); 
-      Current_log.end();
-      deleteRecursive(IOTA_CURRENT_LOG_PATH);
-    } 
-    else if(arg == "history"){
-      trace(T_WEB,22); 
-      History_log.end();
-      deleteRecursive(IOTA_HISTORY_LOG_PATH);
+    bool current = arg == F("current") || arg == F("both");
+    bool history = arg == F("history") || arg == F("both");
+    if(!current && !history) return returnFail(F("Specify current, history, or both."), 400);
+    if(current && history){
+      current = SD.exists(IOTA_CURRENT_LOG_PATH);
+      history = SD.exists(IOTA_HISTORY_LOG_PATH);
     }
-    else if(arg == "both"){
-      trace(T_WEB,23);
-      Current_log.end();
-      deleteRecursive(IOTA_CURRENT_LOG_PATH);
-      History_log.end();
-      deleteRecursive(IOTA_HISTORY_LOG_PATH);
-    }
-    else {
-      server.send(400, txtPlain_P, F("Specify current, history, or both."));
-      return;
-    }
-    server.send(200, txtPlain_P, "ok");
+    // Preflight both *before* retiring either writer, then check again at unlink.
+    if((current && !sdCanRemove(IOTA_CURRENT_LOG_PATH, &Current_log)) ||
+       (history && !sdCanRemove(IOTA_HISTORY_LOG_PATH, &History_log)))
+      return returnFail(F("Unsafe SD delete"), 409);
+    bool ok = (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
+              (!current || sdRemove(IOTA_CURRENT_LOG_PATH)) && (!history || sdRemove(IOTA_HISTORY_LOG_PATH));
+    if(ok) server.send(200, txtPlain_P, F("ok"));
+    else returnFail(F("SD delete failed"), 409);
     delay(1000);
-    Boot::restart(Boot::Admin);
+    return Boot::restart(Boot::Admin);
   }
   server.send(400, txtPlain_P, F("Unrecognized request"));
 }
@@ -1337,7 +1362,7 @@ void handleQuery(){
   if(!hasSD || !validConfig) return unavailable();
   // Series discovery uses configuration only, even during log recovery.
   if(!server.arg(F("show")).equalsIgnoreCase("series") &&
-     (logFailed || Boot::ledger.tier == Boot::Restricted || !RTCrunning || !Current_log.isOpen())) return unavailable();
+     (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
   CSVquery* query = new CSVquery();
   if( ! query->setup()){
@@ -1470,6 +1495,7 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
   return true;
 }
 
+static bool uploadUnsafe = false;
 static bool uploadAuthorized = false;             // this request's upload passed localUpdateCheck()
 static String uploadRequest;                      // that request's Authorization: identifies it in the done handler
 static bool uploadReceived = false;               // and its file part was stored completely
@@ -1489,7 +1515,7 @@ void handleUpdateUpload(){
   static File uploadFile;
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
-    uploadReceived = false;
+    uploadReceived = uploadUnsafe = false;
     uploadSize = 0;
     uploadError = nullptr;
     uploadRequest = server.header(F("Authorization"));
@@ -1499,7 +1525,11 @@ void handleUpdateUpload(){
       return;                                       // reports the upload aborted; no done handler)
     }
     SD.mkdir("download");
-    SD.remove("download/upload.tmp");
+    if(!sdRemove("download/upload.tmp")){
+      uploadUnsafe = true;
+      uploadAuthorized = false;
+      return; // the done handler answers the authorized request once
+    }
     if( ! sdHasRoom(2 * (uint64_t)UPLOAD_MAX_BYTES)){
       uploadError = "the SD card is too full (an update needs 4 MB free)";
       return;
@@ -1528,7 +1558,7 @@ void handleUpdateUpload(){
     else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = "SD card full";
     if(uploadError){
       uploadFile.close();
-      SD.remove("download/upload.tmp");
+      sdRemove("download/upload.tmp");
     }
   }
   else if(upload.status == UPLOAD_FILE_END){
@@ -1541,7 +1571,7 @@ void handleUpdateUpload(){
   }
   else if(upload.status == UPLOAD_FILE_ABORTED){
     if(uploadFile) uploadFile.close();
-    SD.remove("download/upload.tmp");
+    sdRemove("download/upload.tmp");
     uploadAuthorized = false;
   }
 }
@@ -1550,10 +1580,12 @@ void handleUpdateUploadDone(){
         // The file must be this request's own (S13): an earlier request's upload whose done handler the
         // library skipped has a different Authorization. Never carried over.
   bool thisRequest = uploadRequest.length() && server.header(F("Authorization")) == uploadRequest;
+  bool unsafe = thisRequest && uploadUnsafe;
   bool received = thisRequest && uploadAuthorized && uploadReceived;
-  uploadAuthorized = uploadReceived = false;
+  uploadAuthorized = uploadReceived = uploadUnsafe = false;
   uploadRequest = "";
   if(localUpdateAnswer(localUpdateCheck())) return;
+  if(unsafe) return returnFail(F("Unsafe SD delete"), 409);
   if(uploadError){
     log("Updater: upload not stored: %s.", uploadError);
     server.send(413, txtPlain_P, String(F("Upload not stored: ")) + uploadError + ".");
@@ -1568,33 +1600,33 @@ void handleUpdateUploadDone(){
   char header[17] = {0};
   if( ! f || f.read((uint8_t*)header, 16) != 16 || memcmp(header, "IotaWatt", 8) != 0){
     if(f) f.close();
-    SD.remove("download/upload.tmp");
+    sdRemove("download/upload.tmp");
     server.send(400, txtPlain_P, F("Not an IoTaWatt release file."));
     return;
   }
   f.close();
   String version(header + 8);
   if( ! releaseVersionValid(version.c_str())){
-    SD.remove("download/upload.tmp");
+    sdRemove("download/upload.tmp");
     server.send(400, txtPlain_P, F("Invalid version in release header."));
     return;
   }
   if(releaseVersionCompare(version.c_str(), IOTAWATT_VERSION) < 0 && ! server.arg(F("older")).equals("yes")){   // B104
-    SD.remove("download/upload.tmp");
+    sdRemove("download/upload.tmp");
     log("Updater: uploaded release %s is older than %s, not installed.", version.c_str(), IOTAWATT_VERSION);
     server.send(409, txtPlain_P, F("This release is older than the installed firmware. Allow an older version to install it."));
     return;
   }
   String path = "download/" + version + ".bin";
-  SD.remove(path.c_str());
+  if(!sdRemove(path)) return returnFail(F("Unsafe SD delete"), 409);
   if( ! SDFS.rename("download/upload.tmp", path.c_str())){
-    SD.remove("download/upload.tmp");
+    sdRemove("download/upload.tmp");
     server.send(500, txtPlain_P, F("Cannot store the release on the SD card."));
     return;
   }
   log("Updater: uploaded release %s", version.c_str());
   if( ! unpackLocalUpdate(version)){
-    SD.remove(path.c_str());
+    sdRemove(path.c_str());
     server.send(400, txtPlain_P, F("Release not accepted (signature, update key, or format). See the message log."));
     return;
   }
@@ -1602,7 +1634,7 @@ void handleUpdateUploadDone(){
     server.send(500, txtPlain_P, F("Firmware update failed. See the message log."));
     return;
   }
-  SD.remove(path.c_str());                          // installed: the release file isn't needed any more
+  sdRemove(path.c_str());                          // installed: the release file isn't needed any more
   log("Updater: firmware %s installed from upload, restarting.", version.c_str());
   server.sendHeader(F("X-IotaWatt-Version"), version);      // B139: the page compares this with what the
   server.send(200, txtPlain_P, F("Firmware installed, restarting."));   // device reports after the restart
@@ -1614,7 +1646,7 @@ void handleUpdateKey(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String key = server.arg(F("key"));
   if(key.length() == 0){
-    SD.remove(IOTA_UPDATE_KEY_PATH);
+    if(!sdRemove(IOTA_UPDATE_KEY_PATH)) return returnFail(F("Unsafe SD delete"), 409);
     log("Updater: update key removed.");
     server.send(200, txtPlain_P, F("Update key removed."));
     return;
@@ -1628,7 +1660,7 @@ void handleUpdateKey(){
     server.send(400, txtPlain_P, F("The update key must be 64 hexadecimal digits (32 random bytes). Use Generate."));
     return;
   }
-  SD.remove(IOTA_UPDATE_KEY_PATH);
+  if(!sdRemove(IOTA_UPDATE_KEY_PATH)) return returnFail(F("Unsafe SD delete"), 409);
   File f = SD.open(IOTA_UPDATE_KEY_PATH, FILE_WRITE);
   if( ! f){
     server.send(500, txtPlain_P, F("Cannot write the update key."));

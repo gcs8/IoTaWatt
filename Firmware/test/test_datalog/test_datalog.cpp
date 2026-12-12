@@ -84,7 +84,8 @@ static void test_clock_steps_forward(void){
   runUntil(sb, hostUTC + 60);
   hostLog.clear();
   setUTC(hostUTC + 3 * 3600);
-  runUntil(sb, hostUTC + 30);
+  Run step = runUntil(sb, hostUTC + 30);
+  TEST_ASSERT_LESS_THAN_UINT32(10, step.calls);
   TEST_ASSERT_TRUE(Current_log.lastKey() + 10 >= hostUTC);
   TEST_ASSERT_FALSE(logged("behind the last log entry"));
 }

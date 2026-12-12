@@ -261,9 +261,7 @@ extern bool       localAccess;            // true if password not required for l
 #define  SECONDS_PER_SEVENTY_YEARS 2208988800UL
 extern int32_t  localTimeDiff;                 // Local time Difference in minutes
 extern tzRule*  timezoneRule;                  // Rule for DST 
-extern uint32_t programStartTime;;             // Time program started (UnixTime)
-extern uint32_t timeRefNTP;                    // Last time from NTP server (NTPtime)
-extern uint32_t timeRefMs;                     // Internal MS clock corresponding to timeRefNTP
+extern uint32_t programStartTime;              // Time program started (UnixTime)
 extern uint32_t timeSynchInterval;             // Interval (sec) to roll NTP forward and try to refresh
 extern uint32_t statServiceInterval;           // Interval (sec) to invoke statService
 extern uint32_t updaterServiceInterval;        // Interval (sec) to check for software updates

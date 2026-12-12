@@ -6,6 +6,7 @@
 #include "IotaWatt.h"
 #endif
 #include "releaseVersion.h"
+#include "sdDelete.h"
 #include "releaseKey.h"
 #ifdef IOTAWATT_LOCAL_RELEASE_KEY
 #error "IOTAWATT_LOCAL_RELEASE_KEY is now IOTAWATT_RELEASE_KEY (releaseKey.h)"
@@ -321,7 +322,7 @@ bool copyUpdate(String version){
   if( ! updtDir) return false;
   if( ! updtDir.isDirectory()){
     updtDir.close();
-    SD.remove((char*)version.c_str());
+    sdRemove((char*)version.c_str());
     return false;
   }
   File staged;
@@ -347,8 +348,8 @@ bool copyUpdate(String version){
       continue;
     }
     log("Updater: Installing %s", inFile.name());
-    SD.remove(inFile.name());
-    File outFile = SD.open(inFile.name(), FILE_WRITE);
+    File outFile;
+    if(sdRemove(inFile.name())) outFile = SD.open(inFile.name(), FILE_WRITE);
     if( ! outFile){                            // B138: a full card made this null, and every write below
       log("Updater: couldn't create %s, update abandoned.", inFile.name());   // then did nothing, silently
       inFile.close();
@@ -369,7 +370,7 @@ bool copyUpdate(String version){
     outFile.close();
     if( ! written){
       log("Updater: couldn't write %s (card full?), update abandoned.", inFile.name());
-      SD.remove(inFile.name());                // never leave a truncated file where the device expects one
+      sdRemove(inFile.name());                // never leave a truncated file where the device expects one
       delete[] buff;
       return false;
     }

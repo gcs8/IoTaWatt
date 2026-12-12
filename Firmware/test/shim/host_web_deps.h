@@ -18,6 +18,7 @@
 #define IOTA_SYSTEM_DIR       "/iotawatt/"            // as IotaWatt.h
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
+#define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
@@ -88,6 +89,8 @@ inline bool serverAvailable = true;
 inline bool webuiFromSD = false;
 
 // ---- status globals ----
+inline TimePolicy::Status hostTime;
+inline const TimePolicy::Status& timeStatus(){ return hostTime; }
 inline IotaLogRecord statRecord;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;
 inline uint32_t  programStartTime = 0, wifiConnectTime = 0;

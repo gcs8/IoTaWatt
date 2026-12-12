@@ -1,4 +1,5 @@
 #include "Emoncms_uploader.h"
+#include "sdDelete.h"
 Uploader *emoncms = nullptr;
 
 /*****************************************************************************************
@@ -33,7 +34,7 @@ static uint32_t emoncmsReadPosition(uint32_t targetHash){
 }
 
 static void emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
-    SD.remove(EMONCMS_POSITION_FILE);
+    if(!sdRemove(EMONCMS_POSITION_FILE)) return;
     File f = SD.open(EMONCMS_POSITION_FILE, FILE_WRITE);
     if( ! f) return;
     char buf[24];

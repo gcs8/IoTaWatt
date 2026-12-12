@@ -3,6 +3,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include "sdDelete.h"
 
 /**************************************************************************************************
  * Case insensitive string compare.  Works just like strcmp() just case insensitive 
@@ -288,7 +289,7 @@ bool copyFile(const char* dest, const char* source){
         outSPIFFS = true;
         spiffsWrite(destPath.substring(11).c_str(), "", false);        // Create a null file
     } else {
-        if(SD.exists(dest)) SD.remove(dest);
+        if(!sdRemove(dest)) return false;
         outFile = SD.open(destPath, FILE_WRITE);       // was a shadowing local: SD copies wrote nothing
         if( ! outFile){
             inFile.close();

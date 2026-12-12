@@ -1,4 +1,5 @@
 #include "IotaWatt.h"
+#include "monotonic.h"
 #include "ESP8266mDNS.h"
 #include <ESP8266LLMNR.h>
 
@@ -25,7 +26,7 @@ bool wifiSwitchStart(const String& ssid, const String& psk){
   oldSsid = WiFi.SSID();
   oldPsk = WiFi.psk();
   switchSsid = ssid;
-  switchStarted = UTCtime();
+  switchStarted = monotonicMillis() / 1000;
   switching = true;
   log("WiFi: switching from %s to %s (back to %s if not connected within %d s).", oldSsid.c_str(), ssid.c_str(),
       oldSsid.c_str(), WIFI_SWITCH_TIMEOUT_S);
@@ -36,7 +37,7 @@ bool wifiSwitchStart(const String& ssid, const String& psk){
 
 static void wifiSwitchPoll(){
   bool onNew = WiFi.status() == WL_CONNECTED && WiFi.SSID() == switchSsid;
-  switch(wifiSwitchCheck(UTCtime(), switchStarted, onNew)){
+  switch(wifiSwitchCheck(monotonicMillis() / 1000, switchStarted, onNew)){
     case wifiSwitchWaiting: return;
     case wifiSwitchDone:
       log("WiFi: switched to %s.", switchSsid.c_str());
@@ -85,7 +86,9 @@ String wifiScanJson(){
 }
 
 uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
-  static uint32_t lastDisconnect = UTCtime();       // Time of last disconnect
+  // A first RTC/NTP fix while offline must not look like an hour-long outage.
+  const uint32_t now = monotonicMillis() / 1000;
+  static uint32_t lastDisconnect = now;
   const uint32_t restartInterval = 60*60;           // Restart if disconnected this many seconds
   static bool mDNSstarted = false;
   static bool LLMNRstarted = false;
@@ -124,13 +127,13 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
     if(wifiConnectTime){
       trace(T_WiFi,2);
       wifiConnectTime = 0;
-      lastDisconnect = UTCtime();
+      lastDisconnect = now;
       log("WiFi disconnected.");
     }
     else {
       if(switching) wifiSwitchPoll();
-      else wifiRoamDisconnected(UTCtime() - lastDisconnect);   // unlock a roam's access point (wifiRoam.h)
-      if((UTCtime() - lastDisconnect) >= restartInterval){
+      else wifiRoamDisconnected(now - lastDisconnect);   // unlock a roam's access point (wifiRoam.h)
+      if((now - lastDisconnect) >= restartInterval){
         log("WiFi disconnected more than %d minutes, restarting.", restartInterval / 60);
         delay(500);
         Boot::restart(Boot::Wifi);
@@ -167,7 +170,7 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
   purgeAuthSessions();
  
   trace(T_WiFi,99);
-  return UTCtime() + 1;  
+  return 1000;
 }
 
 uint32_t HTTPreserve(uint16_t id, bool lock){
