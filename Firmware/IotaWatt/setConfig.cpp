@@ -67,7 +67,9 @@ static bool mirrorConfig(ConfigFile& config){
 static bool activate(int source, bool migrate, bool mirror){
   ConfigFile config;
   if(!config.open(source) || !config.parse()) return false;
-  if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
+  if(migrate && config.size() > Settings::ConfigMax)
+    log("Config exceeds 16 KiB; using original read-only.");
+  else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
   if(mirror && !mirrorConfig(config)) log("Config: flash mirror not updated.");
   configSource() = source;
   memcpy(configSHA256, config.hash, sizeof config.hash);
@@ -90,7 +92,8 @@ bool loadConfig(){
   if(current >= 0){
     for(int i : {current, 1-current}){
       if(activate(i, false, false)){
-        log("Config: using slot %c%s", 'A'+i, i == current ? "" : " (fallback)");
+        bool fallback = i != current || slots.ioError || slots.lostNewest();
+        log("Config: using slot %c%s", 'A'+i, fallback ? " (fallback)" : "");
         return true;
       }
     }

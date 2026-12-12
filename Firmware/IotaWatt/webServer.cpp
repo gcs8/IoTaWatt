@@ -704,6 +704,11 @@ void handleFileUpload(){
 
   else if(upload.status == UPLOAD_FILE_WRITE){
     if(pendingConfig){
+      if(!uploadFailed && upload.currentSize > Settings::ConfigMax - pendingConfig->length()){
+        uploadFailed = true;
+        uploadAccepted = false;
+        return returnFail(F("Config exceeds the 16 KiB limit."), 413);
+      }
       if(!uploadFailed && !pendingConfig->append(upload.buf, upload.currentSize)) uploadFailed = true;
     } else if(uploadFile) {
       if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;

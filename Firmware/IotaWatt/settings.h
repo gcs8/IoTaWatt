@@ -158,12 +158,25 @@ public:
   }
   void abandon(){ if(out) out.close(); }
 
+  bool publish(){
+    int current = newest();
+    if(!commit(current < 0 ? 1u : generation[current]+1)) return false;
+    // The first copy is already durable. Failure to seed its twin must
+    // not report the whole operation as failed and undo a password in RAM.
+    if(current < 0 && !seedTwin()) log("Settings: only one initial copy saved.");
+    return true;
+  }
+  bool save(const String& text, int keep = -1){
+    if(!text.length() || text.length() > capacity() || !begin(keep)) return false;
+    if(!append((const uint8_t*)text.c_str(), text.length())){ abandon(); return false; }
+    return finish() && publish();
+  }
+private:
   // No commit until the staged file has passed the caller's validation.
   // Recheck the received bytes, not just the checksum of the SD readback.
-  bool publish(){
+  bool commit(uint32_t next){
     if(!written || target < 0 || out || !open(out, target, O_RDWR)) return false;
-    int current = newest();
-    Header h{magic(), current < 0 ? 1u : generation[current]+1, written, 0};
+    Header h{magic(), next, written, 0};
     uint32_t crc = crc32(~0u, &h, offsetof(Header, crc)), received = ~0u;
     if(out.fileSize() != capacity()+sizeof h || !out.seekSet(sizeof h)) return false;
     uint8_t buf[256];
@@ -184,10 +197,20 @@ public:
     generation[target] = h.generation;
     return true;
   }
-  bool save(const String& text, int keep = -1){
-    if(!text.length() || text.length() > capacity() || !begin(keep)) return false;
-    if(!append((const uint8_t*)text.c_str(), text.length())){ abandon(); return false; }
-    return finish() && publish();
+  bool seedTwin(){
+    FatFile first;
+    if(!open(first,target,O_RDONLY) || !first.seekSet(sizeof(Header))) return false;
+    Slots twin(auth ? Auth : Config);
+    if(twin.newest() != target || !twin.begin(target)) return false;
+    uint8_t buf[256];
+    for(size_t left=written; left; ){
+      size_t n = MIN(left, sizeof buf);
+      if(first.read(buf,n) != (int)n || !twin.append(buf,n)){ twin.abandon(); return false; }
+      left -= n;
+    }
+    if(!twin.finish() || twin.payloadCRC != payloadCRC || !twin.commit(1)) return false;
+    generation[twin.target] = 1;
+    return true;
   }
 };
 }

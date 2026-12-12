@@ -69,6 +69,9 @@ static void test_password_file_keeps_its_realm(void){
   TEST_ASSERT_TRUE(authSavePwds());
   String file;
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, file));
+  String backup;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(1, backup));
+  TEST_ASSERT_EQUAL_STRING(file.c_str(),backup.c_str());
   TEST_ASSERT_TRUE_MESSAGE(file.startsWith("realm:house\n"), file.c_str());
   authLoadPwds();                                              // frees what it replaces
   TEST_ASSERT_EQUAL_STRING("house", authRealm);

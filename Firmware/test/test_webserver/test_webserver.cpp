@@ -849,6 +849,16 @@ static void test_config_upload_needs_the_hash(void){
   u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
   TEST_ASSERT_EQUAL_INT(400,server.responses.back().code);
   TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = hash;
+  u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+  u.status = UPLOAD_FILE_WRITE; u.currentSize = sizeof u.buf;
+  memset(u.buf,' ',sizeof u.buf);
+  for(size_t sent=0; sent<=Settings::ConfigMax; sent+=sizeof u.buf) handleFileUpload();
+  u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+  TEST_ASSERT_EQUAL_INT(1,server.responses.size());
+  TEST_ASSERT_EQUAL_INT(413,server.responses.back().code);
+  TEST_ASSERT_EQUAL_INT(0,Settings::Slots(Settings::Config).newest());
 }
 
 static void test_invalid_startup_config_can_be_repaired(){

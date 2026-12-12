@@ -131,11 +131,12 @@ settings. The Status page reminds you when none is set. Setting one is recommend
 
 ## Recovering settings
 
-The first boot with a valid legacy configuration imports `config.txt` into `/iotawatt/config.a`
-and reserves `/iotawatt/config.b`. Passwords use `/iotawatt/auth.a` and `/iotawatt/auth.b`.
-Each pair alternates between fixed-size files. A 16-byte header covers the generation number,
-payload length and CRC32. The payload limits are 16 KiB for config and 1 KiB for credentials.
-Larger files are not truncated or imported. Leave space on the SD card for both pairs.
+Boot imports a valid legacy `config.txt` into `/iotawatt/config.a` and `/iotawatt/config.b`.
+Passwords use `/iotawatt/auth.a` and `/iotawatt/auth.b`. The first save seeds both files;
+subsequent saves alternate between them. Each file has a 16-byte header with a generation,
+payload length and CRC32. Leave room for both pairs. The payload limits are 16 KiB for config
+and 1 KiB for credentials. A larger legacy config runs read-only without migration. Upload a
+smaller replacement to start using the slots.
 
 **Back up the current configuration through Setup or GET `/config.txt`.** The old files on the
 card are migration inputs, not updated copies. Changing them after migration will not override
@@ -145,9 +146,13 @@ generation. The mirror can run directly from flash if the card is full or read-o
 message log for the source. A failed flash mount never triggers a format. Verify the calibration
 before trusting readings if the flash burden override was unavailable.
 
-The newest valid auth slot records the passwords or an explicit reset. When no slot is valid,
-firmware checks the legacy `/iotawatt/auth.txt`. An unreadable credential file or directory
-locks access; a clean lookup with no valid record and no legacy file permits fresh setup.
+If a startup configuration fails to parse, an administrator can still download the stored bytes
+and upload a correction using the `X-configSHA256` returned by GET. Uploads over 16 KiB get HTTP 413.
+
+The newest auth slot records the passwords or an explicit reset. If the latest committed record
+is corrupt, access locks instead of restoring an older password. The firmware consults legacy
+`/iotawatt/auth.txt` only without committed slot history. A clean lookup with no history and no
+legacy file permits fresh setup. Unreadable credentials or directory errors lock access.
 Keep **both slots and the old card files** private: they may contain old password hashes or API
 keys. If the card is damaged, power down, image it and restore a trusted backup offline.
 Do not downgrade with a migrated card without accounting for the stale legacy settings.

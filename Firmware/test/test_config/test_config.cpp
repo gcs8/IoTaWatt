@@ -451,6 +451,27 @@ static void test_config_commit_cuts(){
   TEST_ASSERT_EQUAL_STRING("new", deviceName);
 }
 
+static void test_legacy_limit_and_slot_read_fallback(){
+  putFile("/config.txt", std::string(Settings::ConfigMax, ' ') + FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("house",deviceName);
+  TEST_ASSERT_EQUAL_INT(Legacy,configSource());
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt/config.a"));
+  putFile("/config.txt",FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  String copy;
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).read(1,copy));
+  TEST_ASSERT_EQUAL_STRING(FULL,copy.c_str());
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save("{}"));
+  SD.data("/iotawatt/config.b")->badSectors.insert(0);
+  hostLog.clear();
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_STRING("house",deviceName);
+  bool noted = false;
+  for(auto& line : hostLog) noted |= line.find("(fallback)") != std::string::npos;
+  TEST_ASSERT_TRUE(noted);
+}
+
 static void test_invalid_detail_and_fallback_order(){
   VrefVolts = 2.47f;
   putFile("/config.txt", FULL);
@@ -490,6 +511,7 @@ int main(int, char**){
   if(tablesText.empty()){ printf("tables.txt not found\n"); return 1; }
   UNITY_BEGIN();
   RUN_TEST(test_config_commit_cuts);
+  RUN_TEST(test_legacy_limit_and_slot_read_fallback);
   RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);
