@@ -61,7 +61,8 @@ void wifiStart(){
 // Both the recovery form and Tools -> Wi-Fi try credentials in RAM. The
 // SDK's default config stays the rollback copy, even across a power cut.
 static String trialSSID;
-static char* queuedKey;                 // owned only until the next loop, including an open network
+static char* queuedKey;                 // owned until launch or cancellation
+static uint64_t launchAfter;
 bool wifiSwitching(){ return trialSSID.length() != 0; }
 
 bool wifiSwitchStart(const String& ssid, const String& psk){
@@ -70,13 +71,12 @@ bool wifiSwitchStart(const String& ssid, const String& psk){
   if(trialSSID != ssid){ trialSSID = ""; return false; }
   queuedKey = strdup(psk.c_str());
   if(!queuedKey){ trialSSID = ""; return false; }
+  launchAfter = 0;
   linkState.pending = false;            // a corrected trial supersedes a queued rollback
   linkState.trialSince = monotonicMillis() / 1000;
   return true;
 }
 
-// Called before handleClient(), never from the POST handler. Leave the
-// current connection up through the 202 response and the loop's yield.
 static void launchTrial(){
   resetGateway(linkState.trialSince);
   if(wifiConnectTime){
@@ -166,13 +166,20 @@ static bool activeSetup(uint32_t now){
 }
 
 void wifiPortalPoll(){
-  if(queuedKey) launchTrial();
+  if(queuedKey){
+    // This runs before handleClient(). Start the grace period on the first
+    // pass *after* send(202) returns, not when the request was accepted.
+    const uint64_t now = monotonicMillis();
+    if(!launchAfter) launchAfter = now + 500;
+    else if(now >= launchAfter) launchTrial();
+  }
   if(portalDNS) portalDNS->processNextRequest();
   else if(linkState.portal && !wifiPortalActive() && WiFi.getMode() == WIFI_AP_STA){
     String ssid = String(F("iota")) + ESP.getChipId();
     size_t len = strlen(deviceName);
     const char* password = len >= 8 && len <= 63 ? deviceName : DEVICE_NAME;
     if(WiFi.softAP(ssid.c_str(), password)){
+      webSetupNetwork();
       linkState.portalReady = true;
       log("WiFi: setup hotspot open at 192.168.4.1.");
       portalDNS = new (std::nothrow) DNSServer;
@@ -262,7 +269,7 @@ static bool renewForGateway(uint32_t now){
 
 static void pollStation(uint32_t now){
   auto& s = linkState;
-  if(queuedKey) return;                 // service may run in the same loop as the POST
+  if(queuedKey) return;                 // keep the old link during the reply grace period
   if(s.cycling){
     wifiRestarts++;                    // count a restart attempt even if the SDK ignored OFF
     radioMode(WIFI_STA);

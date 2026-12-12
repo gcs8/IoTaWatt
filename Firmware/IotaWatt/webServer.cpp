@@ -238,9 +238,21 @@ static void unavailable(){
   server.send(503, txtPlain_P, F("Unavailable during recovery"));
 }
 
-// Match the local socket address, not the untrusted Host header.
-static bool setupClient(){
-  return wifiPortalActive() && server.client().localIP() == WiFi.softAPIP();
+// Keep the AP network after shutdown: a buffered request can outlive its
+// interface. Core 3 softAPIP() reads this same SDK record, without the mask.
+static uint32_t setupIP = IPAddress(192,168,4,1), setupMask = IPAddress(255,255,255,0);
+void webSetupNetwork(){
+  ip_info ap{};
+  if(wifi_get_ip_info(SOFTAP_IF, &ap) && ap.ip.addr && ap.netmask.addr){
+    setupIP = ap.ip.addr;
+    setupMask = ap.netmask.addr;
+  }
+}
+
+static bool setupClient(WiFiClient& client){
+  // lwIP may accept the station address on the AP interface.
+  return uint32_t(client.localIP()) == setupIP ||
+         (uint32_t(client.remoteIP()) & setupMask) == (setupIP & setupMask);
 }
 
 // Keep credential entry on the AP's own origin, never a captive probe URL.
@@ -276,7 +288,8 @@ void handleRequest(){
   String uri = server.uri();
   HTTPMethod method = server.method();
   if(webGuardRefuse(uri, false)) return;                            // B142: heap only
-  if(setupClient()){
+  if(setupClient(server.client())){
+    if(!wifiPortalActive()) return server.client().stop();
     if(method == HTTP_GET) return setupPage();
     if(method != HTTP_POST || uri != F("/wifi") || server.hostHeader() != F("192.168.4.1") ||
        server.header(F("Origin")) != F("http://192.168.4.1")){
@@ -430,14 +443,11 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   authRequestReset();                                   // a new request: nothing of the last one carries over
   // Upload handlers bypass handleRequest(). Do not expose them (or other
   // maintenance routes) on the setup network, even during mode changes.
-  if(WiFi.getMode() & WIFI_AP){
-    const IPAddress local = client->localIP();
-    if(local == WiFi.softAPIP()){
-      if(!wifiPortalActive() || !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
-        return ESP8266WebServer::CLIENT_MUST_STOP;
-    } else if(!WiFi.isConnected() || !uint32_t(local) || local != WiFi.localIP()){
-      return ESP8266WebServer::CLIENT_MUST_STOP; // only a live STA may use the normal router
-    }
+  if(setupClient(*client)){
+    if(!wifiPortalActive() || !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
+      return ESP8266WebServer::CLIENT_MUST_STOP;
+  } else if(!WiFi.isConnected() || !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
+    return ESP8266WebServer::CLIENT_MUST_STOP;
   }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
@@ -1542,7 +1552,7 @@ void handleQuery(){
         // connect (wifiSwitch.h). Only acknowledge an accepted trial.
 
 void handleWifiChange(){
-  const bool setup = setupClient();
+  const bool setup = setupClient(server.client());
   if(setup) wifiPortalUsed();
   String ssid = server.arg(F("ssid"));
   String psk = server.arg(F("psk"));

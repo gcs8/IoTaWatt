@@ -101,6 +101,7 @@ static void test_wifi_switch(void){
 // Run the firmware service against a station that can see the AP only on
 // an actual connection attempt. The fake clock advances outside the service.
 static void tick(uint32_t seconds){
+  wifiPortalPoll();                     // first pass after a queued reply
   hostMillis = uint64_t(seconds) * 1000;
   wifiPortalPoll();                     // the next loop runs before service dispatch
   WiFiService(nullptr);
@@ -230,7 +231,11 @@ static void test_trial_waits_for_reply(){
   WiFiService(nullptr);                 // same dispatch as the POST must not launch it
   TEST_ASSERT_EQUAL(0, WiFi.drops);
   TEST_ASSERT_EQUAL_STRING("house", WiFi.SSID().c_str());
-  wifiPortalPoll();                    // next loop, after handleClient returned
+  hostMillis += 125;                   // reply took time to send
+  wifiPortalPoll();                    // first loop after handleClient returned
+  hostMillis += 499; wifiPortalPoll();
+  TEST_ASSERT_EQUAL(0, WiFi.drops);
+  hostMillis++; wifiPortalPoll();
   TEST_ASSERT_EQUAL(1, WiFi.drops);
   TEST_ASSERT_EQUAL_STRING("other", WiFi.SSID().c_str());
 }

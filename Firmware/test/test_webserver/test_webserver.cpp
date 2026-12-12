@@ -557,6 +557,33 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = true;
 }
 
+static void test_setup_peer_on_station_address(){
+  hostPortal = true; WiFi.mode |= WIFI_AP;
+  request({{"stats", ""}}); server._uri = "/status";
+  auto& client = server.client();
+  client.ip = IPAddress(192,168,4,73); // local address is still the station's
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &client, nullptr));
+  handleRequest();
+  TEST_ASSERT_EQUAL(302, server.responses.back().code); // captive redirect, not LAN data
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("POST", "/wifi", &client, nullptr));
+  for(auto path : {"/edit", "/update/upload", "/auth"})
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", path, &client, nullptr));
+}
+
+static void test_buffered_setup_socket_after_close(){
+  hostPortal = false; WiFi.mode = 1; // SDK already dropped the AP mode bit
+  request({});
+  auto& client = server.client();
+  auto hook = [&](){ return webRequestHook("GET", "/", &client, nullptr); };
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook()); // live LAN
+  client.local = WiFi.softAPIP();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
+  client.local = WiFi.localIP(); client.ip = IPAddress(192,168,4,254);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
+  client.ip = IPAddress(192,168,5,1);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook());
+}
+
 static void test_ap_hook_preserves_lan_polling(){
   hostPortal = true; WiFi.mode |= WIFI_AP; hostSetupUses = 0;
   request({{"stats", ""}}); server._uri = "/status";
@@ -1303,6 +1330,8 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_setup_peer_on_station_address);
+  RUN_TEST(test_buffered_setup_socket_after_close);
   RUN_TEST(test_ap_hook_preserves_lan_polling);
   RUN_TEST(test_setup_portal_is_only_for_local_admin_wifi_changes);
   RUN_TEST(test_guard_cost);

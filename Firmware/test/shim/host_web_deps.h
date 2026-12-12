@@ -151,6 +151,13 @@ uint32_t getFeedData();
 #endif
 inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // wifiSwitchStart() calls (WiFi.cpp)
 inline uint32_t wifiRestarts = 3;
+constexpr int SOFTAP_IF = 1;
+struct ip_info { struct { uint32_t addr; } ip, netmask; };
+inline bool wifi_get_ip_info(int, ip_info* ap){
+  ap->ip.addr = WiFi.softAPIP();
+  ap->netmask.addr = IPAddress(255,255,255,0);
+  return true;
+}
 inline bool hostPortal = false;
 inline bool wifiPortalActive(){ return hostPortal; }
 inline int hostSetupUses = 0;
