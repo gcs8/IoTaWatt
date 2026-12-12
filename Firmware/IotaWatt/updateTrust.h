@@ -88,6 +88,7 @@ inline void status(JsonObject root){
     return;
   }
   root[F("update_mode")] = name(policy.mode);
+  root[F("update_release_key")] = pgm_read_byte(releasePublicKey) != 0;
   root[F("update_persistent_unsigned")] = policy.mode == Intent::Unsigned && !policy.temporary;
   if(policy.mode == Intent::Unsigned) root[F("update_warning")] = F("Firmware signatures not required");
   if(policy.temporary) root[F("update_window")] = true;
