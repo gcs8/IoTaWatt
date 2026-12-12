@@ -679,6 +679,7 @@ bool RTC::readBytes(uint8_t reg, uint8_t* data, uint8_t len){
 }
 
 bool RTC::begin(TwoWire* wireInstance){
+    if(_model != unknown && RTCWireBus == wireInstance) return true;
     RTCWireBus = wireInstance;
     _model = unknown;
     RTCWireBus->beginTransmission(M41T81_ADDR);
@@ -698,7 +699,7 @@ bool RTC::begin(TwoWire* wireInstance){
 }
 
 // One coherent calendar read. BSF means the backup supply took over, not
-// that the oscillator stopped. BLF or OS disqualifies battery holdover.
+// that the oscillator stopped. BLF warns about the next outage, not this reading.
 bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
     uint8_t r[16];
     bool pcf = _model == PCF8523;
@@ -706,13 +707,14 @@ bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
     if(pcf){
         low = r[2] & 0x04;
         switched = r[2] & 0x08;
-        if(switched){
-            const uint8_t clear[] = {2, uint8_t(r[2] & ~0x08)};
+        // Restore PM=000 (standard switchover and low detection) and
+        // acknowledge BSF. Preserve interrupt enables; BLF is read-only.
+        if(switched || (r[2] & 0xe0)){
+            const uint8_t clear[] = {2, uint8_t(r[2] & 3)};
             if(!writeBytes(clear, sizeof clear)) return false;
         }
-        // Control_1 STOP / 12-hour mode, unavailable battery monitoring,
-        // or seconds.OS (NXP table 12). Firmware uses 24-hour mode.
-        if((r[0] & 0x28) || (r[2] & 0xc0) || (r[3] & 0x80) || (r[7] & 7) > 6) return false;
+        // Control_1 STOP / 12-hour mode or seconds.OS (NXP table 12).
+        if((r[0] & 0x28) || (r[3] & 0x80) || (r[7] & 7) > 6) return false;
     } else {
         low = r[15] & 0x10;
         switched = r[12] & 0x40;
@@ -721,9 +723,8 @@ bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
             // HT freezes the readable registers. Fetch the live values.
             if(!writeBytes(clear, sizeof clear) || !readBytes(0, r, 16)) return false;
         }
-        if(r[1] & 0x80) return false;
+        if((r[1] & 0x80) || (r[15] & 0x04)) return false; // ST or oscillator failure
     }
-    if(low) return false;
     const uint8_t* time = r + (pcf ? 3 : 1);
     uint8_t fields[] = {time[0], uint8_t(time[1] & 0x7f), uint8_t(time[2] & 0x3f),
                         uint8_t(time[pcf ? 3 : 4] & 0x3f), uint8_t(time[5] & 0x1f), time[6]};
@@ -744,13 +745,14 @@ bool RTC::adjust(const DateTime& dt){
     uint8_t ss = bin2bcd(dt.second()), mm = bin2bcd(dt.minute()), hh = bin2bcd(dt.hour());
     uint8_t day = bin2bcd(dt.day()), month = bin2bcd(dt.month()), year = bin2bcd(dt.year() - 2000);
     if(_model == PCF8523){
-        // Clear STOP and select 24h, then enable battery monitoring and clear OS.
+        // Freeze the prescaler in 24h mode. A partial write must stay
+        // stopped, not tick with an untrusted mixture of calendar fields.
         uint8_t control;
         if(!readBytes(0, &control, 1)) return false;
-        const uint8_t start[] = {0, uint8_t(control & ~0x28)};
-        if((control & 0x28) && !writeBytes(start, sizeof start)) return false;
+        const uint8_t stop[] = {0, uint8_t((control & ~0x08) | 0x20)};
         const uint8_t data[] = {2, 0, ss, mm, hh, day, dt.dayOfTheWeek(), month, year};
-        return writeBytes(data, sizeof data);
+        const uint8_t start[] = {0, uint8_t(control & ~0x28)};
+        return writeBytes(stop, sizeof stop) && writeBytes(data, sizeof data) && writeBytes(start, sizeof start);
     }
     const uint8_t data[] = {1, ss, mm, hh, 0, day, month, year, 0x80, 0x80, 0, 0, 0, 0, 0, 0};
     return writeBytes(data, sizeof data);

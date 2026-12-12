@@ -51,7 +51,7 @@ struct tzRule {                 // Defines a daylight saving period and adjustme
     tzRule():useUTC(false), adjMinutes(0){};
 };  
 
-extern bool timeValid, ntpSynced;
+extern bool timeValid, ntpSynced, timeConflict;
 bool      checkRTC();
 uint32_t  UTCtime();
 uint32_t  UTCtime(uint32_t _localtime);

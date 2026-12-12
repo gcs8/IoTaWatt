@@ -79,19 +79,23 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
     case initialize: {
       
-            // If clock is not running, return
-
-      if(!timeValid || !sampling) return 1000;
-
-      // Initialize the IotaLog class
+      // Recover the durable floor before timeSync accepts the first fix.
+      // Don't wait for a sample or valid time to open the log.
       
       if(int rtc = Current_log.begin(IOTA_CURRENT_LOG_PATH)){
         if(!openFailed) log("dataLog: Log file open failed. %d", rtc);
         openFailed = true;
+        if(!timeValid && !History_log.isOpen() && SD.exists(IOTA_HISTORY_LOG_PATH)){
+          History_log.begin(IOTA_HISTORY_LOG_PATH);
+        }
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
       }
 
       openFailed = false;
+      if(!timeValid || !sampling){
+        if(!Current_log.fileSize() && !History_log.isOpen()) History_log.begin(IOTA_HISTORY_LOG_PATH);
+        return 1000;
+      }
       log("dataLog: service started.");
       *logRecord = IotaLogRecord();
 

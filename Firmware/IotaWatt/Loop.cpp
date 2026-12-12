@@ -1,5 +1,7 @@
 #include "IotaWatt.h"
 #include "monotonic.h"
+
+static serviceBlock* waitingForUTC;
  
 void loop()
 {
@@ -84,6 +86,11 @@ void loop()
 // call it
 // Reschedule it.
 
+  while(timeValid && waitingForUTC){
+    auto pending = waitingForUTC;
+    waitingForUTC = pending->next;
+    AddService(pending);
+  }
   const uint64_t now = monotonicMillis();
   if(int32_t(bingoTime - micros()) > 0 && serviceQueue && serviceQueue->scheduleTime <= now){
     serviceBlock** selected = &serviceQueue;
@@ -164,6 +171,13 @@ void AddService(struct serviceBlock* newBlock){
   // Convert once at enqueue. A subsequent wall-clock step must not park
   // the logger (it needs to run its clock-behind check and feed its WDT).
   const uint32_t when = newBlock->scheduleTime;
+  // Before sync, UTCtime()+N uses tagged uptime seconds. Park actual
+  // calendar deadlines (2001 onward) until they can be converted.
+  if(!timeValid && when >= 1000000000UL){
+    newBlock->next = waitingForUTC;
+    waitingForUTC = newBlock;
+    return;
+  }
   const uint64_t now = monotonicMillis();
   if(when <= 1000) newBlock->scheduleTime = now + (when == 1 ? 0 : when);
   else newBlock->scheduleTime = when <= UTCtime() ? now : millisAtUTCTime(when);

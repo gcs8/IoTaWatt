@@ -64,6 +64,12 @@ static void test_start_between_interval_boundaries(void){
   History_log.begin(IOTA_HISTORY_LOG_PATH);
   IotaLogRecord prior; prior.UNIXtime = T0; prior.logHours = 123;
   History_log.write(&prior);
+  timeValid = false;
+  uint32_t wait = sb->service(sb);
+  bool opened = Current_log.isOpen();
+  timeValid = true;
+  TEST_ASSERT_EQUAL_UINT32(1000, wait);
+  TEST_ASSERT_TRUE(opened);
   SD.data(IOTA_HISTORY_LOG_PATH)->shortRead = true; // optional context unavailable
   uint32_t next = sb->service(sb);                            // initialize
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(T0 + 5, next, "the first entry isn't the next boundary");

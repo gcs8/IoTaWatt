@@ -7,23 +7,38 @@
 #include <lwip/udp.h>
 #endif
 
-// Legacy duration users (including auth) use uptime seconds before the
-// first fix. Never publish or log that as a date. Once anchored, hold over
-// on the MCU even if the external RTC or the network subsequently fails.
+// Reserve 0..1000 for relative scheduler returns. Before the first fix
+// UTCtime()+N is a monotonic seconds deadline, never a publishable date.
+static constexpr uint32_t unsyncedBase = 1001;
 static uint64_t unixAtBootMs;
 bool timeValid = false;
 bool ntpSynced = false;
+bool timeConflict = false;
+
+// dataLog opens these before the first fix. No card is different from a
+// mounted card whose last key hasn't been recovered yet.
+static uint32_t logFloor(){
+  if(!hasSD) return 0;
+  uint32_t key = Current_log.lastKey();
+  if(Current_log.isOpen() && key) return key;
+  if(!History_log.isOpen()) return UINT32_MAX;
+  // A resync may close Current temporarily; never lower a known floor.
+  return key > History_log.lastKey() ? key : History_log.lastKey();
+}
 
 static void anchor(uint64_t unixMs, uint64_t now){
   // Wi-Fi may have connected while UTCtime() was still uptime.
-  if(!timeValid && wifiConnectTime) wifiConnectTime += (unixMs - now) / 1000;
+  if(!timeValid && wifiConnectTime) wifiConnectTime += (unixMs - now) / 1000 - unsyncedBase;
   unixAtBootMs = unixMs - now;
   programStartTime = unixAtBootMs / 1000;
   timeValid = true;
 }
 
-uint32_t UTCtime(){ return (unixAtBootMs + monotonicMillis()) / 1000; }
+uint32_t UTCtime(){
+  return timeValid ? (unixAtBootMs + monotonicMillis()) / 1000 : unsyncedBase + monotonicMillis() / 1000;
+}
 uint64_t millisAtUTCTime(uint32_t t){
+  if(!timeValid) return t >= unsyncedBase ? uint64_t(t - unsyncedBase) * 1000 : 0;
   uint64_t target = uint64_t(t) * 1000;
   return target > unixAtBootMs ? target - unixAtBootMs : 0;
 }
@@ -66,7 +81,7 @@ static bool beginBus(){
     delayMicroseconds(5);
   }
   Wire.begin(sda, scl);
-  Wire.setClockStretchLimit(20);
+  Wire.setClockStretchLimit(1000); // microseconds
   return digitalRead(scl) && digitalRead(sda) && rtc.begin();
 }
 
@@ -92,9 +107,8 @@ bool checkRTC(){
   bool ok = (rtcSample || beginBus()) && rtc.readTime(epoch, RTClowBat, switched);
   if(switched) powerFailRestart = true;
   uint64_t now = monotonicMillis();
-  uint32_t elapsed = uint32_t(now - rtcSampleMs) / 1000;
-  if(!ok || (timeValid && !nearTime(epoch, UTCtime(), 900)) ||
-     (rtcSample && (epoch <= rtcSample || !nearTime(epoch - rtcSample, elapsed, 1)))){
+  uint32_t elapsed = (uint32_t(now - rtcSampleMs) + 500) / 1000;
+  if(!ok || (rtcSample && (epoch <= rtcSample || !nearTime(epoch - rtcSample, elapsed, 1)))){
     invalidRTC();
     rtcSampleMs = now;
     return false;
@@ -102,16 +116,24 @@ bool checkRTC(){
   if(rtcSample){
     RTCrunning = true;
     rtcAlarm = false;
-    if(!timeValid) anchor(uint64_t(epoch) * 1000, now);
+    // An advancing clock can still be behind the card. Wait for it to
+    // catch up (or for independent NTP evidence); never clamp to the key.
+    const uint32_t utc = UTCtime();
+    bool drift = !WiFi.isConnected() && nearTime(epoch, utc, 900) && !nearTime(epoch, utc, 1);
+    if((!timeValid || drift) && epoch >= logFloor()){
+      anchor(uint64_t(epoch) * 1000, now);
+    }
   }
   rtcSample = epoch;
   rtcSampleMs = now;
   return true;
 }
 
+static uint32_t rtcAt(uint32_t now){ return rtcSample + (now - rtcSampleMs) / 1000; }
+
 static void disciplineRTC(uint32_t epoch, uint32_t now){
-  if(RTCrunning && nearTime(epoch, rtcSample + (now - rtcSampleMs) / 1000, 1)) return;
-  if(!rtc.adjust(DateTime(epoch))){
+  if(RTCrunning && nearTime(epoch, rtcAt(now), 1)) return;
+  if((!rtcSample && !beginBus()) || !rtc.adjust(DateTime(epoch))){
     invalidRTC();
     return;
   }
@@ -120,21 +142,38 @@ static void disciplineRTC(uint32_t epoch, uint32_t now){
   rtcSampleMs = now;
 }
 
-// Require two advancing observations on cold start or a large step. Compare
-// elapsed seconds, not exact offsets: successive samples can straddle a tick.
+static uint32_t buildDay(){
+  return DateTime(F(__DATE__), F("00:00:00")).unixtime();
+}
+
+// Distinct addresses, not DNS names or successive requests, are witnesses.
+// With no RTC, allow one source only after three spaced observations. Keep
+// the earlier cold-start candidate on disagreement: a future key cannot
+// be undone, whereas a slow clock can always be advanced later.
 struct Confirmation {
-  uint32_t sample, at;
-  bool accept(uint32_t epoch, uint32_t now, uint32_t durable){
-    uint32_t elapsed = now - at;
-    bool small = timeValid && nearTime(epoch, UTCtime(), 900) &&
-                 (epoch >= durable || durable - epoch <= 900);
-    bool confirmed = sample && elapsed <= 180 && epoch > sample && nearTime(epoch - sample, elapsed, 2);
-    if(small || confirmed){
-      sample = 0;
-      return true;
+  static constexpr uint32_t windowMs = 600000;
+  uint32_t sample, atMs, address;
+  uint8_t count;
+
+  bool fresh(uint32_t nowMs) const { return sample && nowMs - atMs <= windowMs; }
+
+  bool accept(uint32_t epoch, uint32_t nowMs, uint32_t durable, uint32_t ip){
+    uint32_t age = nowMs - atMs;
+    bool agrees = fresh(nowMs) && epoch > sample && nearTime(epoch - sample, (age + 500) / 1000, 2);
+    if(durable == UINT32_MAX || epoch < durable) return false;
+    bool small = timeValid && nearTime(epoch, UTCtime(), 900);
+    if(small && (!RTCrunning || nearTime(epoch, rtcAt(nowMs), 900))) return true;
+    if(agrees && ip != address) return true;
+    if(agrees){
+      if(age < 60000) return false;
+      if(!RTCrunning && count >= 2) return true;
+    } else if(fresh(nowMs) && !timeValid && epoch > sample){
+      return false;
     }
+    count = RTCrunning ? 0 : (agrees ? count + 1 : 1);
     sample = epoch;
-    at = now;
+    atMs = nowMs;
+    address = ip;
     return false;
   }
 };
@@ -234,6 +273,7 @@ uint32_t timeSync(serviceBlock*){
   }
 
   if(ntp.phase == Idle){
+    if(confirmation.sample && !confirmation.fresh(now)) confirmation = {};
     if(seconds - lastNotice >= 86400){
       log("timeSync: No time update in last 24 hours.");
       lastNotice = seconds;
@@ -249,24 +289,39 @@ uint32_t timeSync(serviceBlock*){
   }
 
   uint32_t elapsed = millis() - ntp.started;
-  if(WiFi.isConnected() && elapsed < 3000){
+  if(!WiFi.isConnected()){
+    finish(); // link loss isn't a failure of the selected server
+    return 1000;
+  }
+  if(elapsed < 3000){
     if(ntp.phase == Resolving || ntp.phase == Waiting) return 10;
     if(ntp.phase == Ready && sendRequest()) return 10;
     if(ntp.phase == Received){
       finish();
-      uint32_t epoch = ntp.seconds - NTP_UNIX_OFFSET;  // modulo 2^32 across Feb 2036
+      uint32_t transmit = ntp.seconds - NTP_UNIX_OFFSET;  // modulo 2^32 across Feb 2036
       // Include all time since reception but only half the network round trip.
       uint32_t frac = ntp.fractionMs + elapsed - ntp.roundTripMs / 2;
-      uint64_t unixMs = uint64_t(epoch) * 1000 + frac;
-      epoch = unixMs / 1000;
+      uint64_t unixMs = uint64_t(transmit) * 1000 + frac;
+      uint32_t epoch = unixMs / 1000;
       bool pending = confirmation.sample != 0;
-      if(epoch >= UNIX2018 && confirmation.accept(epoch, seconds, Current_log.lastKey())){
+      uint32_t ip = ip4_addr_get_u32(ip_2_ip4(&ntp.server));
+      uint32_t floor = logFloor();
+      // Apply the build floor to transmit time, before any RTT rounding.
+      if(transmit >= buildDay() && epoch >= transmit &&
+         confirmation.accept(epoch, now, floor, ip)){
+        confirmation = {};
+        timeConflict = false;
         anchor(unixMs, now);
         ntpSynced = true;
         lastNotice = lastSync = seconds;
         ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, true);
         disciplineRTC(epoch, now);
         return 1000;
+      }
+      if(!timeConflict && RTCrunning && floor != UINT32_MAX &&
+         (!nearTime(epoch, rtcAt(now), 900) || epoch < floor)){
+        log("timeSync: NTP conflicts with RTC or log; keeping local time.");
+        timeConflict = true;
       }
       // Ask promptly for corroboration once. Continued disagreement must
       // still back off and rotate sources like any other bad reply.
@@ -278,6 +333,6 @@ uint32_t timeSync(serviceBlock*){
   }
   finish();
   ntp.from = ntpFallback(ntp.from, ntp.source, ntp.failures, false);
-  retryAt = seconds + (timeValid ? 60 : 5);
+  retryAt = seconds + (timeValid || confirmation.sample ? 60 : 5);
   return 1000;
 }

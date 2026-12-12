@@ -974,7 +974,7 @@ void handleStatus(){
       trace(T_WEB,14);
       stats[F("lowbat")] = RTClowBat;
       stats[F("rtc_ok")] = RTCrunning;
-      stats[F("rtc_lowbat")] = RTClowBat;
+      stats[F("time_conflict")] = timeConflict;
       stats[F("time_valid")] = timeValid;
       stats[F("ntp_synced")] = ntpSynced;
       stats[F("sd_ok")] = hasSD;

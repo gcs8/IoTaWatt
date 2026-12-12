@@ -47,6 +47,17 @@ static void test_no_input_dispatch(){
 }
 
 
+static void test_absolute_deadline_waits_for_clock(){
+  timeValid = false;
+  NewService([](serviceBlock*){ return ++calls == 1 ? 1700000002u : 0u; }, T_stats);
+  loop(); hostMillis += 3000; loop();
+  unsigned early = calls;
+  timeValid = true;
+  loop();
+  TEST_ASSERT_EQUAL_UINT(1, early);
+  TEST_ASSERT_EQUAL_UINT(2, calls);
+}
+
 static void test_dispatch_across_wrap(){
   hostMillis = 0xfffffff0;
   auto schedule = [](uint32_t when, int id){
@@ -210,6 +221,7 @@ static void test_progress_and_trials(){
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_no_input_dispatch);
+  RUN_TEST(test_absolute_deadline_waits_for_clock);
   RUN_TEST(test_dispatch_across_wrap);
   RUN_TEST(test_rtc_slots);
   RUN_TEST(test_reset_classes);

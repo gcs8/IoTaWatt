@@ -5,6 +5,7 @@
 #include <string.h>
 #include <algorithm>
 using std::min;
+#define F(s) (s)
 #define PROGMEM
 #define pgm_read_byte(p) (*(const uint8_t*)(p))
 #define memcpy_P memcpy
@@ -29,7 +30,13 @@ static uint32_t programStartTime, wifiConnectTime, timeSynchInterval=3600;
 static const char* ntpServers = nullptr;
 struct serviceBlock;
 static struct { bool isConnected(){ return true; } } WiFi;
-static struct { uint32_t lastKey(){ return 0; } } Current_log;
+static bool hasSD = true;
+static struct Log {
+  uint32_t key = 0;
+  bool open = true;
+  bool isOpen(){ return open; }
+  uint32_t lastKey(){ return key; }
+} Current_log, History_log;
 namespace Boot { enum { Calendar }; void restart(int){ TEST_FAIL(); } }
 uint32_t UTC2Local(uint32_t v){ return v; }
 uint32_t local2UTC(uint32_t v){ return v; }
@@ -208,6 +215,33 @@ static void test_sync_due(void){
   TEST_ASSERT_TRUE(ntpSyncDue(5, 0xFFFFFF00u, 3600) == false);   // across the uint32 wrap: 261 s
 }
 
+static void test_unset_clock_deadlines(){
+  hostMillis = 100000;
+  uint32_t when = UTCtime() + 60;
+  TEST_ASSERT_GREATER_THAN_UINT32(1000, when);
+  TEST_ASSERT_EQUAL_UINT64(hostMillis + 60000, millisAtUTCTime(when));
+  hostMillis = 0;
+}
+
+static void test_calendar_integrity(){
+  Wire = {};
+  RTC chip;
+  TEST_ASSERT_TRUE(chip.begin());
+  TEST_ASSERT_TRUE(chip.adjust(DateTime(2028,2,29,0,0,12)));
+  TEST_ASSERT_TRUE(Wire.stoppedWrite && !(Wire.reg[0] & 0x20));
+  Wire.reg[2] = 0x60; // restore standard power management, leave clock running
+  bool low, switched; uint32_t epoch;
+  TEST_ASSERT_TRUE(chip.readTime(epoch, low, switched));
+  TEST_ASSERT_EQUAL_UINT8(0, Wire.reg[2]);
+  RTC older;
+  Wire.m41 = true;
+  TEST_ASSERT_TRUE(older.begin());
+  TEST_ASSERT_TRUE(older.adjust(DateTime(2028,2,29,0,0,12)));
+  TEST_ASSERT_TRUE(older.readTime(epoch, low, switched));
+  Wire.reg[15] = 4;
+  TEST_ASSERT_FALSE(older.readTime(epoch, low, switched));
+}
+
 static void test_pcf_holdover(){
   Wire = {};
   TEST_ASSERT_TRUE(rtc.begin());
@@ -218,7 +252,7 @@ static void test_pcf_holdover(){
   r[3] = 0x1a;                            // used to decode as 20 seconds
   TEST_ASSERT_FALSE(checkRTC());
   r[3] = 0x12; r[2] = 4;
-  TEST_ASSERT_FALSE(checkRTC()); TEST_ASSERT_TRUE(RTClowBat);
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(RTClowBat);
   r[2] = 0; Wire.shortRead = true;
   TEST_ASSERT_FALSE(checkRTC()); Wire.shortRead = false;
   TEST_ASSERT_EQUAL_INT(1, alarms);
@@ -228,8 +262,13 @@ static void test_pcf_holdover(){
   hostMillis += 1200;
   TEST_ASSERT_FALSE(checkRTC());          // stuck
   TEST_ASSERT_TRUE(checkRTC());
+  Current_log.open = false;
+  History_log.key = DateTime(2028,2,29,0,1,14).unixtime();
   hostMillis += 1200; r[3]++;
+  TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_FALSE(timeValid);
+  hostMillis += 60998; r[4] = 1; r[3] = 0x15; // 62 ticks near a phase boundary
   TEST_ASSERT_TRUE(checkRTC()); TEST_ASSERT_TRUE(RTCrunning && timeValid && !ntpSynced);
+  Current_log.open = true; History_log.key = 0;
   uint32_t epoch = UTCtime();
   hostMillis += 2ULL << 32;
   TEST_ASSERT_EQUAL_UINT32(epoch + (2ULL << 32) / 1000, UTCtime());
@@ -253,10 +292,10 @@ static void test_dns_timeout_and_sync(){
   hostMillis += 3000; timeSync(nullptr);
   TEST_ASSERT_TRUE(!onPacket && !timeValid);
   hostMillis += 5000; timeSync(nullptr);
-  auto reply = [&](uint32_t epoch){
+  auto reply = [&](uint32_t epoch, uint8_t flags = 0x24, uint8_t stratum = 1){
     dns(nullptr, &server, cookie); timeSync(nullptr);
     TEST_ASSERT_TRUE(onPacket != nullptr);
-    packet.data[0] = 0x24; packet.data[1] = 1;
+    packet.data[0] = flags; packet.data[1] = stratum;
     memcpy(packet.data+24, packet.data+40, 8);
     uint32_t tx = htonl(ntpOf(epoch));
     memcpy(packet.data+40, &tx, 4); memset(packet.data+44, 0, 4);
@@ -267,6 +306,7 @@ static void test_dns_timeout_and_sync(){
   reply(rollover); TEST_ASSERT_FALSE(timeValid);        // zero transmit time
   hostMillis += 5000; timeSync(nullptr); reply(rollover - 2);
   TEST_ASSERT_FALSE(timeValid);
+  server = 2;
   hostMillis += 5000; timeSync(nullptr); reply(rollover + 3);
   TEST_ASSERT_TRUE(timeValid && ntpSynced && !RTCrunning);
   TEST_ASSERT_EQUAL_UINT32(rollover + 3, UTCtime());
@@ -275,18 +315,66 @@ static void test_dns_timeout_and_sync(){
   TEST_ASSERT_EQUAL_UINT32(rollover + 108, UTCtime());  // one +100s correction
   hostMillis += 5000; timeSync(nullptr); reply(rollover + 5000);
   TEST_ASSERT_EQUAL_UINT32(rollover + 113, UTCtime());  // hold through the outlier
+  server = 1;
   hostMillis += 5000; timeSync(nullptr); reply(rollover + 5006);
   TEST_ASSERT_EQUAL_UINT32(rollover + 5006, UTCtime());
+  // A single source cannot displace a healthy RTC. Report the dispute
+  // once, then clear it only when a usable correction arrives.
+  RTCrunning = true; rtcSample = UTCtime(); rtcSampleMs = millis();
+  int notices = alarms;
+  hostMillis += 5000; timeSync(nullptr); reply(UTCtime() + 3600);
+  hostMillis += 5000; timeSync(nullptr); reply(UTCtime() + 3600);
+  TEST_ASSERT_TRUE(timeConflict);
+  TEST_ASSERT_EQUAL_INT(notices + 1, alarms);
+  TEST_ASSERT_EQUAL_UINT32(rollover + 5016, UTCtime());
+  Wire.nack = false;
+  // Make yesterday a small correction so only the build floor can reject it.
+  rtcSample = buildDay(); rtcSampleMs = millis();
+  anchor(uint64_t(rtcSample) * 1000, monotonicMillis());
+  for(int fault = 0; fault <= 4; ++fault){
+    hostMillis += 60000;
+    uint32_t now = UTCtime();
+    TEST_ASSERT_TRUE(rtc.adjust(DateTime(now)));
+    timeSync(nullptr); timeSync(nullptr); // RTC check then DNS
+    if(fault == 0) reply(now, 0xe4);
+    if(fault == 1) reply(now, 0x24, 0);
+    if(fault == 2) reply(now, 0x24, 16);
+    if(fault == 3) reply(buildDay() - 1);
+    if(fault == 4) reply(now);
+    TEST_ASSERT_EQUAL(fault != 4, timeConflict);
+    TEST_ASSERT_EQUAL_UINT32(now, UTCtime());
+  }
+}
+
+static void test_no_self_corroboration(){
+  Confirmation gate{};
+  uint32_t base = buildDay() + 86400;
+  RTCrunning = true; rtcSample = base; rtcSampleMs = 0;
+  anchor(uint64_t(base) * 1000, monotonicMillis());
+  TEST_ASSERT_FALSE(gate.accept(base + 3600, 0, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3605, 5000, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3665, 65000, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3725, 125000, 0, 1));
+  TEST_ASSERT_TRUE(gate.accept(base + 3730, 130000, 0, 2));
+  RTCrunning = false;
+  gate = {};
+  TEST_ASSERT_FALSE(gate.accept(base + 3600, 0, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3660, 59999, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3660, 60000, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 3720, 119999, 0, 1));
+  TEST_ASSERT_TRUE(gate.accept(base + 3720, 120000, 0, 1));
 }
 
 static void test_clock_steps(){
+  RTCrunning = false;
   Confirmation gate{};
-  anchor(1800000000000ULL, monotonicMillis());
-  TEST_ASSERT_TRUE(gate.accept(1800000900, 1, 0));
-  TEST_ASSERT_FALSE(gate.accept(1800000901, 2, 0));
-  TEST_ASSERT_FALSE(gate.accept(1799990000, 7, 1800000000));
-  TEST_ASSERT_FALSE(gate.accept(1799990000, 12, 1800000000));
-  TEST_ASSERT_TRUE(gate.accept(1799990006, 17, 1800000000));
+  uint32_t base = buildDay() + 86400;
+  anchor(uint64_t(base) * 1000, monotonicMillis());
+  TEST_ASSERT_TRUE(gate.accept(base + 900, 1000, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base + 901, 2000, 0, 1));
+  TEST_ASSERT_FALSE(gate.accept(base - 10000, 7000, base, 1));
+  TEST_ASSERT_FALSE(gate.accept(base - 9995, 12000, base, 2));
+  TEST_ASSERT_FALSE(gate.accept(base - 1, 18000, base, 1));
 }
 
 int main(int, char**){
@@ -303,8 +391,11 @@ int main(int, char**){
   RUN_TEST(test_fallback_when_a_source_never_answers);
   RUN_TEST(test_fallback_skips_empty_sources);
   RUN_TEST(test_sync_due);
+  RUN_TEST(test_unset_clock_deadlines);
+  RUN_TEST(test_calendar_integrity);
   RUN_TEST(test_pcf_holdover);
   RUN_TEST(test_dns_timeout_and_sync);
   RUN_TEST(test_clock_steps);
+  RUN_TEST(test_no_self_corroboration);
   return UNITY_END();
 }
