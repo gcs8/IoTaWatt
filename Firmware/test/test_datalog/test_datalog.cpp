@@ -215,7 +215,7 @@ static void test_history_passes_torn_minute(void){
   auto d = SD.data("/iotawatt/torn.log");
   uint8_t zero[512] = {};
   d->writeAt(1980 * 256, zero, sizeof zero);
-  // A second gap too wide for the bounded lookup must not stall the service.
+  // A long gap must not stall the service.
   for(int i = 600; i < 780; i += 2) d->writeAt(i * 256, zero, sizeof zero);
   TEST_ASSERT_EQUAL_INT(0, Current_log.begin("/iotawatt/torn.log"));
   TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
@@ -226,6 +226,17 @@ static void test_history_passes_torn_minute(void){
   r.UNIXtime = start + 5 * 696;
   TEST_ASSERT_EQUAL_INT(0, History_log.readKey(&r));
   TEST_ASSERT_EQUAL_DOUBLE(599, r.logHours);
+}
+
+static void test_no_history_without_context(void){
+  History_log.end();
+  History_log.begin("/iotawatt/empty.log");
+  IotaLogRecord r; r.UNIXtime = Current_log.firstKey();
+  auto d = SD.data("/iotawatt/torn.log");
+  uint8_t zero[256] = {};
+  for(int i = 0; i < 100; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_NOT_EQUAL(0, historySource(&r));
+  TEST_ASSERT_EQUAL_UINT32(0, History_log.fileSize());
 }
 
 int main(int, char**){
@@ -248,5 +259,6 @@ int main(int, char**){
   RUN_TEST(test_history_overtaken_by_current);
   RUN_TEST(test_history_waits_for_current_resync);
   RUN_TEST(test_history_passes_torn_minute);
+  RUN_TEST(test_no_history_without_context);
   return UNITY_END();
 }

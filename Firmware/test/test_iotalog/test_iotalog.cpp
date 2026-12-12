@@ -197,6 +197,8 @@ static void test_holes_do_not_stop_eviction(void){
     TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
     for(int i = 1500; i < 1600; i++) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
     TEST_ASSERT_EQUAL_INT(880, log.firstSerial());
+    IotaLogRecord evicted; evicted.UNIXtime = T0 + 5 * 820;
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&evicted));
     log.end();
     TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
     TEST_ASSERT_TRUE(SD.data(PATH) == d);
@@ -204,8 +206,7 @@ static void test_holes_do_not_stop_eviction(void){
     TEST_ASSERT_EQUAL_INT(881, log.firstSerial());
     TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (880 + run), log.firstKey());
     IotaLogRecord r; r.UNIXtime = log.firstKey() - 5;
-    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
-    TEST_ASSERT_EQUAL_INT(880 + run, r.serial);
+    TEST_ASSERT_EQUAL_INT(1, log.readKey(&r));
   }
 }
 
@@ -218,8 +219,51 @@ static void test_unwrapped_long_leading_gap(void){
   uint8_t zero[256] = {};
   for(int i = 0; i < 90; i++) d->writeAt(i * 256, zero, sizeof zero);
   TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 450, log.firstKey());
+  IotaLogRecord r; r.UNIXtime = T0 - 1000;
+  TEST_ASSERT_EQUAL_INT(1, log.readKey(&r));
   TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 1000));
   TEST_ASSERT_EQUAL_UINT32(T0 + 450, log.firstKey());
+}
+
+// Losing a cluster at either physical end must not hide the newer lap.
+static void checkCluster(int slot, int count){
+  IotaLog log(256, 5, 0, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 1740; i++) put(log, T0 + 5 * i);
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = slot; i < slot + count; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == d);
+  TEST_ASSERT_EQUAL_INT(1739, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(1020, log.firstSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * 1740));
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1739));
+  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * 1739, r.UNIXtime);
+}
+
+static void test_cluster_at_zero(void){ checkCluster(0, 70); }
+static void test_cluster_at_ring_end(void){ checkCluster(720 - 128, 128); }
+
+static void test_cold_lookup_past_cluster(void){
+  auto key = [](int i){ return T0 + 5 * (i + i / 97 * 2 + i / 1001 * 7); };
+  IotaLog log(256, 5, 1, 0);
+  log.begin(PATH);
+  for(int i = 0; i < 3000; i++) put(log, key(i));
+  log.end();
+  auto d = SD.data(PATH);
+  uint8_t zero[256] = {};
+  for(int i = 1500; i < 2524; i++) d->writeAt(i * 256, zero, sizeof zero);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  IotaLogRecord r; r.UNIXtime = key(2524);
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(2524, r.serial);
+  r.UNIXtime = key(2523);
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_INT(1499, r.serial);
 }
 
 static void test_damage_across_ring_and_padding(void){
@@ -273,7 +317,7 @@ static void test_torn_key_at_oldest(void){
   // Only the key of the next overwrite landed.
   auto d = SD.data(PATH);
   IotaLogRecord r;
-  uint32_t next = T0 + 5000;
+  uint32_t next = T0 + 5 * 999; // equal to newest: the rejected header still looks in-range
   d->writeAt(280 * 256, (uint8_t*)&next, 4);
   TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
   TEST_ASSERT_TRUE(SD.data(PATH) == d);
@@ -608,6 +652,9 @@ int main(int, char**){
   RUN_TEST(test_wrap_writes_stay_forward);
   RUN_TEST(test_holes_do_not_stop_eviction);
   RUN_TEST(test_unwrapped_long_leading_gap);
+  RUN_TEST(test_cluster_at_zero);
+  RUN_TEST(test_cluster_at_ring_end);
+  RUN_TEST(test_cold_lookup_past_cluster);
   RUN_TEST(test_damage_across_ring_and_padding);
   RUN_TEST(test_hole_reads_use_valid_neighbours);
   RUN_TEST(test_torn_key_at_oldest);

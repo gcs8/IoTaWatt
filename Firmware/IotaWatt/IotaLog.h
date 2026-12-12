@@ -86,6 +86,7 @@ class IotaLog
     FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
     bool     _degraded = false;
     bool     _resync = false;
+    bool     _firstPending = false;         // Writer is still crossing a leading gap
 
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
@@ -110,7 +111,7 @@ class IotaLog
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
-                   uint32_t minKey = 1, uint32_t maxKey = UINT32_MAX);
+                   uint32_t minKey, uint32_t maxKey, uint32_t limit);
     int recover();
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);

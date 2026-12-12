@@ -45,11 +45,9 @@ static int historySource(IotaLogRecord* record){
     if(History_log.fileSize()){
       record->UNIXtime = History_log.lastKey();
       rc = History_log.readKey(record);
-      if(rc && rc != IotaLog::CORRUPT) return rc;
     }
-    if(rc) *record = IotaLogRecord();
     record->UNIXtime = key;
-    return IotaLog::OK;
+    return rc; // hold rather than invent a zero baseline without prior history
   }
   if(!rc) filling = false;
   return rc;
