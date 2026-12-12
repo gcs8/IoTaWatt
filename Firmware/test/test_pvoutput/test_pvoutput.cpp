@@ -3,6 +3,7 @@
 #include <unity.h>
 #include <new>
 #include "host_uploader_deps.h"
+#include "host_recovery.h"
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -25,7 +26,7 @@ static const char* CFG = "{\"type\":\"pvoutput\",\"revision\":1,\"apikey\":\"012
                          "\"outputs\":[{\"name\":\"generation\",\"units\":\"Watts\",\"script\":\"@1\"}]}";
 
 void setUp(void){ hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear(); hostUTC = T0 + 2 * 3600; WiFi.connected = true; }
-void tearDown(void){}
+void tearDown(void){ Boot::ledger.tier = Boot::Normal; }
 
 // B54: end() before the service ever ran deletes the instance at once; the global must not dangle.
 static void test_end_unstarted_clears_global(void){
@@ -51,6 +52,22 @@ static void test_end_running_clears_global(void){
   for(int i = 0; i < 200 && PVoutput; i++) runSteps(sb, 1);
   TEST_ASSERT_NULL(PVoutput);
   delete sb;
+}
+
+static void test_restricted_end_clears_global(){
+  PVoutput = new PVoutput_uploader();
+  TEST_ASSERT_TRUE(PVoutput->config(CFG));
+  auto* sb = hostServices.back();
+  Boot::ledger.tier = Boot::QueryTrial;
+  runSteps(sb, 10);
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  PVoutput->end();
+  uint32_t next = 1;
+  for(int i = 0; next && i < 5; i++) next = sb->service(sb);
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  TEST_ASSERT_NULL(PVoutput);
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  hostServices.pop_back(); delete sb;
 }
 
 // B55: end() while the server can't be reached (bad key, no internet) must still stop the service.
@@ -274,6 +291,7 @@ int main(int, char**){
   RUN_TEST(test_readd_before_stop_keeps_running);
   RUN_TEST(test_start_after_stopped_at_boot);
   RUN_TEST(test_bad_configs);
+  RUN_TEST(test_restricted_end_clears_global);
   RUN_TEST(test_response_parsing);
   RUN_TEST(test_garbled_replies);
   RUN_TEST(test_garbled_getsystem_then_restart);

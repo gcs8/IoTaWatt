@@ -4,6 +4,7 @@
 #include <atomic>
 #include <new>
 #include "host_uploader_deps.h"
+#include "host_recovery.h"
 // Fake scheduler blocks and recorded requests are the harness's; firmware leaks are measured by
 // test_restart_does_not_leak with an allocation count instead.
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
@@ -43,6 +44,7 @@ static void buildLog(uint32_t hours){
 }
 
 void setUp(void){
+  Boot::ledger.tier = Boot::Normal;
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
 }
@@ -68,6 +70,10 @@ static void test_influxdb_v1_query_and_write(void){
   influxDB_uploader* u = new influxDB_uploader;
   TEST_ASSERT_TRUE(u->config(cfg.c_str()));
   TEST_ASSERT_EQUAL_INT(1, hostServices.size());
+  Boot::ledger.tier = Boot::QueryTrial;
+  runUntil(hostServices.back(), 1, 10);
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  Boot::retry();                                             // resume the same instance without rebooting
   uint32_t resume = T0 + 3600;                               // last point already in Influx
   for(const char* m : {"Main", "Volts"}){
     char r[256]; snprintf(r, sizeof r, "{\"results\":[{\"statement_id\":0,\"series\":[{\"name\":\"%s\",\"columns\":[\"time\",\"last\"],\"values\":[[%u,1]]}]}]}", m, resume);
@@ -636,8 +642,13 @@ static void uploaderLifecycle(int kind){
                     emoncmsConfig("42");
   TEST_ASSERT_TRUE_MESSAGE(u->config(cfg.c_str()), cfg.c_str());
   serviceBlock* sb = hostServices.back();
-  u->end();
+  if(!Boot::ledger.uploads()){
+    TEST_ASSERT_EQUAL_UINT32(1000, sb->service(sb));
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+  }
+  u->end();                         // delete_uploader() hands deletion to the scheduled instance
   uint32_t r = 1; for(int i = 0; i < 50 && r; i++) r = sb->service(sb);      // stopped_s with _end: delete this
+  if(!Boot::ledger.uploads()) TEST_ASSERT_TRUE(hostHttpLog.empty());
   TEST_ASSERT_EQUAL_UINT32(0, r);
   hostServices.pop_back(); delete sb;
   hostLog.clear(); hostHttpLog.clear(); hostHttpReplies.clear();   // the recorder's copies are the harness's memory
@@ -645,7 +656,7 @@ static void uploaderLifecycle(int kind){
 
 // B47/B51: an uploader that ends deletes itself through Uploader*; everything it allocated must be freed.
 // One warm-up lifecycle per kind (one-time allocations), then five more must not grow the heap.
-static void test_end_frees_everything(void){
+static void check_end_frees_everything(){
   hostServices.reserve(256); hostLog.reserve(256); hostHttpLog.reserve(256);   // harness storage: not the firmware's
   for(int kind = 0; kind < 3; kind++){
     uploaderLifecycle(kind);
@@ -654,6 +665,15 @@ static void test_end_frees_everything(void){
     char msg[48]; snprintf(msg, sizeof msg, "uploader kind %d leaked", kind);
     TEST_ASSERT_EQUAL_INT32_MESSAGE(0, (int32_t)(liveAllocs.load() - before), msg);
   }
+}
+
+static void test_end_frees_everything(){ check_end_frees_everything(); }
+
+static void test_restricted_end_frees_everything(){
+  Boot::ledger.tier = Boot::Restricted;
+  check_end_frees_everything();      // includes the block and derived uploader in the allocation count
+  TEST_ASSERT_EQUAL_UINT(Boot::Restricted, Boot::ledger.tier);
+  Boot::ledger.tier = Boot::Normal;
 }
 
 // B65: a running uploader reconfigured without "outputs" frees them and stops; when it then ends, the
@@ -820,6 +840,7 @@ int main(int, char**){
   RUN_TEST(test_status_json);
   RUN_TEST(test_failing_server_does_not_leak);
   RUN_TEST(test_end_frees_everything);
+  RUN_TEST(test_restricted_end_frees_everything);
   RUN_TEST(test_reconfig_without_outputs_then_end);
   RUN_TEST(test_emoncms_reconfig_no_leak);
   RUN_TEST(test_long_server_url_not_truncated);

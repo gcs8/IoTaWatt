@@ -37,19 +37,13 @@ static void test_no_input_dispatch(){
     TEST_ASSERT_EQUAL_UINT(0, samples);
     TEST_ASSERT_FALSE(sampling);
   }
-  calls = 0;
+  // A parked task ID used to prevent even a terminating service from returning zero.
   Boot::ledger.tier = Boot::Restricted;
-  NewService([](serviceBlock*){ calls++; return 0; }, T_uploader);
-  NewService([](serviceBlock*){ calls++; return 0; }, T_PVoutput);
-  loop(); loop();
-  Boot::retry();
-  hostMillis += 1000;
-  loop(); loop();
-  TEST_ASSERT_EQUAL_UINT(0, calls);
-  Boot::retry();
-  hostMillis += 1000;
-  loop(); loop();
-  TEST_ASSERT_EQUAL_UINT(2, calls);       // same services, no reboot
+  for(auto task : {T_uploader, T_PVoutput}){
+    NewService([](serviceBlock*){ return 0; }, task);
+    loop();
+    TEST_ASSERT_NULL(serviceQueue);
+  }
 }
 
 

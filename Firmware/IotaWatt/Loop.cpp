@@ -106,13 +106,8 @@ void loop()
     ESP.wdtFeed();
     trace(T_LOOP,5,selPtr->taskID);
     trace(T_LOOP,6,4);
-    if(!Boot::ledger.uploads() && (selPtr->taskID == T_uploader || selPtr->taskID == T_PVoutput)){
-      selPtr->scheduleTime = 1000;       // park the service; configuration and its owner stay intact
-    }
-    else {
-      selPtr->scheduleTime = selPtr->service(selPtr);
-      Boot::dispatched();
-    }
+    selPtr->scheduleTime = selPtr->service(selPtr);
+    Boot::dispatched();
     yield();
     trace(T_LOOP,6,6);
     if(selPtr->scheduleTime > 0){
