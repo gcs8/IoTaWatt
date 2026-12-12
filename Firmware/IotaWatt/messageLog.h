@@ -5,7 +5,7 @@ class messageLog: public Print {
 
     public:
 
-        messageLog();
+        messageLog() = default;
 
         size_t      write(const uint8_t);
         size_t      write(const uint8_t*, const size_t);
@@ -13,12 +13,11 @@ class messageLog: public Print {
 
     protected:
 
-        File        msgFile;
-        bool        newMsg;
-        bool        restart;
-        uint8_t*    buf;
-        uint8_t     bufLen;
-        uint8_t     bufPos;
+        void flushBuffer();
+        uint8_t buf[48];
+        uint8_t bufPos = 0;
+        bool newMsg = true;
+        bool restart = true;
 };
 
 extern messageLog Message_log;

@@ -18,6 +18,7 @@
 #include "CSVquery.cpp"
 #include "webGuard.cpp"
 #include "webServer.cpp"
+#include "messageFile.h"
 #include "graphSave.cpp"
 #include "webui.cpp"
 #include <zlib.h>
@@ -197,6 +198,30 @@ static void test_status_uploaders_and_datalogs(void){
   for(auto* b : hostServices) delete b;                     // the device's scheduler owns these
   hostServices.clear();
   delete integrations; integrations = new ScriptSet();
+}
+
+static void test_message_tail(){
+  auto file = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
+  file.write("first\r\nlast\r\n");
+  sendMsgFile(file, INT32_MIN);
+  TEST_ASSERT_EQUAL(file.size(), server.contentLength);
+  file.close();
+  auto full = SD.data(IOTA_MESSAGE_LOG_PATH);
+  full->size = MessageFile::limit;
+  auto write = []{ return MessageFile::append((const uint8_t*)"line",4); };
+  TEST_ASSERT_TRUE(write());
+  auto current = SD.data(IOTA_MESSAGE_LOG_PATH);
+  TEST_ASSERT_EQUAL(4, current->size);
+  const char* backup = "/iotawatt/iotamsgs.old";
+  TEST_ASSERT_TRUE(SD.data(backup) == full);
+  current->size = MessageFile::limit;
+  TEST_ASSERT_TRUE(write());
+  TEST_ASSERT_TRUE(SD.data(backup) == current);
+  SD.renameAcrossSectors(backup, IOTA_HISTORY_LOG_PATH, 1);
+  SD.data(IOTA_MESSAGE_LOG_PATH)->size = MessageFile::limit;
+  TEST_ASSERT_FALSE(write());
+  TEST_ASSERT_TRUE(SD.data(backup) == current && SD.data(IOTA_HISTORY_LOG_PATH) == current);
+  TEST_ASSERT_EQUAL(MessageFile::limit, SD.data(IOTA_MESSAGE_LOG_PATH)->size);
 }
 
 static void test_shared_chain_delete(){
@@ -1527,6 +1552,7 @@ int main(int, char**){
   RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
+  RUN_TEST(test_message_tail);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);

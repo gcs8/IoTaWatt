@@ -1551,14 +1551,15 @@ void handleGetFeedData(){
 
 void sendMsgFile(File &dataFile, int32_t relPos){
     trace(T_WEB,20);
-    int32_t absPos = relPos;
-    if(relPos < 0) absPos = dataFile.size() + relPos;
-    dataFile.seek(absPos);
-    while(dataFile.available()){
-      if(dataFile.read() == '\n') break;
+    uint32_t size = dataFile.size();
+    uint32_t pos = relPos < 0 ? size - MIN(size, 0U - uint32_t(relPos)) : MIN(size, uint32_t(relPos));
+    if(!dataFile.seek(pos)) return unavailable();
+    while(pos && dataFile.available()){
+      int ch = dataFile.read();
+      if(ch < 0) return unavailable();
+      if(ch == '\n') break;
     }
-    absPos = dataFile.position();
-    server.setContentLength(dataFile.size() - absPos);
+    server.setContentLength(size - dataFile.position());
     server.send(200, txtPlain_P, "");
     WiFiClient _client = server.client();
 #ifdef CORE_3_0

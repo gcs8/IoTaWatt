@@ -17,6 +17,7 @@
 #define IOTAWATT_PRODUCT "IoTaWatt Reimagined"
 #define IOTA_SYSTEM_DIR       "/iotawatt/"            // as IotaWatt.h
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
+#define IOTA_MESSAGE_LOG_PATH "/iotawatt/iotamsgs.txt"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
