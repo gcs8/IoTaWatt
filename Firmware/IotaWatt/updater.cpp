@@ -1,4 +1,5 @@
 #include "IotaWatt.h"
+#include "sdDelete.h"
 
 bool   unpackUpdate(String updateVersion);
 
@@ -330,8 +331,8 @@ uint32_t updater(struct serviceBlock* _serviceBlock) {
           // Handle response
 
       if(responseCode == 200){
-        if(SD.exists(F(IOTA_NEW_TABLE_PATH))) SD.remove(F(IOTA_NEW_TABLE_PATH));
-        File tableFile = SD.open(F(IOTA_NEW_TABLE_PATH), FILE_WRITE);
+        File tableFile;
+        if(sdRemove(F(IOTA_NEW_TABLE_PATH))) tableFile = SD.open(F(IOTA_NEW_TABLE_PATH), FILE_WRITE);
         if(!tableFile){
           log("Updater: Cannot create %s.", IOTA_NEW_TABLE_PATH);
           delete request;                           // returning 0 (false) ended the updater service for good
@@ -351,15 +352,14 @@ uint32_t updater(struct serviceBlock* _serviceBlock) {
         tableFile.close();
         if( ! tablesFileValid(IOTA_NEW_TABLE_PATH, latestTableVersion)){
           log("Updater: downloaded tables rejected (not a valid tables file for %s).", displaySemanticVersion(latestTableVersion).c_str());
-          SD.remove(F(IOTA_NEW_TABLE_PATH));
+          sdRemove(F(IOTA_NEW_TABLE_PATH));
           delete request;
           request = nullptr;
           lastVersionCheck = UTCtime();
           state = checkAutoUpdate;
           return UTCtime() + 60;
         }
-        SD.remove(F(IOTA_TABLE_PATH));
-        SDFS.rename(F(IOTA_NEW_TABLE_PATH), F(IOTA_TABLE_PATH));
+        if(sdRemove(F(IOTA_TABLE_PATH))) SDFS.rename(F(IOTA_NEW_TABLE_PATH), F(IOTA_TABLE_PATH));
         tableVersion = getTablesVersion();
       }
       delete request;
@@ -416,7 +416,7 @@ bool installUpdate(String version){
     log("Updater: update failed");
     return false; 
   }
-  SD.remove((char*)inPath.c_str());
+  sdRemove((char*)inPath.c_str());
   log("Updater: firmware upgraded to version %s", version.c_str());
   return true;
 }

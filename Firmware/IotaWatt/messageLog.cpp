@@ -29,7 +29,7 @@ size_t      messageLog::write(const uint8_t byte){
                         restart = false;
                         this->printf_P("\r\n** Restart **\r\n\n");
                     }
-                    if(RTCrunning){
+                    if(timeValid){
                         this->printf("%s ", datef(localTime(),"M/DD/YY hh:mm:ss").c_str());
                         if(localTimeDiff == 0){
                             buf[bufPos-1] = 'z';

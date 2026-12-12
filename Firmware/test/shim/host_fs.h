@@ -26,6 +26,8 @@
 
 struct HostFileData {
   static const uint64_t PAGE = 4096;
+  static inline uint32_t nextSector = 1;
+  uint32_t sector = nextSector++;
   uint64_t size = 0;
   bool shortRead = false, failSeek = false, failSync = false;
   unsigned reads = 0, syncs = 0, backwardSeeks = 0;
@@ -165,6 +167,7 @@ class File {
   }
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
  protected:
+  uint32_t fileSector() const { return _d && _d->size ? _d->sector : 0; }
   void restorePosition(uint32_t pos) { _pos = pos; }
  private:
   std::shared_ptr<HostFileData> _d;
@@ -221,6 +224,21 @@ class SDClass {
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
   void reset() { cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  // Directory-only slice of the ESP8266SdFat sector model: the last SFN
+  // in one 512-byte sector moves to the next sector. The shared cache
+  // flushes link-new before unlink-old. A cut discards the dirty cache.
+  void renameAcrossSectors(const char* from, const char* to, unsigned cutAt) {
+    struct DirSec { uint32_t first[16] = {}; } media[2];
+    auto chain = _files.at(norm(from));
+    media[0].first[15] = chain->sector;
+    auto cached = media[1];
+    cached.first[0] = media[0].first[15];
+    if(cutAt >= 1) media[1] = cached;
+    cached = media[0]; cached.first[15] = 0;
+    if(cutAt >= 2) media[0] = cached;
+    if(media[1].first[0]) _files[norm(to)] = chain;
+    if(!media[0].first[15]) _files.erase(norm(from));
+  }
   bool failCreate = false, failRename = false;
  private:
   // FAT matches names case-insensitively (the device's SD card holds e.g. INDEX.HTM): resolve to an

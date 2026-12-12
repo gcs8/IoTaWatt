@@ -6,20 +6,6 @@
 #include <string.h>
 
 #define NTP_UNIX_OFFSET 2208988800UL        // NTP epoch (1900) to UNIX epoch (1970), = SECONDS_PER_SEVENTY_YEARS
-#define UNIX2018        1514796044UL        // Earliest plausible time (sanity check)
-
-/*******************************************************************************************************
- * ntpReplyPlausible(flags, trans_ts_sec) - is an NTP reply's transmit time usable?
- *
- * Rejects unsynchronized servers (leap indicator 3) and a zero transmit time (RFC 4330), then sanity
- * checks as UNIX time. NTP seconds roll over in Feb 2036; the uint32 arithmetic here and in
- * NTPtime()/UTCtime() stays correct across that (until 2106), so there is no upper bound. (An upper
- * bound of 2028 stopped all time sync from 2028-01-01.)
- ******************************************************************************************************/
-inline bool ntpReplyPlausible(uint8_t flags, uint32_t trans_ts_sec){
-  if((flags >> 6) == 3 || trans_ts_sec == 0) return false;
-  return (uint32_t)(trans_ts_sec - NTP_UNIX_OFFSET) >= UNIX2018;
-}
 
 /*******************************************************************************************************
  * ntpServerName(index, configured, dhcp, nDhcp, out, outLen) - which time server to ask this time
@@ -60,13 +46,13 @@ inline uint8_t ntpServerName(uint32_t index, const char* configured, const uint3
     int want = index % count;
     for(int i = 0; i < nDhcp; i++){
       if(dhcp[i] && want-- == 0){
-        snprintf(out, outLen, "%u.%u.%u.%u", (unsigned)(dhcp[i] & 0xff), (unsigned)(dhcp[i] >> 8 & 0xff),
+        snprintf_P(out, outLen, PSTR("%u.%u.%u.%u"), (unsigned)(dhcp[i] & 0xff), (unsigned)(dhcp[i] >> 8 & 0xff),
                  (unsigned)(dhcp[i] >> 16 & 0xff), (unsigned)(dhcp[i] >> 24));
         return ntpDHCP;
       }
     }
   }
-  snprintf(out, outLen, "time%u.google.com", (unsigned)(index % 4 + 1));
+  snprintf_P(out, outLen, PSTR("time%u.google.com"), (unsigned)(index % 4 + 1));
   return ntpDefault;
 }
 
@@ -94,7 +80,7 @@ inline uint8_t ntpFallback(uint8_t from, uint8_t used, uint8_t& failures, bool o
 /*******************************************************************************************************
  * ntpSyncDue(now, lastSync, interval) - is the next time sync due? (B73)
  *
- * timeSync wakes every minute after a successful sync and asks again once `interval` seconds have
+ * timeSync checks a monotonic seconds counter and asks again once `interval` seconds have
  * passed since it, so a changed "ntpinterval" applies within a minute rather than after the old
  * interval (up to a day). lastSync 0 = never synced: due.
  ******************************************************************************************************/

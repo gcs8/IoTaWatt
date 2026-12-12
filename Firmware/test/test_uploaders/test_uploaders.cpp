@@ -290,8 +290,25 @@ static void test_influxdb_v2_query_and_write(void){
   std::string cfg = std::string("{\"type\":\"influxdb2\",\"revision\":1,\"url\":\"http://influx2.lan:8086\",\"bucket\":\"energy\","
     "\"orgid\":\"0123456789abcdef\",\"authtoken\":\"") + token + "\",\"postInterval\":10,\"bulksend\":1,"
     "\"measurement\":\"$name\",\"fieldkey\":\"value\",\"tagset\":[{\"key\":\"device\",\"value\":\"$device\"}],\"outputs\":" + OUTPUTS + "}";
+  // A healthy RTC still needs its second snapshot. Config and the existing
+  // Current archive are available, but tagged uptime is not a resume date.
+  uint32_t real = hostUTC;
+  timeValid = false; hostUTC = 1002;
   influxDB2_uploader* u = new influxDB2_uploader;
   TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+  auto sb = hostServices.back();
+  JsonDocument status;
+  bool parked = true;
+  for(int i = 0; i < 10; ++i){
+    uint32_t next = sb->service(sb);
+    JsonObject o = status.to<JsonObject>();
+    u->getStatusJson(o); // lastpost reports _lastSent
+    parked &= next == 1000 && u->_state == Uploader::initialize_s && o["lastpost"] == 0;
+    ++hostUTC;
+  }
+  timeValid = true; hostUTC = real;
+  TEST_ASSERT_TRUE(parked);
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
   uint32_t resume = T0 + 3600;
   char csv[200]; snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n", resume);
   hostHttpReplies.push_back({200, csv});
@@ -300,6 +317,9 @@ static void test_influxdb_v2_query_and_write(void){
   TEST_ASSERT_EQUAL_INT(2, hostHttpLog.size());
   const HostHttpRequest& q = hostHttpLog[0];
   TEST_ASSERT_EQUAL_STRING("http://influx2.lan:8086/api/v2/query?orgID=0123456789abcdef", q.url.c_str());
+  auto range = "range(start: " + std::to_string(real-3600) + ", stop: " + std::to_string(real) + ")";
+  TEST_ASSERT_TRUE(q.body.find(range) != std::string::npos);
+  TEST_ASSERT_TRUE(Current_log.firstKey() < resume);
   TEST_ASSERT_EQUAL_STRING(("Token " + token).c_str(), q.headers.at("Authorization").c_str());
   TEST_ASSERT_TRUE(q.body.find("from(bucket:\"energy\")") != std::string::npos || q.body.find("bucket: \"energy\"") != std::string::npos || q.body.find("energy") != std::string::npos);
   TEST_ASSERT_TRUE(q.body.find("r._measurement == \"Main\" and r[\"device\"] == \"IotaWatt\"") != std::string::npos);
@@ -642,13 +662,14 @@ static void uploaderLifecycle(int kind){
                     emoncmsConfig("42");
   TEST_ASSERT_TRUE_MESSAGE(u->config(cfg.c_str()), cfg.c_str());
   serviceBlock* sb = hostServices.back();
-  if(!Boot::ledger.uploads()){
+  bool parked = !timeValid || !Boot::ledger.uploads();
+  if(parked){
     TEST_ASSERT_EQUAL_UINT32(1000, sb->service(sb));
     TEST_ASSERT_TRUE(hostHttpLog.empty());
   }
   u->end();                         // delete_uploader() hands deletion to the scheduled instance
   uint32_t r = 1; for(int i = 0; i < 50 && r; i++) r = sb->service(sb);      // stopped_s with _end: delete this
-  if(!Boot::ledger.uploads()) TEST_ASSERT_TRUE(hostHttpLog.empty());
+  if(parked) TEST_ASSERT_TRUE(hostHttpLog.empty());
   TEST_ASSERT_EQUAL_UINT32(0, r);
   hostServices.pop_back(); delete sb;
   hostLog.clear(); hostHttpLog.clear(); hostHttpReplies.clear();   // the recorder's copies are the harness's memory
@@ -668,6 +689,12 @@ static void check_end_frees_everything(){
 }
 
 static void test_end_frees_everything(){ check_end_frees_everything(); }
+
+static void test_end_before_anchor(){
+  timeValid = false;
+  for(int kind=0; kind<3; ++kind) uploaderLifecycle(kind);
+  timeValid = true;
+}
 
 static void test_restricted_end_frees_everything(){
   Boot::ledger.tier = Boot::Restricted;
@@ -916,6 +943,7 @@ int main(int, char**){
   RUN_TEST(test_status_json);
   RUN_TEST(test_failing_server_does_not_leak);
   RUN_TEST(test_end_frees_everything);
+  RUN_TEST(test_end_before_anchor);
   RUN_TEST(test_restricted_end_frees_everything);
   RUN_TEST(test_reconfig_without_outputs_then_end);
   RUN_TEST(test_emoncms_reconfig_no_leak);

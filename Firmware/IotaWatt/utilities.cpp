@@ -3,6 +3,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include "sdDelete.h"
 
 /**************************************************************************************************
  * Case insensitive string compare.  Works just like strcmp() just case insensitive 

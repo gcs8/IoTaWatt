@@ -18,8 +18,8 @@ static void authRequestReset() {}
 static void authConsole() {}
 static struct { void handleClient() {} } server;
 static bool updateConfig() { return false; }
-static uint32_t UTCtime() { return 1700000000; }
-static uint32_t millisAtUTCTime(uint32_t) { return millis(); }
+static uint32_t UTCtime() { return 1700000000 + micros64() / 1000000; }
+static uint64_t millisAtUTCTime(uint32_t t) { return uint64_t(t - 1700000000) * 1000; }
 
 static serviceBlock* serviceQueue;
 #include "Loop.cpp"
@@ -47,6 +47,39 @@ static void test_no_input_dispatch(){
 }
 
 
+static void test_absolute_deadline_waits_for_clock(){
+  timeValid = false;
+  NewService([](serviceBlock*){ return ++calls == 1 ? 1700000002u : 0u; }, T_stats);
+  loop(); hostMillis += 3000; loop();
+  unsigned early = calls;
+  timeValid = true;
+  loop();
+  TEST_ASSERT_EQUAL_UINT(1, early);
+  TEST_ASSERT_EQUAL_UINT(2, calls);
+}
+
+static void test_dispatch_across_wrap(){
+  hostMillis = 0xfffffff0;
+  auto schedule = [](uint32_t when, int id){
+    auto s = new serviceBlock;
+    s->scheduleTime = when;
+    s->service = [id](serviceBlock*){ calls = calls * 10 + id; return 0; };
+    AddService(s);
+  };
+  schedule(UTCtime() + 1, 3);
+  schedule(32, 2);
+  schedule(1, 1);
+  loop(); loop();
+  TEST_ASSERT_EQUAL_UINT(1, calls);
+  hostMillis += 32;
+  TEST_ASSERT_EQUAL_HEX32(0x10, millis());
+  loop(); loop();
+  TEST_ASSERT_EQUAL_UINT(12, calls);
+  hostMillis += 1000;
+  loop();
+  TEST_ASSERT_EQUAL_UINT(123, calls);
+}
+
 using namespace Boot;
 static void test_rtc_slots(){
   std::fill_n(RTC_USER_MEM, 128, 0xaaaaaaaa);
@@ -69,6 +102,17 @@ static void test_rtc_slots(){
   begin(HardwareWDT, "test");
   TEST_ASSERT_EQUAL_UINT(0, ledger.streak);
   for(int i = 0; i < 96; i++) if(i < 32 || i >= 64) TEST_ASSERT_EQUAL_HEX32(0xaaaaaaaa, RTC_USER_MEM[i]);
+  TEST_ASSERT_FALSE(rtcLow());
+  setRtcLow(true);
+  begin(Software, "test");
+  TEST_ASSERT_TRUE(rtcLow() && previous.valid() && ledger.valid());
+  Ledger torn = ledger; torn.rtcLowMarker ^= 1;
+  TEST_ASSERT_FALSE(torn.valid());
+  begin(PowerOn,"test");
+  TEST_ASSERT_FALSE(rtcLow());
+  setRtcLow(true);
+  setRtcLow(false);
+  TEST_ASSERT_FALSE(rtcLow());
 }
 
 static void test_reset_classes(){
@@ -152,6 +196,7 @@ static void test_dispatch_supervisor(){
   TEST_ASSERT_EQUAL_UINT(1, ESP.restarts);
   begin(Software, "test");
   TEST_ASSERT_EQUAL_UINT(Supervisor, ledger.lastTag);
+  TEST_ASSERT_EQUAL_UINT64(hostMillis, previous.uptime());
   TEST_ASSERT_EQUAL_UINT(1, ledger.streak);
 }
 
@@ -187,6 +232,8 @@ static void test_progress_and_trials(){
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_no_input_dispatch);
+  RUN_TEST(test_absolute_deadline_waits_for_clock);
+  RUN_TEST(test_dispatch_across_wrap);
   RUN_TEST(test_rtc_slots);
   RUN_TEST(test_reset_classes);
   RUN_TEST(test_long_build_keeps_streak);

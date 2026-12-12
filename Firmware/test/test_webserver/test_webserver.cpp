@@ -56,6 +56,7 @@ void tearDown(void){}
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
+  hostMillis = 4185000; RTCrunning = false; RTClowBat = true;
   wifiConnectTime = hostUTC - 100; deviceName = (char*)"house";
   request({{"stats", ""}, {"wifi", ""}, {"passwords", ""}, {"device", ""}});
   handleStatus();
@@ -63,6 +64,9 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FLOAT_WITHIN(0.001, 643.25f, d["stats"]["cyclerate"].as<float>());
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Reimagined", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
+  TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
+  TEST_ASSERT_TRUE(d["stats"]["time_conflict"] == false);
+  RTCrunning = true; RTClowBat = false;
   TEST_ASSERT_EQUAL_STRING(IOTAWATT_VERSION, d["stats"]["version"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("TestNet", d["wifi"]["SSID"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("192.168.1.50", d["wifi"]["IP"].as<const char*>());
@@ -184,6 +188,106 @@ static void test_status_uploaders_and_datalogs(void){
   for(auto* b : hostServices) delete b;                     // the device's scheduler owns these
   hostServices.clear();
   delete integrations; integrations = new ScriptSet();
+}
+
+static void test_shared_chain_delete(){
+  Current_log.end(); History_log.end(); SD.reset();
+  Boot::begin(Boot::PowerOn, "cut");
+  auto file = SD.open(IOTA_CURRENT_LOG_PATH,FILE_WRITE); file.write("log"); file.close();
+  const char* twin = IOTA_CURRENT_LOG_PATH ".ahead-1";
+  SD.renameAcrossSectors(IOTA_CURRENT_LOG_PATH,twin,1); // power loss between sector writes
+  TEST_ASSERT_TRUE(SD.data(twin) == SD.data(IOTA_CURRENT_LOG_PATH));
+  request({{"path",twin}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  request({{"deletelog","current"}}); handleCommand();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.exists(twin) && SD.exists(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,ESP.restarts);
+  // Re-quarantine leaves two backups, neither of them the live name.
+  const char* second = IOTA_CURRENT_LOG_PATH ".damaged-2";
+  SD.rename(IOTA_CURRENT_LOG_PATH,second);
+  request({{"path",second}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.data(second)==SD.data(twin));
+  file = SD.open("/iotawatt/free",FILE_WRITE); file.write("other"); file.close();
+  request({{"path","/iotawatt/free"}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(200,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt/free"));
+  // An alias in a different directory has no sibling, but another open
+  // log owns the chain. Do not close either writer on a refused command.
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  IotaLogRecord rec; rec.UNIXtime = 1800000000;
+  TEST_ASSERT_EQUAL_INT(0,History_log.write(&rec));
+  SD.renameAcrossSectors(IOTA_HISTORY_LOG_PATH,"/alias",1);
+  request({{"path","/alias"}}); handleDelete();
+  TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(History_log.isOpen() && SD.exists("/alias"));
+}
+
+static void test_delete_both_with_one_log(){
+  for(auto path : {IOTA_CURRENT_LOG_PATH,IOTA_HISTORY_LOG_PATH}){
+    Current_log.end(); History_log.end(); SD.reset();
+    Boot::begin(Boot::PowerOn,"one-log");
+    auto file = SD.open(path,FILE_WRITE); file.write("one"); file.close();
+    request({{"deletelog","both"}}); handleCommand();
+    TEST_ASSERT_EQUAL_INT(200,server.responses.at(0).code);
+    TEST_ASSERT_FALSE(SD.exists(path));
+  }
+}
+
+static void test_time_status_and_rotation(){
+  Boot::begin(Boot::PowerOn, "clock");
+  webGuard = {};
+  hostTime.source = TimePolicy::Ntp2;
+  hostTime.ahead = true;
+  hostTime.step = {hostUTC, -3600, TimePolicy::Ntp2, hostMillis + TimePolicy::week};
+  request({{"stats", ""}}); handleStatus();
+  auto data = lastJson();
+  auto stats = data["stats"];
+  TEST_ASSERT_TRUE(stats["time_source"] == "ntp2" && stats["log_ahead"] == true);
+  TEST_ASSERT_TRUE(stats["rtc_lowbat"] == RTClowBat && stats["time_step"]["delta"] == -3600);
+  TEST_ASSERT_TRUE(stats["time_step"]["source"] == "ntp2" && stats["time_step"]["when"] == hostUTC);
+  hostMillis = hostTime.step.expires;
+  request({{"stats", ""}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["time_step"].isNull());
+
+  Current_log.end(); History_log.end(); SD.reset();
+  TEST_ASSERT_EQUAL_INT(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  auto current = SD.data(IOTA_CURRENT_LOG_PATH), history = SD.data(IOTA_HISTORY_LOG_PATH);
+  auto rotate = [](bool crossSite){
+    request({{"rotatelogs","yes"}}); server._uri = "/command";
+    if(crossSite) server.reqHeaders["Sec-Fetch-Site"] = "cross-site";
+    handleRequest();
+    return server.responses.at(0).code;
+  };
+  TEST_ASSERT_EQUAL_INT(403,rotate(false)); // no admin password
+  adminH1 = new uint8_t[16]{};
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL_INT(401,rotate(false));
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(403,rotate(true));
+  TEST_ASSERT_EQUAL_INT(0,ESP.restarts);
+  auto suffix = std::string(".ahead-") + std::to_string(hostUTC);
+  auto c = std::string(IOTA_CURRENT_LOG_PATH) + suffix;
+  auto prior = SD.create(c.c_str());
+  TEST_ASSERT_FALSE(rotateLogs(hostUTC));
+  TEST_ASSERT_TRUE(SD.data(c.c_str()) == prior && SD.data(IOTA_CURRENT_LOG_PATH) == current);
+  ++hostUTC;
+  SD.failRename = true;
+  TEST_ASSERT_FALSE(rotateLogs(hostUTC));
+  SD.failRename = false;
+  TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == current && SD.data(IOTA_HISTORY_LOG_PATH) == history);
+  TEST_ASSERT_EQUAL_INT(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(200,rotate(false));
+  TEST_ASSERT_EQUAL_INT(1,ESP.restarts);
+  suffix = std::string(".ahead-") + std::to_string(hostUTC);
+  TEST_ASSERT_TRUE(SD.data((IOTA_CURRENT_LOG_PATH + suffix).c_str()) == current);
+  TEST_ASSERT_TRUE(SD.data((IOTA_HISTORY_LOG_PATH + suffix).c_str()) == history);
+  TEST_ASSERT_FALSE(SD.exists(IOTA_CURRENT_LOG_PATH) || SD.exists(IOTA_HISTORY_LOG_PATH));
+  hostTime = {};
 }
 
 static void test_vcal(void){
@@ -1001,16 +1105,18 @@ static void test_query_readiness_and_single_group(){
     request({{"select", "[Main.watts]"}, {"begin", "s-30s"}, {"end", "s"}, {"group", "30s"}});
     handleQuery();
   };
-  RTCrunning = false;
+  timeValid = false;
   request({{"show", "series"}}); handleQuery();
   TEST_ASSERT_TRUE(lastJson()["series"].size() > 0);
-  poll(); RTCrunning = true;
+  poll(); timeValid = true;
   expectUnavailable();
   auto file = SD.data(IOTA_CURRENT_LOG_PATH);
   file->badSectors.insert(Current_log.lastSerial() / 2);   // only the second endpoint fails
   poll(); file->badSectors.clear();
   expectUnavailable();
+  RTCrunning = false; // validated holdover remains usable without a live RTC
   poll(); TEST_ASSERT_EQUAL_INT(500, lastJson()[0][0].as<int>());
+  RTCrunning = true;
   Current_log.end(); poll();
   TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
   expectUnavailable();
@@ -1156,5 +1262,8 @@ int main(int, char**){
   RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
+  RUN_TEST(test_shared_chain_delete);
+  RUN_TEST(test_delete_both_with_one_log);
+  RUN_TEST(test_time_status_and_rotation);
   return UNITY_END();
 }

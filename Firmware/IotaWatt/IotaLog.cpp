@@ -137,6 +137,11 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 	return true;
 }
 
+// SDFS.rename alone is not a no-clobber contract on every filesystem.
+bool IotaLog::quarantine(const char* path, const char* backup){
+    return backup && *backup && !SD.exists(backup) && SDFS.rename(path, backup);
+}
+
 int IotaLog::begin(const char* path){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
@@ -178,7 +183,7 @@ int IotaLog::begin(const char* path){
 		// An I/O error says nothing about the contents. Retry without moving the file.
 		if(end() != OK || rc == IO_ERROR) return IO_ERROR;
 		String damaged = String(_path) + ".damaged-" + String(localTime());
-		if(SD.exists(damaged) || !SDFS.rename(_path, damaged.c_str())){
+		if(!quarantine(_path, damaged.c_str())){
 			_degraded = true;
 			bool opened = IotaFile.open(_path, O_RDONLY);
 			log("IotaLog: damaged %s, quarantine failed (%s)", _path, opened ? "read only" : "closed");
