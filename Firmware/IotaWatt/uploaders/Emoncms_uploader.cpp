@@ -123,6 +123,8 @@ uint32_t Emoncms_uploader::handle_write_s(){
     // If not enough data to post, set wait and return.
 
     if( ! dataForPost()){
+        reqData.flush();
+        freeRecords();
         return UTCtime() + 1;
     }
 
@@ -131,7 +133,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
     trace(T_Emoncms,60);
     if(! oldRecord){
         trace(T_Emoncms,61);
-        if(!openRecords()) return UTCtime() + 5;
+        if(uint32_t retry = openRecords()) return retry;
     }
 
     // Build post transaction from datalog records.
@@ -145,7 +147,10 @@ uint32_t Emoncms_uploader::handle_write_s(){
         // Next interval.
 
         trace(T_Emoncms,60);
-        if(!nextRecord()) return UTCtime() + 5;
+        if(!nextRecord()){
+            if(uint32_t retry = readFailed(newRecord->UNIXtime + _interval)) return retry;
+            break;
+        }
 
         // Compute the time difference between log entries.
         // If zero, don't bother.

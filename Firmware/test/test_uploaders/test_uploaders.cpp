@@ -819,6 +819,11 @@ static void test_influx_read_faults_retry_same_interval(){
   hostUTC += 60;
   file->badSectors.insert(3); // +30: a partial batch already exists
   uint32_t retryNext = sb->service(sb);
+  for(int i=1; i<6; i++){
+    auto retry = sb->service(sb);
+    TEST_ASSERT_TRUE(retry > retryNext); // still the same pending interval, increasing backoff
+    retryNext = retry;
+  }
   file->badSectors.clear();
   file->writeAt(4*256, (uint8_t*)&bad, 256); // +20 hole, lower physical sample still usable
   double invalid[] = {INFINITY, NAN};
@@ -837,6 +842,24 @@ static void test_influx_read_faults_retry_same_interval(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.find("nan") == std::string::npos);
 }
 
+static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  for(int i=0; i<2; i++) hostHttpReplies.push_back({204, ""});
+  auto sb = hostServices.back();
+  auto file = SD.data("/iotawatt/iotalog.log");
+  file->badSectors.insert(3); // +30 is unreadable; only +10..20 can be posted before it
+  for(int i=0; i<60 && hostHttpLog.size()<4; i++){
+    auto next = sb->service(sb); if(next > hostUTC) hostUTC = next;
+  }
+  file->badSectors.clear();
+  TEST_ASSERT_EQUAL_INT(4, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_INT(2, lines(hostHttpLog[2].body).size());
+  TEST_ASSERT_TRUE(hostHttpLog[2].body.find(std::to_string(T0+10)) != std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog[3].body.find("Main value=100.00 " + std::to_string(T0+40) + "\n") == 0);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -846,6 +869,7 @@ int main(int, char**){
   inputChannel = chans; maxInputs = 2;
   buildLog(3);
   UNITY_BEGIN();
+  RUN_TEST(test_influx_permanent_read_fault_posts_prefix_then_resumes);
   RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);

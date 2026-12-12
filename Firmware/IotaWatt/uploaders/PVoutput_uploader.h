@@ -1,5 +1,6 @@
 #ifndef PVoutput_h
 #define PVoutput_h
+#include "logReadRetry.h"
 #ifdef IOTAWATT_HOST_TEST
 #include "host_uploader_deps.h"         // host unit tests (Firmware/test/shim)
 bool delete_uploader(const char *ID);
@@ -152,6 +153,9 @@ private:
     uint32_t    tickCheckSystemService();
     uint32_t    tickGetStatus();
     uint32_t    tickGotStatus();
+    LogReadRetry _readRetry;
+    uint32_t    readFailed();
+    uint32_t    postBatch();
     uint32_t    tickUploadStatus();
     uint32_t    tickCheckUploadStatus();
     uint32_t    handle_HTTPpost_s();

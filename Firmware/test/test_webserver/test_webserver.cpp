@@ -981,6 +981,31 @@ static void test_query_stream_fault_and_abort(){
   TEST_ASSERT_EQUAL_STRING("[[null],[null],[null]", server.content.c_str());
 }
 
+static void test_ha_poll_during_log_write(){
+  auto check = [](const char* series, const char* begin, const char* end, const char* group, const char* expected){
+    request({{"select", series}, {"begin", begin}, {"end", end}, {"group", group}});
+    hostLocalTime = hostUTC = Current_log.lastKey() + 5;
+    handleQuery();
+    hostLocalTime = hostUTC = Current_log.lastKey();
+    TEST_ASSERT_EQUAL_INT(200, server.responses.front().code);
+    TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
+  };
+  check("[Main.watts]", "s-30s", "s", "30s", "[[500]]");
+  check("[time.iso,Main.wh]", "d", "s", "all", "[[\"2026-11-23T00:00:00\",1500]]");
+  check("[time.iso,Main.wh.d3]", "2026-11-23T02:59:30Z", "2026-11-23T03:00:05Z", "all", "[[\"2026-11-23T02:59:30\",4.167]]");
+}
+
+static void test_future_groups_complete(){
+  auto last = Current_log.lastKey();
+  for(auto missing : {"null", "zero"}){
+    request({{"select", "[Main.watts]"}, {"begin", std::to_string(last-10)}, {"end", std::to_string(last+40)},
+             {"group", "10s"}, {"missing", missing}});
+    handleQuery();
+    TEST_ASSERT_FALSE(server.client().stopped);
+    TEST_ASSERT_EQUAL_STRING(*missing == 'n' ? "[[500],[null],[null],[null],[null]]" : "[[500],[0],[0],[0],[0]]", server.content.c_str());
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -998,6 +1023,8 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_ha_poll_during_log_write);
+  RUN_TEST(test_future_groups_complete);
   RUN_TEST(test_query_readiness_and_single_group);
   RUN_TEST(test_query_damaged_midnight);
   RUN_TEST(test_query_stream_fault_and_abort);

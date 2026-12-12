@@ -63,7 +63,7 @@ uint32_t integrator::handle_initialize_s(){
         return UTCtime() + 5;
     }
 
-    log("%s: Started", _id);
+    if(!_log) log("%s: Started", _id);
 
     // Insure /iotawatt/integrations exists.
 
@@ -94,7 +94,24 @@ uint32_t integrator::handle_initialize_s(){
     intRecord start;
     start.UNIXtime = _log->lastKey();
     if(start.UNIXtime){
-        if(_log->readKey((IotaLogRecord*)&start)) return UTCtime() + 5;
+        // An unreadable tail must not reset cumulative totals. After the
+        // retry window, walk back to a readable baseline, one slot per tick.
+        if(_baseline < 0) _baseline = _log->lastSerial();
+        if(_log->readSerial((IotaLogRecord*)&start, _baseline) ||
+           !isfinite(start.sumNegative) || !isfinite(start.sumNet)){
+            if(uint32_t wait = _readRetry.delaySeconds(_log->lastKey())) return UTCtime() + wait;
+            if(!_gap) log("%s: unreadable integration tail at %u", _id, _log->lastKey());
+            _gap = true;
+            if(_baseline > _log->firstSerial()){
+                --_baseline;
+                return 10;
+            }
+            _baseline = -1; // no safe baseline: retry later, never invent a total
+            _readRetry.reset();
+            return UTCtime() + 60;
+        }
+        start.UNIXtime = _log->lastKey();
+        _readRetry.reset();
         log("%s: Last log entry %s", _id, localDateString(start.UNIXtime).c_str());
     }
     else {
@@ -119,22 +136,26 @@ uint32_t integrator::handle_integrate_s(){
             _newRec = new IotaLogRecord;
         }
         if(!_newRec->UNIXtime){
-            _newRec->UNIXtime = MAX(_intRec.UNIXtime, Current_log.firstKey());
+            uint32_t key = _intRec.UNIXtime + (_skipStart ? _interval : 0);
+            key = MAX(key, Current_log.firstKey());
+            _newRec->UNIXtime = key;
             if(Current_log.readKey(_newRec)){
                 _newRec->UNIXtime = 0;
-                return UTCtime() + 5;
+                return readFailed(key);
             }
+            _skipStart = false;
         }
 
         if(_newRec->UNIXtime < _intRec.UNIXtime + _interval){
             // Keep the last good serial until readNext actually succeeds.
             _oldRec->serial = _newRec->serial;
-            if(Current_log.readNext(_oldRec)) return UTCtime() + 5;
+            if(Current_log.readNext(_oldRec)) return readFailed(_intRec.UNIXtime + _interval);
             IotaLogRecord *swapRec = _oldRec;
             _oldRec = _newRec;
             _newRec = swapRec;
         }
 
+        _readRetry.reset();
         if(!append(_oldRec, _newRec)) return UTCtime() + 5;
 
         if((micros() + 2500) >= bingoTime){
@@ -150,19 +171,37 @@ uint32_t integrator::handle_integrate_s(){
     return 0;
 }
 
+uint32_t integrator::readFailed(uint32_t key){
+    if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
+    if(!_gap) log("%s: unreadable log boundary %u, skipping gap", _id, key);
+    _gap = true;
+    if(!append(nullptr, nullptr)) return UTCtime() + 5;
+    _skipStart = key == _intRec.UNIXtime; // don't use a failed end as the next baseline
+    delete _oldRec;
+    delete _newRec;
+    _oldRec = _newRec = nullptr;
+    return 1;
+}
+
 // The cursor and sums are one transaction. Carry the previous totals
 // through gaps, counting the delta only at the next actual sample.
 bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
     intRecord next = _intRec;
     next.UNIXtime += _interval;
-    if(newRecord->UNIXtime == next.UNIXtime && oldRecord->UNIXtime && newRecord->logHours > oldRecord->logHours){
-        double value = _script->run(oldRecord, newRecord, Wh);
-        if(!isfinite(value)) return false;
+    if(oldRecord && oldRecord->UNIXtime && newRecord->UNIXtime == next.UNIXtime){
+        double hours = newRecord->logHours - oldRecord->logHours;
+        double value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
         if(value >= 0) next.sumPositive += value;
         else next.sumNegative += value;
         next.sumNet += value;
+        if(!isfinite(next.sumPositive) || !isfinite(next.sumNegative) || !isfinite(next.sumNet)){
+            if(!_gap) log("%s: invalid integration interval at %u, skipping gap", _id, next.UNIXtime);
+            _gap = true;
+            next = _intRec;
+            next.UNIXtime += _interval;
+        }
+        else _gap = false;
     }
-    if(!isfinite(next.sumPositive) || !isfinite(next.sumNegative) || !isfinite(next.sumNet)) return false;
     if(_log->write((IotaLogRecord*)&next)) return false;
     _intRec = next;
     return true;

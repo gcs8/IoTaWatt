@@ -115,7 +115,7 @@ class  CSVquery {
         bool        parseColumn(String element, column* col);
         void        buildHeader();
         bool        readEndpoint(IotaLogRecord* record, uint32_t key);
-        void        buildLine(bool valid);
+        void        buildLine(bool valid, double elapsedHours);
         void        printValue(const double value, const int8_t decimals);
         time_t      nextGroup(time_t time, tUnits units, int32_t mult);
         time_t      parseTimeArg(String timeArg);

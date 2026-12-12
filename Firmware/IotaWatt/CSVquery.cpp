@@ -84,7 +84,10 @@ bool    CSVquery::setup(){
     // HTTP error. Keep both reads for readResult; never re-read after the 200.
     uint32_t end = nextGroup(_begin, _groupUnits, _groupMult);
     if(_begin < _end && (_limit == 1 || end == _end)){
-        if(!_newValid || !readEndpoint(_oldRec, end)){
+        // The web handler can run just before the next datalog dispatch.
+        uint32_t last = Current_log.lastKey();
+        bool stalled = !_timeOnly && end > last && end <= UTCtime() && end - last > 2 * Current_log.interval();
+        if(stalled || !_newValid || !readEndpoint(_oldRec, end)){
             _unavailable = true;
             return false;
         }
@@ -101,6 +104,9 @@ bool    CSVquery::setup(){
 bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     record->UNIXtime = key;
     if(_timeOnly) return true;
+    // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
+    uint32_t last = Current_log.lastKey();
+    if(last && key > last) record->UNIXtime = last;
     int rc = logReadKey(record);
     if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey()){
         record->UNIXtime = logFirstKey();
@@ -459,10 +465,9 @@ void CSVquery::buildHeader(){
 //*****************************************************************************************
 //                  buildLine
 //*****************************************************************************************
-void CSVquery::buildLine(bool valid){
+void CSVquery::buildLine(bool valid, double elapsedHours){
     trace(T_CSVquery,60);
     column* col = _columns;
-    double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
     bool first = true;
         
     while(col){
@@ -497,7 +502,7 @@ void CSVquery::buildLine(bool valid){
 
         else if(!valid || elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(T_CSVquery,63);
-            if(valid && _missingZero && elapsedHours == 0 && _oldRec->UNIXtime < logFirstKey()){
+            if(valid && _missingZero && elapsedHours == 0){
                 _buffer.print('0');
             }
             else {
@@ -680,6 +685,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     bool oldValid = _newValid;
                     trace(T_CSVquery,51);
                     _newValid = _prefetched || readEndpoint(_newRec, nextGroup(_oldRec->UNIXtime, _groupUnits, _groupMult));
+                    bool beyond = _newRec->UNIXtime > Current_log.lastKey() && (!_prefetched || _newRec->UNIXtime > UTCtime());
                     _prefetched = false;
                     // A lost boundary invalidates both adjacent groups. Allow
                     // that pair to recover, but stop on a third bad group.
@@ -701,7 +707,8 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         // If there is data or not skipping missing data, 
                         // Generate a line.             
 
-                    if(_timeOnly || !valid || !_missingSkip || _newRec->logHours != _oldRec->logHours){
+                    double hours = valid && !beyond ? _newRec->logHours - _oldRec->logHours : 0;
+                    if(_timeOnly || !valid || !_missingSkip || hours != 0){
                         _skipped = 0;
                         trace(T_CSVquery,53);    
                         if( ! _firstLine){
@@ -717,7 +724,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                             _buffer.print('[');
                         }
                         trace(T_CSVquery,54);    
-                        buildLine(valid);
+                        buildLine(valid, hours);
                         _limit--;
                         trace(T_CSVquery,55);
 

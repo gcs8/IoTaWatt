@@ -16,7 +16,10 @@ void* operator new[](size_t n){ arrays++; void* p = malloc(n ? n : 1); if( ! p) 
 void  operator delete[](void* p) noexcept { if(p){ arrays--; free(p); } }
 void  operator delete[](void* p, size_t) noexcept { if(p){ arrays--; free(p); } }
 
-void setUp(void){ hostServices.clear(); hostLog.clear(); }
+void setUp(void){
+  hostServices.clear(); hostLog.clear();
+  Current_log.~IotaLog(); new (&Current_log) IotaLog;
+}
 void tearDown(void){}
 
 // D3: config() on an integrator that already exists (every config save) leaked its old name, and a
@@ -67,8 +70,36 @@ static void test_retry_integral_without_double_counting(){
   hostServices.clear();
 }
 
+static void test_integral_resumes_after_nonfinite_or_unreadable_sector(){
+  IotaInputChannel ch(0); IotaInputChannel *channels[] = {&ch}; inputChannel = channels; maxInputs = 1;
+  for(bool io : {false, true}){
+    Current_log.end(); SD.reset(); Current_log.begin("/current.log"); hostLog.clear();
+    IotaLogRecord r;
+    for(int i=0; i<7; i++){
+      r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+      r.accum1[0] = !io && i == 3 ? NAN : i;
+      Current_log.write(&r);
+    }
+    if(io) SD.data("/current.log")->badSectors.insert(1); // slots 2 and 3
+    Script s("Net", "Wh", "@0"); integrator in; in.config(&s);
+    auto sb = hostServices.back(); uint32_t next = 1;
+    for(int i=0; i<30 && next; ++i) next = sb->service(sb);
+    TEST_ASSERT_EQUAL_UINT32(0, next);
+    TEST_ASSERT_EQUAL_UINT32(r.UNIXtime, in.get_log()->lastKey());
+    IotaLogRecord sum; sum.UNIXtime = r.UNIXtime;
+    TEST_ASSERT_EQUAL_INT(0, in.get_log()->readKey(&sum));
+    TEST_ASSERT_EQUAL_DOUBLE(io ? 3 : 4, sum.logHours); // only adjacent valid samples
+    unsigned gaps = 0;
+    for(auto& line : hostLog) if(line.find("skipping gap") != std::string::npos) ++gaps;
+    TEST_ASSERT_EQUAL_UINT(1, gaps);
+    delete sb; hostServices.clear();
+  }
+  inputChannel = nullptr; maxInputs = 0;
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   return UNITY_END();

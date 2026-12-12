@@ -320,7 +320,10 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec){
 }
 
 double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
-  if(oldRec && !(newRec->logHours > oldRec->logHours)) return NAN;
+  if(oldRec){
+    double hours = newRec->logHours - oldRec->logHours;
+    if(!isfinite(hours) || hours <= 0) return NAN;
+  }
   uint8_t *tokens = _tokens;
   double result;
 
@@ -360,7 +363,7 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
           {
             double watts = runRecursive(&tokens, oldRec, newRec, Watts);
             double va = runRecursive(&tokens, oldRec, newRec, VA);
-            result = va == 0 ? NAN : watts / va;
+            result = va == 0 && isfinite(watts) ? 0 : watts / va;
             break;
           }
 

@@ -2,6 +2,7 @@
 #define INTEGRATOR_H
 
 #include "IotaScript.h"
+#include "logReadRetry.h"
 class Script;
 
 class integrator {
@@ -58,6 +59,11 @@ class integrator {
             end_s
         } _state;
 
+        LogReadRetry _readRetry;
+        int32_t _baseline = -1;
+        bool _gap = false;
+        bool _skipStart = false;
+        uint32_t readFailed(uint32_t key);
         bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);
         uint32_t handle_initialize_s();
         uint32_t handle_integrate_s();
