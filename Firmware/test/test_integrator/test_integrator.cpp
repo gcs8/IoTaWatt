@@ -99,6 +99,31 @@ static void test_integral_resumes_after_nonfinite_or_unreadable_sector(){
   inputChannel = nullptr; maxInputs = 0;
 }
 
+static void test_recover_unreadable_integration_tail(){
+  SD.reset(); Current_log.begin("/current.log");
+  struct OpenIntegrator : integrator {
+    OpenIntegrator(){ _log = new IotaLog(sizeof(intRecord), 5, 366, 32); }
+  } in;
+  Script s("Net", "Wh", "#2"); in.config(&s);
+  auto log = in.get_log();
+  const char* path = IOTA_INTEGRATIONS_DIR "Net.log";
+  TEST_ASSERT_EQUAL_INT(0, log->begin(path));
+  IotaLogRecord r;
+  for(int i=0; i<=32; i++){
+    r.UNIXtime = 1700000000 + i*5; r.logHours = i*0.001;
+    Current_log.write(&r);
+    r.logHours = 100 + i; // sumPositive in the short record
+    if(i<32) log->write(&r);
+  }
+  SD.data(path)->badSectors.insert(1); // after open: slots 16..31, including the tail
+  auto sb = hostServices.back(); uint32_t next = 1;
+  for(int i=0; i<40 && next; i++) next = sb->service(sb);
+  delete sb; hostServices.clear();
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  TEST_ASSERT_EQUAL_INT(0, log->readSerial(&r, 32));
+  TEST_ASSERT_EQUAL_DOUBLE(117, r.logHours); // last readable sum (115) plus one interval
+}
+
 static void test_integration_selected_in_write_window(){
   setenv("TZ", "UTC", 1); tzset();
   SD.reset(); Current_log.begin("/current.log");
@@ -127,6 +152,7 @@ int main(int, char**){
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
+  RUN_TEST(test_recover_unreadable_integration_tail);
   RUN_TEST(test_integration_selected_in_write_window);
   return UNITY_END();
 }

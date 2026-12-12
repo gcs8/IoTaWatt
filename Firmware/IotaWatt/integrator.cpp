@@ -102,10 +102,13 @@ uint32_t integrator::handle_initialize_s(){
         if(_log->readSerial((IotaLogRecord*)&start, _baseline) ||
            !isfinite(start.sumNegative) || !isfinite(start.sumNet)){
             if(uint32_t wait = _readRetry.delaySeconds(_log->lastKey())) return UTCtime() + wait;
-            if(!_readRetry.canSkip(*_log, UTCtime())) return _readRetry.retryAt;
-            if(!_gap) log("%s: unreadable integration tail at %u", _id, _log->lastKey());
-            _gap = true;
-            if(_baseline > _log->firstSerial()){
+            // Probe the oldest readable key, not the failed tail or its sector.
+            intRecord probe;
+            probe.UNIXtime = _log->firstKey();
+            if(!_log->isOpen() || _log->readKey((IotaLogRecord*)&probe)) return UTCtime() + 32;
+            if(probe.serial < _baseline){
+                if(!_gap) log("%s: unreadable integration tail at %u", _id, _log->lastKey());
+                _gap = true;
                 --_baseline;
                 return 10;
             }
