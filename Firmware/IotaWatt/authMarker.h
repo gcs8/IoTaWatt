@@ -6,11 +6,12 @@
 //
 // NOR flash only clears bits without an erase, and an erase would put the
 // calibration block at risk. Records are therefore appended into erased
-// space after the calibration area; the last intact record wins. A torn
-// append fails its check and is skipped, so an interrupted Set leaves the
-// marker as it was (and a committed credential sets it again on the next
-// boot), and an interrupted Clear leaves it set. Only when no erased record
-// is left is the sector rewritten, preserving every byte outside the log.
+// space after the calibration area, and the last written record decides.
+// A last record that is not intact (torn append, bit flip, foreign bytes)
+// counts as set, as a read error does: damage never opens a unit. A torn
+// Set therefore reads as set, and a torn Clear leaves the marker set until
+// the command is repeated. Only when no erased record is left is the sector
+// rewritten, preserving every byte outside the log.
 #include <memory>
 #include <new>
 #ifndef IOTAWATT_HOST_TEST
@@ -29,20 +30,21 @@ inline uint32_t check(uint32_t tag, uint32_t index){
   return ~Settings::crc32(~0u, word, sizeof word);
 }
 
-// Last intact record, and the first erased record (the append position;
-// Records if none). False if flash cannot be read.
-inline bool scan(bool& set, uint32_t& next){
+// The last written record and the first erased one (the append position;
+// Records if none). intact: that record passed its check, so its state is
+// what was written. False if flash cannot be read.
+inline bool scan(bool& set, bool& intact, uint32_t& next){
   uint32_t buf[16];
   set = false;
+  intact = true;
   next = Records;
   for(uint32_t at = 0; at < Records; at += 8){
     if(!ESP.flashRead(base() + at*8, buf, sizeof buf)) return false;
     for(uint32_t i = 0; i < 8; ++i){
       uint32_t tag = buf[2*i], crc = buf[2*i+1];
       if(tag == ~0u && crc == ~0u){ next = at + i; return true; }
-      if(crc != check(tag, at + i)) continue;          // torn or foreign
-      if(tag == SetTag) set = true;
-      else if(tag == ClearTag) set = false;
+      intact = crc == check(tag, at + i) && (tag == SetTag || tag == ClearTag);
+      set = !intact || tag == SetTag;                  // fail closed
     }
   }
   return true;
@@ -50,8 +52,8 @@ inline bool scan(bool& set, uint32_t& next){
 
 // Unreadable flash counts as set: never open a device on a read error.
 inline bool isSet(){
-  bool set; uint32_t next;
-  return !scan(set, next) || set;
+  bool set, intact; uint32_t next;
+  return !scan(set, intact, next) || set;
 }
 
 // Rewrite the sector only when the log is full (or held foreign data).
@@ -61,18 +63,21 @@ inline bool compact(uint32_t tag){
   if(!copy || !ESP.flashRead(sector * 4096, copy.get(), 4096)) return false;
   copy[Offset/4] = tag;
   copy[Offset/4 + 1] = check(tag, 0);
-  // The calibration bytes are unprotected from the erase until rewritten.
-  return ESP.flashEraseSector(sector) && ESP.flashWrite(sector * 4096, copy.get(), Offset) &&
-         ESP.flashWrite(base(), copy.get() + Offset/4, 8);
+  // The record first: only the erase itself can leave the log blank. The
+  // calibration bytes are unprotected from the erase until rewritten.
+  return ESP.flashEraseSector(sector) && ESP.flashWrite(base(), copy.get() + Offset/4, 8) &&
+         ESP.flashWrite(sector * 4096, copy.get(), Offset);
 }
 
+// A damaged last record reads as set but is rewritten: self-heal appends a
+// clean Set, and "auth clear" appends a Clear after it.
 inline bool write(bool wanted){
-  bool set; uint32_t next;
-  if(!scan(set, next)) return false;
-  if(set == wanted) return true;
+  bool set, intact; uint32_t next;
+  if(!scan(set, intact, next)) return false;
+  if(set == wanted && intact) return true;
   uint32_t tag = wanted ? SetTag : ClearTag;
   uint32_t record[2] = {tag, check(tag, next)};
   bool ok = next < Records ? ESP.flashWrite(base() + next*8, record, sizeof record) : compact(tag);
-  return ok && scan(set, next) && set == wanted;
+  return ok && scan(set, intact, next) && set == wanted && intact;
 }
 }

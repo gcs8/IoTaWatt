@@ -38,11 +38,11 @@ struct SlotCase { const char* name; Kind kind; uint32_t gen; int pw; };   // pw:
 static const SlotCase cases[] = {
   {"missing", Missing, 0, -1},
   {"0 bytes", Empty, 0, -1},
-  {"short zero", Damaged, 0, -1},
+  {"short zero", Empty, 0, -1},                       // unfinished allocation (r5)
   {"short nonzero", Damaged, 0, -1},
   {"full zeroed", Damaged, 0, -1},
   {"staging", Staging, 0, -1},
-  {"short staging", Staging, 0, -1},
+  {"short staging", Empty, 0, -1},                    // allocation cut after its tag
   {"valid gen1", Valid, 1, 0},
   {"valid gen2", Valid, 2, 1},
   {"valid gen3 disabled", Valid, 3, 3},
@@ -50,6 +50,8 @@ static const SlotCase cases[] = {
   {"generation bitflip", Damaged, 0, -1},
   {"wrong size", Damaged, 0, -1},
   {"other magic", Damaged, 0, -1},
+  {"oversized staging", Damaged, 0, -1},              // wrong size, whatever the tag (Neon r5)
+  {"staging prefix 1 B", Empty, 0, -1},               // allocation cut inside the tag (Neon r5)
 };
 constexpr int NCASES = sizeof cases / sizeof cases[0];
 
@@ -70,22 +72,53 @@ static void putSlot(const char* path, int c){
     case 11: f = record(3, payload(2)); f[4] = 1; break;                // generation 3 -> 1
     case 12: f = record(2, payload(1)) + '\0'; break;
     case 13: f = record(2, payload(1), 0x31415749); break;              // pre-policy IWA1
+    case 14: f = record(2, payload(1), 0x324157b6) + std::string(1, '\0'); break;   // 1041 bytes
+    case 15: f.assign(1, '\xb6'); break;
   }
   auto d = SD.create(path);
   if(!f.empty()) d->writeAt(0, (const uint8_t*)f.data(), f.size());
   d->size = f.size();
 }
 
-// The policy, from DESIGN.md, plus the two lost-peer rules (Empty and
-// Missing next to a committed record) the firmware documents.
+// Marker states in flash: erased, intact Set, Set then intact Clear, a last
+// Set record with one bit flipped, and a flash read error.
+enum MarkerCase { MErased, MSet, MClear, MDamaged, MReadError, NMARKERS };
+static const char* markerNames[] = {"erased", "intact set", "intact clear", "damaged latest", "read error"};
+static uint8_t* markerRecord(uint32_t r){ return hostFlash + AuthMarker::Offset + 8*r; }
+static void putRecord(uint32_t r, uint32_t tag){
+  uint32_t rec[2] = {tag, AuthMarker::check(tag, r)};
+  for(int i=0; i<8; ++i) markerRecord(r)[i] &= ((uint8_t*)rec)[i];
+}
+static void putMarker(int m){
+  if(m == MSet || m == MDamaged) putRecord(0, AuthMarker::SetTag);
+  if(m == MClear){ putRecord(0, AuthMarker::SetTag); putRecord(1, AuthMarker::ClearTag); }
+  if(m == MDamaged) markerRecord(0)[1] ^= 0x10;
+  if(m == MReadError) hostFlashReadFail = true;
+}
+// The last written record, read straight from flash: 'S' or 'C' if intact,
+// 'x' if damaged, 0 if none.
+static char lastRecord(){
+  char last = 0;
+  for(uint32_t r = 0; r < AuthMarker::Records; ++r){
+    uint32_t w[2]; memcpy(w, markerRecord(r), 8);
+    if(w[0] == ~0u && w[1] == ~0u) break;
+    bool ok = w[1] == AuthMarker::check(w[0], r);
+    last = !ok ? 'x' : w[0] == AuthMarker::SetTag ? 'S' : w[0] == AuthMarker::ClearTag ? 'C' : 'x';
+  }
+  return last;
+}
+
+// The policy, from DESIGN.md (amended: lost peers next to a committed
+// record lock; a damaged or unreadable marker counts as set).
 struct Expect { std::string outcome; bool marker; };
-static Expect oracle(int a, int b, bool marker, bool legacy){
+static Expect oracle(int a, int b, int markerCase, bool legacy){
+  bool marker = markerCase == MSet || markerCase == MDamaged || markerCase == MReadError;
   const SlotCase &x = cases[a], &y = cases[b];
   if(x.kind == Damaged || y.kind == Damaged) return {"locked", marker};
   if(x.kind == Valid || y.kind == Valid){
     for(Kind k : {x.kind, y.kind}) if(k == Missing || k == Empty) return {"locked", marker};
     const SlotCase& use = y.kind == Valid && (x.kind != Valid || y.gen > x.gen) ? y : x;
-    return {use.pw == 3 ? "open" : names[use.pw], true};
+    return {use.pw == 3 ? "open" : names[use.pw], true};   // self-heal sets it
   }
   if(marker) return {"locked", true};
   if(legacy) return {"PL", true};
@@ -119,11 +152,11 @@ void tearDown(void){}
 // through real files, classification, authLoadPwds and an admin request.
 static void test_decision_table(){
   unsigned total = 0, bad = 0;
-  for(int a=0; a<NCASES; ++a) for(int b=0; b<NCASES; ++b) for(bool marker : {false, true}) for(bool legacy : {false, true}){
+  for(int a=0; a<NCASES; ++a) for(int b=0; b<NCASES; ++b) for(int marker=0; marker<NMARKERS; ++marker) for(bool legacy : {false, true}){
     fresh();
     putSlot(A, a); putSlot(B, b);
     if(legacy) legacyFile();
-    if(marker) TEST_ASSERT_TRUE(AuthMarker::write(true));
+    putMarker(marker);
     Settings::Slots slots(Settings::Auth);
     bool classes = slots.slot(0).state == classOf(cases[a].kind) && slots.slot(1).state == classOf(cases[b].kind);
     Expect want = oracle(a, b, marker, legacy);
@@ -133,19 +166,26 @@ static void test_decision_table(){
     size_t lockLogs = std::count_if(hostLog.begin(), hostLog.end(), [](const std::string& m){ return m.find("access locked") != std::string::npos; });
     bool ok = classes && got == want.outcome && AuthMarker::isSet() == want.marker &&
               wrote == (want.outcome == "PL") && lockLogs == (want.outcome == "locked");
+    // A committed record (or migration) leaves an intact Set last; nothing else writes flash.
+    char last = lastRecord();
+    if(marker != MReadError){
+      bool healed = got != "locked" && want.marker;
+      char before = marker == MSet ? 'S' : marker == MClear ? 'C' : marker == MDamaged ? 'x' : 0;
+      ok = ok && last == (healed ? 'S' : before);
+    }
     authLoadPwds();                                   // a second load while locked logs nothing new
     ok = ok && outcome() == want.outcome && std::count_if(hostLog.begin(), hostLog.end(),
               [](const std::string& m){ return m.find("access locked") != std::string::npos; }) == (long)lockLogs;
     if(want.outcome == "PL") ok = ok && boot() == "PL";   // migrated: now from the slots
     ++total;
     if(!ok && ++bad <= 10)
-      printf("A=%s B=%s marker=%d legacy=%d: got %s marker=%d wrote=%d classes=%d, want %s marker=%d\n",
-             cases[a].name, cases[b].name, marker, legacy, got.c_str(), AuthMarker::isSet(), wrote, classes,
-             want.outcome.c_str(), want.marker);
+      printf("A=%s B=%s marker=%s legacy=%d: got %s marker=%d last=%c wrote=%d classes=%d, want %s marker=%d\n",
+             cases[a].name, cases[b].name, markerNames[marker], legacy, got.c_str(), AuthMarker::isSet(), last ? last : '-',
+             wrote, classes, want.outcome.c_str(), want.marker);
   }
-  printf("auth decision table: %u cases (%d slot states x %d x marker x legacy), mismatches: %u\n",
-         total, NCASES, NCASES, bad);
-  TEST_ASSERT_EQUAL_UINT(NCASES * NCASES * 4, total);
+  printf("auth decision table: %u cases (%d slot states x %d x %d marker states x legacy), mismatches: %u\n",
+         total, NCASES, NCASES, (int)NMARKERS, bad);
+  TEST_ASSERT_EQUAL_UINT(NCASES * NCASES * NMARKERS * 2, total);
   TEST_ASSERT_EQUAL_UINT(0, bad);
 }
 
@@ -258,13 +298,54 @@ static void test_marker_records(){
   boot(); TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
   hostFlashReadFail = false;
   TEST_ASSERT_EQUAL_STRING("open", boot().c_str());
-  // Foreign bytes in the log area (never erased by this firmware) are not a marker.
+  // Foreign bytes in the log area count as set (fail closed); a clean
+  // record can still be appended after them in either direction.
   factoryFlash();
   memset(hostFlash + AuthMarker::Offset, 0, 64);
+  TEST_ASSERT_TRUE(AuthMarker::isSet());
+  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  TEST_ASSERT_TRUE(AuthMarker::write(false));
   TEST_ASSERT_FALSE(AuthMarker::isSet());
   TEST_ASSERT_TRUE(AuthMarker::write(true));
   TEST_ASSERT_TRUE(AuthMarker::isSet());
   TEST_ASSERT_EQUAL_MEMORY(calibration, hostFlash, sizeof calibration);
+  TEST_ASSERT_EQUAL_UINT(0, hostFlashErases);
+}
+
+// Neon r5 #1: damage to the last record must never read as "not set".
+// Every single-bit flip and a zeroed record, in the last Set of two logs,
+// with a blank card: locked. "auth clear" then appends a clean Clear and
+// the unit opens; with a committed record, a load appends a clean Set.
+static void test_marker_damage_fails_closed(){
+  unsigned cases = 0, opened = 0, unhealed = 0, unrecovered = 0;
+  for(int layout = 0; layout < 2; ++layout) for(int bit = 0; bit <= 64; ++bit){
+    for(bool slots : {false, true}){
+      fresh(); factoryFlash();
+      putRecord(0, AuthMarker::SetTag);
+      uint32_t last = 0;
+      if(layout){ putRecord(1, AuthMarker::ClearTag); putRecord(2, AuthMarker::SetTag); last = 2; }
+      if(slots){ setPw(0); TEST_ASSERT_TRUE(authSavePwds()); setPw(-1); }
+      if(bit < 64) markerRecord(last)[bit / 8] ^= 1 << (bit % 8);
+      else memset(markerRecord(last), 0, 8);
+      ++cases;
+      if(!AuthMarker::isSet()) ++opened;
+      std::string got = boot();
+      if(slots){
+        if(got != "P1" || lastRecord() != 'S') ++unhealed;       // self-heal: clean Set appended
+        continue;
+      }
+      if(got != "locked") ++opened;
+      legacyFile();                                     // a stale auth.txt must not revive either
+      if(boot() != "locked") ++opened;
+      SD.remove(IOTA_AUTH_PATH);
+      Serial.input = "auth clear\n"; authConsole();
+      if(outcome() != "open" || lastRecord() != 'C') ++unrecovered;
+    }
+  }
+  printf("marker damage: %u cases, opened %u, not self-healed %u, not recoverable %u\n", cases, opened, unhealed, unrecovered);
+  TEST_ASSERT_EQUAL_UINT(0, opened);
+  TEST_ASSERT_EQUAL_UINT(0, unhealed);
+  TEST_ASSERT_EQUAL_UINT(0, unrecovered);
 }
 
 // Torn appends at every programmed word, then compaction when the log is
@@ -272,7 +353,7 @@ static void test_marker_records(){
 // or as requested; calibration bytes change only if the cut falls between
 // the erase and their rewrite.
 static void test_marker_torn_writes_and_compaction(){
-  unsigned runs = 0, wrong = 0, lostAppend = 0, lostCompact = 0, compactRuns = 0, lostOutside = 0;
+  unsigned runs = 0, wrong = 0, lostAppend = 0, lostCompact = 0, compactRuns = 0, lostOutside = 0, tornOpen = 0;
   for(bool fill : {false, true}) for(bool from : {false, true}){
     for(int k=0;; ++k){
       factoryFlash();
@@ -291,46 +372,74 @@ static void test_marker_torn_writes_and_compaction(){
       ++runs;
       bool now = AuthMarker::isSet();
       if(!cut && now != !from) ++wrong;
+      if(cut && !fill && !now) ++tornOpen;            // a torn append reads as set
       bool lost = memcmp(calibration, hostFlash, sizeof calibration);
       if(fill){ ++compactRuns; lostCompact += lost; } else lostAppend += lost;
-      // window: cut 0 is before the erase; cuts 1..512 fall in the rewrite of bytes 0..2047
-      if(lost && !(fill && cut && k >= 1 && k <= (int)AuthMarker::Offset / 4)) ++lostOutside;
+      // window: cut 0 is before the erase; cuts 1..2 tear the new record,
+      // 3..514 fall in the rewrite of bytes 0..2047
+      if(lost && !(fill && cut && k >= 1 && k <= (int)AuthMarker::Offset / 4 + 2)) ++lostOutside;
       if(!cut) break;
       TEST_ASSERT_TRUE(AuthMarker::write(!from));     // the retry always completes
       TEST_ASSERT_EQUAL(!from, AuthMarker::isSet());
     }
   }
-  printf("marker writes: %u runs, wrong state %u; calibration changed by %u of %u append cuts, "
-         "%u of %u compaction cuts (only between the erase and the rewrite)\n",
-         runs, wrong, lostAppend, runs - compactRuns, lostCompact, compactRuns);
+  printf("marker writes: %u runs, wrong state %u, torn appends read as unset %u; calibration changed by %u of %u "
+         "append cuts, %u of %u compaction cuts (only between the erase and the rewrite)\n",
+         runs, wrong, tornOpen, lostAppend, runs - compactRuns, lostCompact, compactRuns);
   TEST_ASSERT_EQUAL_UINT(0, wrong);
+  TEST_ASSERT_EQUAL_UINT(0, tornOpen);
   TEST_ASSERT_EQUAL_UINT(0, lostAppend);
   TEST_ASSERT_EQUAL_UINT(0, lostOutside);
 }
 
-// The USB console command: exact line only; clears the marker and reloads.
+// The USB console command: the exact line only; refused while a committed
+// record is on the card; clears the marker and reloads otherwise.
 static void test_console_clear(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   SD.reset(); SD.mkdir("/iotawatt");                  // card wiped
   TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
-  for(const char* noise : {"auth clea\n", "auth  clear\n", "xauth clearx", "AUTH CLEAR\n", "auth clear"}){
+  for(const char* noise : {"auth clea\n", "auth  clear\n", "xauth clearx", "AUTH CLEAR\n", "noise auth clear\n",
+                           "auth clear x\r\n", " auth clear\n"}){
     Serial.input = noise; authConsole();
     TEST_ASSERT_TRUE_MESSAGE(AuthMarker::isSet(), noise);
     TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
   }
-  Serial.input = "\n"; authConsole();                 // completes the "auth clear" typed above
+  Serial.input = "auth clear"; authConsole();         // a line is judged only when it ends
+  TEST_ASSERT_TRUE(AuthMarker::isSet());
+  Serial.input = "\r\n"; authConsole();
   TEST_ASSERT_FALSE(AuthMarker::isSet());
   TEST_ASSERT_EQUAL_STRING("open", outcome().c_str());
-  // With a committed record the marker comes straight back (self-heal).
+  // With a committed record the command is refused: no Clear/Set churn.
   setPw(1); TEST_ASSERT_TRUE(authSavePwds());
-  Serial.input = "noise auth clear\r\n"; authConsole();
+  unsigned writes = hostFlashWrites;
+  hostLog.clear();
+  Serial.input = "auth clear\n"; authConsole();
   TEST_ASSERT_TRUE(AuthMarker::isSet());
+  TEST_ASSERT_EQUAL_UINT(writes, hostFlashWrites);
+  TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
   TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
   // Damaged slots stay locked whatever the marker says.
+  SD.data(A)->writeAt(20, (const uint8_t*)"!", 1);
   SD.data(B)->writeAt(20, (const uint8_t*)"!", 1);
   TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
   Serial.input = "auth clear\n"; authConsole();
+  TEST_ASSERT_FALSE(AuthMarker::isSet());
   TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+}
+
+// Neon r5 low: without a mounted card the command updates the cardless
+// state and never reads the (unmounted, here unreadable) volume.
+static void test_console_clear_without_card(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds()); setPw(-1);
+  hasSD = false; hostReadFail = true;
+  authUnavailable = false; authLogged = authLoaded;
+  authNoCard();
+  TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  Serial.input = "auth clear\n"; authConsole();
+  bool open = outcome() == "open", cleared = !AuthMarker::isSet();
+  hasSD = true; hostReadFail = false;
+  TEST_ASSERT_TRUE(cleared);
+  TEST_ASSERT_TRUE(open);
 }
 
 // A card that does not mount at boot: locked if a password was ever set here.
@@ -360,7 +469,9 @@ int main(int, char**){
   RUN_TEST(test_decision_table);
   RUN_TEST(test_marker_records);
   RUN_TEST(test_marker_torn_writes_and_compaction);
+  RUN_TEST(test_marker_damage_fails_closed);
   RUN_TEST(test_console_clear);
+  RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);
   RUN_TEST(test_power_cuts);
   return UNITY_END();

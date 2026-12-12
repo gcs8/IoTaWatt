@@ -12,10 +12,12 @@ constexpr uint32_t ConfigMagic = 0x31435749;
 // and even a write torn at byte granularity leaves one class or the other.
 constexpr uint32_t AuthCommitted = 0x32415749, AuthStaging = 0x324157b6;
 
-// Auth slot classes. Empty is a zero-length file: FAT leaves one between
-// creating a slot and its first sync. Both slots are allocated before any
-// record is committed and are never unlinked, so a committed record next to
-// an empty or missing peer means the peer was lost, not yet created.
+// Auth slot classes. Empty is an unfinished first allocation: a zero-length
+// file (FAT leaves one between creating a slot and its first sync) or a
+// short one whose header is a prefix of the allocation tag or zeros. Both
+// slots are fully allocated before any record is committed and are never
+// unlinked, so a committed record next to an empty or missing peer means
+// the peer was lost, not yet created. Any other size is Damaged.
 enum class State : uint8_t { Missing, Empty, Staging, Valid, Damaged };
 struct AuthSlot { State state; uint32_t generation; };   // generation only if Valid
 enum class Choice : uint8_t { Locked, Fresh, Migrate, A, B };
@@ -87,10 +89,13 @@ class Slots {
     if(!open(file, i, O_RDWR | O_CREAT)) return false;
     const size_t end = sizeof(Header) + capacity();
     size_t size = file.fileSize();
-    bool ok = size <= end && file.seekSet(size);
+    // Auth rewrites an unfinished allocation from byte 0 (it holds no
+    // record): extending a zero prefix would leave a zero header.
+    if(auth) size = 0;
+    bool ok = file.fileSize() <= end && file.seekSet(size);
     // Even a partial first allocation that reaches header size must be
     // distinguishable from a truncated publication after a reset.
-    // Auth tags with its whole magic; resume a torn tag where it stopped.
+    // Auth tags with its whole magic (always from byte 0, above).
     uint8_t zeros[256] = {}, tag[4] = {Staging};
     if(auth) memcpy(tag, &AuthStaging, sizeof tag);
     if(size < sizeof tag) memcpy(zeros, tag + size, sizeof tag - size);
@@ -130,12 +135,18 @@ class Slots {
     size_t size = file.fileSize();
     allocated[i] = size == capacity() + sizeof h;
     if(!size){ state[i] = State::Empty; return 0; }
+    if(size > capacity() + sizeof h) return 0;
     size_t n = MIN(size, sizeof h);
     if(file.read((uint8_t*)&h,n) != (int)n){ ioError = true; return 0; }
-    // Interrupted allocation or save. Allocation writes the tag first, so a
-    // short file holding (a prefix of) the tag is an unfinished allocation.
-    if(!memcmp(&h.magic, &AuthStaging, MIN(n, sizeof h.magic))){ state[i] = State::Staging; return 0; }
-    if(!allocated[i] || h.magic != AuthCommitted || !h.generation || !h.length || h.length > capacity()) return 0;
+    if(!allocated[i]){
+      // Allocation writes the tag, then zeros: a short file holding a prefix
+      // of that (or only zeros) is unfinished. Anything else was truncated.
+      Header tag{AuthStaging,0,0,0}, zero{};
+      if(!memcmp(&h, &tag, n) || !memcmp(&h, &zero, n)) state[i] = State::Empty;
+      return 0;
+    }
+    if(h.magic == AuthStaging){ state[i] = State::Staging; return 0; }   // a save in progress
+    if(h.magic != AuthCommitted || !h.generation || !h.length || h.length > capacity()) return 0;
     uint32_t crc = headerCRC(h);
     uint8_t buf[256];
     for(size_t left=h.length; left; ){

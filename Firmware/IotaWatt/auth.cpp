@@ -293,8 +293,10 @@ char* authRealm = nullptr;
 
 // The "auth configured" marker follows the first committed record, never
 // precedes it: a reset in between boots the new record and sets it then.
+// write() is a no-op when an intact Set is already last; a damaged last
+// record (which reads as set) is replaced by a clean one.
 static void authMarkConfigured(){
-  if(!AuthMarker::isSet() && !AuthMarker::write(true)) log("Auth: could not record configured state in flash.");
+  if(!AuthMarker::write(true)) log("Auth: could not record configured state in flash.");
 }
 
 bool authSavePwds(){
@@ -405,26 +407,41 @@ void authNoCard(){
   log("Auth: no SD card and a password was set on this unit, access locked.");
 }
 
-        // USB serial console (physical access only): a line "auth clear" clears the flash
-        // "auth configured" marker and reloads. A committed record on SD sets it again,
-        // so this only reopens a device whose credential files are gone. See README.
+        // USB serial console (physical access only): the exact line "auth clear" clears the
+        // flash "auth configured" marker and reloads. It is refused while a committed record
+        // is on the card (the marker would only come straight back), so it can reopen only a
+        // unit whose credential files are gone. See README: locked credentials.
+
+static void authClearMarker(){
+  if(hasSD){
+    Settings::Slots slots(Settings::Auth);
+    for(int i : {0,1}) if(slots.slot(i).state == Settings::State::Valid){
+      Serial.println(F("auth marker kept: a credential record is on the SD card"));
+      log("Auth: serial clear refused: a credential record is on the SD card.");
+      return;
+    }
+  }
+  bool cleared = AuthMarker::write(false);
+  if(cleared) log("Auth: configured marker cleared from the serial console.");
+  else log("Auth: could not clear the configured marker.");
+  Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
+  authLogged = authLoaded;                      // re-evaluate and log afresh
+  if(hasSD) authLoadPwds();
+  else { authUnavailable = false; authNoCard(); }
+}
 
 void authConsole(){
-  static const char command[] PROGMEM = "auth clear\n";
-  static uint8_t matched = 0;
+  static const char command[] PROGMEM = "auth clear";
+  static uint8_t matched = 0;                   // 0xff: this line already differs
   while(Serial.available() > 0){
     int c = Serial.read();
-    if(c == '\r') c = '\n';
-    if(c == (int)pgm_read_byte(command + matched)) ++matched;
-    else matched = c == (int)pgm_read_byte(command) ? 1 : 0;
-    if(pgm_read_byte(command + matched)) continue;
-    matched = 0;
-    bool cleared = AuthMarker::write(false);
-    if(cleared) log("Auth: configured marker cleared from the serial console.");
-    else log("Auth: could not clear the configured marker.");
-    Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
-    authLogged = authLoaded;                    // re-evaluate and log afresh
-    authLoadPwds();
+    if(c == '\r' || c == '\n'){
+      bool exact = matched != 0xff && !pgm_read_byte(command + matched);
+      matched = 0;
+      if(exact) authClearMarker();
+    }
+    else if(matched != 0xff && pgm_read_byte(command + matched) && c == (int)pgm_read_byte(command + matched)) ++matched;
+    else matched = 0xff;
   }
 }
 

@@ -416,6 +416,57 @@ static void test_auth_header_damage(){
   TEST_ASSERT_EQUAL_UINT(0, failures);
 }
 
+// Neon PR #14 r5: a wrong-sized slot is damaged whatever its tag, and a short
+// unfinished allocation next to a committed record means a lost peer. Both lock.
+// A short unfinished allocation without history is completed by the next save.
+static void test_wrong_size_slots_lock(){
+  const String older = calcH1("admin", deviceName, "older");
+  const uint8_t tag[4] = {0xb6, 0x57, 0x41, 0x32};
+  unsigned cases = 0, failures = 0;
+  for(int peer = 0; peer < 3; ++peer) for(int fault = 0; fault < 4; ++fault){
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    delete[] adminH1; adminH1 = nullptr;
+    if(peer == 1){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
+    if(peer < 2) TEST_ASSERT_TRUE(authSavePwds());       // A: generation 2 ("disabled" or older), B: its twin
+    else SD.mkdir("/iotawatt");                          // no history, no marker
+    auto b = SD.data("/iotawatt/auth.b") ? SD.data("/iotawatt/auth.b") : SD.create("/iotawatt/auth.b");
+    b->pages.clear();
+    b->writeAt(0, tag, 4);
+    switch(fault){
+      case 0: b->size = 1041; break;                     // oversized staging
+      case 1: b->size = 2048; break;
+      case 2: if(peer == 2) continue; b->size = 1; break;   // allocation cut inside the tag
+      case 3: if(peer == 2) continue; b->writeAt(16, (const uint8_t*)"realm:x", 7); b->size = 512; break;   // truncated staging
+    }
+    server.reset(); authLoadPwds();
+    bool open = auth(authAdmin), revived = adminH1 && bin2hex(adminH1,16) == older;
+    ++cases;
+    if(!authUnavailable || open || revived){
+      ++failures;
+      printf("wrong size: peer %d fault %d: locked=%d open=%d revived=%d\n", peer, fault, authUnavailable, open, revived);
+    }
+    if(fault < 2) TEST_ASSERT_FALSE(authSavePwds());     // damaged: recovery is the README procedure
+  }
+  printf("wrong-size slot cases: %u, not locked: %u\n", cases, failures);
+  TEST_ASSERT_EQUAL_UINT(0, failures);
+  for(unsigned n : {1u, 3u, 8u, 16u, 700u}) for(bool zero : {false, true}){
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.mkdir("/iotawatt");
+    auto a = SD.create("/iotawatt/auth.a");
+    if(!zero) a->writeAt(0, tag, MIN(n, 4u));
+    a->size = n;
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_TRUE(auth(authAdmin));                    // unfinished first allocation: still a new unit
+    delete[] adminH1; adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16);
+    TEST_ASSERT_TRUE(authSavePwds());
+    delete[] adminH1; adminH1 = nullptr;
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_FALSE(authUnavailable);
+    TEST_ASSERT_NOT_NULL(adminH1);
+    TEST_ASSERT_EQUAL_STRING(older.c_str(), bin2hex(adminH1,16).c_str());
+  }
+}
+
 static void test_short_auth_keeps_history(){
   delete[] adminH1; adminH1 = nullptr;
   TEST_ASSERT_TRUE(authSavePwds()); // older generation explicitly disabled
@@ -494,6 +545,7 @@ int main(int, char**){
   RUN_TEST(test_damage_to_either_initial_copy_locks);
   RUN_TEST(test_lost_auth_slot_cannot_revive_password);
   RUN_TEST(test_auth_header_damage);
+  RUN_TEST(test_wrong_size_slots_lock);
   RUN_TEST(test_short_auth_keeps_history);
   RUN_TEST(test_interrupted_first_allocation_is_not_history);
   RUN_TEST(test_corrupt_pair_locks);

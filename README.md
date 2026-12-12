@@ -151,35 +151,34 @@ and upload a correction using the `X-configSHA256` returned by GET. Uploads over
 
 ### Locked credentials
 
-Each auth slot is classified at boot as valid, staging (a save or the first allocation was
-interrupted), missing, or damaged (wrong size, zeros, failed CRC, unknown header). The firmware
-also keeps an "auth configured" marker in the ESP's flash, in the sector that holds the factory
-calibration block (bytes 2048-4095; the calibration bytes are left as they are). The marker is
-set once a password record (or an explicit "no password" record) has been committed to the card.
+At boot, each auth slot is put in one of these classes:
 
-- Any damaged slot locks access.
-- Otherwise the newest valid slot is used. A valid slot next to a missing or empty one also
-  locks: both files exist from the first save on, so the other one may have held a newer password.
-- With no valid slot, a set marker locks access. The password existed and its record is gone.
-- Otherwise a legacy `/iotawatt/auth.txt` is imported, or the unit starts open, as a new one does.
+- **Valid:** a full-size record that passes its CRC.
+- **Staging:** a full-size slot whose save was interrupted.
+- **Missing or unfinished:** the file is absent, or it is shorter than a slot and holds only the start of a new allocation, or zeros.
+- **Damaged:** anything else, including any slot larger than full size, a full-size slot of zeros, a failed CRC, or an unknown header.
 
-A power cut during a save gives the old or the new password. During the very first save it
-gives the new password or a still-unconfigured unit, never a lock. A locked unit logs the reason
-once. Every request that needs a login is refused, including the password page.
+The firmware also keeps an "auth configured" marker in the ESP's flash, at bytes 2048–4095 of the sector that holds the factory calibration block. The calibration bytes are left as they are. The marker is set once a password record, or an explicit "no password" record, has been committed to the card. If the last marker record is damaged, or the flash can't be read, the marker counts as set.
+
+Access is decided in this order:
+
+1. Any damaged slot locks access.
+2. Otherwise the newest valid slot is used. A valid slot next to a missing or unfinished one also locks. Both files are full size from the first save on, so the other one may have held a newer password.
+3. With no valid slot, a set marker locks access: a password existed and its record is gone.
+4. Otherwise a legacy `/iotawatt/auth.txt` is imported, or the unit starts open, as a new one does.
+
+A power cut during a save leaves either the old or the new password. During the very first save it leaves the new password or a still-unconfigured unit, never a lock. A unit that boots without a mountable card stays locked if the marker is set. A locked unit logs the reason once. Every request that needs a login is refused, including the password page, so a locked unit cannot save new passwords.
 
 To recover a locked unit you need physical access:
 
 1. Power down and put the card in a computer. Image it first if you may need its data.
-2. Delete `/iotawatt/auth.a` and `/iotawatt/auth.b` (and `/iotawatt/auth.txt` unless you want
-   that old password imported). Put the card back.
-3. Connect USB, open a serial terminal at 115200 baud, power up and type `auth clear` followed
-   by Enter. The unit answers `auth marker cleared`, logs it, and reloads credentials. With no
-   credential files it is open, as a new unit is. Set a password straight away.
+2. Delete `/iotawatt/auth.a` and `/iotawatt/auth.b`. Also delete `/iotawatt/auth.txt`, unless you want that old password imported. Put the card back.
+3. Connect USB, open a serial terminal at 115200 baud and power up. On a line of its own, type exactly `auth clear` and press Enter (if nothing happens, press Enter once and type it again).
+4. The unit answers `auth marker cleared`, logs it, and reloads credentials. With no credential files it is open, as a new unit is. Set a password straight away.
 
-`auth clear` does nothing while a valid record is on the card (the marker comes straight back),
-and cannot open a unit whose slots are damaged. A flash read error counts as a set marker.
-Keep **both slots and the old card files** private: they may contain old password hashes or API
-keys. Do not downgrade with a migrated card without accounting for the stale legacy settings.
+`auth clear` won't clear the marker while a valid record is on the card; it answers `auth marker kept`. It cannot open a unit whose slots are damaged either.
+
+Keep **both slots and the old card files** private: they may contain old password hashes or API keys. Do not downgrade with a migrated card without accounting for the stale legacy settings.
 
 ## Contributing
 
