@@ -90,6 +90,39 @@ static void test_status_inputs_and_outputs(void){
   TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
 }
 
+static void test_recovery_routes(){
+  Boot::ledger.tier = Boot::Restricted;
+  for(auto path : {"/query", "/feed/data.json", "/feed/list.json", "/data.csv"}){
+    request({{"download", "yes"}}); server._uri = path; handleRequest();
+    TEST_ASSERT_EQUAL_INT(503, server.responses.at(0).code);
+    TEST_ASSERT_TRUE(server.sentHeaders.count("Retry-After"));
+  }
+  request({{"stats", ""}, {"inputs", ""}, {"outputs", ""}}); server._uri = "/status"; handleRequest();
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(d["stats"]["safe_mode"].as<bool>());
+  TEST_ASSERT_EQUAL_INT(3, d["inputs"].size());
+  TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
+  TEST_ASSERT_TRUE(d["outputs"][0]["value"].isNull());
+  request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
+  TEST_ASSERT_EQUAL_INT(403, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_UINT(Boot::Restricted, Boot::ledger.tier);
+  adminH1 = new uint8_t[16]{};
+  request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
+  TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_UINT(Boot::QueryTrial, Boot::ledger.tier);
+  TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  Boot::ledger.tier = Boot::Normal;
+  hasSD = false;
+  request({{"stats", ""}}); server._uri = "/status"; handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["sd_ok"] == false);
+  request({}); handleRequest();
+  TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
+  request({{"restart", ""}}); server._uri = "/command"; handleRequest();
+  TEST_ASSERT_EQUAL_INT(503, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  hasSD = true;
+}
+
 static void test_status_uploaders_and_datalogs(void){
   influxDB_uploader* u = new influxDB_uploader;
   TEST_ASSERT_TRUE(u->config("{\"revision\":1,\"url\":\"http://x:8086\",\"database\":\"d\",\"postInterval\":10,"
@@ -901,5 +934,6 @@ int main(int, char**){
   RUN_TEST(test_webui_sd_override);
   RUN_TEST(test_webui_leaves_other_files_alone);
   RUN_TEST(test_webui_retired_graph_redirects);
+  RUN_TEST(test_recovery_routes);
   return UNITY_END();
 }

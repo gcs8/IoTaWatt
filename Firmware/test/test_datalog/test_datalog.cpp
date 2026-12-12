@@ -116,6 +116,14 @@ static void test_watchdog_feed(void){
   simMs += 2000; syncClock();
   dataLogWDTFeed();
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(arms + 1, wdt->armedAt.size(), "after logging resumed, a new upload couldn't feed it");
+  hostLog.clear();
+  ESP.restarts = 0;
+  wdt->fn();
+  TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+  TEST_ASSERT_TRUE_MESSAGE(hostLog.empty(), "SYS watchdog must not enter the message log");
+  Boot::begin(Boot::Software, "test");
+  TEST_ASSERT_EQUAL_UINT(Boot::DataStall, Boot::ledger.lastTag);
+  TEST_ASSERT_EQUAL_UINT(1, Boot::ledger.streak);
   if( ! was) wdt->detach();
 }
 

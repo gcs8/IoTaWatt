@@ -250,6 +250,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       logWDT.detach();
       logWDT.attach(300, dataLogWDT);
+      if(Current_log.isOpen() && Current_log.lastKey() == logRecord->UNIXtime) Boot::recorded();
       logWDTFedMs = 0;                    // B147: logging is in charge of the WDT again
 
       break;
@@ -262,25 +263,9 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
   return logRecord->UNIXtime;
 }
 
-/******************************************************************************
- * 
- *    The datalog WDT is set each time the datalog is updated. If it expires
- *    the datalog is not being updated.  The program may be stuck in a 
- *    loop somewhere.  Log a message and restart.  The trace will provide
- *    diagnostic information.
- * 
- *    Conditional on HTTPlock not set.  This is a proxy for update release
- *    download, which is the only place lock is currently used. During download,
- *    the update service retains control so this WDT could trigger if download
- *    is delayed.
- * 
- * *****************************************************************************/
-
+// Ticker runs in SYS context. Do not enter the SD/message logger, allocate, or suspend here.
 void dataLogWDT(){
-        if(! HTTPlock){
-          log("dataLog: datalog WDT - restarting");
-          ESP.restart();
-        }
+  Boot::restart(Boot::DataStall);
 }
 /******************************************************************************
  * logReadKey(iotaLogRecord) - read a keyed record from the combined log

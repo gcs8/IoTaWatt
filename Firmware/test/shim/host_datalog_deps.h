@@ -3,6 +3,7 @@
 #pragma once
 #include "host_uploader_deps.h"
 #include "host_channel_deps.h"
+#include "host_recovery.h"
 #ifndef MAXINPUTS
 #define MAXINPUTS 15                             // as IotaWatt.h
 #endif

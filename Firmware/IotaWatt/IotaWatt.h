@@ -51,6 +51,8 @@ static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 charact
 #include <Ticker.h>
 
 #include "trace.h"
+#include "serviceBlock.h"
+#include "bootLedger.h"
 #include "IotaLog.h"
 #include "IotaInputChannel.h"
 #include "IotaScript.h"
@@ -178,25 +180,6 @@ extern uint32_t firstCrossUs;          // Time cycle at usec resolution for phas
 extern uint32_t lastCrossUs;
 extern uint32_t bingoTime;
 
-enum priorities: byte { priorityLow=2, 
-                        priorityLM=3, 
-                        priorityML=4,
-                        priorityMed=5,
-                        priorityMH=6,
-                        priorityHM=7,
-                        priorityHigh=8
-                      };
-typedef std::function<uint32_t(struct serviceBlock*)> Service;
-struct serviceBlock {                  // Scheduler/Dispatcher list item (see comments in Loop)
-  serviceBlock* next;                  // Next serviceBlock in list
-  uint32_t scheduleTime;               // Time in millis to dispatch
-  Service service;                     // the Service function
-  void *serviceParm;                   // Service specific parameter   
-  priorities priority;                 // All things equal tie breaker
-  uint8_t   taskID;
-  serviceBlock(){next=NULL; scheduleTime=1; priority=priorityMed; service=NULL; taskID=0;}
-};
-
 extern serviceBlock* serviceQueue;     // Head of ordered list of services
 
       // Define maximum number of input channels.
@@ -241,6 +224,7 @@ extern uint32_t integrationsGeneration;
 
 #define DBG_OUTPUT_PORT Serial
 extern bool     hasSD;
+extern bool     logFailed;
 extern File     uploadFile;
 extern SHA256*  uploadSHA;  
 extern boolean  serverAvailable;          // Set false when asynchronous handler active to avoid new requests
@@ -292,7 +276,7 @@ extern bool     validConfig;                    // Config exists and Json parses
 extern bool     RTClowBat;                      // Set true when battery is low
 extern bool     sampling;                       // All channels have been sampled  
 
-extern char     ledColor[12];                   // Pattern to display led, each char is 500ms color - R, G, Blank
+extern char     ledColor[13];                   // Pattern to display led, each char is 500ms color - R, G, Blank
 extern uint8_t  ledCount;                       // Current index into cycle
 
       // ****************************** Firmware update ****************************
@@ -318,8 +302,6 @@ extern int16_t  Isample [MAX_SAMPLES];
 void      setup();
 void      loop();
 
-serviceBlock* NewService(Service, const uint8_t taskID=0, void* parm=0);
-void      AddService(struct serviceBlock*);
 uint32_t  dataLog(struct serviceBlock*);
 void      dataLogWDTFeed();               // B147: hold the datalog watchdog off during an upload
 uint32_t  historyLog(struct serviceBlock*);
@@ -341,7 +323,6 @@ void      ledBlink();
 void      setLedState();
 
 void      dropDead(void);
-void      dropDead(const char*);
 
 bool      setConfig(const char* configPath);
 bool      updateConfig(const char *configPath);

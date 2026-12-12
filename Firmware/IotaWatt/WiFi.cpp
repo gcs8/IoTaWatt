@@ -133,7 +133,7 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
       if((UTCtime() - lastDisconnect) >= restartInterval){
         log("WiFi disconnected more than %d minutes, restarting.", restartInterval / 60);
         delay(500);
-        ESP.restart();
+        Boot::restart(Boot::Wifi);
       }
     }
   }
@@ -145,7 +145,7 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
     trace(T_WiFi,10);
     log("Heap memory has degraded below safe minimum, restarting.");
     delay(500);
-    ESP.restart();
+    Boot::restart(Boot::Heap);
   }
 
       // Check for expired HTTP request.
@@ -157,7 +157,7 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
       trace(T_WiFi,22,i);
       log("Incomplete HTTP request detected, id %d, restarting.", HTTPrequestId[i]);
       delay(500);
-      ESP.restart();
+      Boot::restart(Boot::Http);
     }
   }    
 

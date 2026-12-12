@@ -1,0 +1,83 @@
+#ifndef IOTAWATT_HOST_TEST
+#include "IotaWatt.h"
+#endif
+#include "bootLedger.h"
+
+namespace Boot {
+Ledger ledger;
+static Progress progress;
+static int slot;
+static volatile bool restarting;
+
+// RTC_USER_MEM is word addressed. Never touch eboot (0..31), spare (64..95) or trace (96..127).
+static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
+
+// Also called in Ticker/SYS context. No allocation, logging, yielding or peripheral I/O.
+static void save(){
+  ledger.magic = Ledger::schema;
+  ledger.generation++;
+  ledger.uptimeMs = millis();
+  ledger.crc = ledger.checksum();
+  uint32_t words[16];
+  memcpy(words, &ledger, sizeof words);
+  slot ^= 1;
+  volatile uint32_t* dest = address(slot);
+  for(int i = 0; i < 16; i++) dest[i] = words[i];    // CRC last; previous slot remains valid
+}
+
+void begin(uint8_t reason, const char* build){
+  Ledger slots[2];
+  for(int i = 0; i < 2; i++){
+    uint32_t words[16];
+    for(int k = 0; k < 16; k++) words[k] = address(i)[k];
+    memcpy(&slots[i], words, sizeof words);
+  }
+  slot = newest(slots[0], slots[1]);
+  bool known = slot >= 0;
+  if(!known) slot = 1;
+  ledger = known ? slots[slot] : Ledger{};
+  ledger.begin(reason, known);
+  strncpy(ledger.build, build, sizeof ledger.build - 1);
+  ledger.build[sizeof ledger.build - 1] = 0;
+  ledger.priorTrace = traceStart(RTC_USER_MEM + 96);
+  ledger.minHeap = ESP.getFreeHeap();
+  ledger.minBlock = ESP.getMaxFreeBlockSize();
+  progress = {};
+  restarting = false;
+  save();
+}
+
+void recorded(){ progress.record(millis()); }
+
+void dispatched(){
+  uint32_t now = millis();
+  bool changed = progress.dispatch(ledger, now);
+  if(!restarting && (changed || now - ledger.uptimeMs >= 1000)){
+    ledger.minHeap = min(ledger.minHeap, uint32_t(ESP.getFreeHeap()));
+    ledger.minBlock = min(ledger.minBlock, uint32_t(ESP.getMaxFreeBlockSize()));
+    save();
+  }
+}
+
+void retry(){
+  if(ledger.tier == Restricted || ledger.tier == QueryTrial){
+    progress.advance(ledger);
+    save();
+  }
+}
+
+void restart(Tag tag){
+  if(restarting) return;
+  restarting = tag == DataStall || tag == Supervisor;
+  ledger.intent = tag;
+  save();
+  // ESP.restart() calls esp_suspend() after system_restart(). SYS callbacks must return instead.
+  if(restarting) system_restart();
+  else ESP.restart();
+}
+
+void supervise(){
+  // Cover setup and yielding handlers even before logging starts. Allow the bounded OTA lease.
+  if(millis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
+}
+}

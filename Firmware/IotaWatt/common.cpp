@@ -199,6 +199,7 @@ IotaLogRecord statRecord;                 // Maintained by statService with real
 
 ESP8266WebServer server(80);
 bool    hasSD = false;
+bool    logFailed = false;
 File    uploadFile;
 SHA256* uploadSHA;
 boolean serverAvailable = true;           // Set false when asynchronous handler active to avoid new requests
@@ -251,7 +252,7 @@ bool     validConfig = false;                // Config exists and Json parses fi
 bool     RTClowBat = false;                  // RTC Battery is low
 bool     sampling = false;                   // All channels have been sampled     
 
-char     ledColor[12];                       // Pattern to display led, each char is 500ms color - R, G, Blank
+char     ledColor[13];                       // Pattern to display led, each char is 500ms color - R, G, Blank
 uint8_t  ledCount;                           // Current index into cycle
 
       // ****************************** Firmware update ****************************

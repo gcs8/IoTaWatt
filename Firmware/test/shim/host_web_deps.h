@@ -8,6 +8,7 @@
 #include "host_uploader_deps.h"
 #include "host_xbuf.h"
 #include "host_channel_deps.h"
+#include "host_recovery.h"
 #include "uploaders/Uploader.h"
 
 #ifndef IOTAWATT_VERSION

@@ -126,7 +126,8 @@ bool requestChangesState(const String& uri){
   if(server.method() == HTTP_GET){
     if(uri == F("/update")) return true;                          // installs a release
     if(uri == F("/command")){
-      return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) || server.hasArg(F("deletelog"));
+      return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
+             server.hasArg(F("deletelog")) || server.hasArg(F("safemode"));
     }
   }
   return false;
@@ -228,6 +229,11 @@ authLevel webLevel(const String& uri, HTTPMethod method){
   return sdLevel(uri);
 }
 
+static void unavailable(){
+  server.sendHeader(F("Retry-After"), F("60"));
+  server.send(503, txtPlain_P, F("Unavailable during recovery"));
+}
+
 void handleRequest(){
         // B142: only the heap is checked before the login. A 401 challenge reaches no handler, so it
         // costs the caller nothing: Home Assistant authenticates every request, and the guard used to
@@ -238,7 +244,20 @@ void handleRequest(){
   HTTPMethod method = server.method();
   if(webGuardRefuse(uri, false)) return;                            // B142: heap only
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
+  if(!hasSD){
+    // The password file is on the card. Only public, embedded assets and diagnostics are available.
+    if(method == HTTP_GET && uri == F("/status")){
+      if(!webGuardRefuse(uri)) handleStatus();
+    }
+    else if(method != HTTP_GET || !loadFromSdCard(uri)) unavailable();
+    return;
+  }
   if(requestChangesState(uri) && ! requestConfirmed()) return;      // S28
+  if((Boot::ledger.tier == Boot::Restricted || logFailed) &&
+     (uri == F("/query") || uri == F("/feed") || uri.startsWith(F("/feed/")))){
+    unavailable();
+    return;
+  }
   webRoute route;
   if(webRouteFind(uri.c_str(), method, route) && route.fn){
     if(webGuardRefuse(uri)) return;                                 // B142: this handler takes the token
@@ -428,6 +447,13 @@ bool loadFromSdCard(String path){
     return true;
   }
 
+  if(!hasSD){
+#ifdef IOTAWATT_EMBED_WEBUI
+    return webuiServe(path.c_str(), dataType.c_str());
+#else
+    return false;
+#endif
+  }
   if(path.startsWith(F("/esp_spiffs/"))){
     if( ! authenticate(sdLevel(path))) return true; // S25: settings (the burden file): control plane, admin
     return loadFromSpiffs(path.substring(11), dataType);
@@ -461,7 +487,8 @@ bool loadFromSdCard(String path){
           // scripts) gets the SD copy if there is one (B75); ?download=true is a download either way.
     bool sdCopy = (bool)dataFile && ! dataFile.isDirectory();
     bool gzipOK = server.header(F("Accept-Encoding")).indexOf(F("gzip")) >= 0;
-    if(webuiUseEmbedded(path.c_str(), sdCopy, server.arg(F("ui")) == "embedded") && (gzipOK || ! sdCopy)){
+    if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == "embedded") &&
+       (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
       bool download = server.arg(F("download")) == "true";
       webuiServe(path.c_str(), download ? "application/octet-stream" : dataType.c_str());
       return true;
@@ -914,7 +941,7 @@ void handleStatus(){
       device[F("update")] = updateClass;
     }
     
-    if(server.hasArg(F("stats"))){
+    if(!hasSD || server.hasArg(F("stats"))){
       trace(T_WEB,14);
       JsonObject stats = root[F("stats")].to<JsonObject>();
       trace(T_WEB,14);
@@ -936,6 +963,13 @@ void handleStatus(){
       stats[F("frequency")] = frequency;
       trace(T_WEB,14);
       stats[F("lowbat")] = RTClowBat;
+      stats[F("sd_ok")] = hasSD;
+      stats[F("log_failed")] = logFailed;
+      stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
+      stats[F("tier")] = uint8_t(Boot::ledger.tier);
+      stats[F("crash_streak")] = Boot::ledger.streak;
+      stats[F("reset_reason")] = Boot::ledger.reason;
+      stats[F("restart_tag")] = uint8_t(Boot::ledger.lastTag);
     }
     
     if(server.hasArg(F("inputs"))){
@@ -981,8 +1015,8 @@ void handleStatus(){
         JsonObject channelObject = outputArray.add<JsonObject>();
         channelObject[F("name")] = script->name();
         channelObject[F("units")] = script->getUnits();
-        double value = script->run(nullptr, &statRecord);
-        channelObject[F("value")] = value;
+        if(Boot::ledger.tier == Boot::Restricted) channelObject[F("value")] = nullptr;
+        else channelObject[F("value")] = script->run(nullptr, &statRecord);
         script = script->next();
       }
       trace(T_WEB,16,2);
@@ -1048,7 +1082,7 @@ void handleStatus(){
       trace(T_WEB,18,4);
     }
 
-    if(server.hasArg(F("wifi"))){
+    if(hasSD && server.hasArg(F("wifi"))){
       trace(T_WEB,19,1);
       JsonObject wifi = root[F("wifi")].to<JsonObject>();
       wifi[F("connecttime")] = wifiConnectTime;
@@ -1096,12 +1130,18 @@ void handleVcal(){
 
 void handleCommand(){
   trace(T_WEB,2); 
+  if(server.arg(F("safemode")) == F("exit")){
+    // authAdmin alone also admits an unconfigured device. Require an actual Digest login.
+    if(!adminH1 || !auth(authAdmin)) return returnFail("Admin login required", 403);
+    Boot::retry();
+    return returnOK();
+  }
   if(server.hasArg(F("restart"))) {
     trace(T_WEB,3); 
     server.send(200, "text/plain", "ok");
     log("Restart command received.");
     delay(500);
-    ESP.restart();
+    Boot::restart(Boot::Admin);
   }
   if(server.hasArg(F("vtphase"))){
     trace(T_WEB,4); 
@@ -1178,7 +1218,7 @@ void handleCommand(){
     }
     server.send(200, txtPlain_P, "ok");
     delay(1000);
-    ESP.restart();
+    Boot::restart(Boot::Admin);
   }
   server.send(400, txtPlain_P, F("Unrecognized request"));
 }
@@ -1280,6 +1320,8 @@ void sendMsgFile(File &dataFile, int32_t relPos){
 
 
 void handleQuery(){
+  // Also reached through the legacy ?download=yes alias.
+  if(!hasSD || logFailed || Boot::ledger.tier == Boot::Restricted) return unavailable();
   trace(T_WEB,50);
   CSVquery* query = new CSVquery();
   if( ! query->setup()){
@@ -1545,7 +1587,7 @@ void handleUpdateUploadDone(){
   server.sendHeader(F("X-IotaWatt-Version"), version);      // B139: the page compares this with what the
   server.send(200, txtPlain_P, F("Firmware installed, restarting."));   // device reports after the restart
   delay(1000);
-  ESP.restart();
+  Boot::restart(Boot::Update);
 }
 
 void handleUpdateKey(){

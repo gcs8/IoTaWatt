@@ -1,0 +1,137 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+namespace Boot {
+// ESP8266 SDK reset reasons (user_interface.h). A tag applies to a software restart only.
+enum Reason : uint8_t { PowerOn, HardwareWDT, Exception, SoftWDT, Software, Wake, External };
+enum Tag : uint8_t { None, Admin, Update, Wifi, Calendar, DataStall, Heap, Http, Supervisor };
+enum Tier : uint8_t { Normal, Restricted, QueryTrial, UploadTrial };
+enum Phase : uint8_t { Probation, Healthy };
+
+struct Ledger {
+  uint32_t magic;                       // includes schema version
+  uint32_t generation;
+  char build[12];
+  Phase phase;
+  Tag intent;
+  uint8_t streak;
+  Tier tier;
+  uint8_t reason;
+  Tag lastTag;
+  uint8_t failures;
+  uint8_t priorTrace;
+  uint32_t uptimeMs, minHeap, minBlock;
+  uint32_t reserved[5];
+  uint32_t crc;
+
+  uint32_t checksum() const {
+    uint32_t c = UINT32_MAX;
+    auto bytes = reinterpret_cast<const uint8_t*>(this);
+    for(size_t i = 0; i < offsetof(Ledger, crc); i++){
+      c ^= bytes[i];
+      for(int bit = 0; bit < 8; bit++) c = (c >> 1) ^ ((c & 1) ? 0xedb88320U : 0);
+    }
+    return ~c;
+  }
+
+  static constexpr uint32_t schema = 0x49545701;  // ITW, version 1
+  bool valid() const { return magic == schema && crc == checksum(); }
+  bool trial() const { return tier == QueryTrial || tier == UploadTrial; }
+  bool uploads() const { return tier == Normal || tier == UploadTrial; }
+
+  // The first trial failure waits 30 minutes, then 60, 120, 240 and finally 360.
+  uint32_t waitMinutes() const {
+    if(failures >= 5) return 360;
+    return failures ? 30U << (failures - 1) : 30;
+  }
+
+  void begin(uint8_t reset, bool known){
+    if(!known || reset == PowerOn){
+      // Do not let a stale but valid second slot win on the next warm reset.
+      uint32_t gen = generation;
+      *this = {};
+      generation = gen;
+    }
+    reason = reset;
+    lastTag = reset == Software ? intent : None;
+    intent = None;
+    bool fault = reset == HardwareWDT || reset == Exception || reset == SoftWDT ||
+                 (reset == Software && (lastTag >= DataStall || (lastTag == None && phase == Probation)));
+    if(known && fault){
+      if(streak < UINT8_MAX) streak++;
+      if(trial() && failures < 5) failures++;
+      if(trial() || streak >= 3) tier = Restricted;
+    }
+    phase = Probation;
+    uptimeMs = 0;
+    minHeap = minBlock = UINT32_MAX;
+  }
+};
+static_assert(sizeof(Ledger) == 64 && offsetof(Ledger, crc) == 60, "RTC slot layout");
+
+inline int newest(const Ledger& a, const Ledger& b){
+  if(!a.valid()) return b.valid() ? 1 : -1;
+  if(!b.valid()) return 0;
+  return int32_t(b.generation - a.generation) > 0 ? 1 : 0;
+}
+
+// Advance only on completed dispatches. A gap in either stream starts a new interval.
+struct Progress {
+  uint32_t since, dispatched, written;
+  bool tracking, haveRecord;
+  static constexpr uint32_t minute = 60000;
+  static constexpr uint32_t recent = 30000;     // normally one record every five seconds
+
+  void record(uint32_t now){
+    if(now - written > recent) tracking = false;
+    written = now;
+    haveRecord = true;
+  }
+
+  void advance(Ledger& state){
+    if(state.tier == Restricted) state.tier = QueryTrial;
+    else if(state.tier == QueryTrial) state.tier = UploadTrial;
+    else if(state.tier == UploadTrial){
+      state.tier = Normal;
+      state.failures = 0;
+    }
+    if(state.trial()) state.phase = Probation;
+    tracking = false;
+  }
+
+  bool dispatch(Ledger& state, uint32_t now){
+    if(now - dispatched > recent) tracking = false;
+    dispatched = now;
+    if(!haveRecord || now - written > recent){
+      tracking = haveRecord = false;
+      return false;
+    }
+    if(!tracking){
+      since = now;
+      tracking = true;
+    }
+    uint32_t elapsed = now - since;
+    bool changed = false;
+    if(state.phase == Probation && elapsed >= 10 * minute){
+      state.phase = Healthy;
+      state.streak = 0;
+      changed = true;
+    }
+    if((state.tier == Restricted && elapsed >= state.waitMinutes() * minute) ||
+       (state.trial() && elapsed >= 10 * minute)){
+      advance(state);
+      changed = true;
+    }
+    return changed;
+  }
+};
+
+extern Ledger ledger;
+void begin(uint8_t reason, const char* build);
+void dispatched();
+void recorded();
+void retry();
+void restart(Tag tag);
+void supervise();
+}

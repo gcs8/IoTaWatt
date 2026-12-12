@@ -60,6 +60,8 @@ struct IPAddress {
 };
 
 struct HostESP {
+  void wdtFeed() {}
+  uint32_t getMaxFreeBlockSize() { return freeHeap; }
   int restarts = 0;
   void restart() { restarts++; }       // the device never returns from this; tests check the count
   uint32_t freeHeap = 40000;            // tests may lower it (webGuard)
