@@ -56,6 +56,7 @@ void loop()
   yield();
   ESP.wdtFeed();
   trace(T_LOOP,3);
+  wifiPortalPoll();
   if(serverAvailable){
     authRequestReset();                 // S37: one request per handleClient() call: its own login decision
     server.handleClient();
@@ -72,6 +73,7 @@ void loop()
     trace(T_LOOP,4);
     getNewConfig = false;
     if(updateConfig()){
+      wifiRefreshName();
       validConfig = true;    // allow series discovery after repairing a bad startup config
       trace(T_LOOP,4);
     }

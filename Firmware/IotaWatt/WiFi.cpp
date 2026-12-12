@@ -1,55 +1,92 @@
+#ifdef IOTAWATT_HOST_TEST
+#include "host_wifi_deps.h"
+#else
 #include "IotaWatt.h"
+#include "wifiRadio.h"
+#endif
 #include "monotonic.h"
-#include "ESP8266mDNS.h"
-#include <ESP8266LLMNR.h>
-
-struct tcp_pcb {
-  uint32_t ip_pcba;
-  uint32_t ip_pcbb;
-  uint32_t ip_pcbc;
-  tcp_pcb* next;
-};
-extern struct tcp_pcb* tcp_tw_pcbs;
-extern "C" void tcp_abort(struct tcp_pcb* pcb);
-
 #include "wifiSwitch.h"
 
-        // A switch to another network (wifiSwitch.h): the old one is kept here to go back to.
-static bool     switching = false;
-static String   switchSsid, oldSsid, oldPsk;
-static uint32_t switchStarted = 0;
+// Seconds from the monotonic clock. Neither an NTP step nor millis() wrap
+// should expire a trial or open a setup network.
+static constexpr uint32_t portalWait = 30 * 60, portalDuration = 120;
+static struct {
+  uint32_t offline, attempted, restarted, portalSince, checked, trialSince;
+  uint16_t backoff;
+  uint8_t misses;
+  bool configured, pending, portal, cycling, mdns, llmnr;
+} linkState;
+uint32_t wifiRestarts;
+static DNSServer* portalDNS;
+static volatile bool gotIP;
+static WiFiEventHandler ipHandler;
 
-bool wifiSwitching(){ return switching; }
+void wifiRefreshName(){
+  WiFi.hostname(deviceName);
+  linkState.mdns = linkState.llmnr = false;
+}
+
+static void startStation(uint32_t now){
+  auto& s = linkState;
+  s.pending = true;
+  wifiConnectTime = localIP = 0;
+  s.attempted = s.offline = s.restarted = s.portalSince = now;
+  s.backoff = 5;
+  radioMode(WIFI_STA);
+}
+
+void wifiStart(){
+  WiFi.persistent(false);
+  ipHandler = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP&){ gotIP = true; });
+  startStation(monotonicMillis() / 1000);
+}
+
+// Both the recovery form and Tools -> Wi-Fi try credentials in RAM. The
+// SDK's default config stays the rollback copy, even across a power cut.
+static String trialSSID;
+bool wifiSwitching(){ return trialSSID.length() != 0; }
 
 bool wifiSwitchStart(const String& ssid, const String& psk){
-  if(switching) return false;
-  oldSsid = WiFi.SSID();
-  oldPsk = WiFi.psk();
-  switchSsid = ssid;
-  switchStarted = monotonicMillis() / 1000;
-  switching = true;
-  log("WiFi: switching from %s to %s (back to %s if not connected within %d s).", oldSsid.c_str(), ssid.c_str(),
-      oldSsid.c_str(), WIFI_SWITCH_TIMEOUT_S);
-  WiFi.persistent(true);                          // the new network is the one to use from now on
+  if(wifiSwitching() || !(WiFi.getMode() & WIFI_STA)) return false;
+  trialSSID = ssid;
+  if(trialSSID != ssid){ trialSSID = ""; return false; }
+  linkState.trialSince = monotonicMillis() / 1000;
+  if(wifiConnectTime) linkState.offline = linkState.portalSince = linkState.trialSince;
+  WiFi.disconnect(false, false); // don't mistake the old lease for a successful trial
+  wifiConnectTime = localIP = 0;
+  gotIP = false;
   WiFi.begin(ssid.c_str(), psk.c_str());
   return true;
 }
 
-static void wifiSwitchPoll(){
-  bool onNew = WiFi.status() == WL_CONNECTED && WiFi.SSID() == switchSsid;
-  switch(wifiSwitchCheck(monotonicMillis() / 1000, switchStarted, onNew)){
-    case wifiSwitchWaiting: return;
-    case wifiSwitchDone:
-      log("WiFi: switched to %s.", switchSsid.c_str());
-      break;
-    case wifiSwitchRevert:
-      log("WiFi: couldn't connect to %s within %d s, back to %s.", switchSsid.c_str(), WIFI_SWITCH_TIMEOUT_S, oldSsid.c_str());
-      WiFi.persistent(true);
-      WiFi.begin(oldSsid.c_str(), oldPsk.c_str());
-      break;
+static bool finishTrial(uint32_t now, bool online){
+  auto step = wifiSwitchCheck(now, linkState.trialSince, online && gotIP && WiFi.SSID() == trialSSID);
+  if(step == wifiSwitchWaiting) return false;
+  trialSSID = "";
+  station_config saved{}, current{};
+  bool haveSaved = wifi_station_get_config_default(&saved);
+  if(step == wifiSwitchDone && haveSaved && wifi_station_get_config(&current)){
+    bool same = !strncmp((char*)saved.ssid, (char*)current.ssid, sizeof saved.ssid) &&
+                !strncmp((char*)saved.password, (char*)current.password, sizeof saved.password);
+    if(same || wifi_station_set_config(&current)){
+      linkState.configured = true;
+      log("WiFi: network confirmed.");
+      return true;
+    }
   }
-  switching = false;
-  oldPsk = "";
+  log("WiFi: trial failed, restoring saved network.");
+  WiFi.disconnect(false, false);
+  linkState.pending = true;             // reload flash on the next pass
+  linkState.backoff = 5;
+  return false;
+}
+
+void wifiForget(){
+  trialSSID = "";
+  WiFi.persistent(true);               // explicit Forget Wi-Fi only
+  WiFi.disconnect(false, true);
+  WiFi.persistent(false);
+  startStation(monotonicMillis() / 1000);
 }
 
         // Nearby networks for the Wi-Fi page: one entry per name, the strongest; asynchronous.
@@ -85,61 +122,145 @@ String wifiScanJson(){
   return out;
 }
 
-uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
-  // A first RTC/NTP fix while offline must not look like an hour-long outage.
-  const uint32_t now = monotonicMillis() / 1000;
-  static uint32_t lastDisconnect = now;
-  const uint32_t restartInterval = 60*60;           // Restart if disconnected this many seconds
-  static bool mDNSstarted = false;
-  static bool LLMNRstarted = false;
+bool wifiPortalActive(){ return portalDNS != nullptr; }
 
-  trace(T_WiFi,0);
-  if(WiFi.status() == WL_CONNECTED){
-    trace(T_WiFi,1);
-    if(!wifiConnectTime){
-      trace(T_WiFi,1);
-      wifiConnectTime = UTCtime();
-      localIP = WiFi.localIP();
-      gatewayIP = WiFi.gatewayIP();
-      subnetMask = WiFi.subnetMask();
-      WiFi.hostname(deviceName);
-      log("WiFi connected. SSID=%s, IP=%s, channel=%d, RSSI %ddb", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
+void wifiPortalPoll(){
+  if(portalDNS) portalDNS->processNextRequest();
+  else if(linkState.portal && WiFi.getMode() == WIFI_AP_STA){
+    String ssid = String(F("iota")) + ESP.getChipId();
+    size_t len = strlen(deviceName);
+    const char* password = len >= 8 && len <= 63 ? deviceName : DEVICE_NAME;
+    if(WiFi.softAP(ssid.c_str(), password)){
+      portalDNS = new DNSServer;
+      portalDNS->start(53, F("*"), WiFi.softAPIP());
+    } else linkState.portal = false;
+  }
+}
+
+static void closePortal(uint32_t now){
+  if(portalDNS){
+    portalDNS->stop();
+    delete portalDNS;
+    portalDNS = nullptr;
+  }
+  linkState.portal = false;
+  linkState.portalSince = now;
+  radioMode(WIFI_STA);
+}
+
+// Separate OFF and STA by a dispatch. An absent AP is not a reason to
+// reboot the logger. The boot supervisor still covers a stuck loop.
+static void cycleRadio(uint32_t now){
+  radioMode(WIFI_OFF);
+  linkState.cycling = true;
+  linkState.restarted = now;
+  linkState.misses = 0;
+}
+
+static void retryStation(uint32_t now){
+  auto& s = linkState;
+  if(!s.portal && now - s.portalSince >= (s.configured ? portalWait : 60)){
+    s.portal = true;
+    s.portalSince = now;
+    radioMode(WIFI_AP_STA);
+    if(s.configured) s.backoff = 30;     // keep trying during the two-minute portal
+  }
+  if(!s.configured) return;
+  wifiRoamDisconnected(now - s.offline);
+  // First reset after five minutes, then leave room for capped retries.
+  const uint32_t interval = s.restarted > s.offline ? 900 : 300;
+  if(!s.portal && (s.misses >= 6 || now - s.restarted >= interval)){
+    cycleRadio(now);
+    return;
+  }
+  if(now - s.attempted >= s.backoff){
+    WiFi.reconnect();
+    s.attempted = now;
+    s.backoff = s.backoff < 150 ? 2 * s.backoff : 290; // leave dispatch margin below 5 min
+  }
+}
+
+static void pollStation(uint32_t now){
+  auto& s = linkState;
+  if(s.cycling){
+    if(WiFi.getMode() == WIFI_OFF) wifiRestarts++;
+    radioMode(WIFI_STA);
+    s.cycling = false;
+    s.pending = true;
+    return;
+  }
+  if(s.portal && now - s.portalSince >= portalDuration) closePortal(now);
+  if(!(WiFi.getMode() & WIFI_STA)){
+    radioMode(WIFI_STA);
+    s.pending = true;
+    return;
+  }
+  if(!s.portal && (WiFi.getMode() & WIFI_AP)) radioMode(WIFI_STA);
+  if(s.pending){
+    WiFi.setAutoReconnect(false);      // the service owns the retry cadence
+    wifiRefreshName();
+    station_config saved{};
+    if(!wifi_station_get_config_default(&saved) ||
+       (saved.ssid[0] && !wifi_station_set_config_current(&saved))){
+      // Don't treat an SDK read error as permission to open the AP or
+      // retry a failed trial. Reset the radio if config remains unavailable.
+      if(!s.portal && now - s.restarted >= 300) cycleRadio(now);
+      return;
     }
-    if(switching) wifiSwitchPoll();     // a network change from the Wi-Fi page (wifiSwitch.h)
-    else wifiRoamConnected();           // move to a clearly stronger access point (wifiRoam.h)
-    if( ! mDNSstarted){
-      if (MDNS.begin(deviceName)) {
-        MDNS.addService("http", "tcp", 80);
-        mDNSstarted = true;
-      }
-    }
-    else {
-      MDNS.update();
-    }
-    if( ! LLMNRstarted){
-      if (LLMNR.begin(deviceName)){
-        LLMNRstarted = true;
-      } 
+    s.pending = false;
+    s.configured = saved.ssid[0];
+    if(s.configured) WiFi.begin();
+    else if(!s.portal) s.portalSince = now - 60;
+    s.attempted = now;
+  }
+
+  const uint32_t ip = WiFi.localIP();
+  bool online = WiFi.status() == WL_CONNECTED && ip != 0;
+  if(wifiSwitching() && !finishTrial(now, online)) return;
+  if(online && now - s.checked >= 30){
+    s.checked = now;
+    s.misses = gatewayReachable() ? 0 : s.misses + 1;
+    if(s.misses >= 3){
+      log("WiFi: gateway not responding, renewing connection.");
+      WiFi.disconnect(false, false);
+      online = false;
     }
   }
-  else {
+  if(!online){
     trace(T_WiFi,2);
     if(wifiConnectTime){
-      trace(T_WiFi,2);
-      wifiConnectTime = 0;
-      lastDisconnect = now;
       log("WiFi disconnected.");
+      wifiConnectTime = localIP = 0;
+      s.attempted = s.offline = s.portalSince = now;
+      s.backoff = 5;
     }
-    else {
-      if(switching) wifiSwitchPoll();
-      else wifiRoamDisconnected(now - lastDisconnect);   // unlock a roam's access point (wifiRoam.h)
-      if((now - lastDisconnect) >= restartInterval){
-        log("WiFi disconnected more than %d minutes, restarting.", restartInterval / 60);
-        delay(500);
-        Boot::restart(Boot::Wifi);
-      }
-    }
+    retryStation(now);
+    return;
   }
+
+  trace(T_WiFi,1);
+  if(s.portal) closePortal(now);
+  if(!wifiConnectTime || ip != localIP || gotIP){
+    gotIP = false;
+    wifiConnectTime = UTCtime();
+    localIP = ip;
+    gatewayIP = WiFi.gatewayIP();
+    subnetMask = WiFi.subnetMask();
+    s.mdns = s.llmnr = false;          // hostname() here would renew DHCP again
+    log("WiFi connected. SSID=%s, IP=%s, channel=%d, RSSI %ddb", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
+  }
+  if(!s.misses) s.restarted = now;
+  if(!s.mdns){
+    MDNS.end();                         // also removes the old HTTP registration
+    s.mdns = MDNS.begin(deviceName) && MDNS.addService("http", "tcp", 80);
+  } else MDNS.update();
+  if(!s.llmnr) s.llmnr = LLMNR.begin(deviceName); // core 3 replaces the prior listener
+  wifiRoamConnected();
+}
+
+uint32_t WiFiService(struct serviceBlock*) {
+  trace(T_WiFi,0);
+  pollStation(monotonicMillis() / 1000);
 
     // Check for degraded heap.
 
@@ -147,7 +268,6 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
   if(ESP.getFreeHeap() < 7000){
     trace(T_WiFi,10);
     log("Heap memory has degraded below safe minimum, restarting.");
-    delay(500);
     Boot::restart(Boot::Heap);
   }
 
@@ -159,7 +279,6 @@ uint32_t WiFiService(struct serviceBlock* _serviceBlock) {
     if(HTTPrequestStart[i] && (millis() - HTTPrequestStart[i]) > 900000UL){
       trace(T_WiFi,22,i);
       log("Incomplete HTTP request detected, id %d, restarting.", HTTPrequestId[i]);
-      delay(500);
       Boot::restart(Boot::Http);
     }
   }    

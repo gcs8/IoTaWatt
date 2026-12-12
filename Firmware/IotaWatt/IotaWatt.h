@@ -35,7 +35,6 @@ static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 charact
 #include <time.h>
 #include <EEPROM.h>
 #include <ESP8266WiFi.h>
-#include <WiFiManager.h>
 #include <WiFiClient.h>
 #include <ESP8266WebServer.h>
 #include <ESPAsyncTCP.h>
@@ -81,7 +80,6 @@ static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 charact
       // Declare global instances of classes
 
 extern WiFiClient WifiClient;
-extern WiFiManager wifiManager;
 extern ESP8266WebServer server;
 extern IotaLog Current_log;
 extern IotaLog History_log;
@@ -307,6 +305,12 @@ uint32_t  EmonService(struct serviceBlock*);
 uint32_t  influxService(struct serviceBlock*);
 uint32_t  timeSync(struct serviceBlock*);
 uint32_t  updater(struct serviceBlock*);
+void wifiStart();
+void wifiRefreshName();
+void wifiPortalPoll();
+bool wifiPortalActive();
+void wifiForget();
+extern uint32_t wifiRestarts;
 uint32_t  WiFiService(struct serviceBlock*);
 uint32_t  exportLog(struct serviceBlock *_serviceBlock);
 uint32_t  getFeedData(); //(struct serviceBlock*);

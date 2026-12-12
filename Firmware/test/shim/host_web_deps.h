@@ -63,6 +63,7 @@ class HostWebServer {
   int args() { return (int)argv.size(); }
   String arg(int i) { if(i < 0 || i >= (int)argv.size()) return String(); auto it = argv.begin(); std::advance(it, i); return String(it->second); }
   String uri() { return String(_uri); }
+  String hostHeader() { return header("Host"); }
   HTTPMethod method() { return _method; }
   void send(int code, const char* type, const String& body) { responses.push_back({code, type ? type : "", body.str()}); }
   void send(int code, const String& type, const String& body) { send(code, type.c_str(), body); }
@@ -140,6 +141,10 @@ inline uint32_t getFeedData() { return 0; }          // GetFeedData.cpp: uint32_
 uint32_t getFeedData();
 #endif
 inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // wifiSwitchStart() calls (WiFi.cpp)
+inline uint32_t wifiRestarts = 3;
+inline bool hostPortal = false;
+inline bool wifiPortalActive(){ return hostPortal; }
+inline void wifiForget(){ WiFi.disconnect(false); }
 inline bool   hostWifiSwitching = false;
 inline String hostWifiScan;                       // "" = still scanning
 inline bool   wifiSwitchStart(const String& s, const String& p) { hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
