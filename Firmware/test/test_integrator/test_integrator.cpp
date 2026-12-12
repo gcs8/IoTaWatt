@@ -35,8 +35,41 @@ static void test_reconfig_no_leak_no_second_service(void){
   hostServices.clear();
 }
 
+static void test_retry_integral_without_double_counting(){
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r; r.UNIXtime = 1700000000;
+  auto append = [&](){ r.UNIXtime += 5; r.logHours += 0.001; Current_log.write(&r); };
+  append(); append(); append();
+  Script s("Net", "Wh", "#2");
+  integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  SD.failCreate = true;
+  uint32_t retry = sb->service(sb);
+  SD.failCreate = false;
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_TRUE(sb->service(sb));
+  auto file = SD.data("/current.log");
+  file->badSectors.insert(1); // readNext fails after one good interval
+  retry = sb->service(sb); file->badSectors.clear();
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(r.UNIXtime - 5, in.get_log()->lastKey());
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  IotaLogRecord old = r; append();
+  hostSDSpace = 0; in.newLogEntry(&old, &r); hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_UINT32(old.UNIXtime, in.get_log()->lastKey());
+  sb = hostServices.back();
+  for(int i=0; i<5 && sb->service(sb); i++){}
+  IotaLogRecord sum;
+  TEST_ASSERT_EQUAL_INT(0, in.get_log()->readSerial(&sum, 2));
+  TEST_ASSERT_EQUAL_UINT32(r.UNIXtime, sum.UNIXtime);
+  TEST_ASSERT_EQUAL_DOUBLE(6, sum.logHours); // sumPositive in the short record
+  for(auto* b : hostServices) delete b;
+  hostServices.clear();
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   return UNITY_END();
 }

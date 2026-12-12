@@ -59,7 +59,7 @@ integrator::~integrator(){
 uint32_t integrator::handle_initialize_s(){
     trace(T_integrator,10);
 
-    if( ! Current_log.isOpen()){
+    if(!Current_log.isOpen() || !Current_log.lastKey()){
         return UTCtime() + 5;
     }
 
@@ -70,7 +70,7 @@ uint32_t integrator::handle_initialize_s(){
     if( ! SD.exists(FPSTR(intDirectory_P))){
         if(!SD.mkdir(FPSTR(intDirectory_P))){
             log("%s: could not create integration directory.", _id);
-            return 0;
+            return UTCtime() + 5;
         } 
     }
 
@@ -81,33 +81,29 @@ uint32_t integrator::handle_initialize_s(){
     filepath += '/';
     filepath += _name;
     filepath += ".log";
-    _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
+    if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
     trace(T_integrator,10);
     if(_log->begin(filepath.c_str())){
         log("%s: Couldn't open integration file %s.", _id, filepath.c_str());
         delete _log;
         _log = nullptr;
-        return 0;
+        return UTCtime() + 5;
     }
     trace(T_integrator,10);
 
-    // Initialize the intRecord;
-
-    _intRec.UNIXtime = _log->lastKey();
-    _intRec.serial = 0;
-    _intRec.sumPositive = 0;
-    _intRec.sumNegative = 0;
-    _intRec.sumNet = 0;
-
-    if(_intRec.UNIXtime){
-        _log->readKey((IotaLogRecord*)&_intRec);
-        log("%s: Last log entry %s", _id, localDateString(_log->lastKey()).c_str());
+    intRecord start;
+    start.UNIXtime = _log->lastKey();
+    if(start.UNIXtime){
+        if(_log->readKey((IotaLogRecord*)&start)) return UTCtime() + 5;
+        log("%s: Last log entry %s", _id, localDateString(start.UNIXtime).c_str());
     }
     else {
-        _intRec.UNIXtime = MAX(Current_log.lastKey() - (3600 * 24), Current_log.firstKey());
-        log("%s: New log starting %s", _id, localDateString(_intRec.UNIXtime).c_str());
+        uint32_t first = Current_log.firstKey();
+        uint32_t last = Current_log.lastKey();
+        start.UNIXtime = last - first > 86400 ? last - 86400 : first;
+        log("%s: New log starting %s", _id, localDateString(start.UNIXtime).c_str());
     }
-
+    _intRec = start;
     _state = integrate_s;
     return 1;
 }
@@ -121,41 +117,25 @@ uint32_t integrator::handle_integrate_s(){
         if(!_oldRec){
             _oldRec = new IotaLogRecord;
             _newRec = new IotaLogRecord;
-            _newRec->UNIXtime = _intRec.UNIXtime;
-            Current_log.readKey(_newRec);
         }
-
-        if(_newRec->UNIXtime < _intRec.UNIXtime + _interval){
-            IotaLogRecord *swapRec = _oldRec;
-            _oldRec = _newRec;
-            _newRec = swapRec;
-            _newRec->UNIXtime = _oldRec->UNIXtime + _interval;
-            _newRec->serial = _oldRec->serial;
-            Current_log.readNext(_newRec);
-        }
-
-        // If this record is within interval, add to integral.
-
-        if(_newRec->UNIXtime <= _intRec.UNIXtime + _interval){
-            double elapsed = _newRec->logHours - _oldRec->logHours;
-            if(elapsed == elapsed && elapsed > 0){
-                double value = _script->run(_oldRec, _newRec, "Wh");
-                if(value > 0){
-                    _intRec.sumPositive += value;
-                }
-                else {
-                    _intRec.sumNegative += value;
-                }
-                _intRec.sumNet += value;
+        if(!_newRec->UNIXtime){
+            _newRec->UNIXtime = MAX(_intRec.UNIXtime, Current_log.firstKey());
+            if(Current_log.readKey(_newRec)){
+                _newRec->UNIXtime = 0;
+                return UTCtime() + 5;
             }
         }
 
-        // If integration complete for this interval, log it.
-
-        if(_newRec->UNIXtime >= _intRec.UNIXtime + _interval){
-            _intRec.UNIXtime += _interval;
-            _log->write((IotaLogRecord *)&_intRec);
+        if(_newRec->UNIXtime < _intRec.UNIXtime + _interval){
+            // Keep the last good serial until readNext actually succeeds.
+            _oldRec->serial = _newRec->serial;
+            if(Current_log.readNext(_oldRec)) return UTCtime() + 5;
+            IotaLogRecord *swapRec = _oldRec;
+            _oldRec = _newRec;
+            _newRec = swapRec;
         }
+
+        if(!append(_oldRec, _newRec)) return UTCtime() + 5;
 
         if((micros() + 2500) >= bingoTime){
             return 10;
@@ -170,27 +150,31 @@ uint32_t integrator::handle_integrate_s(){
     return 0;
 }
 
-            // This method is invoked from the datalog Service when after a new entry is written.
-            // If the integration log is up to date, it will write a corresponding integration log record.
-            // Because the integration log is an extension of the datalog, race conditions can
-            // produce invalid results if there is a window between datalog and integration log records.
-            // This routine tightly couples the two to eliminate that window in normal operation.
-
-void integrator::newLogEntry(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
-    if(_synchronized){
-        double elapsed = newRecord->logHours - oldRecord->logHours;
-        if(elapsed == elapsed && elapsed > 0){
-            double value = _script->run(oldRecord, newRecord, "Wh");
-            if(value >= 0){
-                _intRec.sumPositive += value;
-            }
-            else {
-                _intRec.sumNegative += value;
-            }
-        }
-        _intRec.UNIXtime += _interval;
-        _log->write((IotaLogRecord *)&_intRec);
+// The cursor and sums are one transaction. Carry the previous totals
+// through gaps, counting the delta only at the next actual sample.
+bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
+    intRecord next = _intRec;
+    next.UNIXtime += _interval;
+    if(newRecord->UNIXtime == next.UNIXtime && oldRecord->UNIXtime && newRecord->logHours > oldRecord->logHours){
+        double value = _script->run(oldRecord, newRecord, Wh);
+        if(!isfinite(value)) return false;
+        if(value >= 0) next.sumPositive += value;
+        else next.sumNegative += value;
+        next.sumNet += value;
     }
+    if(!isfinite(next.sumPositive) || !isfinite(next.sumNegative) || !isfinite(next.sumNet)) return false;
+    if(_log->write((IotaLogRecord*)&next)) return false;
+    _intRec = next;
+    return true;
+}
+
+// The catch-up service has exited by the time dataLog takes over. Restart
+// it on a failed live write, before accepting any more direct updates.
+void integrator::newLogEntry(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
+    if(!_synchronized) return;
+    if(newRecord->UNIXtime == _intRec.UNIXtime + _interval && append(oldRecord, newRecord)) return;
+    _synchronized = false;
+    NewService(integrator_dispatch, T_integrator, this);
 }
 
 IotaLog* integrator::get_log(){
@@ -214,9 +198,7 @@ uint32_t integrator::handle_end_s(){
 
 double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method){
     trace(T_integrator, 0);
-    if( ! _synchronized || newRecord->UNIXtime < _log->firstKey()){
-        return 0;
-    }
+    if(!_synchronized || newRecord->UNIXtime < _log->firstKey()) return NAN;
     
     // If being called for stats, no need for integration
 
@@ -247,16 +229,12 @@ double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units
         trace(T_integrator, 4);
         IotaLogRecord baseRecord;
         baseRecord.UNIXtime = _log->firstKey();
-        Current_log.readKey(&baseRecord);
+        if(Current_log.readKey(&baseRecord)) return NAN;
         elapsedHours = newRecord->logHours - baseRecord.logHours;
     }
     trace(T_integrator, 5);
 
-    // If elapsed time is zero, result is zero.
-
-    if(elapsedHours <= 0){
-        return 0;
-    }
+    if(elapsedHours <= 0 || !isfinite(elapsedHours)) return NAN;
 
     // Set to produce Wh or Watts as appropriate;
 
@@ -279,21 +257,16 @@ double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units
         newInt = swap;
     }
 
-        // Now read if necessary.
-
-    if(oldRecord->UNIXtime != oldInt->UNIXtime){
-        oldInt->UNIXtime = oldRecord->UNIXtime;
-        trace(T_integrator, 9);
-        int rtc = _log->readKey((IotaLogRecord*)oldInt); 
-        trace(T_integrator, 9, rtc);
-    }
-
-    if(newRecord->UNIXtime != newInt->UNIXtime){
-        newInt->UNIXtime = newRecord->UNIXtime;
-        trace(T_integrator, 10);
-        int rtc = _log->readKey((IotaLogRecord*)newInt);
-        trace(T_integrator, 10, rtc);
-    }
+    // Publish the cache key only with its sums, never on a failed read.
+    auto load = [this](intRecord* slot, uint32_t key){
+        if(slot->UNIXtime == key) return true;
+        intRecord rec;
+        rec.UNIXtime = key;
+        if(_log->readKey((IotaLogRecord*)&rec)) return false;
+        *slot = rec;
+        return true;
+    };
+    if(!load(oldInt, MAX(oldRecord->UNIXtime, _log->firstKey())) || !load(newInt, newRecord->UNIXtime)) return NAN;
 
     trace(T_integrator, 11);
 

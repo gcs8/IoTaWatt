@@ -58,6 +58,7 @@ class integrator {
             end_s
         } _state;
 
+        bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);
         uint32_t handle_initialize_s();
         uint32_t handle_integrate_s();
         uint32_t handle_end_s();
