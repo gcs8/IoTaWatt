@@ -32,7 +32,7 @@ static uint8_t adminHash[16];
 void setUp(void){
   server.reset(); hostLog.clear(); SD.reset(); ESP.restarts = 0;
   Boot::begin(Boot::PowerOn,"before"); webGuard = {};
-  OTA::unsignedUntil = 0; hostCopy.clear(); hostBegins = flashDelay = 0; corruptFlash = false;
+  webUpdateBegin(); hostCopy.clear(); hostBegins = flashDelay = 0; corruptFlash = false;
   adminH1 = adminHash; hostLoggedIn = true; localAccess = false;
 }
 void tearDown(void){ adminH1 = nullptr; }
@@ -186,7 +186,9 @@ static void test_stale_authorisation_not_reused(void){
 
 static void test_aborted_upload_not_installed(void){
   std::string r = release("02_09_d9");
+  hostSDSpace = 100; // fail early, then abort instead of completing the request
   upload(&r, true, nullptr, true);
+  hostSDSpace = -1;
   TEST_ASSERT_EQUAL_INT(400, lastCode());
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
@@ -218,6 +220,7 @@ static std::string readFixture(const char* file){
 static std::string image(uint32_t epoch=IOTAWATT_BUILD_UTC){
   std::string raw(8192,0);
   raw[0] = raw[4096] = (char)0xe9;
+  raw[2] = 2;
   if(epoch) raw.replace(4216,8,"IWT1BID!"); // straddle a flash read boundary
   memcpy(&raw[4224],&epoch,4);
   raw.replace(4228,8,"abc123de");
@@ -272,6 +275,42 @@ static void test_signed_install_receipt(){
   RTC_USER_MEM[64] ^= 1;
   TEST_ASSERT_FALSE(Boot::updateIntent(Boot::previous,record));
 }
+static void test_status_never_reads_trust_slots(){
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","pinned"},{"pem",readFixture("owner.pem")},{"also_release","yes"}}));
+  SD.opens = 0;
+  server.reset(); server.argv = {{"inputs","yes"},{"outputs","yes"}};
+  handleStatus();
+  TEST_ASSERT_EQUAL(0,SD.opens);
+  TEST_ASSERT_NULL(strstr(server.responses.back().body.c_str(),"update_"));
+  for(auto arg : {"","update","stats"}){
+    server.reset(); if(*arg) server.argv[arg] = "yes";
+    handleStatus();
+    auto& body = server.responses.back().body;
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_mode\":\"pinned\""));
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_also_release\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"update_pin"));
+  }
+  TEST_ASSERT_EQUAL(0,SD.opens);
+}
+static void test_mount_cleans_only_unique_staging(){
+  SD.mkdir("download");
+  auto f = SD.open("/download/upload.tmp",FILE_WRITE); f.write("partial"); f.close();
+  SD.renameAcrossSectors("/download/upload.tmp","/download/other.bin",1);
+  webUpdateBegin();
+  TEST_ASSERT_TRUE(SD.exists("/download/upload.tmp"));
+  TEST_ASSERT_TRUE(SD.exists("/download/other.bin"));
+  SD.remove("/download/other.bin"); // fixture: clear the simulated alias
+  webUpdateBegin();
+  TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
+}
+static void test_flash_mode_preflight(){
+  auto wrong = image(); wrong[2] = 0;
+  auto data = sign(wrong);
+  upload(&data);
+  TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+  TEST_ASSERT_EQUAL(0,hostBegins);
+  TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(),"image flash mode 0, device 2; build with dio"));
+}
 static void test_untrusted_never_queues_copy(){
   auto raw=image(), good=sign(raw), damaged=good, badSig=good;
   damaged[5000] ^= 1;
@@ -301,7 +340,7 @@ static void test_pinned_trust_and_fallback(){
   TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"mode=pinned"));
 }
 static void test_policy_admission(){
-  for(auto route : {"mode","sd","url"}){
+  for(auto route : {"mode","sd"}){
     adminH1 = nullptr;
     TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}}));
     adminH1 = adminHash; hostLoggedIn = false; localAccess = true;
@@ -309,7 +348,7 @@ static void test_policy_admission(){
     hostLoggedIn = true;
     TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}},false));
   }
-  TEST_ASSERT_EQUAL_UINT64(0,OTA::unsignedUntil);
+  TEST_ASSERT_EQUAL_UINT64(0,OTA::summary.unsignedUntil);
 }
 static void test_window_and_confirmation(){
   auto raw=image();
@@ -334,8 +373,10 @@ static void test_lost_peer_locks_instead_of_restoring_unsigned(){
   TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"},{"persistent","yes"},{"confirm","unsigned"}}));
   TEST_ASSERT_EQUAL(200,post("mode",{{"mode","signed"}}));
   TEST_ASSERT_TRUE(SD.remove("/iotawatt/trust.b"));
-  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"locked"));
   auto raw=image(); upload(&raw); noCopy();
+  TEST_ASSERT_EQUAL(503,lastCode()); // install re-reads the card even before the display refresh
+  webUpdateBegin();
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"locked"));
 }
 static void test_unsigned_unstamped_needs_override(){
   auto raw = image(0);
@@ -347,22 +388,11 @@ static void test_unsigned_unstamped_needs_override(){
 static void test_sd_downgrade(){
   auto old=sign(image(IOTAWATT_BUILD_UTC-1));
   File f=SD.open("/old.bin",FILE_WRITE); f.write(old.data(),old.size()); f.close();
-  TEST_ASSERT_EQUAL(409,post("sd",{{"path","/old.bin"}})); noCopy();
+  TEST_ASSERT_EQUAL(409,post("sd",{{"path","/old.BIN"}})); noCopy();
   TEST_ASSERT_EQUAL(200,post("sd",{{"path","/old.bin"},{"older","yes"}}));
   TEST_ASSERT_TRUE(SD.exists("/old.bin"));
   TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"source=sd"));
 }
-static void test_url_verifies_image_independently(){
-  std::map<std::string,std::string> args={{"url","https://example.invalid/build.bin"},{"tls_key",readFixture("owner.pem")}};
-  for(bool wrong : {true,false}){
-    auto data = sign(image(),wrong);
-    hostHTTPS = "HTTP/1.0 200 OK\r\nContent-Length: "+std::to_string(data.size())+"\r\n\r\n"+data;
-    TEST_ASSERT_EQUAL(wrong ? 400 : 200,post("url",args));
-    if(wrong) noCopy();
-  }
-  TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"source=https"));
-}
-
 int main(int, char**){
   namespace fs = std::filesystem;
   auto cwd = fs::current_path();
@@ -377,6 +407,9 @@ int main(int, char**){
   memcpy(releasePublicKey,pem.c_str(),pem.size()+1);
   UNITY_BEGIN();
   RUN_TEST(test_signed_install_receipt);
+  RUN_TEST(test_status_never_reads_trust_slots);
+  RUN_TEST(test_mount_cleans_only_unique_staging);
+  RUN_TEST(test_flash_mode_preflight);
   RUN_TEST(test_untrusted_never_queues_copy);
   RUN_TEST(test_pinned_trust_and_fallback);
   RUN_TEST(test_policy_admission);
@@ -384,7 +417,6 @@ int main(int, char**){
   RUN_TEST(test_lost_peer_locks_instead_of_restoring_unsigned);
   RUN_TEST(test_unsigned_unstamped_needs_override);
   RUN_TEST(test_sd_downgrade);
-  RUN_TEST(test_url_verifies_image_independently);
   RUN_TEST(test_upload_logs_the_pause);
   RUN_TEST(test_upload_holds_off_the_watchdog);
   RUN_TEST(test_upload_needs_admin_password);

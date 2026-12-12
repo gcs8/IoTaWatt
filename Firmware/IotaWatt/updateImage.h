@@ -48,13 +48,14 @@ public:
       return true;
     }
     if(!stamp || offset < stamp+16 || !record.epoch || !record.build[0] || record.build[11]) return false;
-    for(char c : record.build) if(c && c!='+' && !isalnum((unsigned char)c)) return false;
+    for(char c : record.build) if(c && c!='+' && c!='-' && !isalnum((unsigned char)c)) return false;
     return true;
   }
 };
 
 class Verify : public UpdaterVerifyClass {
   Policy& policy;
+  bool temporary;
   ImageHash& image;
   uint32_t signature;
   bool older;
@@ -68,8 +69,8 @@ class Verify : public UpdaterVerifyClass {
   }
 public:
   int failure = 400;
-  Verify(Policy& p, ImageHash& h, uint32_t len, bool downgrade)
-    : policy(p), image(h), signature(len), older(downgrade) {}
+  Verify(Policy& p, ImageHash& h, uint32_t len, bool downgrade, bool window)
+    : policy(p), temporary(window), image(h), signature(len), older(downgrade) {}
   uint32_t length() override { return signature; }
   bool verify(UpdaterHashClass*, const void* sig, uint32_t len) override {
     if(!image.complete(policy.mode == Intent::Unsigned) || signature != len) return false;
@@ -85,13 +86,27 @@ public:
     }
     if(!older && image.record.epoch < IOTAWATT_BUILD_UTC){ failure = 409; return false; }
     // A slow transfer or flash must not extend temporary authorization.
-    return !policy.temporary || monotonicMillis() < unsignedUntil;
+    return !temporary || summary.window();
   }
 };
 
-inline int install(File& file, Intent::Source source, bool older, Intent& result){
+inline int install(File& file, Intent::Source source, bool older, Intent& result, String& error){
   Policy policy;
-  if(!policy.load() || (policy.mode != Intent::Unsigned && !stackAvailable())) return 503;
+  if(!policy.load()) return 503;
+  const bool temporary = summary.window();
+  if(temporary) policy.mode = Intent::Unsigned;
+  if(policy.mode != Intent::Unsigned && !stackAvailable()) return 503;
+  // The core changes byte 2 to the running mode while writing flash.
+  // Reject before begin(), rather than reporting a bad CRC or signature.
+  if(!file.seek(2)) return 400;
+  int mode = file.read();
+  if(mode < 0) return 400;
+  int device = ESP.getFlashChipMode();
+  if(mode != device){
+    error = String(F("image flash mode ")) + String(mode) + F(", device ") + String(device) + F("; build with ") +
+            (device == 2 ? F("dio") : device == 0 ? F("qio") : device == 1 ? F("qout") : F("dout"));
+    return 400;
+  }
   size_t size = file.size();
   uint32_t payload = 0;
   if(size < 0x1020 || size > MaxBytes || !file.seek(0x1010) ||
@@ -106,7 +121,7 @@ inline int install(File& file, Intent::Source source, bool older, Intent& result
   } else if(policy.mode != Intent::Unsigned) return 400;
 
   ImageHash image;
-  Verify verifier(policy,image,signature,older);
+  Verify verifier(policy,image,signature,older,temporary);
   UpdaterClass update;
   update.installSignature(&image,&verifier);
   if(!update.begin(size)) return 503;
@@ -127,7 +142,7 @@ inline int install(File& file, Intent::Source source, bool older, Intent& result
   result.mode = policy.mode;
   Boot::planUpdate(result);
   log("Update: source=%s mode=%s key=%s build=%u:%s",
-      source == Intent::Upload ? "upload" : source == Intent::HTTPS ? "https" : "sd",
+      source == Intent::Upload ? "upload" : "sd",
       name(result.mode), result.mode == Intent::Unsigned ? "unsigned" : bin2hex(result.fingerprint,32).c_str(),
       (unsigned)result.epoch,result.build);
   return 200;

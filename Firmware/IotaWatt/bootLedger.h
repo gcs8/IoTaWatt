@@ -15,7 +15,7 @@ struct UpdateIntent {
   uint32_t epoch;
   char build[12];
   uint8_t fingerprint[32];
-  enum Source : uint8_t { Upload, HTTPS, SDCard } source;
+  enum Source : uint8_t { Upload, SDCard = 2 } source;
   enum Mode : uint8_t { Signed, Pinned, Unsigned } mode; // Unsigned => no fingerprint
   uint8_t padding[2];
 };

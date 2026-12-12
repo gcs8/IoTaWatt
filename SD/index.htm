@@ -373,7 +373,6 @@
                     <select id="imageSource" class="form-select mb-2" onchange="updateFields()">
                         <option value="upload">Browser upload</option>
                         <option value="sd">SD card</option>
-                        <option value="url">HTTPS server</option>
                     </select>
                     <div id="browserFields">
                         <label for="uploadFile">Firmware (.bin)</label>
@@ -382,12 +381,6 @@
                     <div id="sdFields" hidden>
                         <label for="imagePath">Absolute SD path</label>
                         <input id="imagePath" class="form-control" placeholder="/firmware.bin">
-                    </div>
-                    <div id="urlFields" hidden>
-                        <label for="imageURL">Direct HTTPS URL (port 443)</label>
-                        <input type="url" id="imageURL" class="form-control" placeholder="https://example.org/firmware.bin">
-                        <label for="tlsFile">Server TLS public key (RSA PEM, not the firmware signing key)</label>
-                        <input id="tlsFile" type="file" class="form-control" accept=".pem,.pub">
                     </div>
                     <label class="my-2"><input type="checkbox" id="uploadOlder"> Allow downgrade for this install</label><br>
                     <button id="uploadButton" class="btn btn-primary" onclick="uploadRelease()">Install and restart</button>
@@ -973,7 +966,6 @@
             EbyId("pinFields").hidden = EbyId("trustMode").value !== "pinned";
             EbyId("browserFields").hidden = source !== "upload";
             EbyId("sdFields").hidden = source !== "sd";
-            EbyId("urlFields").hidden = source !== "url";
         }
 
         function trustBusy(busy) {
@@ -1051,11 +1043,7 @@
                     if (!file) throw Error("Choose a firmware file first.");
                     form = new FormData();
                     form.append("firmware", file, "firmware.bin");
-                } else if (source === "sd") form.set("path", EbyId("imagePath").value);
-                else {
-                    form.set("url", EbyId("imageURL").value);
-                    form.set("tls_key", await publicKey("tlsFile"));
-                }
+                } else form.set("path", EbyId("imagePath").value);
             } catch (e) {
                 EbyId("uploadMsg").textContent = e.message;
                 trustBusy(false);

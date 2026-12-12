@@ -6,7 +6,7 @@
 #include "host_update.h"
 #else
 #include <Updater.h>
-#include <WiFiClientSecureBearSSL.h>
+#include <BearSSLHelpers.h>
 #include "buildId.h"
 #include "release_key_placeholder.h"
 #endif
@@ -14,11 +14,20 @@
 namespace OTA {
 using Intent = Boot::UpdateIntent;
 constexpr uint32_t MaxBytes = 1044464 + 516; // board limit plus RSA-4096 and length
-inline uint64_t unsignedUntil;
+// Cache only display metadata alongside the RAM-only window deadline.
+// Installations always load the saved policy and PEM from disk.
+struct Summary {
+  uint64_t unsignedUntil = 0;
+  uint8_t fingerprint[32]{};
+  Intent::Mode saved = Intent::Signed;
+  bool alsoRelease = false, valid = false;
+  bool window() const { return unsignedUntil && monotonicMillis() < unsignedUntil; }
+};
+inline Summary summary;
 
 // Core 3.1.2 StackThunk.cpp aborts (not an allocation error return) if
-// either BearSSL constructor cannot reserve its 6200-byte DRAM stack.
-// Check the largest block at the call site, including client overhead.
+// the BearSSL verifier cannot reserve its 6200-byte DRAM stack.
+// Check the largest block at the call site, including allocator overhead.
 inline bool stackAvailable(){ return ESP.getMaxFreeBlockSize() >= 7168; }
 
 inline const char* name(Intent::Mode mode){
@@ -26,8 +35,8 @@ inline const char* name(Intent::Mode mode){
 }
 
 inline void expire(){
-  if(unsignedUntil && monotonicMillis() >= unsignedUntil){
-    unsignedUntil = 0;
+  if(summary.unsignedUntil && !summary.window()){
+    summary.unsignedUntil = 0;
     log("Update: unsigned window expired; restored saved policy");
   }
 }
@@ -60,7 +69,6 @@ struct Policy {
   Intent::Mode mode = Intent::Signed;
   String pem;
   bool alsoRelease = false;
-  bool temporary = false;
 
   bool load(){
     Settings::Slots slots(Settings::Trust);
@@ -77,38 +85,47 @@ struct Policy {
       } else if(tag == 'U' && !pem.length()) mode = Intent::Unsigned;
       else if(tag != 'S' || pem.length()) return false;
     }
-    expire();
-    if(unsignedUntil){
-      temporary = true;
-      mode = Intent::Unsigned;
-    }
     return true;
   }
 };
 
-inline void status(JsonObject root){
+inline void refresh(){
+  summary.valid = false;
   Policy policy;
-  if(!hasSD || !policy.load()){
+  if(!hasSD || !policy.load()) return;
+  if(policy.mode == Intent::Pinned){
+    BearSSL::PublicKey key;
+    if(!parseKey(policy.pem,key,summary.fingerprint)) return;
+  }
+  summary.saved = policy.mode;
+  summary.alsoRelease = policy.alsoRelease;
+  summary.valid = true;
+}
+
+inline void status(JsonObject root){
+  if(!hasSD || !summary.valid){
     root[F("update_mode")] = F("locked");
     return;
   }
-  root[F("update_mode")] = name(policy.mode);
+  bool window = summary.window();
+  auto mode = window ? Intent::Unsigned : summary.saved;
+  root[F("update_mode")] = name(mode);
   root[F("update_release_key")] = pgm_read_byte(releasePublicKey) != 0;
-  root[F("update_persistent_unsigned")] = policy.mode == Intent::Unsigned && !policy.temporary;
-  if(policy.mode == Intent::Unsigned) root[F("update_warning")] = F("Firmware signatures not required");
-  if(policy.temporary) root[F("update_window")] = true;
-  if(policy.pem.length() && (!server.args() || server.hasArg(F("update")))){
-    uint8_t digest[32];
-    BearSSL::PublicKey key;
-    if(parseKey(policy.pem,key,digest)) root[F("update_pin")] = bin2hex(digest,32);
-    else root[F("update_mode")] = F("locked");
-    root[F("update_also_release")] = policy.alsoRelease;
+  root[F("update_persistent_unsigned")] = mode == Intent::Unsigned && !window;
+  if(mode == Intent::Unsigned) root[F("update_warning")] = F("Firmware signatures not required");
+  if(window) root[F("update_window")] = true;
+  if(summary.saved == Intent::Pinned){
+    root[F("update_pin")] = bin2hex(summary.fingerprint,32);
+    root[F("update_also_release")] = summary.alsoRelease;
   }
 }
 
 // Called only after admin Digest + custom header. A temporary override never
 // writes the card. Even a reboot during the window restores the saved mode.
 inline int change(const String& mode, String pem, bool alsoRelease, bool persist, bool confirmed){
+  // Even a failed publication can have reached disk. Re-read after closing
+  // every handle, never inside the /status polling path.
+  struct RefreshOnExit { ~RefreshOnExit(){ refresh(); } } refreshOnExit;
   Policy previous;
   if(!previous.load()) return 503;
   String record, fingerprint;
@@ -123,17 +140,17 @@ inline int change(const String& mode, String pem, bool alsoRelease, bool persist
     if(!record.concat(pem.c_str(),pem.length())) return 503;
   } else if(mode == F("unsigned")){
     if(!persist){
-      if(previous.mode == Intent::Unsigned && !previous.temporary) return 409;
-      unsignedUntil = monotonicMillis() + 15*Boot::Progress::minute;
+      if(previous.mode == Intent::Unsigned) return 409;
+      summary.unsignedUntil = monotonicMillis() + 15*Boot::Progress::minute;
       log("Update: unsigned enabled for 15 minutes");
       return 200;
     }
-    if(!previous.temporary || !confirmed) return 409;
+    if(!summary.window() || !confirmed) return 409;
     record = 'U';
   } else return 400;
   Settings::Slots slots(Settings::Trust);
   if(!slots.save(record)) return 503;
-  unsignedUntil = 0;
+  summary.unsignedUntil = 0;
   log("Update: saved mode=%s pin=%s also_release=%u", mode.c_str(),fingerprint.c_str(),record[0]=='B');
   return 200;
 }

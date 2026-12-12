@@ -181,7 +181,6 @@ static void test_changes_need_confirmation(void){
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"deletelog", "both"}}, false).code);
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"disconnect", "yes"}}, false).code);
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/update", {{"release", "02_08_03"}}, false).code);
   hostSavedPwds = 0;
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_POST, "/auth", {{"newadmin", "x"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, hostSavedPwds);

@@ -180,7 +180,9 @@ class File {
 
 class SDClass {
  public:
+  unsigned opens = 0;
   File open(const char* path, int mode = FILE_READ) {
+    ++opens;
     std::string p = norm(path);
     if (isDir(p)) return File::directory(p);
     auto it = _files.find(p);

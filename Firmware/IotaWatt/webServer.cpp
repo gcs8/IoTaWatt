@@ -14,7 +14,6 @@
 #include "configFile.h"
 #include "sdDelete.h"
 #include "updateImage.h"
-#include "updatePull.h"
 
 
 /*
@@ -129,7 +128,6 @@ bool requestChangesState(const String& uri){
            uri == F("/auth") || uri == F("/edit") || uri == F("/wifi");
   }
   if(server.method() == HTTP_GET){
-    if(uri == F("/update")) return true;                          // installs a release
     if(uri == F("/command")){
       return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
              server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode"));
@@ -177,7 +175,6 @@ static const char rWifiScan[] PROGMEM = "/wifi/scan";
 static const char rUpdUpload[] PROGMEM = "/update/upload";
 static const char rUpdMode[]  PROGMEM = "/update/mode";
 static const char rUpdSD[]    PROGMEM = "/update/sd";
-static const char rUpdURL[]   PROGMEM = "/update/url";
 
 static const webRoute webRoutes[] PROGMEM = {
   {rStatus,   HTTP_GET,    authUser,  handleStatus},
@@ -203,7 +200,6 @@ static const webRoute webRoutes[] PROGMEM = {
   {rUpdUpload, HTTP_POST,  authAdmin, nullptr},               // local firmware update: server.on() (Setup.cpp)
   {rUpdMode,  HTTP_POST,   authAdmin, handleUpdateMode},
   {rUpdSD,    HTTP_POST,   authAdmin, handleUpdateSD},
-  {rUpdURL,   HTTP_POST,   authAdmin, handleUpdateURL},
 };
 
 static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
@@ -1106,7 +1102,7 @@ void handleStatus(){
     JsonDocument jsonDoc;
     JsonObject root = jsonDoc.to<JsonObject>();
 
-    OTA::status(root);
+    if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::status(root);
     if(server.hasArg(F("device"))){
       JsonObject device = root[F("device")].to<JsonObject>();
       device[F("name")] = deviceName;
@@ -1652,6 +1648,12 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
   return true;
 }
 
+void webUpdateBegin(){
+  OTA::summary = {};
+  OTA::refresh();
+  sdRemove("download/upload.tmp"); // interrupted upload only, never a user-selected SD image
+}
+
 static bool uploadUnsafe = false;
 static bool uploadAuthorized = false;             // this request's upload passed localUpdateCheck()
 static String uploadRequest;                      // that request's Authorization: identifies *** in the done handler
@@ -1735,17 +1737,20 @@ void handleUpdateUpload(){
     if(uploadFile) uploadFile.close();
     sdRemove("download/upload.tmp");
     uploadAuthorized = false;
+    uploadError = nullptr;
   }
 }
 
 static void installStaged(const String& path, OTA::Intent::Source source, uint32_t expected){
   File file = SD.open(path.c_str(),FILE_READ);
   OTA::Intent result{};
+  String error;
   int code = 400;
   if(file && !file.isDirectory() && (source == OTA::Intent::SDCard || file.size() == expected))
-    code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result);
+    code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result,error);
   if(file) file.close();
   if(source != OTA::Intent::SDCard) sdRemove(path);
+  if(error.length()) return returnFail(error,400);
   if(code == 409) return returnFail(F("Older build. Allow downgrade to install."),409);
   if(code != 200) return returnFail(F("Image rejected. Check format, signature and policy."),code);
   server.sendHeader(F("X-IotaWatt-Build"),result.build);
@@ -1764,7 +1769,7 @@ void handleUpdateUploadDone(){
   uploadRequest = "";
   if(localUpdateAnswer(localUpdateCheck())) return;
   if(unsafe) return returnFail(F("Unsafe SD delete"), 409);
-  if(uploadError){
+  if(thisRequest && uploadError){
     String reason(FPSTR(uploadError));
     log("Updater: upload not stored: %s.", reason.c_str());
     server.send(413, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
@@ -1790,28 +1795,10 @@ void handleUpdateMode(){
 void handleUpdateSD(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String path = server.arg(F("path"));
-  if(!sdPathSafe(path.c_str()) || !path.endsWith(F(".bin")) || path.length()!=strlen(path.c_str()))
+  if(!sdPathSafe(path.c_str()) || path.length()!=strlen(path.c_str()) || path.length()<5 ||
+     !path.substring(path.length()-4).equalsIgnoreCase(F(".bin")))
     return returnFail(F("Use an absolute .bin path"),400);
   installStaged(path,OTA::Intent::SDCard,0);
-}
-
-void handleUpdateURL(){
-  if(localUpdateAnswer(localUpdateCheck())) return;
-  const String path = F("download/upload.tmp");
-  SD.mkdir("download");
-  if(!sdRemove(path)) return returnFail(F("Unsafe SD delete"),409);
-  if(!sdHasRoom(OTA::MaxBytes)) return returnFail(F("SD card full"),413);
-  File out = SD.open(path.c_str(),FILE_WRITE);
-  if(!out || out.size()) return returnFail(F("Cannot stage image"),500);
-  uint32_t length = 0;
-  log("Update: pulling HTTPS image; logging paused");
-  bool ok = OTA::pull(server.arg(F("url")),server.arg(F("tls_key")),out,length);
-  out.close();
-  if(!ok){
-    sdRemove(path);
-    return returnFail(F("HTTPS pull failed; check URL and TLS key"),502);
-  }
-  installStaged(path,OTA::Intent::HTTPS,length);
 }
 
 void handleDSTtest(){

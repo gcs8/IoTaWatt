@@ -4,10 +4,8 @@
 #include <fstream>
 #include <filesystem>
 #define IOTAWATT_BUILD_UTC 1700000000u
-#define strncmp_P strncmp
-#define strncasecmp_P strncasecmp
 inline char releasePublicKey[1024];
-inline std::string hostHTTPS, hostCopy;
+inline std::string hostCopy;
 inline unsigned hostBegins;
 inline bool corruptFlash;
 inline unsigned flashDelay;
@@ -53,21 +51,7 @@ struct SigningVerifier {
                   "-sigfile sig -pkeyopt digest:sha256 >/dev/null 2>&1") == 0;
   }
 };
-struct WiFiClientSecure {
-  bool pinned = false;
-  void setKnownKey(PublicKey* k){ pinned = k->isRSA(); }
-  void setBufferSizes(int,int){}
-  bool connect(const char*,int port){ return pinned && port == 443; }
-  void print(const String&){}
-  bool connected(){ return !hostHTTPS.empty(); }
-  int available(){ return hostHTTPS.size(); }
-  int read(){ int c = hostHTTPS[0]; hostHTTPS.erase(0,1); return c; }
-  int read(uint8_t* buf,size_t n){
-    n = hostHTTPS.copy((char*)buf,n);
-    hostHTTPS.erase(0,n);
-    return n;
-  }
-};
+
 }
 
 // Model core 3.1.2 Updater::end(false). The only observable eboot effect

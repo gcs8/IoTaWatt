@@ -63,6 +63,6 @@ void handleUpdateUpload();
 void handleUpdateUploadDone();
 void handleUpdateMode();
 void handleUpdateSD();
-void handleUpdateURL();
+void webUpdateBegin();
 
 #endif
