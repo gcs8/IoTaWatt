@@ -90,6 +90,30 @@ static void test_status_inputs_and_outputs(void){
   TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
 }
 
+static void test_previous_boot_stats(){
+  Boot::begin(Boot::PowerOn, "test");
+  request({{"stats", ""}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["previous_boot"].isNull());
+  Boot::restart(Boot::Admin);
+  Boot::begin(Boot::Software, "test");
+  hostMillis = 12000; ESP.freeHeap = 23456;
+  Boot::dispatched();
+  auto trace = Boot::ledger.priorTrace;
+  hostMillis = 0; ESP.freeHeap = 40000;
+  Boot::begin(Boot::Exception, "fixed");
+  hostMillis = 2000; Boot::dispatched();  // original RTC slot can now be overwritten
+  request({{"stats", ""}}); handleStatus();
+  auto d = lastJson();
+  JsonObject prior = d["stats"]["previous_boot"];
+  TEST_ASSERT_TRUE(prior["uptime_ms"] == 12000);
+  TEST_ASSERT_TRUE(prior["min_heap"] == 23456 && prior["min_block"] == 23456);
+  TEST_ASSERT_TRUE(prior["reset_reason"] == int(Boot::Software));
+  TEST_ASSERT_TRUE(prior["restart_tag"] == int(Boot::Admin));
+  TEST_ASSERT_TRUE(prior["prior_trace"] == trace);
+  TEST_ASSERT_TRUE(d["stats"]["min_heap"] == 40000);
+  TEST_ASSERT_TRUE(d["stats"]["reset_reason"] == int(Boot::Exception));
+}
+
 static void test_recovery_routes(){
   Boot::ledger.tier = Boot::Restricted;
   for(auto path : {"/query", "/feed/data.json", "/feed/list.json", "/data.csv"}){
@@ -935,5 +959,6 @@ int main(int, char**){
   RUN_TEST(test_webui_leaves_other_files_alone);
   RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
+  RUN_TEST(test_previous_boot_stats);
   return UNITY_END();
 }

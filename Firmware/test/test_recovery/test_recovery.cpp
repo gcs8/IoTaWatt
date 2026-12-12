@@ -81,6 +81,9 @@ static void test_reset_classes(){
   for(Tag tag : {Admin, Update, Wifi, Calendar}){
     begin(PowerOn, "test");
     restart(tag);
+    uint32_t committed = ledger.generation;
+    restart(DataStall);                  // SYS timer while ESP.restart() is suspended
+    TEST_ASSERT_EQUAL_UINT32(committed, ledger.generation);
     begin(Software, "test");
     TEST_ASSERT_EQUAL_UINT(0, ledger.streak);
     TEST_ASSERT_EQUAL_UINT(tag, ledger.lastTag);
@@ -114,6 +117,23 @@ static void healthy(uint32_t minutes){
     dispatched();
     hostMillis += 5000;
   }
+}
+
+static void test_new_build_clears_backoff(){
+  begin(PowerOn, "old");
+  for(int i = 0; i < 3; i++) begin(Exception, "old");
+  retry();
+  begin(SoftWDT, "old");
+  TEST_ASSERT_EQUAL_UINT(Restricted, ledger.tier);
+  TEST_ASSERT_EQUAL_UINT(1, ledger.failures);
+  restart(Update);
+  begin(Software, "fixed");
+  TEST_ASSERT_EQUAL_UINT(Update, ledger.lastTag);
+  TEST_ASSERT_EQUAL_UINT(Normal, ledger.tier);
+  TEST_ASSERT_EQUAL_UINT(0, ledger.failures);
+  TEST_ASSERT_EQUAL_UINT(0, ledger.streak);
+  begin(Exception, "fixed");
+  TEST_ASSERT_EQUAL_UINT(1, ledger.streak);
 }
 
 static void test_dispatch_supervisor(){
@@ -167,6 +187,7 @@ int main(int, char**){
   RUN_TEST(test_no_input_dispatch);
   RUN_TEST(test_rtc_slots);
   RUN_TEST(test_reset_classes);
+  RUN_TEST(test_new_build_clears_backoff);
   RUN_TEST(test_dispatch_supervisor);
   RUN_TEST(test_progress_and_trials);
   return UNITY_END();

@@ -5,6 +5,7 @@
 
 namespace Boot {
 Ledger ledger;
+Ledger previous;
 static Progress progress;
 static int slot;
 static volatile bool restarting;
@@ -36,7 +37,14 @@ void begin(uint8_t reason, const char* build){
   bool known = slot >= 0;
   if(!known) slot = 1;
   ledger = known ? slots[slot] : Ledger{};
+  // Preserve the last checkpoint before this boot starts reusing both RTC slots.
+  previous = reason == PowerOn ? Ledger{} : ledger;
   ledger.begin(reason, known);
+  if(known && strncmp(previous.build, build, sizeof previous.build) != 0){
+    // A replacement image gets a fresh trial, but keep the reset reason and consumed tag.
+    ledger.tier = Normal;
+    ledger.failures = ledger.streak = 0;
+  }
   strncpy(ledger.build, build, sizeof ledger.build - 1);
   ledger.build[sizeof ledger.build - 1] = 0;
   ledger.priorTrace = traceStart(RTC_USER_MEM + 96);
@@ -68,11 +76,12 @@ void retry(){
 
 void restart(Tag tag){
   if(restarting) return;
-  restarting = tag == DataStall || tag == Supervisor;
+  restarting = true;                     // a SYS timer can run during ESP.restart()'s suspend
+  bool fromSys = tag == DataStall || tag == Supervisor;
   ledger.intent = tag;
   save();
   // ESP.restart() calls esp_suspend() after system_restart(). SYS callbacks must return instead.
-  if(restarting) system_restart();
+  if(fromSys) system_restart();
   else ESP.restart();
 }
 

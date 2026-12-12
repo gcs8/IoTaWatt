@@ -128,6 +128,7 @@ struct Progress {
 };
 
 extern Ledger ledger;
+extern Ledger previous;                   // zero if no valid warm-boot snapshot
 void begin(uint8_t reason, const char* build);
 void dispatched();
 void recorded();

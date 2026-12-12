@@ -238,6 +238,12 @@ declare_uploaders();
 /***************************************** End of Setup **********************************************/
 
 static void startSDServices(){
+  // This runs once, whether the card mounted at boot or during a later probe.
+  const auto& prior = Boot::previous;
+  if(prior.magic){
+    log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",
+        prior.uptimeMs, prior.minHeap, prior.minBlock, prior.reason, prior.lastTag, prior.priorTrace);
+  }
   copyUpdate(String(IOTAWATT_VERSION));
   releaseCleanup(IOTAWATT_VERSION);
 

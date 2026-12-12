@@ -195,11 +195,15 @@ static void test_changes_need_confirmation(void){
 // Unchanged: a script or curl (no Sec-Fetch-Site), a URL typed into the address bar ("none"), and a
 // same-origin request without the header (an older copy of a page) still change things.
 static void test_scripts_and_typed_urls_unchanged(void){
+  Boot::begin(Boot::PowerOn, "test");
   ESP.restarts = 0;
   call(HTTP_GET, "/command", {{"restart", "yes"}}, false, nullptr);         // curl
+  Boot::begin(Boot::Software, "test");  // each accepted restart ends a boot
   call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "none");          // typed
+  Boot::begin(Boot::Software, "test");
   call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "same-origin");
   TEST_ASSERT_EQUAL_INT(3, ESP.restarts);
+  Boot::begin(Boot::Software, "test");
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "same-site").code);
   TEST_ASSERT_EQUAL_INT(3, ESP.restarts);
 }

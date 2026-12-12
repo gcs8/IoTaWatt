@@ -925,6 +925,15 @@ void handlePasswords(){
   return;
 }
 
+static void bootStats(JsonObject stats, const Boot::Ledger& boot){
+  stats[F("uptime_ms")] = boot.uptimeMs;
+  stats[F("min_heap")] = boot.minHeap;
+  stats[F("min_block")] = boot.minBlock;
+  stats[F("reset_reason")] = boot.reason;
+  stats[F("restart_tag")] = uint8_t(boot.lastTag);
+  stats[F("prior_trace")] = boot.priorTrace;
+}
+
 void handleStatus(){
   trace(T_WEB,0);
   uint32_t heapEntry = ESP.getFreeHeap();
@@ -968,8 +977,8 @@ void handleStatus(){
       stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
       stats[F("tier")] = uint8_t(Boot::ledger.tier);
       stats[F("crash_streak")] = Boot::ledger.streak;
-      stats[F("reset_reason")] = Boot::ledger.reason;
-      stats[F("restart_tag")] = uint8_t(Boot::ledger.lastTag);
+      bootStats(stats, Boot::ledger);
+      if(Boot::previous.magic) bootStats(stats[F("previous_boot")].to<JsonObject>(), Boot::previous);
     }
     
     if(server.hasArg(F("inputs"))){

@@ -289,6 +289,7 @@ int main(int, char**){
   integrations = new ScriptSet();
   SD.reset(); Current_log.begin(IOTA_CURRENT_LOG_PATH);
   simMs = 10000; setUTC(T0);
+  Boot::begin(Boot::PowerOn, "test");
   sb = new serviceBlock(); sb->service = dataLog;
   UNITY_BEGIN();
   RUN_TEST(test_restart_with_clock_behind_log);
