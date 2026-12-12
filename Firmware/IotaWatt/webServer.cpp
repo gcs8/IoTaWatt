@@ -94,8 +94,11 @@ static void webGuardLog(){
 
 static bool webGuardRefuse(const String& uri, bool charge = true){
   bool deviceOnly = server.args() == 1 && server.hasArg(F("device"));      // the menu bar's /status?device=yes
-  webGuardReason reason = webGuardCheck(webGuard, webRequestCost(uri.c_str(), deviceOnly), ESP.getFreeHeap(), millis(),
-                                        (uint32_t)server.client().remoteIP(), charge);
+  auto cost = webRequestCost(uri.c_str(), deviceOnly);
+  if(uri == F("/status") && server.args() == 2 && server.hasArg(F("inputs")) && server.hasArg(F("outputs")))
+    cost = webPoll;
+  webGuardReason reason = webGuardCheck(webGuard, cost, ESP.getFreeHeap(), millis(),
+                                        (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
   bool due = millis() - webGuard.lastLogMs >= 60000UL;
   if(reason == webGuardOK){
     if(due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();   // the refusals since the last line
@@ -1094,14 +1097,79 @@ static void bootStats(JsonObject stats, const Boot::Ledger& boot){
   stats[F("prior_trace")] = boot.priorTrace;
 }
 
+// Serialize scalars with ArduinoJson (including its escaping and rounding),
+// but keep neither a tree of channels nor a copy of the response. The server
+// supplies the final HTTP chunk when the handler returns.
+class StatusStream {
+  uint8_t buf[256];
+  size_t used = 0;
+  bool first = true;
+  bool failed = false;
+public:
+  void flush(){
+    if(!failed && used){
+      server.sendContent((const char*)buf, used);
+      yield();
+      failed = !server.client().connected();
+      used = 0;
+    }
+  }
+  size_t write(uint8_t ch){
+    if(failed) return 0;
+    buf[used++] = ch;
+    if(used == sizeof buf) flush();
+    return 1;
+  }
+  size_t write(const uint8_t* data, size_t n){
+    size_t i = 0;
+    while(i<n && write(data[i])) ++i;
+    return i;
+  }
+  void separator(){ if(!first) write(','); first = false; }
+  // Avoid a full variant pool for a double. Mirror ArduinoJson 7.4.3's
+  // VariantData::setFloat narrowing before using its own wire formatter.
+  void scalar(double value){
+    ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
+    if(value == float(value)) json.writeFloat(float(value));
+    else json.writeFloat(value);
+  }
+  template<class T> void scalar(T value){
+    JsonDocument v;
+    if(!v.set(value)) failed = true;
+    serializeJson(v, *this);
+  }
+  template<class K, class V> void field(K key, V value){
+    separator(); scalar(key); write(':'); scalar(value);
+  }
+  // Fixed-size metadata sections, and one uploader at a time.
+  bool members(JsonDocument& doc){
+    if(doc.overflowed()) failed = true;
+    for(JsonPair p : doc.as<JsonObject>()){
+      separator(); scalar(p.key().c_str()); write(':'); serializeJson(p.value(), *this);
+    }
+    doc.clear();
+    if(failed) server.client().stop();
+    return !failed;
+  }
+  template<class K> void array(K key){
+    separator(); scalar(key); write(':'); write('['); first = true;
+  }
+  bool object(){
+    if(failed){ server.client().stop(); return false; }
+    separator(); write('{'); first = true; return true;
+  }
+  void close(char ch){ write(ch); first = false; }
+};
+
 void handleStatus(){
   trace(T_WEB,0);
-  uint32_t heapEntry = ESP.getFreeHeap();
-  String response = "";
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, appJson_P, "");
+  StatusStream out;
+  out.write('{');
   {
     JsonDocument jsonDoc;
     JsonObject root = jsonDoc.to<JsonObject>();
-
     if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::status(root);
     if(server.hasArg(F("device"))){
       JsonObject device = root[F("device")].to<JsonObject>();
@@ -1160,118 +1228,103 @@ void handleStatus(){
       bootStats(stats, Boot::ledger);
       if(Boot::previous.magic) bootStats(stats[F("previous_boot")].to<JsonObject>(), Boot::previous);
     }
-    
+    if(!out.members(jsonDoc)) return;
+
     if(server.hasArg(F("inputs"))){
       trace(T_WEB,15);
-      JsonArray channelArray = root["inputs"].to<JsonArray>();
+      out.array(F("inputs"));
       for(int i=0; i<maxInputs; i++){
         if(inputChannel[i]->isActive()){
-          JsonObject channelObject = channelArray.add<JsonObject>();
-          channelObject[F("channel")] = inputChannel[i]->_channel;
+          if(!out.object()) return;
+          out.field(F("channel"), inputChannel[i]->_channel);
           if(inputChannel[i]->_type == channelTypeVoltage){
-            channelObject[F("Vrms")] = statRecord.accum1[i];
-            channelObject[F("Hz")] = statRecord.accum2[i];
-            channelObject["phase"] = inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts);
+            out.field(F("Vrms"), statRecord.accum1[i]);
+            out.field(F("Hz"), statRecord.accum2[i]);
+            out.field(F("phase"), inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts));
           }
           else if(inputChannel[i]->_type == channelTypePower){
             if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
-            if(isfinite(statRecord.accum1[i])) channelObject[F("Watts")] = String(statRecord.accum1[i],0);
-            else channelObject[F("Watts")] = nullptr;
+            if(isfinite(statRecord.accum1[i])) out.field(F("Watts"), String(statRecord.accum1[i],0));
+            else out.field(F("Watts"), nullptr);
             double pf = statRecord.accum2[i];
             if(pf != 0){
               pf = statRecord.accum1[i] / pf;
             }
-            channelObject["Pf"] = pf;
+            out.field(F("Pf"), pf);
             if(inputChannel[i]->_reversed){
-              channelObject[F("reversed")] = true;
+              out.field(F("reversed"), true);
             }
             double volts = inputChannel[inputChannel[i]->_vchannel]->dataBucket.volts;
             double amps = (volts < 50) ? 0 : inputChannel[i]->dataBucket.VA / volts;
-            channelObject["phase"] = inputChannel[i]->getPhase(amps);
-            channelObject["lastphase"] = inputChannel[i]->_lastPhase;
+            out.field(F("phase"), inputChannel[i]->getPhase(amps));
+            out.field(F("lastphase"), inputChannel[i]->_lastPhase);
           }
+          out.close('}');
         }
       }
+      out.close(']');
     }
 
     if(server.hasArg(F("outputs"))){
       trace(T_WEB,16);
-      JsonArray outputArray = root["outputs"].to<JsonArray>();
+      out.array(F("outputs"));
       Script* script = outputs->first();
       statRecord.UNIXtime = UTCtime();
       statRecord.logHours = 1;
       while(script){
         trace(T_WEB,16,1);
-        JsonObject channelObject = outputArray.add<JsonObject>();
-        channelObject[F("name")] = script->name();
-        channelObject[F("units")] = script->getUnits();
-        if(Boot::ledger.tier == Boot::Restricted) channelObject[F("value")] = nullptr;
-        else channelObject[F("value")] = script->run(nullptr, &statRecord);
+        if(!out.object()) return;
+        out.field(F("name"), script->name());
+        out.field(F("units"), script->getUnits());
+        if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
+        else out.field(F("value"), script->run(nullptr, &statRecord));
+        out.close('}');
         script = script->next();
       }
+      out.close(']');
       trace(T_WEB,16,2);
     }
 
     if(server.hasArg(F("uploaders"))){
-      char **uploader_names = get_uploader_list();
-      int i = -1;
-      JsonArray uploaders = root[F("uploaders")].to<JsonArray>();
-      while(uploader_names[++i]){
-        Uploader *uploader = get_uploader_instance(uploader_names[i]);
-        if (uploader){
-          JsonObject status = uploaders.add<JsonObject>();
-          uploader->getStatusJson(status);
-        }
+      out.array(F("uploaders"));
+      auto emit = [&](auto* uploader){
+        if(!out.object()) return false;
+        JsonObject status = jsonDoc.to<JsonObject>();
+        uploader->getStatusJson(status);
+        if(!out.members(jsonDoc)) return false;
+        out.close('}');
+        return true;
+      };
+      for(char** name = get_uploader_list(); *name; ++name){
+        Uploader* uploader = get_uploader_instance(*name);
+        if(uploader && !emit(uploader)) return;
       }
-
-      trace(T_WEB,17,4);
-      if(PVoutput){
-        JsonObject status = uploaders.add<JsonObject>();
-        PVoutput->getStatusJson(status);
-      }
+      if(PVoutput && !emit(PVoutput)) return;
+      out.close(']');
     }
 
     if(server.hasArg(F("datalogs"))){
-      trace(T_WEB,18,1);
-      JsonArray datalogs = root[F("datalogs")].to<JsonArray>();
-
-      JsonObject currlog = datalogs.add<JsonObject>();
-      currlog[F("id")] = "Current";
-      currlog[F("firstkey")] = Current_log.firstKey();
-      currlog[F("lastkey")] = Current_log.lastKey();
-      currlog[F("size")] = Current_log.fileSize();
-      currlog[F("interval")] = Current_log.interval();
-      //currlog["wrap"] = Current_log._wrap ? true : false;
-
-      trace(T_WEB,18,2);  
-      JsonObject histlog = datalogs.add<JsonObject>();
-      histlog[F("id")] = "History";
-      histlog[F("firstkey")] = History_log.firstKey();
-      histlog[F("lastkey")] = History_log.lastKey();
-      histlog[F("size")] = History_log.fileSize();
-      histlog[F("interval")] = History_log.interval();
-
-      trace(T_WEB,18,3);  
-      Script *script = integrations->first();
-      while(script){
-        integrator *intgr = (integrator *)script->getParm();
-        IotaLog *log = intgr ? intgr->get_log() : nullptr;
-        if( ! log){                           // integration log not open (yet)
-          script = script->next();
-          continue;
-        }
-        JsonObject intlog = datalogs.add<JsonObject>();
-        intlog[F("id")] = script->name();
-        intlog[F("firstkey")] = log->firstKey();
-        intlog[F("lastkey")] = log->lastKey();
-        intlog[F("size")] = log->fileSize();
-        intlog[F("interval")] = log->interval();
-        script = script->next();
+      out.array(F("datalogs"));
+      auto emit = [&](const char* id, IotaLog& data){
+        if(!out.object()) return false;
+        out.field(F("id"), id);
+        out.field(F("firstkey"), data.firstKey());
+        out.field(F("lastkey"), data.lastKey());
+        out.field(F("size"), data.fileSize());
+        out.field(F("interval"), data.interval());
+        out.close('}');
+        return true;
+      };
+      if(!emit("Current", Current_log) || !emit("History", History_log)) return;
+      for(Script* script = integrations->first(); script; script = script->next()){
+        integrator* intgr = (integrator*)script->getParm();
+        IotaLog* data = intgr ? intgr->get_log() : nullptr;
+        if(data && !emit(script->name(), *data)) return;
       }
-
-      trace(T_WEB,18,4);
+      out.close(']');
     }
 
+    root = jsonDoc.to<JsonObject>();
     if(hasSD && server.hasArg(F("wifi"))){
       trace(T_WEB,19,1);
       JsonObject wifi = root[F("wifi")].to<JsonObject>();
@@ -1295,9 +1348,10 @@ void handleStatus(){
       passwords[F("user")] = userH1 != nullptr;
       passwords[F("localAccess")] = localAccess;
     }
-    serializeJson(root, response);
+    if(!out.members(jsonDoc)) return;
   }
-  server.send(200, appJson_P, response);
+  out.close('}');
+  out.flush();
 }
 
 void handleVcal(){

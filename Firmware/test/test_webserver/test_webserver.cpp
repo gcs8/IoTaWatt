@@ -834,12 +834,32 @@ static void test_query_stops_when_client_gone(void){
   TEST_ASSERT_TRUE_MESSAGE(partial < full, "nothing was cut short");
 }
 
+static void test_fragmented_heap_sheds_queries_first(){
+  webGuard = {};
+  auto get = [](bool status, uint32_t block){
+    ESP.maxBlock = block;
+    if(status) request({{"inputs","yes"},{"outputs","yes"}});
+    else request({{"show","series"}});
+    server._uri = status ? "/status" : "/query";
+    handleRequest();
+    ESP.maxBlock = UINT32_MAX;
+    return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(503, get(false, 3500));
+  TEST_ASSERT_EQUAL(200, get(true, 3500));
+  TEST_ASSERT_EQUAL(503, get(false, 4300));
+  TEST_ASSERT_EQUAL(200, get(false, 5200));
+  TEST_ASSERT_EQUAL(200, get(false, 4300));
+  TEST_ASSERT_EQUAL(503, get(true, 1000));
+  webGuard = {};
+}
+
 static void test_guard_low_heap(void){
   WebGuard g;
   TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webLight, WEB_GUARD_MIN_HEAP - 1, 0));
   TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webLight, WEB_GUARD_MIN_HEAP, 0));
-  TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP_HEAVY - 1, 0));
-  TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP_HEAVY, 0));
+  TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP - 1, 0));
+  TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP, 0));
   TEST_ASSERT_EQUAL_UINT32(5, webGuardRetryAfter(webGuardLowHeap));
   TEST_ASSERT_EQUAL_UINT32(1, webGuardRetryAfter(webGuardTooFast));
 }
@@ -1493,6 +1513,7 @@ int main(int, char**){
   RUN_TEST(test_guard_bucket);
   RUN_TEST(test_guard_per_client);
   RUN_TEST(test_guard_low_heap);
+  RUN_TEST(test_fragmented_heap_sheds_queries_first);
   RUN_TEST(test_guard_challenge_is_free);
   RUN_TEST(test_query_stops_when_client_gone);
   RUN_TEST(test_guard_home_assistant_poll);

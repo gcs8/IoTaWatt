@@ -39,10 +39,14 @@ static WebGuardClient& webGuardClient(WebGuard& guard, uint32_t ip, uint32_t now
   return *oldest;
 }
 
-webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP, bool charge){
+webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP, bool charge, uint32_t block){
   if(freeHeap < WEB_GUARD_MIN_HEAP) return webGuardLowHeap;
   if(cost == webLight) return webGuardOK;
-  if(freeHeap < WEB_GUARD_MIN_HEAP_HEAVY) return webGuardLowHeap;
+  // Keep the absolute safety floor for all clients. Fragmentation determines
+  // admission above it. Require 25% headroom to reopen a shed class.
+  guard.shedHeavy = block < WEB_GUARD_MIN_BLOCK + (guard.shedHeavy ? WEB_GUARD_MIN_BLOCK/4 : 0);
+  guard.shedPoll = block < WEB_GUARD_POLL_BLOCK + (guard.shedPoll ? WEB_GUARD_POLL_BLOCK/4 : 0);
+  if(cost == webPoll ? guard.shedPoll : guard.shedHeavy) return webGuardLowHeap;
   if( ! charge) return webGuardOK;          // B142: only the heap is checked here; the bucket is charged
                                             // when a handler will actually run (after the login)
 

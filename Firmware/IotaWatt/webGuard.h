@@ -11,7 +11,7 @@
  *
  *  - free heap below WEB_GUARD_MIN_HEAP: every request is refused (static files included);
  *  - "heavy" requests (status, queries, feed data, file lists, graph lists) also need
- *    WEB_GUARD_MIN_HEAP_HEAVY, and take a token from the caller's bucket, which holds WEB_GUARD_BURST
+ *    a contiguous free block (smaller for the streamed HA poll), and take a token from the caller's bucket, which holds WEB_GUARD_BURST
  *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (Graph+ loading, a dashboard refreshing)
  *    pass; a caller asking faster than that, sustained, is told to retry.
  *
@@ -29,13 +29,14 @@
 #include <stdint.h>
 
 #define WEB_GUARD_MIN_HEAP        6000      // bytes: below this, refuse everything
-#define WEB_GUARD_MIN_HEAP_HEAVY 10000      // bytes: below this, refuse heavy requests
+#define WEB_GUARD_MIN_BLOCK       4096
+#define WEB_GUARD_POLL_BLOCK      1536
 #define WEB_GUARD_BURST             10      // heavy requests allowed back to back: one Home Assistant
                                             // poll is 7 (its connect() runs twice), so 6 covered three
 #define WEB_GUARD_REFILL_MS        400      // one more heavy request allowed every this many ms
 #define WEB_GUARD_CLIENTS            4      // callers tracked separately
 
-enum webGuardCost { webLight, webHeavy };
+enum webGuardCost { webLight, webPoll, webHeavy };
 enum webGuardReason { webGuardOK = 0, webGuardLowHeap, webGuardTooFast };
 
 struct WebGuardClient {
@@ -51,10 +52,11 @@ struct WebGuard {
   uint32_t refusedFast = 0;
   uint32_t lastLogMs = 0;
   bool     logged = false;
+  bool     shedHeavy = false, shedPoll = false;
 };
 
 webGuardCost   webRequestCost(const char* uri, bool statusDeviceOnly = false);
-webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP = 0, bool charge = true);
+webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP = 0, bool charge = true, uint32_t block = UINT32_MAX);
 uint32_t       webGuardRetryAfter(webGuardReason reason);   // seconds, for the Retry-After header
 
 #endif
