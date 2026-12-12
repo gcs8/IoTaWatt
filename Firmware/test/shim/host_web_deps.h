@@ -29,7 +29,16 @@ enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH
 #define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
 enum HTTPUploadStatus { UPLOAD_FILE_START, UPLOAD_FILE_WRITE, UPLOAD_FILE_END, UPLOAD_FILE_ABORTED };
 struct HTTPUpload { HTTPUploadStatus status; String filename, name, type; size_t totalSize = 0, currentSize = 0; uint8_t buf[2048]; };
+struct ESP8266WebServer {
+  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE };
+  using ContentTypeFunction = void*;
+};
 struct HostClient {
+  IPAddress local = WiFi.localIP();
+  IPAddress localIP(){ return local; }
+  const char* peekBuffer(){ return received.data(); }
+  size_t peekAvailable(){ return received.size(); }
+  void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
   bool gone = false;                               // a client that disappeared mid-reply (B127)
   bool connected() { return ! stopped && ! gone; }
@@ -144,6 +153,8 @@ inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // w
 inline uint32_t wifiRestarts = 3;
 inline bool hostPortal = false;
 inline bool wifiPortalActive(){ return hostPortal; }
+inline int hostSetupUses = 0;
+inline void wifiPortalUsed(){ hostSetupUses++; }
 inline void wifiForget(){ WiFi.disconnect(false); }
 inline bool   hostWifiSwitching = false, hostWifiRefuse = false;
 inline String hostWifiScan;                       // "" = still scanning

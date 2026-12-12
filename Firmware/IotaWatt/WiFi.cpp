@@ -13,7 +13,7 @@
 static constexpr uint32_t portalWait = 30 * 60, portalDuration = 120, portalCap = 15 * 60;
 static struct {
   uint32_t offline, attempted, restarted, portalSince, checked, trialSince;
-  uint32_t lastSTA, gatewayDrop, advertisedIP;
+  uint32_t lastSTA, gatewayDrop, setupUsed;
   uint16_t backoff, modeWait;
   uint8_t misses;
   bool configured, pending, portal, cycling, mdns, llmnr;
@@ -61,14 +61,23 @@ void wifiStart(){
 // Both the recovery form and Tools -> Wi-Fi try credentials in RAM. The
 // SDK's default config stays the rollback copy, even across a power cut.
 static String trialSSID;
+static char* queuedKey;                 // owned only until the next loop, including an open network
 bool wifiSwitching(){ return trialSSID.length() != 0; }
 
 bool wifiSwitchStart(const String& ssid, const String& psk){
   if(wifiSwitching() || linkState.cycling || !(WiFi.getMode() & WIFI_STA)) return false;
   trialSSID = ssid;
   if(trialSSID != ssid){ trialSSID = ""; return false; }
+  queuedKey = strdup(psk.c_str());
+  if(!queuedKey){ trialSSID = ""; return false; }
   linkState.pending = false;            // a corrected trial supersedes a queued rollback
   linkState.trialSince = monotonicMillis() / 1000;
+  return true;
+}
+
+// Called before handleClient(), never from the POST handler. Leave the
+// current connection up through the 202 response and the loop's yield.
+static void launchTrial(){
   resetGateway(linkState.trialSince);
   if(wifiConnectTime){
     linkState.offline = linkState.trialSince;
@@ -77,8 +86,9 @@ bool wifiSwitchStart(const String& ssid, const String& psk){
   WiFi.disconnect(false, false); // don't mistake the old lease for a successful trial
   wifiConnectTime = localIP = 0;
   gotIP = false;
-  WiFi.begin(ssid.c_str(), psk.c_str());
-  return true;
+  WiFi.begin(trialSSID.c_str(), queuedKey);
+  free(queuedKey);
+  queuedKey = nullptr;
 }
 
 static bool finishTrial(uint32_t now, bool online){
@@ -104,6 +114,8 @@ static bool finishTrial(uint32_t now, bool online){
 }
 
 void wifiForget(){
+  free(queuedKey);
+  queuedKey = nullptr;
   trialSSID = "";
   WiFi.persistent(true);               // explicit Forget Wi-Fi only
   WiFi.disconnect(false, true);
@@ -146,7 +158,15 @@ String wifiScanJson(){
 
 bool wifiPortalActive(){ return linkState.portalReady; }
 
+void wifiPortalUsed(){ linkState.setupUsed = monotonicMillis() / 1000 + 1; }
+
+static bool activeSetup(uint32_t now){
+  // A remembered phone may associate without ever opening the setup page.
+  return linkState.setupUsed && now + 1 - linkState.setupUsed < 60;
+}
+
 void wifiPortalPoll(){
+  if(queuedKey) launchTrial();
   if(portalDNS) portalDNS->processNextRequest();
   else if(linkState.portal && !wifiPortalActive() && WiFi.getMode() == WIFI_AP_STA){
     String ssid = String(F("iota")) + ESP.getChipId();
@@ -173,6 +193,7 @@ static void closePortal(uint32_t now){
   }
   if(wifiPortalActive()) log("WiFi: setup hotspot closed.");
   linkState.portalReady = linkState.portal = false;
+  linkState.setupUsed = 0;
   // The one-time power-on window does not postpone the first admin window.
   linkState.portalSince = now - linkState.offline < portalWait ? linkState.offline : now;
   radioMode(WIFI_STA);
@@ -200,7 +221,7 @@ static void retryStation(uint32_t now){
     s.backoff = 30;
     return;
   }
-  if(!s.configured || (s.portal && WiFi.softAPgetStationNum())) return;
+  if(!s.configured || activeSetup(now)) return;
   wifiRoamDisconnected(now - s.offline);
   // First reset after five minutes, then leave room for capped retries.
   const uint32_t interval = s.restarted > s.offline ? 900 : 300;
@@ -241,6 +262,7 @@ static bool renewForGateway(uint32_t now){
 
 static void pollStation(uint32_t now){
   auto& s = linkState;
+  if(queuedKey) return;                 // service may run in the same loop as the POST
   if(s.cycling){
     wifiRestarts++;                    // count a restart attempt even if the SDK ignored OFF
     radioMode(WIFI_STA);
@@ -253,15 +275,15 @@ static void pollStation(uint32_t now){
     closePortal(now);
   }
   if(s.portal && s.configured && now - s.portalSince >= portalDuration &&
-     (now - s.portalSince >= portalCap || (!wifiSwitching() && !WiFi.softAPgetStationNum())))
+     (now - s.portalSince >= portalCap || (!wifiSwitching() && !activeSetup(now) && !WiFi.softAPgetStationNum())))
     closePortal(now);
   if(!(WiFi.getMode() & WIFI_STA)){
     // Failure to enter station mode is an SDK fault, unlike an absent AP.
-    if(now - s.lastSTA >= 3600){
-      if(Boot::ledger.intent != Boot::Wifi){
-        log("WiFi: station mode unavailable for an hour, restarting.");
-        Boot::restart(Boot::Wifi);
-      }
+    const uint32_t step = Boot::ledger.wifiBackoff;
+    const uint32_t hours = step >= 5 ? 24 : 1U << step;
+    if(now - s.lastSTA >= hours * 3600){
+      log("WiFi: station mode unavailable for %u h, restarting.", hours);
+      Boot::restart(Boot::Wifi);
     } else if(now - s.restarted >= s.modeWait){
       log("WiFi: station mode timeout, cycling radio.");
       if(s.portal) closePortal(now);
@@ -286,7 +308,7 @@ static void pollStation(uint32_t now){
     }
     s.pending = false;
     s.configured = saved.ssid[0];
-    if(s.configured && !(s.portal && WiFi.softAPgetStationNum())) WiFi.begin();
+    if(s.configured && !activeSetup(now)) WiFi.begin();
     s.attempted = now;
   }
 
@@ -314,10 +336,11 @@ static void pollStation(uint32_t now){
   }
 
   trace(T_WiFi,1);
-  if(s.portal && (trial || !WiFi.softAPgetStationNum())) closePortal(now);
+  if(s.portal && (trial || !activeSetup(now))) closePortal(now);
   s.powerOffer = false;
   if(!wifiConnectTime || ip != localIP || gotIP){
     gotIP = false;
+    if(!wifiConnectTime || ip != localIP) s.mdns = s.llmnr = false;
     if(!wifiConnectTime){
       wifiConnectTime = UTCtime();
       log("WiFi connected. SSID=%s, IP=%s, channel=%d, RSSI %ddb", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
@@ -325,10 +348,6 @@ static void pollStation(uint32_t now){
     localIP = ip;
     gatewayIP = WiFi.gatewayIP();
     subnetMask = WiFi.subnetMask();
-    if(ip != s.advertisedIP){
-      s.advertisedIP = ip;
-      s.mdns = s.llmnr = false;
-    }
   }
   s.restarted = now;
   if(!s.mdns){

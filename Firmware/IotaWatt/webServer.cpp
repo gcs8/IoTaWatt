@@ -238,7 +238,11 @@ static void unavailable(){
   server.send(503, txtPlain_P, F("Unavailable during recovery"));
 }
 
-// The captive DNS points here, not to a second web server or updater.
+// Match the local socket address, not the untrusted Host header.
+static bool setupClient(){
+  return wifiPortalActive() && server.client().localIP() == WiFi.softAPIP();
+}
+
 // Keep credential entry on the AP's own origin, never a captive probe URL.
 static void setupPage(){
   if(server.hostHeader() != F("192.168.4.1") || server.uri() != F("/")){
@@ -248,6 +252,7 @@ static void setupPage(){
   }
   if(!hasSD) return unavailable();
   if(!authenticate(authAdmin)) return;
+  wifiPortalUsed();
   server.sendHeader(F("Cache-Control"), F("no-store"));
   server.sendHeader(F("X-Frame-Options"), F("DENY"));
   server.send(200, F("text/html"), F(
@@ -271,7 +276,7 @@ void handleRequest(){
   String uri = server.uri();
   HTTPMethod method = server.method();
   if(webGuardRefuse(uri, false)) return;                            // B142: heap only
-  if(wifiPortalActive()){
+  if(setupClient()){
     if(method == HTTP_GET) return setupPage();
     if(method != HTTP_POST || uri != F("/wifi") || server.hostHeader() != F("192.168.4.1") ||
        server.header(F("Origin")) != F("http://192.168.4.1")){
@@ -426,9 +431,13 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   // Upload handlers bypass handleRequest(). Do not expose them (or other
   // maintenance routes) on the setup network, even during mode changes.
   if(WiFi.getMode() & WIFI_AP){
-    if(!wifiPortalActive() || client->localIP() != WiFi.softAPIP() ||
-       !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
-      return ESP8266WebServer::CLIENT_MUST_STOP;
+    const IPAddress local = client->localIP();
+    if(local == WiFi.softAPIP()){
+      if(!wifiPortalActive() || !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
+        return ESP8266WebServer::CLIENT_MUST_STOP;
+    } else if(!WiFi.isConnected() || !uint32_t(local) || local != WiFi.localIP()){
+      return ESP8266WebServer::CLIENT_MUST_STOP; // only a live STA may use the normal router
+    }
   }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
@@ -1533,6 +1542,8 @@ void handleQuery(){
         // connect (wifiSwitch.h). Only acknowledge an accepted trial.
 
 void handleWifiChange(){
+  const bool setup = setupClient();
+  if(setup) wifiPortalUsed();
   String ssid = server.arg(F("ssid"));
   String psk = server.arg(F("psk"));
   if( ! wifiCredentialsValid(ssid.c_str(), psk.c_str())){
@@ -1545,7 +1556,7 @@ void handleWifiChange(){
   }
   String prior = WiFi.SSID();
   if(!wifiSwitchStart(ssid, psk)) return unavailable();
-  if(wifiPortalActive()) server.send(202, txtPlain_P, F("Trying for one minute. On success the setup hotspot closes."));
+  if(setup) server.send(202, txtPlain_P, F("Trying for one minute. On success the setup hotspot closes."));
   else server.send(202, txtPlain_P, String(F("Switching to ")) + ssid + F(". If it can't connect within a minute, it goes back to ") +
               prior + F(". Then open the IoTaWatt again (its address may change on the new network)."));
 }

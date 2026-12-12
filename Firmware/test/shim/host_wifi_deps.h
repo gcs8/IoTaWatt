@@ -19,12 +19,11 @@ static void wifiRoamDisconnected(uint32_t){}
 #define log(...) ((void)0)
 #define trace(...) ((void)0)
 static uint8_t* adminH1;
+#include "bootLedger.h"
 namespace Boot {
-  enum Tag { None, Wifi, Heap, Http };
-  enum Reason { PowerOn, Software };
-  static struct { Reason reason; Tag intent; } ledger;
+  Ledger ledger;
   static int resets;
-  static void restart(Tag tag){ ledger.intent = tag; resets++; }
+  void restart(Tag tag){ ledger.intent = tag; resets++; }
 }
 static struct { int getFreeHeap(){ return 24000; } int getChipId(){ return 42; } } ESP;
 static struct Discovery {

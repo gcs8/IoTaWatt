@@ -33,10 +33,15 @@ it opens only in these cases:
 * After 30 minutes offline if an administrator password is set.
 
 The red LED pulses while setup is available. On a configured unit an idle window lasts
-two minutes. A connected setup client or a network trial keeps it open for up to
-15 minutes total. Automatic retries pause while a setup client is connected. A
-successful trial closes the hotspot. A missing router does not reboot the monitor;
-if the radio cannot enter station mode for an hour, the monitor restarts.
+two minutes. A connected setup client or a network trial can extend it to 15 minutes.
+Using the setup page pauses automatic retries for one minute. A phone that simply
+rejoins the hotspot does not delay reconnection. When the saved network returns,
+the hotspot closes unless setup is still in use. LAN requests keep working during
+that overlap. A successful trial closes the hotspot.
+
+A missing router does not reboot the monitor. If the radio cannot enter station
+mode for an hour, the monitor restarts. Consecutive radio restarts double that
+wait up to 24 hours.
 
 Connect to ``iota`` followed by a number. The password is the device name (case sensitive),
 or ``IotaWatt`` for a new unit or a name outside the 8 to 63 byte password range.

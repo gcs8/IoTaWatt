@@ -1,6 +1,7 @@
 // Web server handlers (webServer.cpp, graphSave.cpp) against a fake ESP8266WebServer that records every
 // response: /status, /vcal, /command, passwords, feed list, graphs, directory listing and /query.
 #include <unity.h>
+#define CORE_3_0                             // exercise the real request hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
 #include "host_web_deps.h"
 #include "IotaLog.cpp"
@@ -22,6 +23,8 @@
 #include <zlib.h>
 #include <fstream>
 #include <sstream>
+void authRequestReset(){}
+String authChallenge(){ return "challenge"; }
 static bool hostAdminResult = true;                     // auth.cpp isn't under test here: logged in, at
 bool auth(authLevel l) { return l == authAdmin ? hostAuthResult && hostAdminResult : hostAuthResult; }   // which level
 
@@ -52,7 +55,7 @@ void setUp(void){
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
-void tearDown(void){ hostPortal = false; }
+void tearDown(void){ hostPortal = false; WiFi.mode = 1; }
 
 static void test_status_stats_wifi_passwords_device(void){
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
@@ -554,18 +557,42 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = true;
 }
 
+static void test_ap_hook_preserves_lan_polling(){
+  hostPortal = true; WiFi.mode |= WIFI_AP; hostSetupUses = 0;
+  request({{"stats", ""}}); server._uri = "/status";
+  auto hook = [](const char* method, const char* path){
+    return webRequestHook(method, path, &server.client(), nullptr);
+  };
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("GET", "/status"));
+  handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"].is<JsonObject>());
+  TEST_ASSERT_EQUAL(0, hostSetupUses);
+  server.client().local = IPAddress(); // not a valid STA endpoint during a mode change
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("GET", "/status"));
+  request({}); server.client().local = WiFi.softAPIP();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/update/upload"));
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/edit"));
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("GET", "/"));
+  server.reqHeaders["Host"] = "192.168.4.1"; handleRequest();
+  TEST_ASSERT_EQUAL(200, server.responses.back().code);
+  TEST_ASSERT_EQUAL(1, hostSetupUses);
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("POST", "/wifi"));
+  hostPortal = false; // AP mode still draining
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/wifi"));
+}
+
 static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
   hostPortal = true;
   hostWifiSwitches.clear();
-  request({}); server._uri = "/command"; server.argv["restart"] = "yes";
+  request({}); server.client().local = WiFi.softAPIP(); server._uri = "/command"; server.argv["restart"] = "yes";
   handleRequest();
   TEST_ASSERT_EQUAL(302, server.responses.back().code);
   TEST_ASSERT_EQUAL(0, ESP.restarts);
-  request({}); server.reqHeaders["Host"] = "192.168.4.1";
+  request({}); server.client().local = WiFi.softAPIP(); server.reqHeaders["Host"] = "192.168.4.1";
   hostAdminResult = false; handleRequest(); hostAdminResult = true;
   TEST_ASSERT_EQUAL(401, server.responses.back().code);
   auto submit = [](const char* origin, const char* host = "192.168.4.1"){
-    request({{"ssid", "test"}}); server._uri = "/wifi"; server._method = HTTP_POST;
+    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
     server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
     handleRequest();
     return server.responses.back().code;
@@ -1276,6 +1303,7 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_ap_hook_preserves_lan_polling);
   RUN_TEST(test_setup_portal_is_only_for_local_admin_wifi_changes);
   RUN_TEST(test_guard_cost);
   RUN_TEST(test_guard_bucket);

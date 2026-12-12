@@ -309,6 +309,7 @@ void wifiStart();
 void wifiRefreshName();
 void wifiPortalPoll();
 bool wifiPortalActive();
+void wifiPortalUsed();
 void wifiForget();
 extern uint32_t wifiRestarts;
 uint32_t  WiFiService(struct serviceBlock*);

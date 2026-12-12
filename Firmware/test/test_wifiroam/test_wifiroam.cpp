@@ -11,7 +11,7 @@ static const uint8_t CUR[6] = {0, 0, 0, 0, 0, 1};
 
 void setUp(void){
   linkState = {}; WiFi = {}; MDNS = {}; LLMNR = {};
-  Boot::ledger = {Boot::Software, Boot::None}; adminH1 = nullptr;
+  Boot::ledger.begin(Boot::Software, false); adminH1 = nullptr;
   wifiConnectTime = wifiRestarts = Boot::resets = hostMillis = 0;
   deviceName = "IotaWatt"; trialSSID = ""; gotIP = false;
   wifiStart();
@@ -102,6 +102,7 @@ static void test_wifi_switch(void){
 // an actual connection attempt. The fake clock advances outside the service.
 static void tick(uint32_t seconds){
   hostMillis = uint64_t(seconds) * 1000;
+  wifiPortalPoll();                     // the next loop runs before service dispatch
   WiFiService(nullptr);
   wifiPortalPoll();
   TEST_ASSERT_EQUAL_UINT64(uint64_t(seconds) * 1000, hostMillis);
@@ -188,6 +189,52 @@ static void test_mode_deadline_only_when_sta_is_missing(){
   TEST_ASSERT_EQUAL(Boot::Wifi, Boot::ledger.intent);
 }
 
+static void test_wifi_restart_backoff(){
+  for(int hours : {1, 2, 4, 8, 16, 24, 24}){
+    hostMillis = Boot::resets = 0;
+    WiFi = {}; WiFi.mode = WIFI_OFF; WiFi.stuck = true;
+    wifiStart();
+    for(int t = 0; t < hours * 3600; t++) tick(t);
+    hostMillis = uint64_t(hours) * 3600000; WiFiService(nullptr);
+    TEST_ASSERT_EQUAL(Boot::Wifi, Boot::ledger.intent);
+    Boot::ledger.begin(Boot::Software, true);
+  }
+  Boot::ledger.intent = Boot::Admin;
+  Boot::ledger.begin(Boot::Software, true);
+  TEST_ASSERT_EQUAL(0, Boot::ledger.wifiBackoff);
+}
+
+static void test_auto_join_does_not_block_lan(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart();
+  tick(0); tick(60); WiFi.clients = 1;
+  for(int t = 70; t <= 160; t++){
+    if(t == 100) WiFi.available = true;
+    tick(t);
+  }
+  TEST_ASSERT_TRUE(wifiConnectTime && !wifiPortalActive());
+
+  setUp(); Boot::ledger.reason = Boot::PowerOn; wifiStart();
+  tick(0); tick(60); WiFi.clients = 1;
+  tick(70); wifiPortalUsed();
+  WiFi.available = true; tick(95);
+  TEST_ASSERT_FALSE(wifiConnectTime);   // active setup inhibits STA scans
+  WiFi.begin(); tick(100);              // SDK reconnected independently
+  TEST_ASSERT_TRUE(wifiConnectTime && wifiPortalActive());
+  tick(129); TEST_ASSERT_TRUE(wifiPortalActive());
+  tick(130); TEST_ASSERT_FALSE(wifiPortalActive());
+}
+
+static void test_trial_waits_for_reply(){
+  WiFi.available = true; tick(0);
+  TEST_ASSERT_TRUE(wifiSwitchStart("other", "trialkey"));
+  WiFiService(nullptr);                 // same dispatch as the POST must not launch it
+  TEST_ASSERT_EQUAL(0, WiFi.drops);
+  TEST_ASSERT_EQUAL_STRING("house", WiFi.SSID().c_str());
+  wifiPortalPoll();                    // next loop, after handleClient returned
+  TEST_ASSERT_EQUAL(1, WiFi.drops);
+  TEST_ASSERT_EQUAL_STRING("other", WiFi.SSID().c_str());
+}
+
 static void test_passwordless_hotspot_needs_power_cycle(){
   for(int t = 0; t <= 3600; t++){ tick(t); TEST_ASSERT_FALSE(wifiPortalActive()); }
   setUp(); Boot::ledger.reason = Boot::PowerOn; wifiStart();
@@ -196,9 +243,9 @@ static void test_passwordless_hotspot_needs_power_cycle(){
   WiFi.clients = 1;
   int attempts = WiFi.attempts;
   for(int t = 61; t < 960; t++) tick(t);
-  TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.attempts == attempts);
+  TEST_ASSERT_TRUE(wifiPortalActive() && WiFi.attempts > attempts);
   tick(960); TEST_ASSERT_FALSE(wifiPortalActive());
-  tick(961); tick(962); TEST_ASSERT_TRUE(WiFi.attempts > attempts);
+  tick(961); tick(962);
   tick(3000); TEST_ASSERT_FALSE(wifiPortalActive());
 }
 
@@ -226,6 +273,10 @@ static void test_discovery_follows_ip_and_late_sd(){
   wifiRefreshName(); tick(6); // unrelated config save
   TEST_ASSERT_EQUAL(3, MDNS.starts);
   TEST_ASSERT_EQUAL(3, LLMNR.starts);
+  WiFi.disconnect(false, false); tick(7);
+  WiFi.begin(); WiFi.ip = 20; tick(8);
+  TEST_ASSERT_EQUAL(4, MDNS.starts);
+  TEST_ASSERT_EQUAL(4, LLMNR.starts);
   TEST_ASSERT_EQUAL(1, MDNS.services);
 }
 
@@ -244,6 +295,9 @@ int main(int, char**){
   RUN_TEST(test_lost_dhcp_and_gateway);
   RUN_TEST(test_gateway_blip_then_cold_cache);
   RUN_TEST(test_mode_deadline_only_when_sta_is_missing);
+  RUN_TEST(test_wifi_restart_backoff);
+  RUN_TEST(test_auto_join_does_not_block_lan);
+  RUN_TEST(test_trial_waits_for_reply);
   RUN_TEST(test_passwordless_hotspot_needs_power_cycle);
   RUN_TEST(test_late_trial_keeps_window_but_online_consumes_boot_offer);
   RUN_TEST(test_discovery_follows_ip_and_late_sd);

@@ -92,6 +92,7 @@ File hostOpenChild(const std::string& dir, const HostDirEntry& e);
 class File {
  public:
   File() {}
+  template<class Client> size_t sendAll(Client& client){ return client.write(*this); }
   static File directory(const std::string& path) { File f; f._isDir = true; f._name = path; f._entries = hostListDir(path); return f; }
   File(std::shared_ptr<HostFileData> d, bool writable, std::string name)
     : _d(d), _writable(writable), _name(name), _pos(writable ? d->size : 0) {}
