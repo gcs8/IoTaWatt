@@ -17,7 +17,6 @@
 #define pin_CS_ADC0 0
 #define pin_CS_ADC1 2
 
-inline char*     updateClass = nullptr;
 inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     deviceName = nullptr;
@@ -26,7 +25,6 @@ inline char*     ntpServers = nullptr;
 inline uint32_t  timeSynchInterval = 3600;
 inline bool      webuiFromSD = false;
 inline bool      wifiRoam = true;
-inline bool      localUpdatesAllowed = false;
 inline char*     HTTPSproxy = nullptr;
 inline float     VrefVolts = 2.5;
 inline uint8_t   ADC_selectPin[2] = {pin_CS_ADC0, pin_CS_ADC1};

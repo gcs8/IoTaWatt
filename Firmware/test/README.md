@@ -5,6 +5,12 @@ Run on a PC, no device needed:
     cd Firmware
     pio test -e native
 
+For the CI path, run `pio run -e core3` first, then `IOTA_CORE_TEST=1 pio test -e native`.
+This compiles the pinned core 3.1.2 `UpdaterClass::end()` unchanged with host flash reads and an
+eboot command recorder. It exercises the built image bare and signed by `scripts/sign_release.py`.
+Without this flag the standalone suite models `end()` and uses synthetic images only.
+Both use OpenSSL in place of device BearSSL. Neither writes hardware.
+
 Each `test_*` folder is one test program (Unity). Device code is compiled directly from `../IotaWatt`
 (`test_build_src = no`); `test/shim/` stands in for the Arduino headers the code under test needs.
 
@@ -30,7 +36,7 @@ another environment's entry.
 | `test_jsonsplit` | `JsonSummary`/`JsonDetail` (config splitter): summary + condensed parts at depth 1 and 2 vs a reference, brackets and escapes inside strings; unbalanced, unterminated, empty, deep nesting, random fuzz |
 | `test_config` | `setConfig()` end to end with the real tables.txt: device, timezone, DST, inputs (turns/burden, double, reverse, signed), outputs, integrations, uploaders, PVOutput, simsolar, burden file, phase tables + lookup, channel change, comments, unquoted-value recovery, out-of-range values, wrong types, long table arrays, reload leak check, mutation fuzz |
 | `test_query` | `/query` on a real IotaLog with synthetic data: hourly/daily/raw/auto groups, every unit and decimals, JSON/CSV, ISO/relative/unix times, limit and the 60 s time budget (all 3 outcomes), missing=null/zero/skip, show=series, every validation error, zero-length groups, argument fuzz |
-| `test_release` | `unpackUpdate()` on releases built and signed here (test Ed25519 key, official format): valid release unpacks every file; wrong key, tampered body or signature, bad magic or version, missing file, no firmware are rejected; `copyUpdate()` installs the staged files (keeps `config.txt`), and abandons the install, removing the partial file, when a file can't be created or the card is full |
+| `test_otaweb` | Upload and SD handlers, image checks, downgrade protection, A/B pinning, unsigned expiry, admission, cached status and restart receipts. Requires the OpenSSL CLI for disposable RSA keys and real signatures. |
 | `test_uploaders` | influxDB v1/v2 and Emoncms through their real state machines with a recording fake HTTP client: query and write bodies, URLs, auth headers, line protocol and Emoncms bulk frames vs synthetic data, Emoncms AES-128-CBC/HMAC vs Python, failures and retries, config validation, status, no WiFi, lifecycle leak check, fuzzed server replies |
 | `test_datalog` | `dataLog()` through a simulated scheduler: the clock behind the log after a restart and while running (bounded polling, watchdog fed, logged, resumes after the last entry), large forward step |
 | `test_datalog_start` | `dataLog()` starting between two interval boundaries (its own program: dataLog's state is static): measures from the start, first entry at the next boundary holding the part measured, then full intervals |

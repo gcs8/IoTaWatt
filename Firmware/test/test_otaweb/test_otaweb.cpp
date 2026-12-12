@@ -1,5 +1,4 @@
-// PRIVATE (never on the public fork): the local update web handlers (webServer.cpp): who may upload a
-// release or set the update key (S11, S13), and which versions are installed (S14, downgrades).
+// Real OTA handlers; only the board, transport and crypto primitives are shimmed.
 #include <unity.h>
 #define IOTAWATT_HOST_WEB
 #include "host_web_deps.h"
@@ -32,12 +31,13 @@ static uint8_t adminHash[16];
 
 void setUp(void){
   server.reset(); hostLog.clear(); SD.reset(); ESP.restarts = 0;
-  hostLocalUnpacks.clear(); hostLocalUnpackResult = false;
+  Boot::begin(Boot::PowerOn,"before"); webGuard = {};
+  webUpdateBegin(); hostCopy.clear(); hostBegins = flashDelay = 0; corruptFlash = false;
   adminH1 = adminHash; hostLoggedIn = true; localAccess = false;
 }
 void tearDown(void){ adminH1 = nullptr; }
 
-static std::string release(const char* version){                // header + some bytes (unpack is stubbed)
+static std::string release(const char* version){                // legacy bytes for transport-only tests
   return std::string("IotaWatt") + version + std::string(200, 'x');
 }
 
@@ -70,15 +70,23 @@ static void upload(const std::string* file, bool header = true, const char* olde
 }
 static int lastCode(){ TEST_ASSERT_FALSE(server.responses.empty()); return server.responses.back().code; }
 
-static void test_upload_installs_with_login_and_header(void){
-  std::string r = release("02_09_d9");
-  upload(&r);
-  TEST_ASSERT_EQUAL_INT(1, (int)hostLocalUnpacks.size());
-  TEST_ASSERT_EQUAL_STRING("02_09_d9", hostLocalUnpacks[0].c_str());
-  TEST_ASSERT_EQUAL_INT(400, lastCode());                       // stub: not accepted
-  TEST_ASSERT_EQUAL_INT(1, (int)server.responses.size());
+static void test_policy_routes(){
+  server.reset(); server._uri = "/update/mode"; server._method = HTTP_POST;
+  server.argv["mode"] = "unsigned";
+  server.reqHeaders["X-IotaWatt-Update"] = "1";
+  handleRequest();
+  TEST_ASSERT_EQUAL_INT(200, lastCode());
 }
-
+static void test_signed_default(){
+  handleStatus();
+  TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(), "\"update_mode\":\"signed\""));
+}
+static void test_legacy_removed(){
+  server.reset(); server._uri = "/update/key"; server._method = HTTP_POST;
+  server.reqHeaders["X-IotaWatt-Update"] = "1";
+  handleRequest();
+  TEST_ASSERT_NOT_EQUAL(200, lastCode());
+}
 // B143: the message log says when logging paused and for how long, so a gap in the data is explained.
 static void test_upload_logs_the_pause(void){
   std::string r = release("02_09_d9");
@@ -121,7 +129,7 @@ static void test_upload_needs_admin_password(void){
   std::string r = release("02_09_d9");
   upload(&r);
   TEST_ASSERT_EQUAL_INT(403, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
 }
 
@@ -131,7 +139,7 @@ static void test_upload_ignores_local_access(void){
   std::string r = release("02_09_d9");
   upload(&r);
   TEST_ASSERT_EQUAL_INT(401, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
 }
 
 // S37: a refused upload is answered once, at its start, and its connection closed so the body isn't read
@@ -144,7 +152,7 @@ static void test_refused_upload_closed_at_start(void){
   TEST_ASSERT_EQUAL_INT(401, lastCode());
   TEST_ASSERT_TRUE_MESSAGE(server.client().stopped, "the connection stayed open: the body would still be read");
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   hostLoggedIn = true;
 }
 
@@ -153,7 +161,7 @@ static void test_upload_needs_header(void){
   std::string r = release("02_09_d9");
   upload(&r, false);
   TEST_ASSERT_EQUAL_INT(403, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
 }
 
 // S13: an authorised upload that never reached the done handler must not authorise the next request.
@@ -169,61 +177,21 @@ static void test_stale_authorisation_not_reused(void){
   hostLoggedIn = false;
   upload(nullptr);                                               // someone else, no file part, no login
   TEST_ASSERT_EQUAL_INT(401, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   hostLoggedIn = true;
   upload(nullptr);                                               // logged in, but no file in this request
   TEST_ASSERT_EQUAL_INT(400, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
 }
 
 static void test_aborted_upload_not_installed(void){
   std::string r = release("02_09_d9");
+  hostSDSpace = 100; // fail early, then abort instead of completing the request
   upload(&r, true, nullptr, true);
+  hostSDSpace = -1;
   TEST_ASSERT_EQUAL_INT(400, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
-}
-
-// S14: the version must be NN_NN_xx; older than the running firmware only when asked.
-static void test_versions(void){
-  std::string bad = release("iotawatt");
-  upload(&bad);
-  TEST_ASSERT_EQUAL_INT(400, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
-  std::string old = release("02_08_03");                        // running: IOTAWATT_VERSION 02_08_04 (shim)
-  upload(&old);
-  TEST_ASSERT_EQUAL_INT(409, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
-  upload(&old, true, "yes");
-  TEST_ASSERT_EQUAL_INT(1, (int)hostLocalUnpacks.size());
-  std::string same = release(IOTAWATT_VERSION);                 // reinstalling the same version is fine
-  upload(&same);
-  TEST_ASSERT_EQUAL_INT(2, (int)hostLocalUnpacks.size());
-}
-
-// B104: a letter in the last field marks a pre-release of NN_NN_00, older than any release of it. With a
-// plain strcmp, 03_00_00 sorted before 03_00_r1 (3.0.0 refused on a release candidate) and 02_08_d1 after
-// 02_08_04. Since 1.0 (F30) the fork's numbers restart below the original's: an official 02_08_xx counts
-// as newer (refused by its signature, not as older), and 03_00_r3 to 01_00_r1 needs "Allow an older version".
-static void test_version_order(void){
-  struct { const char *a, *b; int want; } c[] = {
-    {"03_00_00", "03_00_r1", 1}, {"03_00_r1", "03_00_00", -1}, {"03_00_r2", "03_00_r1", 1},
-    {"03_00_f2", "03_00_r1", -1}, {"03_00_e9", "03_00_f1", -1}, {"03_00_01", "03_00_00", 1},
-    {"03_01_d1", "03_00_05", 1}, {"02_09_d6", "02_08_03", 1}, {"03_00_r1", "03_00_r1", 0},
-    {"01_00_00", "01_00_r1", 1}, {"02_08_03", "01_00_r1", 1}, {"01_00_r1", "03_00_r3", -1},
-  };
-  for(auto& k : c){
-    int got = releaseVersionCompare(k.a, k.b);
-    got = got < 0 ? -1 : got > 0 ? 1 : 0;
-    char msg[40]; snprintf(msg, sizeof msg, "%s vs %s", k.a, k.b);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(k.want, got, msg);
-  }
-  std::string pre = release("02_08_d1");                         // running 02_08_04: a 2.8.0 pre-release is older
-  upload(&pre);
-  TEST_ASSERT_EQUAL_INT_MESSAGE(409, lastCode(), "a pre-release of an older version was taken as newer");
-  std::string next = release("02_09_d1");                        // a 2.9.0 pre-release is newer
-  upload(&next);
-  TEST_ASSERT_EQUAL_INT(1, (int)hostLocalUnpacks.size());
 }
 
 // S16: an upload larger than a release can be, or one the card can't hold, isn't stored or installed.
@@ -231,72 +199,285 @@ static void test_upload_limits(void){
   std::string big = release("02_09_d9") + std::string(2000000, 'y');
   upload(&big);
   TEST_ASSERT_EQUAL_INT(413, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
   std::string r = release("02_09_d9");
   hostSDSpace = 100;
   upload(&r);
   hostSDSpace = -1;
   TEST_ASSERT_EQUAL_INT(413, lastCode());
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(0, hostBegins);
   upload(&r);                                                    // and the next upload is fine
-  TEST_ASSERT_EQUAL_INT(1, (int)hostLocalUnpacks.size());
+  TEST_ASSERT_EQUAL_INT(400, lastCode());
 }
 
-// An upload needs room for the file and its unpacked copy: refused up front on a nearly full card.
-static void test_upload_needs_room(void){
-  std::string r = release("02_09_d9");
-  hostSDSpace = 3000000;
-  upload(&r);
-  hostSDSpace = -1;
-  TEST_ASSERT_EQUAL_INT(413, lastCode());
-  TEST_ASSERT_TRUE(server.responses.back().body.find("too full") != std::string::npos);
-  TEST_ASSERT_EQUAL_INT(0, (int)hostLocalUnpacks.size());
+// Synthesize only the board image. OpenSSL generates fresh keys and real
+// PKCS#1 v1.5/SHA-256 signatures in a private scratch directory per run.
+static std::string readFixture(const char* file){
+  std::ifstream input(file,std::ios::binary);
+  return {std::istreambuf_iterator<char>(input),{}};
 }
-
-static void keyRequest(const char* key, bool header = true){
-  server.reset(); server._uri = "/update/key"; server._method = HTTP_POST;
-  auth(authAdmin);                                               // the router's serverOn(authAdmin) check
-  if(header) server.reqHeaders["X-IotaWatt-Update"] = "1";
-  server.argv["key"] = key;
-  handleUpdateKey();
-}
-static void putKey(const char* hex){
-  auto k = SD.create("/iotawatt/update.key"); k->writeAt(0, (const uint8_t*)hex, strlen(hex)); k->size = strlen(hex);
-}
-
-// S11: the update key is what unsigned uploads are checked with: same rules as an upload.
-static void test_update_key_rules(void){
-  putKey("old");
-  keyRequest("0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789abcdef", false);
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
-  TEST_ASSERT_TRUE(SD.exists("/iotawatt/update.key"));
-  adminH1 = nullptr; keyRequest("0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789abcdef");
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
-  adminH1 = adminHash; hostLoggedIn = false; localAccess = true; keyRequest("0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789abcdef");
-  TEST_ASSERT_EQUAL_INT(401, lastCode());
-  TEST_ASSERT_TRUE(SD.exists("/iotawatt/update.key"));
-  hostLoggedIn = true; localAccess = false;
-  for(const char* bad : {"short", "a passphrase, not a key, however long it is: it could be guessed offline",
-                         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg",    // not hex
-                         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"}){   // 63 digits
-    keyRequest(bad);                                             // S12; S17: a rejected key keeps the old one
-    TEST_ASSERT_EQUAL_INT(400, lastCode());
-    TEST_ASSERT_TRUE(SD.exists("/iotawatt/update.key"));
+static std::string image(uint32_t epoch=IOTAWATT_BUILD_UTC){
+  std::string raw(8192,0);
+  raw[0] = raw[4096] = (char)0xe9;
+  raw[2] = 2;
+  if(epoch) raw.replace(4216,8,"IWT1BID!"); // straddle a flash read boundary
+  memcpy(&raw[4224],&epoch,4);
+  raw.replace(4228,8,"abc123de");
+  uint32_t crc = ~0u, length = raw.size();
+  for(unsigned char c: raw){
+    for(unsigned bit=128; bit; bit>>=1){
+      bool high = crc >> 31;
+      crc <<= 1;
+      if(high != bool(c&bit)) crc ^= 0x04c11db7u;
+    }
   }
-  keyRequest("0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789abcdef");
-  TEST_ASSERT_EQUAL_INT(200, lastCode());
-  TEST_ASSERT_EQUAL_INT(64, (int)SD.data("/iotawatt/update.key")->size);
-  { auto d = SD.data("/iotawatt/update.key"); std::string k(64, 0); d->readAt(0, (uint8_t*)k.data(), 64);
-    TEST_ASSERT_EQUAL_STRING("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", k.c_str()); }   // stored as given, lowercase
-  keyRequest("");
-  TEST_ASSERT_EQUAL_INT(200, lastCode());
-  TEST_ASSERT_FALSE(SD.exists("/iotawatt/update.key"));
+  memcpy(&raw[0x1010],&length,4);
+  memcpy(&raw[0x1014],&crc,4);
+  return raw;
 }
-
+static std::string sign(const std::string& raw,bool owner=false){
+  std::ofstream("payload",std::ios::binary) << raw;
+  if(system(owner ? "openssl dgst -sha256 -sign owner -out signature payload" :
+                    "openssl dgst -sha256 -sign release -out signature payload")) abort();
+  return raw + readFixture("signature") + std::string("\0\1\0\0",4);
+}
+static int post(std::string route,std::map<std::string,std::string> args,bool header=true){
+  server.reset(); webGuard = {};
+  server._uri = "/update/"+route; server._method = HTTP_POST; server.argv = args;
+  if(header) server.reqHeaders["X-IotaWatt-Update"] = "1";
+  handleRequest();
+  return server.responses.empty() ? -1 : server.responses.back().code;
+}
+static std::string statusBody(){
+  server.reset(); handleStatus(); return server.responses.back().body;
+}
+static void noCopy(){
+  TEST_ASSERT_TRUE(hostCopy.empty());
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  TEST_ASSERT_EQUAL(Boot::None,Boot::ledger.intent);
+  TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
+}
+static void test_signed_install_receipt(){
+  auto raw = image(), signedImage = sign(raw);
+  upload(&signedImage);
+  TEST_ASSERT_EQUAL_INT(200,lastCode());
+  TEST_ASSERT_TRUE(hostCopy == raw);
+  Boot::begin(Boot::Software,"abc123de");
+  OTA::Intent record;
+  TEST_ASSERT_TRUE(Boot::updateIntent(Boot::previous,record));
+  TEST_ASSERT_EQUAL(OTA::Intent::Signed,record.mode);
+  TEST_ASSERT_EQUAL(OTA::Intent::Upload,record.source);
+  TEST_ASSERT_EQUAL_STRING("abc123de",record.build);
+  auto fp = bin2hex(record.fingerprint,32).str();
+  TEST_ASSERT_TRUE(readFixture("fp").find(fp)!=std::string::npos);
+  TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),("source=upload mode=signed key="+fp+" build=1700000000:abc123de").c_str()));
+  RTC_USER_MEM[64] ^= 1;
+  TEST_ASSERT_FALSE(Boot::updateIntent(Boot::previous,record));
+}
+static void test_status_never_reads_trust_slots(){
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","pinned"},{"pem",readFixture("owner.pem")},{"also_release","yes"}}));
+  SD.opens = 0;
+  server.reset(); server.argv = {{"inputs","yes"},{"outputs","yes"}};
+  handleStatus();
+  TEST_ASSERT_EQUAL(0,SD.opens);
+  TEST_ASSERT_NULL(strstr(server.responses.back().body.c_str(),"update_"));
+  for(auto arg : {"","update","stats"}){
+    server.reset(); if(*arg) server.argv[arg] = "yes";
+    handleStatus();
+    auto& body = server.responses.back().body;
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_mode\":\"pinned\""));
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_also_release\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"update_pin"));
+  }
+  TEST_ASSERT_EQUAL(0,SD.opens);
+}
+static void test_mount_cleans_only_unique_staging(){
+  SD.mkdir("download");
+  auto f = SD.open("/download/upload.tmp",FILE_WRITE); f.write("partial"); f.close();
+  SD.renameAcrossSectors("/download/upload.tmp","/download/other.bin",1);
+  webUpdateBegin();
+  TEST_ASSERT_TRUE(SD.exists("/download/upload.tmp"));
+  TEST_ASSERT_TRUE(SD.exists("/download/other.bin"));
+  SD.remove("/download/other.bin"); // fixture: clear the simulated alias
+  webUpdateBegin();
+  TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
+}
+static void test_flash_mode_preflight(){
+  auto bad = image(); bad[0] = bad[2] = 0;
+  for(auto data : {sign(bad),std::string(32,'x')}){
+    upload(&data);
+    TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+    TEST_ASSERT_NULL(strstr(server.responses.back().body.c_str(),"flash mode"));
+  }
+  auto wrong = image(); wrong[2] = 0;
+  auto data = sign(wrong);
+  upload(&data);
+  TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+  TEST_ASSERT_EQUAL(0,hostBegins);
+  TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(),"image flash mode 0, device 2; build with dio"));
+}
+static void test_untrusted_never_queues_copy(){
+  auto raw=image(), good=sign(raw), damaged=good, badSig=good;
+  damaged[5000] ^= 1;
+  badSig[raw.size()+3] ^= 1;
+  for(auto& bad : {raw, sign(raw,true), good.substr(0,good.size()-1), raw.substr(0,4500), damaged, badSig}){
+    upload(&bad);
+    TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+  }
+  ESP.freeHeap = 6000;
+  upload(&good);
+  ESP.freeHeap = 40000;
+  TEST_ASSERT_EQUAL(503,lastCode()); noCopy();
+  corruptFlash = true;
+  upload(&good); noCopy();
+}
+static void test_pinned_trust_and_fallback(){
+  auto pem = readFixture("owner.pem"), rel=sign(image()), own=sign(image(),true);
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","pinned"},{"pem",pem}}));
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/trust.a") && SD.exists("/iotawatt/trust.b"));
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"update_pin"));
+  TEST_ASSERT_EQUAL(400,post("mode",{{"mode","pinned"},{"pem","invalid"}}));
+  upload(&rel); noCopy();
+  upload(&own); TEST_ASSERT_EQUAL(200,lastCode());
+  Boot::begin(Boot::Software,"abc123de"); hostCopy.clear();
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","pinned"},{"pem",pem},{"also_release","yes"}}));
+  upload(&rel); TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"mode=pinned"));
+}
+static void test_policy_admission(){
+  for(auto route : {"mode","sd"}){
+    adminH1 = nullptr;
+    TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}}));
+    adminH1 = adminHash; hostLoggedIn = false; localAccess = true;
+    TEST_ASSERT_EQUAL(401,post(route,{{"mode","unsigned"}}));
+    hostLoggedIn = true;
+    TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}},false));
+  }
+  TEST_ASSERT_EQUAL_UINT64(0,OTA::summary.unsignedUntil);
+}
+static void test_window_and_confirmation(){
+  auto raw=image();
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","pinned"},{"pem",readFixture("owner.pem")}}));
+  hostMillis = UINT32_MAX-123;
+  TEST_ASSERT_EQUAL(409,post("mode",{{"mode","unsigned"},{"persistent","yes"},{"confirm","unsigned"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  hostMillis += 899999;
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"update_window"));
+  flashDelay = 1; upload(&raw); noCopy(); // expired during flash
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"pinned"));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  TEST_ASSERT_EQUAL(409,post("mode",{{"mode","unsigned"},{"persistent","yes"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"},{"persistent","yes"},{"confirm","unsigned"}}));
+  hostMillis += 900000;
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"\"update_persistent_unsigned\":true"));
+  upload(&raw); TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"mode=unsigned key=unsigned"));
+}
+static void test_lost_peer_locks_instead_of_restoring_unsigned(){
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"},{"persistent","yes"},{"confirm","unsigned"}}));
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","signed"}}));
+  TEST_ASSERT_TRUE(SD.remove("/iotawatt/trust.b"));
+  auto raw=image(); upload(&raw); noCopy();
+  TEST_ASSERT_EQUAL(503,lastCode()); // fresh read invalidates the cached status immediately
+  TEST_ASSERT_NOT_NULL(strstr(statusBody().c_str(),"locked"));
+}
+static void test_unsigned_unstamped_needs_override(){
+  auto raw = image(0);
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  upload(&raw); TEST_ASSERT_EQUAL(409,lastCode()); noCopy();
+  upload(&raw,true,"yes"); TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_TRUE(hostCopy == raw);
+}
+static void test_sd_downgrade(){
+  auto old=sign(image(IOTAWATT_BUILD_UTC-1));
+  File f=SD.open("/old.bin",FILE_WRITE); f.write(old.data(),old.size()); f.close();
+  TEST_ASSERT_EQUAL(409,post("sd",{{"path","/old.BIN"}})); noCopy();
+  TEST_ASSERT_EQUAL(200,post("sd",{{"path","/old.bin"},{"older","yes"}}));
+  TEST_ASSERT_TRUE(SD.exists("/old.bin"));
+  TEST_ASSERT_NOT_NULL(strstr(hostLog.back().c_str(),"source=sd"));
+}
+#ifdef IOTA_CORE_TEST
+// The pinned core method reads staged flash and issues the only copy
+// command. Use the actual elf2bin image, including its non-trailer tail.
+static void test_core_end_bare_window(){
+  auto raw = readFixture(CORE_IMAGE);
+  TEST_ASSERT_TRUE(raw.size()>4096);
+  TEST_ASSERT_EQUAL(200,post("mode",{{"mode","unsigned"}}));
+  upload(&raw,true,"yes"); // SOURCE_DATE_EPOCH can predate the host's test clock
+  TEST_ASSERT_EQUAL(200,lastCode());
+  TEST_ASSERT_TRUE(hostCopy == raw);
+  TEST_ASSERT_EQUAL(1,ESP.restarts);
+}
+static void test_core_end_signed_sources(){
+  namespace fs = std::filesystem;
+  fs::copy_file(CORE_IMAGE,"firmware.bin");
+  fs::copy_file(CORE_SIGNER,"sign_release.py");
+  TEST_ASSERT_EQUAL(0,system("python3 -B sign_release.py --bin firmware.bin --key release"));
+  auto raw=readFixture("firmware.bin"), good=readFixture("firmware.signed.bin");
+  TEST_ASSERT_EQUAL(raw.size()+260,good.size());
+  auto altered=good, badSig=good, wrongMode=good;
+  altered[raw.size()/2] ^= 1;
+  badSig[raw.size()+1] ^= 1;
+  wrongMode[2] = 0;
+  for(bool sd : {false,true}){
+    for(const auto* data : {&wrongMode,&altered,&badSig,&good}){
+      setUp();
+      if(sd){
+        auto file=SD.open("/image.bin",FILE_WRITE);
+        TEST_ASSERT_EQUAL(data->size(),file.write(data->data(),data->size()));
+        file.close();
+        post("sd",{{"path","/image.BIN"},{"older","yes"}});
+        TEST_ASSERT_TRUE(SD.exists("/image.bin"));
+      } else upload(data,true,"yes");
+      if(data!=&good){
+        TEST_ASSERT_EQUAL(400,lastCode()); noCopy();
+        if(data==&wrongMode){
+          TEST_ASSERT_EQUAL(0,hostBegins);
+          TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(),"image flash mode 0, device 2; build with dio"));
+        }
+      } else {
+        TEST_ASSERT_EQUAL(200,lastCode());
+        TEST_ASSERT_TRUE(hostCopy==raw);
+        TEST_ASSERT_EQUAL(1,ESP.restarts);
+      }
+    }
+  }
+}
+#endif
 int main(int, char**){
+  namespace fs = std::filesystem;
+#ifndef IOTA_CORE_TEST
+  const char* required = getenv("IOTA_CORE_TEST");
+  if(required && !strcmp(required,"1")) abort(); // never report a modeled run as CI coverage
+#endif
+  auto cwd = fs::current_path();
+  auto temp = (fs::temp_directory_path()/"iotatest.XXXXXX").string();
+  if(!mkdtemp(temp.data())) return 1;
+  fs::current_path(temp);
+  if(system("openssl genrsa -out release 2048 && openssl genrsa -out owner 2048 && "
+            "openssl pkey -in release -pubout -out release.pem && openssl pkey -in owner -pubout -out owner.pem && "
+            "openssl pkey -in release -pubout -outform DER | openssl dgst -sha256 >fp")) return 1;
+  auto pem = readFixture("release.pem");
+  if(pem.size() >= sizeof releasePublicKey) return 1;
+  memcpy(releasePublicKey,pem.c_str(),pem.size()+1);
   UNITY_BEGIN();
-  RUN_TEST(test_upload_installs_with_login_and_header);
+#ifdef IOTA_CORE_TEST
+  RUN_TEST(test_core_end_bare_window);
+  RUN_TEST(test_core_end_signed_sources);
+#endif
+  RUN_TEST(test_signed_install_receipt);
+  RUN_TEST(test_status_never_reads_trust_slots);
+  RUN_TEST(test_mount_cleans_only_unique_staging);
+  RUN_TEST(test_flash_mode_preflight);
+  RUN_TEST(test_untrusted_never_queues_copy);
+  RUN_TEST(test_pinned_trust_and_fallback);
+  RUN_TEST(test_policy_admission);
+  RUN_TEST(test_window_and_confirmation);
+  RUN_TEST(test_lost_peer_locks_instead_of_restoring_unsigned);
+  RUN_TEST(test_unsigned_unstamped_needs_override);
+  RUN_TEST(test_sd_downgrade);
   RUN_TEST(test_upload_logs_the_pause);
   RUN_TEST(test_upload_holds_off_the_watchdog);
   RUN_TEST(test_upload_needs_admin_password);
@@ -305,10 +486,10 @@ int main(int, char**){
   RUN_TEST(test_upload_needs_header);
   RUN_TEST(test_stale_authorisation_not_reused);
   RUN_TEST(test_aborted_upload_not_installed);
-  RUN_TEST(test_versions);
-  RUN_TEST(test_version_order);
   RUN_TEST(test_upload_limits);
-  RUN_TEST(test_upload_needs_room);
-  RUN_TEST(test_update_key_rules);
+  RUN_TEST(test_policy_routes);
+  RUN_TEST(test_signed_default);
+  RUN_TEST(test_legacy_removed);
+  fs::current_path(cwd); fs::remove_all(temp);
   return UNITY_END();
 }

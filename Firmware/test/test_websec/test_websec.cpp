@@ -181,7 +181,6 @@ static void test_changes_need_confirmation(void){
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"deletelog", "both"}}, false).code);
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"disconnect", "yes"}}, false).code);
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/update", {{"release", "02_08_03"}}, false).code);
   hostSavedPwds = 0;
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_POST, "/auth", {{"newadmin", "x"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, hostSavedPwds);
@@ -237,12 +236,12 @@ static void test_graph_delete_only_graphs(void){
 
 // S29: GET /update?release= installed a release from /download/ without the local-update checks (an
 // admin password set, a Digest login, the page's header, no older version without asking). It's gone:
-// releases are installed only through POST /update/upload.
+// every install must go through a protected POST.
 static void test_get_update_gone(void){
-  hostUnpackCalls = 0;
+  hostBegins = 0;
   put("/download/03_00_d1.bin", "IotaWatt03_00_d1");
   TEST_ASSERT_NOT_EQUAL(200, call(HTTP_GET, "/update", {{"release", "03_00_d1"}}, true).code);
-  TEST_ASSERT_EQUAL_INT_MESSAGE(0, hostUnpackCalls, "GET /update unpacked a release");
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, hostBegins, "GET /update began a flash");
 }
 
 // Unchanged: read-only requests need no header. These are Home Assistant's (iotawattpy), and the

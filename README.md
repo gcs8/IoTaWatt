@@ -45,7 +45,7 @@ Compared with the original firmware's last state (02_08_04, master of March 2026
 | Time | Time servers can be configured, or taken from DHCP. Sync interval setting. If a time server never answers, the next source is tried. The time zone is picked by name from a list (with its daylight saving rules), UTC by default. |
 | Wi-Fi | Moves to a clearly stronger access point of the same network ("roaming"). Tools → Wi-Fi changes the network of a working IoTaWatt, with a scan of the networks in range, without going back to setup mode; if the new network doesn't connect within a minute, it returns to the old one. |
 | Web server | Refuses requests with "503, retry" when memory is low or a single caller polls too fast, instead of running out of memory. |
-| Updates | Never replaces itself with an official IoTaWatt release (auto-update is off). Firmware updates come from you: upload a signed release file on Tools → Firmware update (checked whole, signature included, before anything is installed), or flash over USB. |
+| Updates | Admins install a browser upload or an SD image. Both paths verify staged flash before restart. There is no automatic updater. |
 | Code | Dead and duplicated code removed. Long functions split into named steps. |
 
 Every change is tracked with its reason and origin, and every commit builds and passes the tests on
@@ -70,13 +70,56 @@ Flash the firmware image over USB:
 
 To go back to the original firmware, write your backup (or an official image) the same way.
 
-**Updating** from 1.0 on works without the cable: Tools → Firmware update takes a release's
-`-release.bin` file (see [Firmware update](Docs/firmwareUpdate.rst)).
+Use **Tools → Firmware update** for later updates. See [Firmware update](Docs/firmwareUpdate.rst) for signing and installation requirements.
 
 The commands are for [esptool](https://github.com/espressif/esptool) v5; esptool v4 and earlier spell them
 `esptool.py … read_flash` and `write_flash`.
 
 To build it yourself, see [Building](#building).
+
+## Update trust
+
+Set an admin password. **Signed** (default) trusts only the built-in release key.
+Without `IOTA_RELEASE_KEY_FILE` the build embeds an empty placeholder and accepts no release signer.
+**Pinned** uses the public PEM you upload, optionally alongside the release key. Compare its
+SHA-256 fingerprint with the signer's output. **Unsigned** disables signature checks for
+15 minutes or until restart. Keeping checks off needs a second confirmation and shows a warning.
+
+**Protect the admin connection and SD card.** The device uses plain HTTP. Digest `qop=auth`
+does not authenticate the request body. An attacker on the LAN path could change the mode
+or substitute a pin during an admin request. Image signatures do not secure that channel.
+The card's trust records have checksums, not protection against physical replacement.
+
+Generate the RSA key pair once on an offline signing machine, outside this repository:
+
+```sh
+umask 077
+openssl genrsa -out /offline/release.key 2048
+openssl pkey -in /offline/release.key -pubout -out /offline/release.pem
+```
+
+Keep the private key in the owner's secret store (BWS), never in the repository, firmware,
+SD card or CI. Use an isolated offline copy only while signing. Supply the **public** PEM
+on every release build. With the locked PlatformIO packages already installed:
+
+```sh
+cd Firmware
+export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+IOTA_RELEASE_KEY_FILE=/offline/release.pem pio run -e core3
+python3 scripts/sign_release.py --key /offline/release.key
+```
+
+Build for **esp12e, flash mode `dio`**. Provision `.pio/build/core3/firmware.bin` over USB
+without changing its flash mode. For subsequent installs use **Tools → Firmware update**
+to upload `firmware.signed.bin` from the same directory or select its absolute SD path.
+The signer checks the signature before publishing and refuses to overwrite an existing file.
+Older build timestamps require explicit downgrade permission. Old release bundles are incompatible;
+use the embedded UI rather than stale SD overrides.
+
+If `/status` reports `update_mode: locked`, power off and back up the card on a PC.
+Restore `iotawatt/trust.a` and `iotawatt/trust.b` together from a trusted backup, or remove
+both to reset to **signed** (not the old pin). Leave the auth and config slots untouched.
+Reinsert the card, restart, verify `/status?update` and reapply the intended pin if necessary.
 
 ## Building
 

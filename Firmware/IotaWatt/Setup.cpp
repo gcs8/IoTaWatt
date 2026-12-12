@@ -30,7 +30,13 @@ static uint32_t probeSD(serviceBlock*);
 
 void setup()
 {
-  Boot::begin(ESP.getResetInfoPtr()->reason, IOTAWATT_BUILD);
+  // Part of the signed sketch, not metadata provided by the transport.
+  // Git hashes identify builds but do not order them. Compare UTC build IDs.
+  static const struct { uint32_t magic[2], epoch; char id[12]; } stamp PROGMEM __attribute__((used)) =
+    {{0x31545749, 0x21444942}, IOTAWATT_BUILD_UTC, IOTAWATT_BUILD};
+  char build[sizeof stamp.id];
+  memcpy_P(build, stamp.id, sizeof build);
+  Boot::begin(ESP.getResetInfoPtr()->reason, build);
   supervisor.attach(10, Boot::supervise);
 
   //*************************************** Start Serial connection (if any)***************************
@@ -141,7 +147,6 @@ declare_uploaders();
 
 //************************************* Process Config file *****************************************
   deviceName = charstar(F(DEVICE_NAME));
-  updateClass = charstar(F("NONE"));
 
   if(hasSD) startSDServices();
   else authNoCard();                    // a unit that had a password stays locked until the card mounts
@@ -200,14 +205,13 @@ static void startSDServices(){
     log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",
         prior.uptimeMs, prior.minHeap, prior.minBlock, prior.reason, prior.lastTag, prior.priorTrace);
   }
-  copyUpdate(String(IOTAWATT_VERSION));
-  releaseCleanup(IOTAWATT_VERSION);
 
         // B144: the passwords first: their file records the device name they were made with (the Digest
         // realm), and a configuration naming another device mustn't change it, or every login fails.
         // Before that line, older password files carry no realm and the configuration's name is used.
 
   authLoadPwds();
+  webUpdateBegin();
   if(authRealm && authRealm[0] && strcmp(authRealm, deviceName) != 0){
     delete[] deviceName;
     deviceName = charstar(authRealm);
@@ -220,7 +224,6 @@ static void startSDServices(){
   // No SD means no password file. Don't even register the upload handlers until auth is loaded.
   server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
   server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
-  NewService(updater, T_UPDATE);
   NewService(dataLog, T_datalog);
   NewService(historyLog, T_history);
 }
@@ -278,4 +281,4 @@ void setLedState(){
       digitalWrite(redLed, HIGH);
     }
   }
-} 
+}

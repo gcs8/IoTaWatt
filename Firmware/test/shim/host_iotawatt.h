@@ -66,6 +66,7 @@ inline unsigned hostFlashErases = 0, hostFlashWrites = 0;
 inline void hostFlashReset() { memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
 #define EEPROM_start (0x40200000u + 0x3fb000u)
 struct HostESP {
+  uint8_t getFlashChipMode() const { return 2; } // esp12e DIO
   static bool flashInRange(uint32_t a, size_t n) { return a >= 0x3fb000u && a + n <= 0x3fb000u + 4096 && !(a % 4) && !(n % 4); }
   bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || !flashInRange(a, n)) return false; memcpy(d, hostFlash + a - 0x3fb000u, n); return true; }
   bool flashWrite(uint32_t a, const uint32_t* d, size_t n);

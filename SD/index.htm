@@ -347,50 +347,47 @@
             <div id="divUpload" class="body tools color_body" style="display:none">
                 <h3>Firmware Update</h3>
                 <p id="uploadVersion" class="text-secondary"></p>
-                <p>Upload a release file (firmware and web pages). The IoTaWatt checks the whole file before it
-                    changes anything, installs it and restarts. Needs an admin password (Setup, Passwords).</p>
-                <ul>
-                    <li><b>Accepted:</b> releases signed with the release key built into this firmware:
-                        <a href="https://github.com/johnsoncarlp/IoTaWatt/releases" target="_blank" rel="noopener">IoTaWatt Reimagined releases</a>
-                        (the <code>-release.bin</code> file), or a fork's own if this firmware was built with its key.</li>
-                    <li><b>Accepted if allowed below:</b> your own builds, made with this device's update key
-                        (<code>scripts/make_release.py --update-key-file</code>).</li>
-                    <li><b>Not accepted:</b>
-                        <a href="https://github.com/boblemaire/IoTaWatt/releases" target="_blank" rel="noopener">official IoTaWatt releases</a>
-                        (another signing key). To go back to the official firmware, flash it over USB
-                        (<a href="https://github.com/johnsoncarlp/IoTaWatt#installing" target="_blank" rel="noopener">how</a>).</li>
-                    <li><b>Not accepted:</b> a version older than the one running, unless "Allow an older version" is ticked.</li>
-                </ul>
-                <div class="d-flex flex-wrap gap-2 mb-2">
-                    <input type="file" id="uploadFile" class="form-control w-auto" accept=".bin">
-                    <button id="uploadButton" class="btn btn-primary" onclick="uploadRelease()">Upload and install</button>
-                </div>
-                <div class="form-check mb-2">
-                    <input type="checkbox" class="form-check-input" id="uploadOlder">
-                    <label class="form-check-label" for="uploadOlder">Allow an older version</label>
-                </div>
-                <progress id="uploadProgress" max="100" value="0" style="display:none"></progress>
-                <p id="uploadStep" class="fw-bold"></p>
-                <p id="uploadMsg"></p>
+                <p>Use an admin login. Logging pauses while the device checks and installs the image.</p>
+                <p id="trustStatus" class="fw-bold" role="status" style="overflow-wrap:anywhere"></p>
+                <fieldset id="trustControls">
+                    <legend>Trusted firmware</legend>
+                    <label for="trustMode">Change policy to</label>
+                    <select id="trustMode" class="form-select mb-2" onchange="updateFields()">
+                        <option value="signed">Signed by the built-in release key</option>
+                        <option value="pinned">Pinned to my public key</option>
+                        <option value="unsigned">Allow unsigned firmware for 15 minutes</option>
+                    </select>
+                    <div id="pinFields" hidden>
+                        <label for="pinFile">RSA public key (PEM)</label>
+                        <input id="pinFile" type="file" class="form-control" accept=".pem,.pub">
+                        <label><input type="checkbox" id="alsoRelease"> Also trust the release key</label>
+                    </div>
+                    <button class="btn btn-primary" onclick="changeTrust(false)">Apply policy</button>
+                    <button id="persistTrust" hidden class="btn btn-outline-secondary" onclick="changeTrust(true)">Keep unsigned mode after restart</button>
+                    <p id="trustMsg" role="status"></p>
+                </fieldset>
                 <hr>
-                <h3>Your own builds</h3>
-                <div class="form-check mb-2">
-                    <input type="checkbox" class="form-check-input" id="uploadAllow" onchange="uploadAllowChange(this)">
-                    <label class="form-check-label" for="uploadAllow">Allow updates not signed with the release key</label>
-                </div>
-                <p class="form-text">
-                    For firmware you build yourself. Such a release is made with this device's update key:
-                    <code>make_release.py --update-key-file FILE</code>, where FILE holds the key below. Generate a key,
-                    save it in a file, then Set key. Anyone with the key can install firmware on this IoTaWatt, so keep it private.
-                </p>
-                <div class="d-flex flex-wrap gap-2 mb-2">
-                    <input type="text" id="uploadKey" class="form-control font-monospace" size="66" maxlength="64"
-                        placeholder="update key: 64 hex digits" autocomplete="off" spellcheck="false">
-                    <button class="btn btn-outline-secondary" onclick="uploadGenerateKey()">Generate</button>
-                    <button class="btn btn-primary" onclick="uploadSetKey(false)">Set key</button>
-                    <button class="btn btn-outline-secondary" onclick="uploadSetKey(true)">Remove key</button>
-                </div>
-                <span id="uploadKeyMsg"></span>
+                <fieldset id="installControls">
+                    <legend>Install a firmware image</legend>
+                    <label for="imageSource">Source</label>
+                    <select id="imageSource" class="form-select mb-2" onchange="updateFields()">
+                        <option value="upload">Browser upload</option>
+                        <option value="sd">SD card</option>
+                    </select>
+                    <div id="browserFields">
+                        <label for="uploadFile">Firmware (.bin)</label>
+                        <input type="file" id="uploadFile" class="form-control" accept=".bin">
+                    </div>
+                    <div id="sdFields" hidden>
+                        <label for="imagePath">Absolute SD path</label>
+                        <input id="imagePath" class="form-control" placeholder="/firmware.bin">
+                    </div>
+                    <label class="my-2"><input type="checkbox" id="uploadOlder"> Allow downgrade for this install</label><br>
+                    <button id="uploadButton" class="btn btn-primary" onclick="uploadRelease()">Install and restart</button>
+                </fieldset>
+                <progress id="uploadProgress" aria-label="Upload" max="100" value="0" style="display:none"></progress>
+                <p id="uploadStep" class="fw-bold" role="status"></p>
+                <p id="uploadMsg" role="status"></p>
             </div>
 
             <!-- **************************** Datalogs ****************************** -->
@@ -955,15 +952,78 @@
         }
 
         function toolsUpload() {
-            EbyId("uploadMsg").textContent = "";
-            EbyId("uploadKeyMsg").textContent = "";
-            EbyId("uploadAllow").checked = config.device.localupdates === true;
-            EbyId("uploadOlder").checked = false;
-            EbyId("uploadVersion").textContent = "";
-            readFile("/status?stats", function(response) {
-                try { EbyId("uploadVersion").textContent = "Installed firmware: " + firmwareName(JSON.parse(response).stats); } catch (e) {}
-            });
             currentBodyPush("divUpload");
+            if (uploadBusy) return;
+            EbyId("uploadOlder").checked = false;
+            EbyId("uploadStep").textContent = "";
+            EbyId("uploadMsg").textContent = EbyId("trustMsg").textContent = "";
+            updateFields();
+            readTrust();
+        }
+
+        function updateFields() {
+            var source = EbyId("imageSource").value;
+            EbyId("pinFields").hidden = EbyId("trustMode").value !== "pinned";
+            EbyId("browserFields").hidden = source !== "upload";
+            EbyId("sdFields").hidden = source !== "sd";
+        }
+
+        function trustBusy(busy) {
+            EbyId("trustControls").disabled = EbyId("installControls").disabled = busy;
+        }
+
+        async function readTrust() {
+            trustBusy(true);
+            var label = EbyId("trustStatus");
+            EbyId("persistTrust").hidden = true;
+            try {
+                var response = await fetch("/status?stats&update", {cache: "no-store"});
+                if (!response.ok) throw Error();
+                var s = await response.json();
+                EbyId("uploadVersion").textContent = firmwareName(s.stats) + " · build " + s.stats.build;
+                label.className = s.update_warning ? "fw-bold text-danger" : "fw-bold";
+                label.textContent = "Active: " + s.update_mode + (s.update_persistent_unsigned ?
+                    ". Warning: signatures are not required, even after restart." : s.update_window ?
+                    ". Warning: signature checks temporarily disabled." : "") +
+                    (s.update_pin ? " · SHA-256: " + s.update_pin + (s.update_also_release ? " + release key" : "") : "") +
+                    (s.update_release_key === false ? " · No release key installed." : "");
+                EbyId("persistTrust").hidden = !s.update_window;
+                if (s.update_persistent_unsigned) EbyId("trustMode").value = "signed";
+                updateFields();
+                trustBusy(false);
+            } catch (e) {
+                label.textContent = "Could not read the active policy. Reopen Firmware Update to retry.";
+            }
+        }
+
+        async function publicKey(id) {
+            var file = EbyId(id).files[0];
+            if (file && file.size <= 1023) {
+                var text = (await file.text()).trim();
+                if (/^-----BEGIN PUBLIC KEY-----[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----$/.test(text)) return text;
+            }
+            throw Error("Choose an RSA public key PEM. Never upload a private key.");
+        }
+
+        async function changeTrust(persist) {
+            var mode = persist ? "unsigned" : EbyId("trustMode").value;
+            if (persist && !confirm("Keep signature checks disabled indefinitely, including after restart?")) return;
+            var params = new URLSearchParams({mode: mode}), msg = EbyId("trustMsg");
+            trustBusy(true);
+            try {
+                if (mode === "pinned") {
+                    params.set("pem", await publicKey("pinFile"));
+                    if (EbyId("alsoRelease").checked) params.set("also_release", "yes");
+                }
+                if (persist) {
+                    params.set("persistent", "yes");
+                    params.set("confirm", "unsigned");
+                }
+                var response = await fetch("/update/mode", {method: "POST", body: params,
+                    headers: {"X-IotaWatt-Update": "1"}});
+                msg.textContent = response.ok ? "Policy accepted. Check the active policy above." : await response.text();
+            } catch (e) { msg.textContent = e.message; }
+            await readTrust();
         }
 
         // The update in steps, so it's clear what is happening and that the page must stay open: the
@@ -974,14 +1034,23 @@
             if (uploadBusy) { e.preventDefault(); e.returnValue = ""; }
         });
 
-        function uploadRelease() {
-            var file = EbyId("uploadFile").files[0];
-            if (!file) { EbyId("uploadMsg").textContent = "Choose a release file first."; return; }
-            var form = new FormData();
-            form.append("release", file, "release.bin");
+        async function uploadRelease() {
+            var source = EbyId("imageSource").value, form = new URLSearchParams();
+            trustBusy(true);
+            try {
+                if (source === "upload") {
+                    var file = EbyId("uploadFile").files[0];
+                    if (!file) throw Error("Choose a firmware file first.");
+                    form = new FormData();
+                    form.append("firmware", file, "firmware.bin");
+                } else form.set("path", EbyId("imagePath").value);
+            } catch (e) {
+                EbyId("uploadMsg").textContent = e.message;
+                trustBusy(false);
+                return;
+            }
             var xhr = new XMLHttpRequest();
             var progress = EbyId("uploadProgress"), step = EbyId("uploadStep"), msg = EbyId("uploadMsg");
-            var button = EbyId("uploadButton");
             var started = Date.now(), timer = null;
             var kb = function(n) { return Math.round(n / 1024) + " KB"; };
             var secs = function() { return Math.round((Date.now() - started) / 1000) + " s"; };
@@ -994,13 +1063,12 @@
             function done(text, ok) {
                 clearInterval(timer);
                 uploadBusy = false;
-                button.disabled = false;
+                trustBusy(false);
                 progress.style.display = "none";
                 step.textContent = text;
                 step.className = ok ? "fw-bold text-success" : "fw-bold text-danger";
             }
             uploadBusy = true;
-            button.disabled = true;
             msg.textContent = "Don't close or leave this page until it says the update is done.";
             step.className = "fw-bold";
             progress.removeAttribute("value");
@@ -1013,16 +1081,17 @@
             };
             xhr.upload.onload = function() {
                 progress.removeAttribute("value");                  // indeterminate: the device works alone now
-                phase("2/4 Checking the release and installing it, about a minute");
+                phase("2/4 Staging, verifying and installing");
             };
             xhr.onreadystatechange = function() {
                 if (this.readyState != 4) return;
                 if (this.status != 200) {
-                    done("Not installed: " + (this.responseText || ("error " + this.status)), false);
-                    msg.textContent = "Nothing was changed. The message log has the details.";
+                    done(this.status ? "Not installed: " + (this.responseText || ("error " + this.status)) :
+                        "Connection lost. Installation status unknown.", false);
+                    msg.textContent = "Check the device status and message log before retrying.";
                     return;
                 }
-                expectedVersion = this.getResponseHeader("X-IotaWatt-Version");   // B139: what was installed
+                expectedBuild = this.getResponseHeader("X-IotaWatt-Build");   // B139: what was installed
                 msg.textContent = this.responseText;
                 phase("3/4 Restarting");
                 waitForRestart();
@@ -1045,7 +1114,7 @@
                         .catch(function() { clearTimeout(timer); setTimeout(poll, 3000); });
                 }, 10000);                                          // it needs a few seconds before restarting
             }
-            var expectedVersion = null;                              // the version the device confirmed installing
+            var expectedBuild = null;                              // the version the device confirmed installing
             function readVersion(tries) {
                 tries = tries || 0;
                 phase("4/4 Back up: reading its version (log in if asked)");
@@ -1053,15 +1122,15 @@
                 x.onload = function() {
                     try {
                         var stats = JSON.parse(x.responseText).stats;
-                        if (expectedVersion && stats.version && stats.version != expectedVersion) {
-                            done("4/4 Installed " + expectedVersion + ", but the device reports " + stats.version +
+                        if (!expectedBuild || stats.build !== expectedBuild) {
+                            done("4/4 Installed " + expectedBuild + ", but the device reports " + stats.build +
                                  ". Check the message log; nothing else was changed.", false);
                             return;
                         }
                         done("4/4 Done: now running " + firmwareName(stats) + ".", true);
                         msg.textContent = "Reload the page to use its new web interface.";
                     } catch (e) {
-                        done("4/4 Done: the IoTaWatt restarted. Reload the page (and log in) to see its version.", true);
+                        done("Could not verify the running build. Reload and check Status.", false);
                     }
                 };
                 x.onerror = function() {
@@ -1074,45 +1143,13 @@
                 x.open("GET", "/status?stats", true);
                 x.send();
             }
-            xhr.open("POST", "/update/upload" + (EbyId("uploadOlder").checked ? "?older=yes" : ""), true);
+            xhr.open("POST", "/update/" + source + (EbyId("uploadOlder").checked ? "?older=yes" : ""), true);
             xhr.setRequestHeader("X-IotaWatt-Update", "1");
             xhr.send(form);
+            EbyId("uploadOlder").checked = false;
         }
 
-        // The box shows what the device has: if saving fails, it goes back (S18).
-        function uploadAllowChange(box) {
-            var before = config.device.localupdates;
-            config.device.localupdates = box.checked ? true : undefined;
-            if (noConfig) return;
-            writeFile(JSON.stringify(config, null, "\t"), configNewURL, function() {
-                EbyId("uploadKeyMsg").textContent = box.checked ? "Updates not signed with the release key are allowed." : "Only releases signed with the release key are accepted.";
-            }, function(status) {
-                config.device.localupdates = before;
-                box.checked = before === true;
-                EbyId("uploadKeyMsg").textContent = "Setting not saved (" + status + ").";
-            });
-        }
 
-        // 32 random bytes from the browser's cryptographic generator, as 64 hex digits.
-        function uploadGenerateKey() {
-            var b = new Uint8Array(32);
-            window.crypto.getRandomValues(b);
-            EbyId("uploadKey").value = Array.prototype.map.call(b, function(x) { return ("0" + x.toString(16)).slice(-2); }).join("");
-            EbyId("uploadKeyMsg").textContent = "Save this key in a file for make_release.py, then Set key. It isn't shown again.";
-        }
-
-        function uploadSetKey(remove) {
-            var key = remove ? "" : EbyId("uploadKey").value.trim();
-            var xhr = new XMLHttpRequest();
-            xhr.onreadystatechange = function() {
-                if (this.readyState == 4) EbyId("uploadKeyMsg").textContent = this.responseText;
-            };
-            xhr.open("POST", "/update/key", true);
-            xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-            xhr.setRequestHeader("X-IotaWatt-Update", "1");
-            xhr.send("key=" + encodeURIComponent(key));
-            EbyId("uploadKey").value = "";
-        }
 
         // ---- Backup and restore (the configuration file) ----
 
@@ -3447,6 +3484,8 @@
             if (config && config.device && config.device.name) item("", config.device.name);
             if (status.stats) {
                 item("Firmware", firmwareName(status.stats));
+                if (status.update_warning) item("", status.update_persistent_unsigned ?
+                    "Warning: unsigned updates enabled permanently" : "Unsigned update window open", true);
                 item("Up", formatRunTime(status.stats.runseconds));
                 if (status.stats.frequency) item("Line", status.stats.frequency.toFixed(2) + " Hz");
                 if (status.stats.lowbat) item("", "RTC battery low", true);

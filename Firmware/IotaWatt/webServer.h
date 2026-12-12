@@ -61,6 +61,8 @@ void handleWifiScan();
 void handleDSTtest();
 void handleUpdateUpload();
 void handleUpdateUploadDone();
-void handleUpdateKey();
+void handleUpdateMode();
+void handleUpdateSD();
+void webUpdateBegin();
 
 #endif

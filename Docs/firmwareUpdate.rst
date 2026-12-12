@@ -2,111 +2,65 @@
 Firmware update
 ===============
 
-Tools → Firmware update installs a new version of IoTaWatt Reimagined over the network, without a USB
-cable. You upload a release file from your computer; the IoTaWatt checks it, installs the firmware and
-its web pages, and restarts. Your configuration and data logs are kept.
+Tools → Firmware update requires a configured admin password and an admin login.
+Back up the card and keep a known-good USB image. Logging pauses during transfer
+and verification. Do not disconnect power during installation or restart.
 
-The IoTaWatt never fetches anything from the internet for this, and never updates itself: a new version
-is installed only when you upload it.
-
-Before you start
-----------------
-
-* **An admin password must be set** (Setup → Passwords): without one, uploads are refused. You are
-  asked for the admin login when you upload.
-  "Unrestricted LAN access" doesn't count here.
-* **Download the release file**: the ``-release.bin`` file of a release on
-  `GitHub <https://github.com/johnsoncarlp/IoTaWatt-Reimagined/releases>`__, for example
-  ``01_00_00-release.bin``. The other file there (``iotawatt-reimagined-….bin``) is the image for USB
-  and is not accepted here.
-* The SD card needs about 4 MB free; a release file is at most 2 MB.
-* A backup of the configuration (Tools → Backup and restore) is a good idea before any update.
-
-Installing a release
+Choose what to trust
 --------------------
 
-1. Open Tools → Firmware update. The page shows the firmware installed now.
-2. Choose the release file, then click ``Upload and install``.
-3. Keep the page open until it says the update is done. It shows four steps:
+* **Signed** is the default. The firmware accepts only the built-in release key.
+  The repository ships an empty placeholder, so this mode rejects all images until
+  the owner builds with ``IOTA_RELEASE_KEY_FILE`` set to the public PEM path and
+  provisions that build over USB. Keep the private key in the owner's secret
+  store, never in the repository or on the device.
+* **Pinned** uses the RSA public PEM you select and apply. Compare the displayed
+  SHA-256 fingerprint with ``openssl pkey -pubin -in owner.pem -outform DER | openssl dgst -sha256``.
+  Only select **Also trust the release key** if both signers should be accepted.
+  Changing to a different saved policy replaces this pin. The trust records are
+  in ``/iotawatt/trust.a`` and ``trust.b``. Protect the SD card physically. If a
+  damaged pair locks updates, restore both records together from trusted media.
+* **Unsigned** disables authentication of firmware images. Anyone who can supply
+  the image can run code on the device. A temporary window lasts 15 minutes or
+  until reboot, then restores the saved policy. To persist this choice, first arm
+  the window, then select **Keep unsigned mode after restart** and confirm. To
+  re-enable checks, apply Signed or Pinned. Status warns while checks are off.
 
-   * ``1/4 Uploading``, with a progress bar;
-   * ``2/4 Checking the release and installing it``, about a minute;
-   * ``3/4 Restarting``;
-   * ``4/4 Done: now running …``. Log in again if the browser asks (the restart ends the login).
+Build and sign
+--------------
 
-4. Reload the page to use the new version's web pages.
+Use a ``BEGIN PUBLIC KEY`` PEM with the ``rsaEncryption`` algorithm (not RSA-PSS),
+exponent 65537 and a 2048 to 4096 bit modulus whose length is a multiple of eight.
+Build for ``esp12e`` in ``dio`` flash mode. The firmware refuses mismatches
+before writing, because the core would otherwise rewrite a signed header byte.
+From ``Firmware``, with the locked core installed and the key available offline::
 
-If the version that comes back isn't the one you uploaded, step 4 says so ("Installed …, but the device
-reports …"): check the `message log <messageLog.html>`_.
+    export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+    IOTA_RELEASE_KEY_FILE=/offline/release.pem pio run -e core3
+    python3 scripts/sign_release.py --key /offline/release.key
 
-**Logging pauses during the update.** While the file is received and installed the IoTaWatt doesn't
-measure or log, so the data has a gap for the transfer, the installation (about a minute) and the
-restart: usually a minute or two, longer over a slow Wi-Fi link. The message log records when the upload
-started and how long it took. See `Troubleshooting <troubleshooting.html>`_.
+This runs the core 3.1.2 signer, verifies the result and prints the SHA-256
+fingerprint. The output is ``.pio/build/core3/firmware.signed.bin``. Move any
+existing signed output out of the way before repeating the command.
 
-What is accepted
-----------------
+Check the output before distributing it. The signature covers the raw image,
+including its UTC build timestamp and commit ID. An earlier timestamp requires
+**Allow downgrade** for that install. Set ``SOURCE_DATE_EPOCH`` consistently for
+reproducible builds. A core image without this fork's stamp requires unsigned mode
+and downgrade permission. Its receipt uses a SHA-256 prefix as the build ID.
 
-* **IoTaWatt Reimagined releases**, signed with the release key built into the firmware.
-* **A fork's own releases**, if the firmware was built with that fork's release key.
-* **Your own builds**, only when ``Allow updates not signed with the release key`` is on (see below).
+Install
+-------
 
-Not accepted:
+Choose the signed file in the browser or enter its absolute SD path ending
+in ``.bin`` (case-insensitive). Install and restart, then check the
+running build. The message log and planned restart record include source, policy,
+signer fingerprint (or unsigned) and build. The original SD image is retained.
 
-* **Official IoTaWatt releases**: they are signed with another key, so the page answers "Release not
-  accepted". (Their version numbers, ``02_…``, count the original firmware's releases and are higher
-  than IoTaWatt Reimagined's, so the page doesn't call them older.) To go back to the original
-  firmware, write it over USB (see the README).
-* **An older version than the one running**, unless ``Allow an older version`` is ticked. A release
-  candidate counts as older than its release: ``01_00_r1`` is older than ``01_00_00``.
-
-The uploaded file is stored on the SD card, then checked whole before anything is unpacked or
-installed: its structure, the length and name of every file in it, and its signature. A file that fails
-any check changes nothing ("Release not accepted (signature, update key, or format). See the message
-log."). If the firmware can't be written completely (a restart or power cut in the middle), the IoTaWatt
-keeps running the previous version and installs none of the release's web pages.
-
-Your own builds
----------------
-
-For firmware you build yourself (see Building in the README). Such a release isn't signed with the
-release key but with this IoTaWatt's own **update key**:
-
-1. Under ``Your own builds``, click ``Generate``. The key (64 hexadecimal digits) is shown once: save it
-   in a file on your computer.
-2. Click ``Set key``. ``Remove key`` removes it again.
-3. Tick ``Allow updates not signed with the release key``.
-4. Build the firmware with your version number (eight characters, newer than the one running), for
-   example ``01_00_01``: add ``-D IOTAWATT_VERSION='"01_00_01"'`` to the build flags of the ``core3``
-   environment, then ``pio run -e core3`` in ``Firmware``. ``make_release.py`` refuses firmware that
-   doesn't contain the version it is given.
-5. From the repository's top folder, build the release with the key file::
-
-       python3 Firmware/scripts/make_release.py --version 01_00_01 \
-           --firmware Firmware/.pio/build/core3/firmware.bin --sd SD \
-           --out 01_00_01-release.bin --update-key-file ~/my-iotawatt-update-key
-
-6. Upload it as above.
-
-Anyone with the update key can install firmware on this IoTaWatt (with its admin login), so keep the key
-file private, and turn the option off when you don't need it.
-
-A fork that publishes releases makes its own release key instead (``make_release.py --gen-key FILE``
-saves the private key in FILE and prints the build flag with its public half) and builds its firmware with
-that flag (see ``Firmware/IotaWatt/releaseKey.h``).
-
-Messages
---------
-
-The page shows why an upload was refused; the message log has the details. The most common:
-
-``This release is older than the installed firmware. Allow an older version to install it.``
-    Tick ``Allow an older version`` if you mean to go back.
-``Not an IoTaWatt release file.``
-    Probably the USB image, not the ``-release.bin`` file.
-``Upload not stored: the SD card is too full (an update needs 4 MB free).``
-    Free some room on the SD card (the data logs are on it: don't delete those).
-``Release not accepted (signature, update key, or format). See the message log.``
-    A damaged download, an official IoTaWatt release, or your own build without the update key allowed.
-``Use the Firmware Update page.``
-    The upload came from somewhere other than this page (a script); use the page.
+For automation, all three endpoints require admin Digest and ``X-IotaWatt-Update: 1``.
+Use multipart POST ``/update/upload`` for the binary. Use form-encoded POST
+``/update/sd`` (``path``) or ``/update/mode``
+(``mode=signed``, ``mode=pinned`` with ``pem`` and optional ``also_release=yes``,
+or ``mode=unsigned``). Persistence requires a second unsigned request with
+``persistent=yes&confirm=unsigned`` while armed. Use ``?older=yes`` only on an
+intentional downgrade. Read ``/status?stats&update`` to confirm the policy.
