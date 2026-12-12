@@ -10,15 +10,29 @@
 #define IOTAWATT_BUILD "unknown"
 #endif
 
-void dropDead(void);
-void dropDead(const char*);
-void setLedCycle(const char* pattern);
-void endLedCycle();
-void ledBlink();
-void setLedState();
+static Ticker supervisor;
+
+static bool mountSD(){
+  for(uint32_t hz : {SD_SCK_MHZ(25), SD_SCK_MHZ(8), SD_SCK_MHZ(4)}){
+    digitalWrite(pin_CS_ADC0, HIGH);     // shared with greenLed during recovery
+    digitalWrite(pin_CS_ADC1, HIGH);
+    digitalWrite(pin_CS_SDcard, HIGH);
+    SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
+    if(SDFS.begin()) return true;
+    digitalWrite(pin_CS_SDcard, HIGH);
+    delay(100);
+  }
+  return false;
+}
+
+static void startSDServices();
+static uint32_t probeSD(serviceBlock*);
 
 void setup()
 {
+  Boot::begin(ESP.getResetInfoPtr()->reason, IOTAWATT_BUILD);
+  supervisor.attach(10, Boot::supervise);
+
   //*************************************** Start Serial connection (if any)***************************
    
   Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
@@ -43,21 +57,9 @@ void setup()
    
   //*************************************** Initialize the SD card ************************************
 
-  SDFSConfig SDconfig(pin_CS_SDcard, SD_SCK_MHZ(25));
-  SDFS.setConfig(SDconfig);
-  if(!SDFS.begin()) {
-    log("SD initiatization failed. Retrying.");
-    setLedCycle(LED_SD_INIT_FAILURE);
-    SDFSConfig SDconfig(pin_CS_SDcard, SD_SCK_MHZ(8));
-    SDFS.setConfig(SDconfig);
-    while(!SDFS.begin()){ 
-      yield();
-    }
-    endLedCycle();
-    digitalWrite(greenLed,HIGH); 
-  }
-  hasSD = true;
-  log("SD initialized.");
+  hasSD = mountSD();
+  if(hasSD) log("SD initialized.");
+  else log("SD unavailable. Retrying once a minute.");
   
   //*************************************** Check RTC   *****************************
   
@@ -139,11 +141,6 @@ EE = nullptr;
 
 log("IoTaWatt %d.%s, %s firmware version %s, build %s", deviceMajorVersion, deviceMajorVersion < 5 ? "x" : String(deviceMinorVersion).c_str(), IOTAWATT_PRODUCT, IOTAWATT_VERSION, IOTAWATT_BUILD);
 
-//**************************************** Install any pending updates ******************************
-
-copyUpdate(String(IOTAWATT_VERSION));
-releaseCleanup(IOTAWATT_VERSION);       // what earlier updates left on the SD card
-
 //*************************************** Mount the SPIFFS ******************************************
 
 if(spiffsBegin()){
@@ -167,24 +164,7 @@ declare_uploaders();
   deviceName = charstar(F(DEVICE_NAME));
   updateClass = charstar(F("NONE"));
 
-        // B144: the passwords first: their file records the device name they were made with (the Digest
-        // realm), and a configuration naming another device mustn't change it, or every login fails.
-        // Before that line, older password files carry no realm and the configuration's name is used.
-
-  authLoadPwds();
-  if(authRealm && authRealm[0] && strcmp(authRealm, deviceName) != 0){
-    delete[] deviceName;
-    deviceName = charstar(authRealm);
-  }
-  validConfig = setConfig("config.txt");
-  if(! validConfig){
-    log("config file invalid, attempting recovery.");
-    validConfig = recoverConfig();
-    log("configuration recovery %ssuccessful.", validConfig ? "" : "un");
-  }
-
-  log("Local time zone: %+d:%02d%s", (int)localTimeDiff/60, (int)localTimeDiff%60, timezoneRule ? ", using DST/BST when in effect." : "");
-  log("device name: %s", deviceName);
+  if(hasSD) startSDServices();
 
 #ifdef IOTAWATT_EMBED_WEBUI
   log("webui: %s web UI %s", webuiFromSD ? "SD card (embedded as fallback)," : "embedded", WEBUI_ID);
@@ -203,7 +183,7 @@ declare_uploaders();
         // If the RTC is not running or power fail restart
         // Use the WiFi Manager.
 
-  if( (! RTCrunning) || powerFailRestart){
+  if(hasSD && Boot::ledger.tier == Boot::Normal && (!RTCrunning || powerFailRestart)){
     uint32_t autoConnectTimeout = millis() + 3000UL;
     while(WiFi.status() != WL_CONNECTED){
       if(millis() > autoConnectTimeout){
@@ -212,22 +192,10 @@ declare_uploaders();
         wifiManager.setDebugOutput(false);
         wifiManager.setConfigPortalTimeout(120);
         String ssid = "iota" + String(ESP.getChipId());
-        String pwd = deviceName;
         log("Connecting with WiFiManager.");
         wifiManager.autoConnect(ssid.c_str(), deviceName);
         endLedCycle();
-        while(WiFi.status() != WL_CONNECTED && RTCrunning == false){
-          log("RTC not running, waiting for WiFi.");
-          setLedCycle(LED_CONNECT_WIFI_NO_RTC);
-          wifiManager.setConfigPortalTimeout(3600);
-          wifiManager.autoConnect(ssid.c_str(), pwd.c_str());
-          endLedCycle();
-        }
-        if(! WiFi.isConnected()){
-          log("Did not connect after power-fail. Restarting to reset WiFi.");
-          delay(500);
-          ESP.restart();
-        }
+        if(!WiFi.isConnected()) WiFi.reconnect();
         break;
       }
       yield();
@@ -236,8 +204,6 @@ declare_uploaders();
 
  //*************************************** Start the web server ****************************
 
-  server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
-  server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
   server.onNotFound(handleRequest);
   const char * headerkeys[] = {
     "X-configSHA256",
@@ -260,32 +226,79 @@ declare_uploaders();
   NewService(WiFiService, T_WiFi); 
   NewService(timeSync, T_timeSync);
   NewService(statService, T_stats);
-  NewService(updater, T_UPDATE);
-  NewService(dataLog, T_datalog);
-  NewService(historyLog, T_history);
-
-  if(! validConfig){
+  if(!hasSD){
+    setLedCycle(LED_SD_INIT_FAILURE);
+    NewService(probeSD);
+  }
+  else if(!validConfig){
     setLedCycle(LED_BAD_CONFIG);
   }
 
 }  // setup()
 /***************************************** End of Setup **********************************************/
 
-void dropDead(void){dropDead(LED_HALT);}
-void dropDead(const char* pattern){
-  log("Program halted.");
-  setLedCycle(pattern);
-  while(1){
-    delay(1000);   
-  }  
+static void startSDServices(){
+  // This runs once, whether the card mounted at boot or during a later probe.
+  const auto& boot = Boot::ledger;
+  log("Current boot: reason=%u, tag=%u%s, streak=%u, tier=%u%s", boot.reason, boot.lastTag,
+      boot.lastTag == Boot::DataStall ? " (DataStall)" : boot.lastTag == Boot::Supervisor ? " (Supervisor)" : "",
+      boot.streak, boot.tier, boot.tier == Boot::Normal ? "" : " (safe mode)");
+  const auto& prior = Boot::previous;
+  if(prior.magic){
+    log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",
+        prior.uptimeMs, prior.minHeap, prior.minBlock, prior.reason, prior.lastTag, prior.priorTrace);
+  }
+  copyUpdate(String(IOTAWATT_VERSION));
+  releaseCleanup(IOTAWATT_VERSION);
+
+        // B144: the passwords first: their file records the device name they were made with (the Digest
+        // realm), and a configuration naming another device mustn't change it, or every login fails.
+        // Before that line, older password files carry no realm and the configuration's name is used.
+
+  authLoadPwds();
+  if(authRealm && authRealm[0] && strcmp(authRealm, deviceName) != 0){
+    delete[] deviceName;
+    deviceName = charstar(authRealm);
+  }
+  validConfig = setConfig("config.txt");
+  if(! validConfig){
+    log("config file invalid, attempting recovery.");
+    validConfig = recoverConfig();
+    log("configuration recovery %ssuccessful.", validConfig ? "" : "un");
+  }
+
+  log("Local time zone: %+d:%02d%s", (int)localTimeDiff/60, (int)localTimeDiff%60, timezoneRule ? ", using DST/BST when in effect." : "");
+  log("device name: %s", deviceName);
+
+  // No SD means no password file. Don't even register the upload handlers until auth is loaded.
+  server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
+  server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
+  NewService(updater, T_UPDATE);
+  NewService(dataLog, T_datalog);
+  NewService(historyLog, T_history);
+}
+
+static uint32_t probeSD(serviceBlock*){
+  static uint32_t last = millis();
+  if(millis() - last < 60000) return 1000;
+  last = millis();
+  Led_timer.detach();
+  if(!mountSD()){
+    setLedCycle(LED_SD_INIT_FAILURE);
+    return 1000;
+  }
+  hasSD = true;
+  startSDServices();
+  WiFi.hostname(deviceName);
+  endLedCycle();
+  if(!validConfig) setLedCycle(LED_BAD_CONFIG);
+  return 0;
 }
 
 void setLedCycle(const char* pattern){
+  Led_timer.detach();
   ledCount = 0;
-  for(int i=0; i<13; i++){
-    ledColor[i] = pattern[i];
-    if(pattern[i] == 0) break;
-  }
+  strlcpy(ledColor, pattern, sizeof ledColor);
   Led_timer.attach(0.5, ledBlink);
 }
 

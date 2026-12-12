@@ -20,12 +20,7 @@ void trace(const uint8_t module, const uint8_t id, const uint8_t det){
 }
 
 void logTrace(void){
-  traceEntry.traceWord = READ_PERI_REG(RTC_USER_MEM + 96);
-  uint16_t _counter = traceEntry.seq;
-  int i = 0;
-  do {
-    traceEntry.traceWord = READ_PERI_REG(RTC_USER_MEM + 96 + (++i%32));
-  } while(++_counter == traceEntry.seq);
+  int i = traceStart(RTC_USER_MEM + 96);
   String line = "";
   for(int j=0; j<32; j++){
     traceEntry.traceWord = READ_PERI_REG(RTC_USER_MEM + 96 + ((j+i)%32));

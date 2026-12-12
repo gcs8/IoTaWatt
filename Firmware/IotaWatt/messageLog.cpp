@@ -10,7 +10,7 @@
 void        messageLog::endMsg(){
                 this->println();
                 Serial.write(buf, bufPos);
-                msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
+                if(hasSD) msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
                 if(msgFile) {
                     msgFile.write(buf, bufPos);
                     msgFile.close();
@@ -39,8 +39,8 @@ size_t      messageLog::write(const uint8_t byte){
                 }
                 if(bufPos >= bufLen) {
                     Serial.write(buf, bufPos);
-                    msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
-                    if(! msgFile){
+                    if(hasSD) msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
+                    if(hasSD && !msgFile){
                         String msgDir = IOTA_MESSAGE_LOG_PATH;
                         msgDir.remove(msgDir.indexOf('/',1));
                         SD.mkdir(msgDir.c_str());

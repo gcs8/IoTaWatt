@@ -26,38 +26,30 @@ void loop()
   // If there are Inputs and next crossing is close ("bingo time"),
   // sample a cycle. 
 
-  if(maxInputs && micros() > bingoTime){
+  if(!bingoTime || micros() > bingoTime){
 
     // Determine next channel to sample.
 
     trace(T_LOOP,1,lastChannel);
-    int nextChannel = (lastChannel + 1) % maxInputs;
-    while( (! inputChannel[nextChannel]->isActive()) && nextChannel != lastChannel){
-      nextChannel = ++nextChannel % maxInputs;
+    int nextChannel = lastChannel;
+    for(int i = 0; i < maxInputs; i++){
+      nextChannel = (nextChannel + 1) % maxInputs;
+      if(inputChannel[nextChannel]->isActive()) break;
     }
-    trace(T_LOOP,2,nextChannel);
-
-    // Sample it.
-
-    ESP.wdtFeed();
-    samplePower(nextChannel, 0);
-    ESP.wdtFeed();
-
-    // Set "bingo" time to micros when Services should return control in order to catch next AC cycle.
-
-    if(int(frequency) > 25){
-      bingoTime = lastCrossUs + 500000 / int(frequency) - 2000;
+    if(!maxInputs || !inputChannel[nextChannel]->isActive()){
+      // No crossing to wait for. Give services (including those checking bingoTime) a slice.
+      sampling = false;
+      bingoTime = micros() + 6333;
     }
     else {
-      bingoTime = lastCrossUs + 6333;
+      trace(T_LOOP,2,nextChannel);
+      ESP.wdtFeed();
+      samplePower(nextChannel, 0);
+      ESP.wdtFeed();
+      bingoTime = lastCrossUs + (int(frequency) > 25 ? 500000 / int(frequency) - 2000 : 6333);
+      if(nextChannel <= lastChannel) sampling = true;
+      lastChannel = nextChannel;
     }
-    
-    // Indicate sampling active after one pass through inputs 
-
-    if(nextChannel <= lastChannel){
-      sampling = true;
-    }
-    lastChannel = nextChannel;
   }
 
   // Give web server a shout out.
@@ -115,6 +107,7 @@ void loop()
     trace(T_LOOP,5,selPtr->taskID);
     trace(T_LOOP,6,4);
     selPtr->scheduleTime = selPtr->service(selPtr);
+    Boot::dispatched();
     yield();
     trace(T_LOOP,6,6);
     if(selPtr->scheduleTime > 0){
@@ -130,8 +123,6 @@ void loop()
                                     End of main Loop
 
              
- /******************************************************************************************************
-
  * Scheduler/Dispatcher support functions.
  * 
  * The main loop steps through and samples the channels at the millisecond level.  It invokes samplePower()

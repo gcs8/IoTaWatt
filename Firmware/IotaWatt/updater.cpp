@@ -280,7 +280,7 @@ uint32_t updater(struct serviceBlock* _serviceBlock) {
         if(installUpdate(updateVersion)){
           log ("Updater: Firmware updated, restarting.");
           delay(500);
-          ESP.restart();
+          Boot::restart(Boot::Update);
         }
       }
       lastVersionCheck = UTCtime();                 // back off like the other failure paths

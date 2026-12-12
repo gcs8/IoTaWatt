@@ -30,6 +30,17 @@ union traceUnion {
 
 extern traceUnion traceEntry;
 
+inline uint8_t traceStart(const volatile uint32_t* ring){
+  traceUnion entry;
+  entry.traceWord = ring[0];
+  uint8_t seq = entry.seq;
+  for(int i = 1; i < 32; i++){
+    entry.traceWord = ring[i];
+    if(entry.seq != uint8_t(seq + i)) return i;
+  }
+  return 0;
+}
+
      // RTC trace trace module IDs by module. (See trace routines in Loop tab)
 
 #define T_LOOP 1           // Loop

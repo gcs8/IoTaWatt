@@ -90,6 +90,11 @@ void PVoutput_uploader::getStatusJson(JsonObject& status){
 //******************************************************************************************************************/
 uint32_t PVoutput_uploader::tick(struct serviceBlock* serviceBlock){
     trace(T_PVoutput,0);
+    if(!Boot::ledger.uploads()){
+        if(_end) return handle_stopped_s();
+        if(_stop && _state != stopped) return tickUploadStatus();  // stop branch only
+        return 1000;
+    }
             // stop/end are otherwise only checked in uploadStatus, which a service that can't reach
             // the server (bad key, no internet) never gets to. Route there from the start-up states.
     if((_stop || _end) && (_state == initialize || _state == getSystemService || _state == checkSystemService ||

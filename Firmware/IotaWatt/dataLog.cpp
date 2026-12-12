@@ -60,7 +60,7 @@ void dataLogWDTFeed(){
   logWDT.attach(300, dataLogWDT);
 }
 
-uint32_t dataLog(struct serviceBlock* _serviceBlock){
+static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   enum states {initialize, synchronize, logData};
   static states state = initialize;
   static IotaLogRecord* logRecord = new IotaLogRecord;
@@ -68,7 +68,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
   static double accum2Then [MAXINPUTS];
   static uint32_t msThen = 0;
   static bool clockBehind = false;
-  static bool pending = false;
+  bool& pending = Boot::progress.logPending;
   static bool openFailed = false;
   static IotaLogRecord* oldRecord = nullptr;
 #ifdef IOTAWATT_HOST_TEST
@@ -254,6 +254,7 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
 
       logWDT.detach();
       logWDT.attach(300, dataLogWDT);
+      Boot::recorded();                 // write() succeeded, including any required sync
       logWDTFedMs = 0;                    // B147: logging is in charge of the WDT again
 
       break;
@@ -266,25 +267,16 @@ uint32_t dataLog(struct serviceBlock* _serviceBlock){
   return logRecord->UNIXtime;
 }
 
-/******************************************************************************
- * 
- *    The datalog WDT is set each time the datalog is updated. If it expires
- *    the datalog is not being updated.  The program may be stuck in a 
- *    loop somewhere.  Log a message and restart.  The trace will provide
- *    diagnostic information.
- * 
- *    Conditional on HTTPlock not set.  This is a proxy for update release
- *    download, which is the only place lock is currently used. During download,
- *    the update service retains control so this WDT could trigger if download
- *    is delayed.
- * 
- * *****************************************************************************/
+// Pass through retry deadlines. Only a failed quarantine retires the service.
+uint32_t dataLog(serviceBlock* service){
+  uint32_t next = dataLogStep(service);
+  if(!next) logFailed = true;
+  return next;
+}
 
+// Ticker runs in SYS context. Do not enter the SD/message logger, allocate, or suspend here.
 void dataLogWDT(){
-        if(! HTTPlock){
-          log("dataLog: datalog WDT - restarting");
-          ESP.restart();
-        }
+  Boot::restart(Boot::DataStall);
 }
 /******************************************************************************
  * logReadKey(iotaLogRecord) - read a keyed record from the combined log

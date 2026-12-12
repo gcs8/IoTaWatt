@@ -118,6 +118,14 @@ static void test_watchdog_feed(void){
   simMs += 2000; syncClock();
   dataLogWDTFeed();
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(arms + 1, wdt->armedAt.size(), "after logging resumed, a new upload couldn't feed it");
+  hostLog.clear();
+  ESP.restarts = 0;
+  wdt->fn();
+  TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+  TEST_ASSERT_TRUE_MESSAGE(hostLog.empty(), "SYS watchdog must not enter the message log");
+  Boot::begin(Boot::Software, "test");
+  TEST_ASSERT_EQUAL_UINT(Boot::DataStall, Boot::ledger.lastTag);
+  TEST_ASSERT_EQUAL_UINT(1, Boot::ledger.streak);
   if( ! was) wdt->detach();
 }
 
@@ -127,15 +135,23 @@ static void test_failed_write_retries_same_interval(void){
   uint32_t minute = History_log.lastKey() + 60;
   runUntil(sb, minute);
   size_t arms = hostLogWDT->armedAt.size();
+  uint32_t lastProgress = Boot::progress.written;
+  TEST_ASSERT_NOT_EQUAL(hostMillis, lastProgress);
   hostSDSpace = 17;
   uint32_t retry = sb->service(sb);
   hostSDSpace = -1;
   TEST_ASSERT_TRUE(retry > hostUTC);
   TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
+  TEST_ASSERT_EQUAL_UINT32(lastProgress, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute - 60, History_log.lastKey());
-  setUTC(retry);
+  simMs += uint64_t(retry - hostUTC) * 1000;
+  syncClock();
   sb->service(sb);
+  TEST_ASSERT_EQUAL_UINT32(arms + 1, hostLogWDT->armedAt.size());
+  TEST_ASSERT_FALSE(Boot::progress.logPending);
+  TEST_ASSERT_EQUAL_UINT32(hostMillis, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute, Current_log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(minute, History_log.lastKey());
 }
@@ -275,6 +291,7 @@ int main(int, char**){
   integrations = new ScriptSet();
   SD.reset(); Current_log.begin(IOTA_CURRENT_LOG_PATH);
   simMs = 10000; setUTC(T0);
+  Boot::begin(Boot::PowerOn, "test");
   sb = new serviceBlock(); sb->service = dataLog;
   UNITY_BEGIN();
   RUN_TEST(test_restart_with_clock_behind_log);

@@ -87,7 +87,7 @@ uint32_t timeSync(struct serviceBlock* _serviceBlock) {
   trace(T_timeSync, 1);
   if(millis() > 3628800000UL) {
     log("timeSync: Six week routine restart.");
-    ESP.restart();
+    Boot::restart(Boot::Calendar);
   }
 
           // Log if no time update for 24 hours.
