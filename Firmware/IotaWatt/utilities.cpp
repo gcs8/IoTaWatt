@@ -256,60 +256,35 @@ int32_t HHMMSS2daytime(const char* HHMMSS, const char* format){
 /**************************************************************************************************
  *     Get SHA256 hash of a file.                                                                 *  
  * ************************************************************************************************/
-void hashFile(uint8_t* sha, File file){
+bool hashFile(uint8_t* sha, File file){
   SHA256 sha256;
-  int buffSize = 256;
-  uint8_t* buff = new uint8_t[buffSize];
+  uint8_t buff[256];
   size_t pos = file.position();
-  file.seek(0);
+  if(!file.seek(0)) return false;
   sha256.reset();
   while(file.available()){
-    int bytesRead = file.read(buff,MIN(file.available(),buffSize));
-    sha256.update(buff, bytesRead); 
+    size_t n = MIN((size_t)file.available(), sizeof buff);
+    if((size_t)file.read(buff,n) != n) return false;
+    sha256.update(buff, n);
   }
-  delete[] buff;
+  if(!file.seek(pos)) return false;
   sha256.finalize(sha,32);
-  file.seek(pos);
+  return true;
 }
 
-/**************************************************************************************************
- *     copyFile(dest, source) Make a copy of a file                                               *  
- * ***********************************************************************************************/
+// Loop mirrors a committed config. Never truncate the only flash backup.
 bool copyFile(const char* dest, const char* source){
-    bool outSPIFFS = false;
-    File outFile;
-    String sourcePath = source;
-    sourcePath.toLowerCase();
-    File inFile = SD.open(sourcePath, FILE_READ);
-    if( ! inFile) return false;
-    String destPath = dest;
-    destPath.toLowerCase();
-    if(destPath.startsWith(F("/esp_spiffs/"))){
-        outSPIFFS = true;
-        spiffsWrite(destPath.substring(11).c_str(), "", false);        // Create a null file
-    } else {
-        if(SD.exists(dest)) SD.remove(dest);
-        outFile = SD.open(destPath, FILE_WRITE);       // was a shadowing local: SD copies wrote nothing
-        if( ! outFile){
-            inFile.close();
-            return false;
-        }
-    }
-    uint8_t* buff = new uint8_t[512];
-    int read = 0;
-    while(int read = inFile.read(buff, 512)) {
-        if(outSPIFFS){
-            spiffsWrite(destPath.substring(11).c_str(), buff, read, true);     // append to the file
-        } else {
-            outFile.write(buff, read);
-        }
-    }
-    delete[] buff;
-    inFile.close();
-    if( ! outSPIFFS){
-        outFile.close();
-    }
-    return true;
+  File in = SD.open(source, FILE_READ);
+  if(!in || !in.size() || !String(dest).startsWith(F("/esp_spiffs/"))) return false;
+  String tmp = String(dest + 11) + F(".tmp");
+  if(tmp.length() != strlen(dest + 11) + 4) return false;
+  uint8_t buf[256];
+  for(size_t left = in.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if((size_t)in.read(buf,n) != n || spiffsWrite(tmp.c_str(), buf, n, left != in.size()) != n) return false;
+    left -= n;
+  }
+  return spiffsRename(tmp.c_str(), dest + 11);
 }
 
 int32_t parseSemanticVersion(const char * ver){

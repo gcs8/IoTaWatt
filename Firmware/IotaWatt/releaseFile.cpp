@@ -6,6 +6,8 @@
 #include "IotaWatt.h"
 #endif
 #include "releaseVersion.h"
+#include "settings.h"
+#include "configFile.h"
 #include "releaseKey.h"
 #ifdef IOTAWATT_LOCAL_RELEASE_KEY
 #error "IOTAWATT_LOCAL_RELEASE_KEY is now IOTAWATT_RELEASE_KEY (releaseKey.h)"
@@ -191,6 +193,7 @@ static bool releaseAuthentic(const uint8_t* sha, const uint8_t* trailer, bool al
         // The update key: 32 bytes, stored as 64 hex digits in IOTA_UPDATE_KEY_PATH (never served).
 
 bool readUpdateKey(uint8_t* key){
+  Settings::recover(F(IOTA_UPDATE_KEY_PATH));
   File f = SD.open(IOTA_UPDATE_KEY_PATH, FILE_READ);
   if( ! f) return false;
   char hex[65] = {0};
@@ -342,8 +345,25 @@ bool copyUpdate(String version){
   uint8_t* buff = new uint8_t [buffSize];
   File inFile;
   while(inFile = updtDir.openNextFile()){
-    if(strcmp_ci(inFile.name(),"config.txt") == 0 && SD.exists(inFile.name())){
+    String name = inFile.name();
+    name.toLowerCase();
+    // A missing config can be the gap between renames. Never seed defaults
+    // over a user's settings or recovery files during an upgrade.
+    if(name.startsWith(F("config")) || name.startsWith(F("tables.txt."))){
       inFile.close();
+      continue;
+    }
+    if(name == F("tables.txt")){
+      bool ok = Settings::stage(name, inFile);
+      inFile.close();
+      File tmp = SD.open(F("tables.txt.tmp"));
+      ConfigFile parsed;
+      ok = ok && parsed.parse(tmp) && parsed.tables();
+      tmp.close();
+      if(!ok || !Settings::publish(name)){
+        delete[] buff;
+        return false;
+      }
       continue;
     }
     log("Updater: Installing %s", inFile.name());

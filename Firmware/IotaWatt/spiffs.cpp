@@ -14,18 +14,24 @@
  * 
  * ****************************************************************************************************************/
 
-bool spiffsMounted = false;
+static int8_t mountState = 0;
 
-//*************************************Format the SPIFFS FS ****************************************************
-bool spiffsFormat(){
-    uint32_t startTime = millis();
-    bool created = SPIFFS.format();
-    return created;
-}
-//************************************* Mount the SPIFFS FS ****************************************************
 bool spiffsBegin(){
-    if(spiffsMounted) return true;
-    return spiffsMounted = SPIFFS.begin();
+    // begin() normally formats a damaged filesystem. Latch failure for this
+    // boot so later reads and writes cannot retry with the core defaults.
+    if(!mountState) mountState = SPIFFS.setConfig(SPIFFSConfig{false}) && SPIFFS.begin() ? 1 : -1;
+    return mountState > 0;
+}
+
+bool spiffsRename(const char* from, const char* to){
+    if(!spiffsBegin()) return false;
+    String prev = String(to) + ".prev";
+    if(prev.length() != strlen(to)+5) return false;
+    if(SPIFFS.exists(to)){
+        if(SPIFFS.exists(prev) && !SPIFFS.remove(prev)) return false;
+        if(!SPIFFS.rename(to, prev.c_str())) return false;
+    }
+    return SPIFFS.rename(from, to);
 }
 //************************************* Write a file to the SPIFFS****************************************************
 size_t spiffsWrite(const char* path, String contents, bool append){
@@ -49,6 +55,7 @@ String spiffsRead(const char* path){
     String contents;
     if(file){
        contents = file.readString();
+       if(contents.length() != file.size()) contents = String();
        file.close(); 
     }
     return contents;

@@ -15,7 +15,9 @@ inline bool sdPathSafe(const char* path){
   if( ! path || path[0] != '/') return false;
   const char* name = path + 1;                  // start of the current component
   for(const char* p = path + 1; ; p++){
-    if(*p == '\\') return false;
+    // Reject generated FAT short-name aliases (including the .prev and
+    // .tmp generations). Their spelling bypasses long-name access checks.
+    if(*p == '\\' || *p == '~') return false;
     if(*p != '/' && *p != 0) continue;
     size_t len = p - name;
     if(len == 0){

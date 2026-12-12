@@ -257,6 +257,56 @@ static void test_no_admin_password_is_open(void){
   TEST_ASSERT_TRUE(auth(authUser));
 }
 
+static void test_password_commit_cuts(){
+  const char* path = "/iotawatt/auth.txt";
+  const String old = bin2hex(adminH1,16), next = calcH1("admin",deviceName,"changed");
+  userH1 = new uint8_t[16]{};
+  localAccess = true;
+  TEST_ASSERT_TRUE(authSavePwds());
+  int length = SD.open(path).size();
+  for(int cut = -5; cut <= length; ++cut){
+    SD.reset();
+    hex2bin(adminH1, old.c_str(), 16);
+    TEST_ASSERT_TRUE(authSavePwds());
+    hex2bin(adminH1, next.c_str(), 16);
+    TEST_ASSERT_TRUE(interruptedSave(cut, []{ return authSavePwds(); }));
+    server.reset(); authLoadPwds();
+    TEST_ASSERT_FALSE(auth(authAdmin));
+    TEST_ASSERT_NOT_NULL(adminH1);
+    TEST_ASSERT_TRUE(bin2hex(adminH1,16) == old || bin2hex(adminH1,16) == next);
+    TEST_ASSERT_NOT_NULL(userH1);
+    TEST_ASSERT_TRUE(localAccess);
+    TEST_ASSERT_EQUAL_INT(length, SD.open(path).size());
+  }
+  hex2bin(adminH1, next.c_str(), 16);
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_EQUAL_STRING(next.c_str(), bin2hex(adminH1,16).c_str());
+  delete[] adminH1; adminH1 = nullptr;
+  TEST_ASSERT_TRUE(authSavePwds()); // explicit clear, not a lost file
+  authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+}
+
+static void test_missing_or_corrupt_password_denies_admin(){
+  server.reset(); authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin)); // fresh
+  hostReadFail = true;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin)); // directory unreadable
+  hostReadFail = false;
+  SD.mkdir("/iotawatt");
+  authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(authSavePwds());
+  hostReadFail = true;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  hostReadFail = false;
+  SD.remove("/iotawatt/auth.txt");
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.create("/iotawatt/auth.txt")->size = 4;
+  authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
+  SD.reset(); authLoadPwds();
+}
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
@@ -272,5 +322,7 @@ int main(int, char**){
   RUN_TEST(test_hook_decision_reused);
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_no_admin_password_is_open);
+  RUN_TEST(test_password_commit_cuts);
+  RUN_TEST(test_missing_or_corrupt_password_denies_admin);
   return UNITY_END();
 }

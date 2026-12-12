@@ -235,6 +235,12 @@ static void test_passwords(void){
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
   postPasswords("{\"oldadmin\":\"wrong\",\"newadmin\":\"x\"}");
   TEST_ASSERT_EQUAL_STRING("Current admin password invalid.", server.responses.back().body.c_str());
+  SD.failCreate = true;
+  postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\",\"localAccess\":false}");
+  SD.failCreate = false;
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
+  TEST_ASSERT_TRUE(localAccess);
   postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\"}");       // correct: clears the passwords
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NULL(adminH1); TEST_ASSERT_NULL(userH1);
@@ -814,9 +820,15 @@ static void test_config_upload_needs_the_hash(void){
   TEST_ASSERT_EQUAL_STRING_MESSAGE("{\"old\":1}", sdText("/config+1.txt").c_str(), "the stale config was replaced");
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   server.reqHeaders["X-configSHA256"] = std::string(base64encode(configSHA256, 32).c_str());   // as the page sends it
+  upload("/config+1.txt", "{\"inputs\":[oops]}");
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt").c_str());
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  server.reqHeaders["X-configSHA256"] = base64encode(configSHA256, 32).c_str();
   upload("/config+1.txt", "{\"new\":1}");
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
   TEST_ASSERT_EQUAL_STRING("{\"new\":1}", sdText("/config+1.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"old\":1}", sdText("/config+1.txt.prev").c_str());
 }
 
 // B145: with passwords set, a configuration naming another device is refused at the upload, not kept

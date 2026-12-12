@@ -146,14 +146,7 @@ log("IoTaWatt %d.%s, %s firmware version %s, build %s", deviceMajorVersion, devi
 if(spiffsBegin()){
   log("SPIFFS mounted.");
 } else {
-  if(spiffsFormat()){
-    log("SPIFFS formated");
-    if(spiffsBegin()){
-      log("SPIFFS mounted.");
-    }
-  } else {
-    log("SPIFFS format failed");
-  }
+  log("SPIFFS unavailable; preserving flash, settings degraded.");
 }
 
 //*************************** */ Initialize the uploader registry **********************************
@@ -260,7 +253,8 @@ static void startSDServices(){
     delete[] deviceName;
     deviceName = charstar(authRealm);
   }
-  validConfig = setConfig("config.txt");
+  validConfig = setConfig(IOTA_CONFIG_PATH);
+  if(validConfig) log("Using config.txt");
   if(! validConfig){
     log("config file invalid, attempting recovery.");
     validConfig = recoverConfig();

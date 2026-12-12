@@ -110,7 +110,6 @@ extern simSolar *simsolar;
 #define IOTA_CONFIG_OLD_PATH  "/config-1.txt"
 #define IOTA_CONFIG_BAD_PATH  "/config-bad.txt"
 #define IOTA_TABLE_PATH       "/tables.txt"
-#define IOTA_NEW_TABLE_PATH   "/table+1.txt"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #define IOTA_UPDATE_HOST      "iotawatt.com"
 #define IOTA_VERSIONS_PATH    "/firmware/versions.json"

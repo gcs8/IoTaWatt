@@ -1,4 +1,6 @@
 #include "IotaWatt.h"
+#include "settings.h"
+#include "configFile.h"
 
 bool   unpackUpdate(String updateVersion);
 
@@ -330,36 +332,25 @@ uint32_t updater(struct serviceBlock* _serviceBlock) {
           // Handle response
 
       if(responseCode == 200){
-        if(SD.exists(F(IOTA_NEW_TABLE_PATH))) SD.remove(F(IOTA_NEW_TABLE_PATH));
-        File tableFile = SD.open(F(IOTA_NEW_TABLE_PATH), FILE_WRITE);
-        if(!tableFile){
-          log("Updater: Cannot create %s.", IOTA_NEW_TABLE_PATH);
-          delete request;                           // returning 0 (false) ended the updater service for good
-          request = nullptr;
-          lastVersionCheck = UTCtime();
-          state = checkAutoUpdate;
-          return UTCtime() + 60;
-        }
+        FatFile tableFile;
+        bool ok = Settings::begin(tableFile, F(IOTA_TABLE_PATH ".tmp"));
         uint8_t buf[512];
         uint32_t total = 0;
-        while(request->available()){
-          int len = request->responseRead(buf, 512);
-          total += len;
-          if(total > 32768) break;                    // S23: no larger than a valid tables file (checked below)
-          tableFile.write(buf, len);
+        while(ok && request->available()){
+          int len = request->responseRead(buf, sizeof buf);
+          ok = len > 0 && len <= (int)sizeof buf && (total += len) <= 32768 &&
+               tableFile.write(buf, len) == (size_t)len;
         }
-        tableFile.close();
-        if( ! tablesFileValid(IOTA_NEW_TABLE_PATH, latestTableVersion)){
-          log("Updater: downloaded tables rejected (not a valid tables file for %s).", displaySemanticVersion(latestTableVersion).c_str());
-          SD.remove(F(IOTA_NEW_TABLE_PATH));
+        if(!tableFile || !Settings::finish(tableFile) || !ok ||
+           !tablesFileValid(IOTA_TABLE_PATH ".tmp", latestTableVersion) ||
+           !Settings::publish(F(IOTA_TABLE_PATH))){
+          log("Updater: cannot save or validate tables for %s.", displaySemanticVersion(latestTableVersion).c_str());
           delete request;
           request = nullptr;
           lastVersionCheck = UTCtime();
           state = checkAutoUpdate;
           return UTCtime() + 60;
         }
-        SD.remove(F(IOTA_TABLE_PATH));
-        SDFS.rename(F(IOTA_NEW_TABLE_PATH), F(IOTA_TABLE_PATH));
         tableVersion = getTablesVersion();
       }
       delete request;
@@ -431,14 +422,9 @@ bool tablesFileValid(const char* path, long expectedVersion){
     tableFile.close();
     return false;
   }
-  String summary = JsonSummary(tableFile, 1);
-  tableFile.close();
-  JsonDocument Json;
-  if(deserializeJson(Json, summary)) return false;
-  JsonObject table = Json.as<JsonObject>();
-  if(table.isNull() || ! table[F("version")].is<const char*>()) return false;
-  if(parseSemanticVersion(table[F("version")].as<const char*>()) != expectedVersion) return false;
-  return table[F("VT")].is<JsonArray>() && table[F("CT")].is<JsonArray>();
+  ConfigFile parsed;
+  return parsed.parse(tableFile) && parsed.tables() &&
+         parseSemanticVersion(parsed.top[F("version")].as<const char*>()) == expectedVersion;
 }
 
 long getTablesVersion(){

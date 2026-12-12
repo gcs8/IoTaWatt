@@ -27,7 +27,9 @@ String  JsonSummary(File file, int depth){
     xbuf    JsonOut;
     
     while(file.available()){
-        _char = file.read();
+        int c = file.read();
+        if(c <= 0) return String();
+        _char = c;
         if(escape){
           varLen++;
           escape = false;
@@ -42,7 +44,7 @@ String  JsonSummary(File file, int depth){
                     escape = true;
                 }
             }
-            else if(isspace(_char)){
+            else if(isspace(c)){
                 varLen--;
                 continue;
             } 
@@ -75,22 +77,28 @@ String  JsonSummary(File file, int depth){
         }
         if(level < depth) JsonOut.print(_char);
         if(level < 0){
-            break;
+            while(file.available()){
+                int tail = file.read();
+                if(tail < 0 || !isspace(tail)) return String();
+            }
+            return JsonOut.readString();
         }
     }
-    return JsonOut.readString();
+    return String();
 }
 
 char*  JsonDetail(File file, JsonArray locator){
     bool    string = false;
     bool    escape = false;
     int segLen = jInt<int>(locator[1]);
-    char* out = new char[segLen+1];
-    char _char;
-    file.seek(jInt<int>(locator[0]));
+    if(segLen < 2 || (unsigned)segLen > file.size() || !file.seek(jInt<int>(locator[0]))) return nullptr;
+    char* out = new(std::nothrow) char[segLen+1];
+    if(!out) return nullptr;
     for(int i=0; i<segLen;){
-        _char = file.read();
-        if( ! string && isspace(_char)) continue;
+        int c = file.read();
+        if(c <= 0){ delete[] out; return nullptr; }
+        char _char = c;
+        if( ! string && isspace(c)) continue;
         if(escape){
             escape = false;
         }

@@ -8,12 +8,19 @@
 struct fspos_t { uint64_t position; uint32_t cluster; };
 class FatFile : public File {
  public:
+  bool isDir() const { return isDirectory(); }
+  bool getError() const { return hostReadFail; }
+  bool open(FatFile* dir, const char* path, int flags) {
+    if(!dir->isDir() || hostReadFail) return false;
+    std::string full = std::string(dir->name()) + "/" + path;
+    return open(full.c_str(), flags);
+  }
   bool open(const char* path, int flags) {
     if ((flags & O_EXCL) && SD.exists(path)) return false;
-    if (!(flags & O_CREAT) && !SD.exists(path)) return false;
+    if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
     static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
     _cluster = 0;
-    if (*this && seek(0)) return true;
+    if (*this && (isDir() || seek(0))) return true;
     File::close();
     return false;
   }

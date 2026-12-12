@@ -129,6 +129,24 @@ address bar, and scripts and curl (which don't send that header) are not affecte
 Browsers from before 2023 don't send `Sec-Fetch-Site`, so for them only an admin password protects the
 settings. The Status page reminds you when none is set. Setting one is recommended, but not required.
 
+## Recovering settings
+
+On the SD card, `.tmp` is staging space and `.prev` is the previous generation. Keep both when
+copying a damaged card. Boot tries `config.txt`, its previous generation, then the SPIFFS mirror
+and its previous generation. A missing primary can also be repaired from a complete temporary.
+The older `config-1.txt` and pending `config+1.txt` remain last resorts. Check the message log
+for the source and for any rejected file saved as `config-bad.txt` or a numbered variant.
+If SPIFFS won't mount, firmware leaves it unformatted. Check calibration before relying on readings:
+the flash burden override may be unavailable even though the SD configuration loads.
+
+Setting an admin password leaves a sticky `/iotawatt/auth.txt.set` marker on the card. Boot also
+creates it for a readable legacy password file. A fresh card with no credential history still starts
+open. Missing or unreadable credentials with evidence of a password lock access, except that an
+interrupted rotation can roll back to the complete password file in `.prev`. Clearing passwords
+from Setup writes an explicit reset record. Keep all generations private. To repair a locked unit,
+power it down, image the card and restore a known-good `auth.txt` offline. A replaced card or a
+legacy card that lost all evidence before migration cannot be distinguished from a fresh card.
+
 ## Contributing
 
 Contributions from the community are expected and welcome. Use the **issues** for bugs, questions about

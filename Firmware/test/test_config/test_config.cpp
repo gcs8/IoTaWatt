@@ -11,6 +11,9 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+  void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p;
+}
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
@@ -35,7 +38,7 @@ static std::string getFile(const char* path){
 }
 
 void setUp(void){
-  SD.reset(); hostLog.clear(); hostSpiffs.clear(); ESP.restarts = 0;
+  SD.reset(); hostLog.clear(); hostSpiffs.clear(); ESP.restarts = 0; VrefVolts = 2.5f;
   for(auto& u : hostUploaders) delete u.second;
   hostUploaders.clear(); hostUploaderAccept = true;
   maxInputs = 0; inputChannel = nullptr;                  // first config after "boot"
@@ -271,17 +274,20 @@ static void test_minimal_and_wrong_types(void){
   const char* cases[] = {
     "{}",
     "{\"device\":{}}",
-    "{\"device\":5,\"inputs\":{\"a\":1},\"outputs\":\"x\",\"integrators\":7,\"dstrule\":[1],\"pvoutput\":\"no\"}",
     "{\"inputs\":[1,\"a\",[2],{\"channel\":\"zero\"}],\"outputs\":[1,null,{}]}",
     "{\"outputs\":[{\"name\":1,\"units\":2,\"script\":3}]}",
   };
   for(const char* c : cases){
     setUp();
     putFile("/config.txt", c);
-    setConfig("config.txt");
+    TEST_ASSERT_TRUE(setConfig("config.txt"));
     TEST_ASSERT_NOT_NULL_MESSAGE(outputs, c);                         // B28: never null
     TEST_ASSERT_EQUAL_INT_MESSAGE(15, maxInputs, c);                  // B42: channels always exist
   }
+  putFile("/config.txt", "{\"device\":5,\"inputs\":{\"a\":1},\"outputs\":\"x\",\"integrators\":7,\"dstrule\":[1],\"pvoutput\":\"no\"}");
+  TEST_ASSERT_FALSE(setConfig("config.txt")); // wrong section types must not replace the running config
+  TEST_ASSERT_NOT_NULL(outputs);
+  TEST_ASSERT_EQUAL_INT(15, maxInputs);
 }
 
 static void test_tables_array_longer_than_100_chars(void){
@@ -425,12 +431,63 @@ static void test_integrations_generation(void){
   configIntegrators("[]");
 }
 
+static void test_config_commit_cuts(){
+  const std::string next = R"({"device":{"name":"new"},"inputs":[{"channel":0,"type":"VT","cal":12}]})";
+  for(int cut = -5; cut <= (int)next.size(); ++cut){
+    SD.reset();
+    putFile("/config.txt", FULL);
+    putFile("/config+1.txt", next);
+    TEST_ASSERT_TRUE(setConfig("config.txt"));
+    TEST_ASSERT_TRUE(interruptedSave(cut, []{ return updateConfig("config+1.txt"); }));
+    TEST_ASSERT_EQUAL_STRING("house", deviceName);
+    TEST_ASSERT_TRUE(setConfig("config.txt") || recoverConfig());
+    auto current = getFile("/config.txt");
+    TEST_ASSERT_TRUE(current == FULL || current == next);
+  }
+  putFile("/config+1.txt", next);
+  SD.failRename = true;
+  TEST_ASSERT_FALSE(updateConfig("config+1.txt"));
+  SD.failRename = false;
+  TEST_ASSERT_EQUAL_STRING(FULL, getFile("/config.txt").c_str());
+  TEST_ASSERT_TRUE(updateConfig("config+1.txt"));
+  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  TEST_ASSERT_EQUAL_STRING(next.c_str(), getFile("/config.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING(FULL, getFile("/config.txt.prev").c_str());
+  TEST_ASSERT_EQUAL_STRING("new", deviceName);
+}
+
+static void test_invalid_detail_and_fallback_order(){
+  putFile("/config.txt", FULL);
+  TEST_ASSERT_TRUE(setConfig("config.txt"));
+  std::string bad = R"({"device":{"name":"wrong"},"inputs":[{"cal":oops}]})";
+  putFile("/config+1.txt", bad);
+  TEST_ASSERT_FALSE(updateConfig("config+1.txt"));
+  TEST_ASSERT_EQUAL_STRING("house", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(9.8f, inputChannel[0]->_calibration);
+  TEST_ASSERT_EQUAL_STRING(FULL, getFile("/config.txt").c_str());
+  putFile("/config.txt", bad);
+  putFile("/config.txt.prev", FULL);
+  VrefVolts = 2.47f; // factory reference loaded by Setup
+  hostSpiffs["/config.txt"] = R"({"device":{"name":"flash"}})";
+  hostSpiffs["/config/device/burden.txt"] = "[0,24]";
+  TEST_ASSERT_TRUE(recoverConfig());
+  TEST_ASSERT_EQUAL_STRING("house", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(2000.0f / 24, inputChannel[1]->_calibration);
+  SD.reset(); putFile("/config.txt", bad); putFile("/config.txt.prev", "{");
+  TEST_ASSERT_TRUE(recoverConfig());
+  TEST_ASSERT_EQUAL_STRING("flash", deviceName);
+  TEST_ASSERT_EQUAL_FLOAT(2.47f, VrefVolts);
+  TEST_ASSERT_EQUAL_STRING("[0,24]", hostSpiffs["/config/device/burden.txt"].c_str());
+}
+
 int main(int, char**){
   for(const char* p : {"../SD/tables.txt", "SD/tables.txt", "../../SD/tables.txt"}){
     std::ifstream f(p); if(f){ std::stringstream ss; ss << f.rdbuf(); tablesText = ss.str(); break; }
   }
   if(tablesText.empty()){ printf("tables.txt not found\n"); return 1; }
   UNITY_BEGIN();
+  RUN_TEST(test_config_commit_cuts);
+  RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);
   RUN_TEST(test_full_config);

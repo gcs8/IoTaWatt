@@ -9,6 +9,8 @@
 #include "webGuard.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
+#include "settings.h"
+#include "configFile.h"
 #include "releaseVersion.h"
 
 
@@ -443,7 +445,7 @@ bool loadFromSdCard(String path){
   if(path.endsWith(F(".src"))) path = path.substring(0, path.lastIndexOf("."));
   else dataType = contentType(path, dataType);
   if( ! sdPathSafe(path.c_str())){                  // S20: what the checks below see is what SdFat opens
-    returnFail("BAD PATH", 400);
+    returnFail(F("BAD PATH"), 400);
     return true;
   }
 
@@ -461,8 +463,8 @@ bool loadFromSdCard(String path){
 
   String lowerPath = path;              // S3: the SD card (FAT) ignores case, so must these checks
   lowerPath.toLowerCase();
-  if(lowerPath == F(IOTA_AUTH_PATH) || lowerPath == F(IOTA_UPDATE_KEY_PATH)){
-    returnFail("Protected", 403);
+  if(lowerPath.startsWith(F(IOTA_AUTH_PATH)) || lowerPath.startsWith(F(IOTA_UPDATE_KEY_PATH))){
+    returnFail(F("Protected"), 403);
     return true;                          // B107: answered (false made the caller add a 404)
   }
 
@@ -564,18 +566,19 @@ void handleUploadDone(){
           // B146: no file part. A client using Digest (curl --digest) first sends the POST without a body
           // to get the challenge; answering "No file" gave it no nonce, so it gave up. The login is
           // checked first, as for any other request; only a logged-in POST without a file gets 400.
-    if(authenticate(authAdmin)) returnFail("No file", 400);
+    if(authenticate(authAdmin)) returnFail(F("No file"), 400);
   }
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
 void handleFileUpload(){
   trace(T_WEB, 11);
-  static File uploadFile;
+  static std::unique_ptr<FatFile> uploadFile;
   static String partPath;
   HTTPUpload& upload = server.upload();
   trace(T_WEB, 11, upload.status);
   if(upload.status == UPLOAD_FILE_START){
+    uploadFile.reset();
     uploadStarted = true;                 // uploadFailed stays: a failed earlier file of this POST counts
     uploadAccepted = false;
   }
@@ -596,12 +599,14 @@ void handleFileUpload(){
       upload.filename = "/" + upload.filename;
     }
     if( ! sdPathSafe(upload.filename.c_str())){      // S20
-      returnFail("BAD PATH", 400);
+      returnFail(F("BAD PATH"), 400);
       return;
     }
-    if(upload.filename.equals(F(IOTA_CONFIG_PATH)) ||
+    if(upload.filename.startsWith(F(IOTA_CONFIG_PATH)) ||
+       upload.filename.startsWith(F(IOTA_CONFIG_NEW_PATH ".")) ||
+       upload.filename.startsWith(F(IOTA_TABLE_PATH ".")) ||
        upload.filename.startsWith(F(IOTA_SYSTEM_DIR))){
-      returnFail("Protected", 403);
+      returnFail(F("Protected"), 403);
       return;
     }
     if(upload.filename.equals(F(IOTA_CONFIG_NEW_PATH))){
@@ -611,87 +616,72 @@ void handleFileUpload(){
         return;                                                           // copy could be put in place
       }
     }
-    partPath = upload.filename + F(".part");
-    SD.remove(partPath.c_str());
-    if( ! (uploadFile = SD.open(partPath.c_str(), FILE_WRITE))){
+    bool settings = upload.filename == F(IOTA_CONFIG_NEW_PATH) || upload.filename == F(IOTA_TABLE_PATH);
+    partPath = upload.filename + (settings ? F(".tmp") : F(".part"));
+    uploadFile.reset(new(std::nothrow) FatFile);
+    if(!uploadFile || partPath.length() != upload.filename.length() + (settings ? 4 : 5) ||
+       !Settings::begin(*uploadFile, partPath)){
+      uploadFile.reset();
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
     }
     uploadAccepted = true;
-  } 
-  
+  }
   else if(upload.status == UPLOAD_FILE_WRITE){
-    if(uploadFile) {
-      if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
-    }
-  } 
-  
-  else if(upload.status == UPLOAD_FILE_END){
-    if(uploadFile){
-      uploadFile.close();
-      if(uploadFailed){
+    if(uploadFile && uploadFile->write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
+  }
+  else if(upload.status == UPLOAD_FILE_END && uploadFile){
+    if(!Settings::finish(*uploadFile)) uploadFailed = true;
+    uploadFile.reset();
+    bool config = upload.filename == F(IOTA_CONFIG_NEW_PATH);
+    if(!uploadFailed && (config || upload.filename == F(IOTA_TABLE_PATH))){
+      File candidate = SD.open(partPath);
+      ConfigFile parsed;
+      uint8_t hash[32];
+      if(!parsed.parse(candidate) || (config ? !hashFile(hash, candidate) : !parsed.tables())){
+        candidate.close();
         SD.remove(partPath.c_str());
-        return;
+        uploadAccepted = false;
+        return returnFail(F("Invalid settings file"), 400);
       }
-      if(SD.exists(upload.filename.c_str())){
-        File old = SD.open(upload.filename.c_str());
-        bool directory = old && old.isDirectory();
-        if(old) old.close();
-        if(directory){                    // a directory of that name: refuse, keep everything as it was
+      candidate.close();
+      // B145: reject a different Digest realm before rotating even the pending file.
+      JsonArray device = parsed.top[F("device")];
+      if(config && adminH1 && deviceName && !device.isNull()){
+        std::unique_ptr<char[]> text(parsed.take(device));
+        JsonDocument doc;
+        bool invalid = deserializeJson(doc, text.get()) != DeserializationError::Ok;
+        String name = jStr(doc[F("name")]);
+        if(invalid || (name.length() && !name.equals(deviceName))){
+          log("Restore refused: passwords bind the device name.");
           SD.remove(partPath.c_str());
-          uploadFailed = true;
+          uploadAccepted = false;
+          server.send(409, txtPlain_P, F("This configuration is for another device (a different name). With passwords set, the name can't change: remove the passwords to restore it."));
           return;
         }
-        SD.remove(upload.filename.c_str());
       }
-      if( ! uploadPutInPlace(partPath.c_str(), upload.filename.c_str())){
-        SD.remove(partPath.c_str());
-        uploadFailed = true;
-        return;
+      uploadFailed = !Settings::publish(upload.filename);
+      if(config && !uploadFailed){
+        server.sendHeader(F("X-configSHA256"), base64encode(hash, 32));
+        getNewConfig = true; // Loop changes the live hash only after config.txt commits
       }
-      if(upload.filename.equals(F(IOTA_CONFIG_NEW_PATH))){
-        File newConfig = SD.open(upload.filename.c_str());
-        if(newConfig){
-              // B145: a configuration naming another device can't be adopted while passwords are set: the
-              // name is the Digest realm, so configDevice() keeps the current one. Keeping it in RAM only
-              // would leave the other name on the SD card (shown on the Setup page, and "name stays" at
-              // every boot), so the upload is refused and the staged file removed: nothing changes.
-
-          bool nameKept = false;
-          if(adminH1 && deviceName){
-            String summary = JsonSummary(newConfig, 1);
-            JsonDocument topDoc; deserializeJson(topDoc, summary);
-            JsonArray deviceLoc = topDoc[F("device")].as<JsonArray>();   // the locator setConfig uses
-            char* deviceText = deviceLoc.isNull() ? nullptr : JsonDetail(newConfig, deviceLoc);   // whole section
-            JsonDocument nameDoc;
-            deserializeJson(nameDoc, deviceText ? deviceText : "{}");
-            String name = jStr(nameDoc[F("name")]);
-            delete[] deviceText;
-            nameKept = name.length() && ! name.equals(deviceName);
-            if(nameKept){
-              log("Restore refused: the configuration names %s; this device is %s and has passwords set (the name is part of the login). Remove them to rename.", name.c_str(), deviceName);
-            }
-          }
-          if(nameKept){
-            newConfig.close();
-            SD.remove(upload.filename.c_str());
-            uploadAccepted = false;                  // handleUploadDone() sends nothing more
-            server.send(409, txtPlain_P, F("This configuration is for another device (a different name). With passwords set, the name can't change: remove the passwords to restore it."));
-            return;
-          }
-          hashFile(configSHA256, newConfig);
-          newConfig.close();
-          server.sendHeader("X-configSHA256", base64encode(configSHA256, 32));
-          getNewConfig = true;
-        }
+    } else if(!uploadFailed){
+      if(SD.exists(upload.filename)){
+        File old = SD.open(upload.filename);
+        uploadFailed = !old || old.isDirectory();
+        old.close();
+        if(!uploadFailed) uploadFailed = !SD.remove(upload.filename.c_str());
       }
+      if(!uploadFailed) uploadFailed = !uploadPutInPlace(partPath.c_str(), upload.filename.c_str());
     }
+    if(uploadFailed) SD.remove(partPath.c_str());
   } else if(upload.status == UPLOAD_FILE_ABORTED){
     if(uploadFile){
-      uploadFile.close();
+      uploadFile->close();
+      uploadFile.reset();
       SD.remove(partPath.c_str());
     }
-    uploadAccepted = uploadFailed = uploadStarted = false;      // the core calls no final handler after this
+    uploadAccepted = uploadFailed = uploadStarted = false;
     log("WebServer: Upload aborted: %s", upload.filename.c_str());
   }
 }
@@ -748,28 +738,28 @@ void deleteRecursive(String path){
 
 void handleDelete(){
   trace(T_WEB,9); 
-  if(server.args() == 0) return returnFail("BAD ARGS");
+  if(server.args() == 0) return returnFail(F("BAD ARGS"));
   String path = server.arg(0);
-  if( ! sdPathSafe(path.c_str())) return returnFail("BAD PATH", 400);     // S20
+  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
-    if( ! spiffsRemove(path.substring(11).c_str())) return returnFail("BAD PATH", 400);   // as for the SD card
+    if( ! spiffsRemove(path.substring(11).c_str())) return returnFail(F("BAD PATH"), 400);   // as for the SD card
     returnOK();
     return;
   } 
     if(path == "/" || !SD.exists((char *)path.c_str())) {
-    returnFail("BAD PATH", 400);
+    returnFail(F("BAD PATH"), 400);
     return;
   }
 
   String lowerPath = path;              // the SD card (FAT) ignores case, so must this check
   lowerPath.toLowerCase();
-  if(lowerPath == F(IOTA_CONFIG_PATH) || 
+  if(lowerPath.startsWith(F(IOTA_CONFIG_PATH)) ||
      lowerPath == (F(IOTA_CURRENT_LOG_PATH)) ||
      lowerPath == (F(IOTA_HISTORY_LOG_PATH)) ||
-     lowerPath == (F(IOTA_AUTH_PATH)) ||
+     lowerPath.startsWith(F(IOTA_AUTH_PATH)) || lowerPath.startsWith(F(IOTA_UPDATE_KEY_PATH)) ||
      lowerPath == F("/iotawatt") || lowerPath == F(IOTA_SYSTEM_DIR))   // the directory holding all of them
   {
-    returnFail("Restricted File", 403);
+    returnFail(F("Restricted File"), 403);
     return;
   }
   deleteRecursive(path);
@@ -778,19 +768,19 @@ void handleDelete(){
 
 void handleCreate(){
   trace(T_WEB,10); 
-  if(server.args() == 0) return returnFail("BAD ARGS");
+  if(server.args() == 0) return returnFail(F("BAD ARGS"));
   String path = server.arg(0);
-  if( ! sdPathSafe(path.c_str())) return returnFail("BAD PATH", 400);     // S20
+  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
-    if(spiffsFileExists(path.substring(11).c_str())) return returnFail("BAD PATH");
+    if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();
     return;
   } 
 
   if(path == "/" || SD.exists((char *)path.c_str())) {
-    returnFail("BAD PATH", 400);
+    returnFail(F("BAD PATH"), 400);
     return;
   }
 
@@ -808,15 +798,15 @@ void handleCreate(){
 
 void printDirectory() {
   trace(T_WEB,7); 
-  if(!server.hasArg("dir")) return returnFail("BAD ARGS");
+  if(!server.hasArg("dir")) return returnFail(F("BAD ARGS"));
   String response;
   String path = server.arg("dir");
-  if( ! sdPathSafe(path.c_str())) return returnFail("BAD PATH", 400);     // S20
+  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith("/esp_spiffs")){
     response = spiffsDirectory(path.substring(11));
   }
   else {
-    if(path != "/" && !SD.exists((char *)path.c_str())) return returnFail("BAD PATH");
+    if(path != "/" && !SD.exists((char *)path.c_str())) return returnFail(F("BAD PATH"));
     Dir dir = SDFS.openDir(path);
     JsonDocument jsonDoc;
     JsonArray array = jsonDoc.to<JsonArray>();
@@ -871,11 +861,11 @@ void handlePasswords(){
     return;
   }
   if(adminH1){
-    if( ! request["oldadmin"].is<const char*>()){
+    if( ! request[F("oldadmin")].is<const char*>()){
       server.send(400, txtPlain_P, F("Current admin password required."));
       return;
     }
-    String testH1 = calcH1("admin", deviceName, request["oldadmin"].as<const char*>());
+    String testH1 = calcH1("admin", deviceName, request[F("oldadmin")].as<const char*>());
     if( adminH1 && ! testH1.equals(bin2hex(adminH1,16))){
       server.send(400, txtPlain_P, F("Current admin password invalid."));
       return;
@@ -891,31 +881,38 @@ void handlePasswords(){
     return;
   }
   if( ! request[F("newadmin")].isNull()){
-    delete[] adminH1;
-    adminH1 = nullptr;
-    delete[] userH1;
-    userH1 = nullptr;
-    String newAdmin = request[F("newadmin")].as<const char*>();
-    if(newAdmin.length()){
-      String newAdminH1 = calcH1("admin", deviceName, request["newadmin"].as<const char*>());
+    uint8_t* oldAdmin = adminH1;
+    uint8_t* oldUser = userH1;
+    bool oldLocal = localAccess;
+    adminH1 = userH1 = nullptr;
+    const char* newAdmin = request[F("newadmin")].as<const char*>();
+    if(*newAdmin){
+      String newAdminH1 = calcH1("admin", deviceName, newAdmin);
       adminH1 = new uint8_t[16];
       hex2bin(adminH1, newAdminH1.c_str(), 16);
     } 
-    if( ! request[F("newuser")].isNull()){
-      String newAdmin = request["newuser"].as<const char*>();
-      if(newAdmin.length()){
-        String newUserH1 = calcH1("user", deviceName, request["newuser"].as<const char*>());
+    if(adminH1 && !request[F("newuser")].isNull()){
+      const char* newUser = request[F("newuser")].as<const char*>();
+      if(*newUser){
+        String newUserH1 = calcH1("user", deviceName, newUser);
         userH1 = new uint8_t[16];
         hex2bin(userH1, newUserH1.c_str(), 16);
       } 
     }
     if( ! request[F("localAccess")].isNull()){
-      localAccess = jBool(request["localAccess"]);
+      localAccess = jBool(request[F("localAccess")]);
     }
     if(authSavePwds()){
+      delete[] oldAdmin;
+      delete[] oldUser;
       server.send(200, txtPlain_P, F("Passwords reset."));
       log("New passwords saved.");
     } else {
+      delete[] adminH1;
+      delete[] userH1;
+      adminH1 = oldAdmin;
+      userH1 = oldUser;
+      localAccess = oldLocal;
       server.send(400, txtPlain_P, F("Error saving passwords."));
       log("Password save failed.");
     } 
@@ -1145,7 +1142,7 @@ void handleCommand(){
   trace(T_WEB,2); 
   if(server.arg(F("safemode")) == F("exit")){
     // authAdmin alone also admits an unconfigured device. Require an actual Digest login.
-    if(!adminH1 || !auth(authAdmin)) return returnFail("Admin login required", 403);
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
     Boot::retry();
     return returnOK();
   }
@@ -1614,7 +1611,7 @@ void handleUpdateKey(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String key = server.arg(F("key"));
   if(key.length() == 0){
-    SD.remove(IOTA_UPDATE_KEY_PATH);
+    if(!Settings::erase(F(IOTA_UPDATE_KEY_PATH))) return returnFail(F("Cannot remove key"), 500);
     log("Updater: update key removed.");
     server.send(200, txtPlain_P, F("Update key removed."));
     return;
@@ -1628,14 +1625,10 @@ void handleUpdateKey(){
     server.send(400, txtPlain_P, F("The update key must be 64 hexadecimal digits (32 random bytes). Use Generate."));
     return;
   }
-  SD.remove(IOTA_UPDATE_KEY_PATH);
-  File f = SD.open(IOTA_UPDATE_KEY_PATH, FILE_WRITE);
-  if( ! f){
+  if(!Settings::replace(F(IOTA_UPDATE_KEY_PATH), key.c_str(), 64)){
     server.send(500, txtPlain_P, F("Cannot write the update key."));
     return;
   }
-  f.write((const uint8_t*)key.c_str(), 64);
-  f.close();
   log("Updater: update key set.");
   server.send(200, txtPlain_P, F("Update key set."));
 }

@@ -3,6 +3,7 @@
 // library's SHA256/Ed25519.
 #pragma once
 #include "host_iotawatt.h"
+#include "jsonSplit.cpp"
 #include <SHA256.h>
 #include <Ed25519.h>
 

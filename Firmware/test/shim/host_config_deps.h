@@ -39,12 +39,16 @@ inline IotaLog   Current_log;
 String JsonSummary(File file, int depth);
 char*  JsonDetail(File file, JsonArray locator);
 #ifndef IOTAWATT_HOST_REAL_UTILITIES
-inline void hashFile(uint8_t* sha, File) { memset(sha, 0, 32); }
+inline bool hashFile(uint8_t* sha, File) { memset(sha, 0, 32); return true; }
 #endif
 
 // SPIFFS in memory
 inline std::map<std::string, std::string> hostSpiffs;
 inline bool   spiffsFileExists(const char* p) { return hostSpiffs.count(p); }
+inline bool spiffsRename(const char* from, const char* to) {
+  if(!hostSpiffs.count(from)) return false;
+  hostSpiffs[to] = hostSpiffs[from]; hostSpiffs.erase(from); return true;
+}
 inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
 inline size_t spiffsWrite(const char* p, String c, bool append = false) {
   if (append) hostSpiffs[p] += c.str(); else hostSpiffs[p] = c.str(); return c.length();

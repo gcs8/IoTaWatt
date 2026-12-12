@@ -1,4 +1,5 @@
 #include "Emoncms_uploader.h"
+#include "../settings.h"
 Uploader *emoncms = nullptr;
 
 /*****************************************************************************************
@@ -21,10 +22,12 @@ static uint32_t emoncmsTargetHash(const String& target){
 }
 
 static uint32_t emoncmsReadPosition(uint32_t targetHash){
+    Settings::recover(F(EMONCMS_POSITION_FILE));
     File f = SD.open(EMONCMS_POSITION_FILE, FILE_READ);
     if( ! f) return 0;
     char buf[24] = {0};
-    f.read((uint8_t*)buf, sizeof(buf) - 1);
+    size_t n = f.size();
+    if(!n || n >= sizeof buf || (size_t)f.read((uint8_t*)buf, n) != n) return 0;
     f.close();
     char* end;
     uint32_t position = strtoul(buf, &end, 10);
@@ -32,14 +35,10 @@ static uint32_t emoncmsReadPosition(uint32_t targetHash){
     return position;
 }
 
-static void emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
-    SD.remove(EMONCMS_POSITION_FILE);
-    File f = SD.open(EMONCMS_POSITION_FILE, FILE_WRITE);
-    if( ! f) return;
+static bool emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
     char buf[24];
     int n = snprintf(buf, sizeof(buf), "%u %08x", lastSent, targetHash);
-    f.write((uint8_t*)buf, n);
-    f.close();
+    return n > 0 && n < (int)sizeof buf && Settings::replace(F(EMONCMS_POSITION_FILE), buf, n);
 }
 
 uint32_t Emoncms_uploader::positionTarget(){
@@ -350,8 +349,8 @@ uint32_t Emoncms_uploader::handle_checkWrite_s(){
         if((!_encrypted && response.startsWith("ok")) || (_encrypted && response.startsWith(_base64Sha))){
             _lastSent = _lastPost; 
             if(_encrypt && _lastSent - _lastSaved >= EMONCMS_POSITION_SAVE_S){
-                emoncmsSavePosition(_lastSent, positionTarget());
-                _lastSaved = _lastSent;
+                if(emoncmsSavePosition(_lastSent, positionTarget())) _lastSaved = _lastSent;
+                else log("Emoncms: position not saved");
             }
             _state = write_s;
             trace(T_Emoncms,93);

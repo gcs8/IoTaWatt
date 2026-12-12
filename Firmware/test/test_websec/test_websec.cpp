@@ -46,7 +46,7 @@ void tearDown(void){}
 static void test_sd_path_safe(void){
   for(const char* ok : {"/", "/index.htm", "/iotawatt/", "/iotawatt/iotamsgs.txt", "/graphs/a b.txt", "/esp_spiffs/x.txt"})
     TEST_ASSERT_TRUE_MESSAGE(sdPathSafe(ok), ok);
-  for(const char* bad : {"", "index.htm", "//iotawatt/auth.txt", "/iotawatt//auth.txt", "/iotawatt/auth.txt.",
+  for(const char* bad : {"", "index.htm", "/CONFIG~1.PRE", "/iotawatt/AUTHTX~1.TMP", "//iotawatt/auth.txt", "/iotawatt//auth.txt", "/iotawatt/auth.txt.",
                          "/iotawatt/auth.txt ", "/iotawatt./auth.txt", "/./config.txt", "/../config.txt",
                          "/a/..", "/config.txt.", "/a\\b", "/...", "/x. /y"})
     TEST_ASSERT_FALSE_MESSAGE(sdPathSafe(bad), bad);

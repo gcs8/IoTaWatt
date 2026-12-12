@@ -6,6 +6,9 @@
 #include "detail/mimetable.h"
 #endif
 #include "auth.h"
+#include "settings.h"
+
+static bool authUnavailable = false;
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
 static bool       authDebug = false;
@@ -139,7 +142,9 @@ bool auth(authLevel level){
     authDecide(authMethodName(server.method()), server.uri(), server.header(FPSTR(AUTH_HEADER)),
                (uint32_t)server.client().remoteIP());
   }
-  if( ! adminH1 || level == authNone) return true;
+  if(level == authNone) return true;
+  if(authUnavailable) return false;
+  if(!adminH1) return true;
   if(level == authUser) return authRequest.localRead || authRequest.who != authWhoNobody;
   return authRequest.who == authWhoAdmin;
 }
@@ -283,33 +288,84 @@ String calcH1(const char* username, const char* realm, const char* password){
   return md5.toString();
 }
 
-static const char authFilePath[] PROGMEM = "/IoTaWatt/auth.txt";
-
-// B144: the device name at the time the passwords were set. It is the Digest realm, so the hashes only
-// match a device with that name; saved with them, the boot can keep the name a configuration copied
-// onto the SD card would otherwise change (which locked every login out).
 char* authRealm = nullptr;
 
-bool  authSavePwds(){
-  String pwdsFilePath(FPSTR(authFilePath));
-  SD.remove(pwdsFilePath.c_str()); 
-  if( ! adminH1){    
-    return true;
+// Sticky evidence for first saves and legacy cards (which have no .prev).
+// A deliberate reset is an explicit committed record, never a missing file.
+static bool markProtected(){
+  String marker(F(IOTA_AUTH_PATH ".set"));
+  if(SD.exists(marker)) return true;
+  FatFile out;
+  return out.open(marker.c_str(), O_RDWR | O_CREAT | O_EXCL) && Settings::finish(out);
+}
+
+bool authSavePwds(){
+  String path(F(IOTA_AUTH_PATH));
+  if(!adminH1) return Settings::replace(path, "disabled\n", 9);
+  const char* realm = deviceName ? deviceName : "";
+  if(strchr(realm, '\n')) return false;
+  String data = String(F("realm:")) + realm + '\n' + bin2hex(adminH1,16);
+  if(userH1) data += bin2hex(userH1,16);
+  if(localAccess) data += char(1);
+  size_t expected = 7 + strlen(realm) + (userH1 ? 64 : 32) + localAccess;
+  return expected <= 1024 && data.length() == expected &&
+         Settings::stage(path, (const uint8_t*)data.c_str(), expected) &&
+         markProtected() && Settings::publish(path);
+}
+
+// SD.exists() also returns false on an I/O error. Only grant first-boot
+// access after a clean directory lookup, including the parent directory.
+static bool noPasswordHistory(){
+  FatFile root, dir, entry;
+  if(!root.open("/", O_RDONLY)) return false;
+  if(!dir.open(&root, "iotawatt", O_RDONLY)) return !root.getError();
+  if(!dir.isDir()) return false;
+  for(const char* name : {"auth.txt", "auth.txt.set", "auth.txt.prev", "auth.txt.tmp"}){
+    if(entry.open(&dir, name, O_RDONLY) || dir.getError()) return false;
   }
-  File pwdsFile = SD.open(pwdsFilePath.c_str(), FILE_WRITE);
-  if( ! pwdsFile){
-    return false;
+  return true;
+}
+
+static bool readPasswords(){
+  String path(F(IOTA_AUTH_PATH));
+  bool interrupted = !SD.exists(path) && SD.exists(F(IOTA_AUTH_PATH ".tmp"));
+  // Don't resurrect a revoked password (or an earlier reset) just because
+  // the current file was lost. Only roll back an interrupted rotation.
+  if(interrupted && SD.exists(F(IOTA_AUTH_PATH ".prev"))){
+    File prev = SD.open(F(IOTA_AUTH_PATH ".prev"));
+    if(!prev || prev.size() < 32) return false;
+    prev.close();
+    Settings::recover(path);
   }
-  pwdsFile.printf("realm:%s\n", deviceName ? deviceName : "");     // B144: read back before the config
-  pwdsFile.write(bin2hex(adminH1,16).c_str());
-  if(userH1){
-    pwdsFile.write(bin2hex(userH1,16).c_str());
+  File file = SD.open(path, FILE_READ);
+  if(!file){
+    return !interrupted && noPasswordHistory();
   }
-  if(localAccess){
-    pwdsFile.write(1);
+  if(file.isDirectory() || !file.size() || file.size() > 1024) return false;
+  String contents = file.readString();
+  if(contents.length() != file.size() || strlen(contents.c_str()) != file.size()) return false;
+  file.close();
+  if(contents == F("disabled\n")) return !interrupted;
+  int start = 0;
+  if(contents.startsWith(F("realm:"))){
+    start = contents.indexOf('\n') + 1;
+    if(!start) return false;
   }
-  pwdsFile.close();
-  return true; 
+  int n = contents.length() - start;
+  bool lan = n && contents[start+n-1] == 1;
+  if(lan) --n;
+  if(n != 32 && n != 64) return false;
+  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return false;
+  if(!markProtected()) log("Auth: cannot persist password marker.");
+  if(start) authRealm = charstar(contents.substring(6, start-1).c_str());
+  adminH1 = new uint8_t[16];
+  hex2bin(adminH1, contents.c_str()+start, 16);
+  if(n == 64){
+    userH1 = new uint8_t[16];
+    hex2bin(userH1, contents.c_str()+start+32, 16);
+  }
+  localAccess = lan;
+  return true;
 }
 
 void authLoadPwds(){
@@ -320,31 +376,8 @@ void authLoadPwds(){
   delete[] authRealm;
   authRealm = nullptr;
   localAccess = false;
-  String pwdsFilePath(FPSTR(authFilePath));
-  File pwdsFile = SD.open(pwdsFilePath.c_str(), FILE_READ);
-  if( ! pwdsFile){
-    return;
-  }
-  String contents = pwdsFile.readString();
-  pwdsFile.close();
-  if(contents.startsWith(F("realm:"))){                  // B144; older files have no line and no realm
-    int end = contents.indexOf('\n');
-    authRealm = charstar(contents.substring(6, end < 0 ? contents.length() : end).c_str());
-    contents = end < 0 ? String("") : contents.substring(end + 1);
-  }
-  if(contents.length() >= 32){                           // admin H1, then optionally user H1, then 0x01
-    adminH1 = new uint8_t[16];
-    hex2bin(adminH1, contents.c_str(), 16);
-    int at = 32;
-    if(contents.length() >= 64 && (contents.length() == 64 || contents.length() == 65)){   // hex, not 0x01
-      userH1 = new uint8_t[16];
-      hex2bin(userH1, contents.c_str() + at, 16);
-      at += 32;
-    }
-    if(contents.length() > (unsigned)at && contents[at] == 1){
-      localAccess = true;
-    }
-  }
+  authUnavailable = !readPasswords();
+  if(authUnavailable) log("Auth: credentials unavailable, access locked. Repair SD offline.");
 }
 
 int     authCount(){

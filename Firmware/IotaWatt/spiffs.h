@@ -1,6 +1,6 @@
 #pragma once
 
-bool    spiffsFormat();
+bool    spiffsRename(const char* from, const char* to);
 bool    spiffsBegin();
 bool    spiffsFileExists(const char* path);
 bool    spiffsRemove(const char* path);

@@ -34,6 +34,7 @@ inline uint8_t   publicKey[32];
 inline char*     deviceName = (char*)"IotaWatt";
 inline const char hexcodes_P[] = "0123456789abcdef";                 // as common.cpp
 inline const char base64codes_P[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+inline bool spiffsRename(const char*, const char*) { return true; }
 inline bool      spiffsFileExists(const char*) { return false; }
 inline int       hostSpiffsWrites = 0;          // counted: tests check what reaches the ESP filesystem
 inline size_t    spiffsWrite(const char*, String, bool = false) { hostSpiffsWrites++; return 0; }
