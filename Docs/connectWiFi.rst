@@ -23,34 +23,21 @@ section `Device Configuration <devConfig.html>`__
 New connection
 --------------
 
-If the IoTaWatt has never been connected to a WiFi network (new),
-or the last used network is not available, the ESP8266 will enter
-AP (Access Point) mode when powered-up (not on a software restart).
-This state is indicated when the LED flashes the 
-three color sequence RED-GREEN-GREEN.
-It will broadcast an SSID recognizable by the 
-prefix ``iota`` followed by a unique number.
-Connect to it using a smartphone or tablet.  
-Use the password ``IotaWatt`` (case sensitive).
-If the device was previously configured and the 
-device name was changed,
-that new name will be the password required in this step.
+With no saved network the IoTaWatt offers a setup hotspot for two minutes, then waits a
+minute before offering it again. With a saved network it starts measuring without waiting
+for Wi-Fi. It retries in the background and offers the hotspot only after 30 minutes offline.
+It keeps trying the saved network during setup and closes the hotspot on connection or
+after two minutes. A prolonged outage does not reboot the monitor.
 
-After connecting, a page will be rendered with several choices.  Select ``Configure WiFi``.
+Connect to ``iota`` followed by a number. The password is the device name (case sensitive),
+or ``IotaWatt`` for a new unit or a name outside the 8 to 63 byte password range.
+Open ``http://192.168.4.1/`` if the setup page does not appear. Use the administrator
+login if one is set. The SD card must be available to check the login. Set an administrator
+password in normal use: the hotspot password alone is not private.
 
-A few seconds may elapse while the IoTaWatt scans for the local networks,
-then another page will be rendered allowing you to select one of the listed
-networks, or specify another network not listed.
-
-Note that the IotaWatt only supports 2.4 GHz wireless networks. If you have a 5 GHz
-only network you can either enable 2.4 GHz on it, or create a separate (optionally hidden)
-network on 2.4 GHz for the IotaWatt to use.
-
-Select your network and enter the password, then save. Once connected,
-the new WiFi network credentials will be saved and the device 
-will continue it's
-startup procedure.  If you see another LED sequence, refer to 
-the `troubleshooting <troubleshooting.html>`__ section.
+Enter the name and password for a 2.4 GHz network. Leave the password empty only for an
+open network. The IoTaWatt tries for a minute and saves the new credentials only after it
+gets an IP address. Otherwise it returns to the saved settings.
 
 When the LED glows dull green, proceed to the next step
 `Device Configuration  <devConfig.html>`__
@@ -67,14 +54,12 @@ range), it goes back to the network it was on, so a mistake doesn't leave it unr
 connects, find it on the new network by its name (``http://<device name>.local``) or the address your
 router gives it.
 
-Where one network has several access points, the IoTaWatt also moves by itself to one that is clearly
-stronger; see the roaming setting in `Device Configuration <devConfig.html>`_.
+Where one network has several access points, you can enable moves to a clearly stronger one; see the roaming setting in `Device Configuration <devConfig.html>`_.
 
 Forgetting the network (setup mode)
 -----------------------------------
 
 To set the IoTaWatt up from scratch on a network you can't reach from here (for example before moving
 it to another building), use ``Tools → Wi-Fi``, ``Forget Wi-Fi (setup mode)``, ``Disconnect``. The
-IoTaWatt disconnects and keeps measuring. The next time it is powered up and can't connect, it offers
-its setup hotspot (``iota`` and a number; the password is the device name), as described in
-`New connection`_ above.
+IoTaWatt disconnects and keeps measuring. It offers the setup hotspot described in
+`New connection`_ above without a power cycle.
