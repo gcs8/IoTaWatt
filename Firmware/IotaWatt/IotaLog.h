@@ -58,7 +58,7 @@ class IotaLog
 	  }
 	
 	~IotaLog(){
-    IotaFile.close();
+    end();
     delete[] _path;
     delete[] _cacheKey;
     delete[] _cacheSerial;
@@ -70,6 +70,13 @@ class IotaLog
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
     int end();
+
+    // Successful readAt: logical FAT steps (upper bound on flagged contiguous
+    // files), not sector fetches. Counters wrap and never drive correctness.
+    struct SeekStats {
+      uint32_t lastLinks = 0, restores = 0, slices = 0, hits = 0;
+    };
+    const SeekStats& seekStats() const { return _stats; }
     
     boolean  isOpen();
     uint32_t firstKey();
@@ -122,6 +129,29 @@ class IotaLog
 
   private:
     int reconcile();
+    void invalidate();
+    bool seekTo(uint32_t pos, uint32_t* links = nullptr);
+    void remember();
+    int ioError();
+
+    // Two full-size tables in BSS. Optional, heap-created 32-byte integration
+    // logs keep a smaller private index, not another 512 bytes each.
+    static constexpr uint32_t smallSlots = 16, fullSlots = 128;
+    uint32_t _small[smallSlots];
+    struct DatalogIndex {
+      bool claimed;
+      uint32_t extra[fullSlots - smallSlots];
+      IotaLogRecord hot;
+    };
+    static DatalogIndex _tables[2];
+    DatalogIndex* _index = nullptr;
+    uint32_t& checkpoint(uint32_t i){
+      return i < smallSlots ? _small[i] : _index->extra[i - smallSlots];
+    }
+    uint32_t slotCount() const { return _index ? fullSlots : smallSlots; }
+    uint32_t _count = 0, _stride = 0, _clusterBytes = 0;
+    SeekStats _stats;
+    bool _writerSaved = false;
 };
 
 #endif

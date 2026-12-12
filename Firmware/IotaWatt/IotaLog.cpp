@@ -21,10 +21,101 @@ struct LogHeader {
 	}
 };
 
+// The two datalogs own their tables only while open. No implicit sharing
+// between handles, even when two paths, sizes and cluster numbers match.
+IotaLog::DatalogIndex IotaLog::_tables[2];
+
+void IotaLog::invalidate(){
+	_stride = _count = 0;
+	_writerSaved = false;
+	if(_index) _index->hot.UNIXtime = 0;
+}
+
+int IotaLog::ioError(){
+	invalidate();
+	return IO_ERROR;
+}
+
+// At an exact cluster boundary SdFat's cursor belongs to the PRECEDING
+// cluster. Save only observed fspos_t values at k * stride. Growth past
+// the table doubles the stride by retaining every second observation.
+void IotaLog::remember(){
+	uint32_t here = IotaFile.curPosition();
+	if(here / _stride != _count + 1 || here % _stride) return;
+	fspos_t cursor;
+	IotaFile.fgetpos(&cursor);
+	checkpoint(_count++) = cursor.cluster;
+	if(_count == slotCount()){
+		_count /= 2;
+		for(uint32_t i = 0; i < _count; ++i) checkpoint(i) = checkpoint(2*i + 1);
+		_stride *= 2;
+	}
+}
+
+// Cooperate on *all* long seeks, including recovery's mandatory tail probe.
+// Harvest that walk instead of adding a boot scan. After a fault start at
+// zero: even the live cursor can be half-advanced by a failed sector read.
+bool IotaLog::seekTo(uint32_t pos, uint32_t* links){
+	if(!_stride){
+		if(!IotaFile.seekSet(0)) return false;
+		uint32_t slots = slotCount();
+		_stride = (IotaFile.fileSize() / _clusterBytes / slots + 1) * _clusterBytes;
+	}
+	if(!pos) return IotaFile.seekSet(0);
+	uint32_t here = IotaFile.curPosition();
+	uint32_t target = (pos - 1) / _clusterBytes;
+	uint32_t current = here ? (here - 1) / _clusterBytes : 0;
+	if(current == target && here / _stride <= _count){
+		if(!IotaFile.seekSet(pos)) return false;
+		remember();
+		return true;
+	}
+
+	// A checkpoint can beat a long forward walk too (e.g. anchor -> now).
+	uint32_t k = min(_count, pos / _stride);
+	if(current > target || here < k * _stride || here / _stride > _count){
+		here = k * _stride;
+		if(k){
+			fspos_t cursor = {here, checkpoint(k - 1)};
+			IotaFile.fsetpos(&cursor);
+			++_stats.restores;
+		} else if(!IotaFile.seekSet(0)) return false;
+		current = here ? (here - 1) / _clusterBytes : 0;
+	}
+	if(links) *links = target - current;
+	uint32_t start = millis(), slice = current;
+	while(here < pos){
+		// Check elapsed time at most eight links apart. Neither seekSet
+		// nor a single card operation is preemptible. Keep offsets 32-bit
+		// even on a nearly 4 GiB volume by comparing before multiplying.
+		uint32_t stop = min(current + 8, slice + 64);
+		uint32_t next = target > stop ? (stop + 1) * _clusterBytes : pos;
+		if(next / _stride > _count) next = (_count + 1) * _stride;
+		if(!IotaFile.seekSet(next)) return false;
+		here = next;
+		remember();
+		current = (here - 1) / _clusterBytes;
+		if(current - slice >= 64 || millis() - start >= 4){
+			++_stats.slices;
+			yield();
+			slice = current;
+			start = millis();
+		}
+	}
+	return true;
+}
+
 bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
+	_stats.lastLinks = 0;
 	// A partial overwrite can leave a plausible header on an old payload.
 	if(_partial && pos == position(_firstSerial, _capacity)) return false;
-	return IotaFile.seekSet(pos) && IotaFile.read((uint8_t*)data, size) == size;
+	if(!seekTo(pos, &_stats.lastLinks) || IotaFile.read((uint8_t*)data, size) != size){
+		invalidate();
+		return false;
+	}
+	if(pos) _stats.lastLinks += (pos + size - 1) / _clusterBytes - (pos - 1) / _clusterBytes;
+	remember();
+	return true;
 }
 
 int IotaLog::begin(const char* path){
@@ -46,11 +137,26 @@ int IotaLog::begin(const char* path){
 		}
 	}
 	if(!IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR)) return IO_ERROR;
+	_clusterBytes = SD.clusterSize();
+	if(!_clusterBytes){
+		IotaFile.close();
+		return IO_ERROR;
+	}
+	auto claimIndex = [this](){
+		if(_recordSize != sizeof(IotaLogRecord)) return;
+		for(auto& index : _tables){
+			if(index.claimed) continue;
+			index.claimed = true;
+			_index = &index;
+			break;
+		}
+	};
+	claimIndex();
 	_resync = _partial = _ackRecovered = _firstPending = false;
 	int rc = recover();
 	if(rc){
 		// An I/O error says nothing about the contents. Retry without moving the file.
-		if(!IotaFile.close() || rc == IO_ERROR) return IO_ERROR;
+		if(end() != OK || rc == IO_ERROR) return IO_ERROR;
 		String damaged = String(_path) + ".damaged-" + String(localTime());
 		if(SD.exists(damaged) || !SDFS.rename(_path, damaged.c_str())){
 			_degraded = true;
@@ -60,6 +166,7 @@ int IotaLog::begin(const char* path){
 		}
 		log("IotaLog: damaged log saved as %s", damaged.c_str());
 		if(!IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL)) return IO_ERROR;
+		claimIndex();
 		_physicalSize = 0;
 	}
 	_syncedKey = _lastKey;
@@ -98,6 +205,7 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 // quarantine, never guess the bounds or serve a rejected slot. The legacy
 // format has no checksum to distinguish plausible forged data from samples.
 int IotaLog::recover(){
+	invalidate();
 	_physicalSize = IotaFile.fileSize();
 	if(!_physicalSize) return OK;
 	const uint32_t slots = _physicalSize / _recordSize;
@@ -250,6 +358,14 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 		_firstKey = lowKey = first.key;
 	}
 	if(key < lowKey && lowSerial > _firstSerial) return OUT_OF_RANGE;
+	// Physical records are immutable until evicted. Never serve a relabelled
+	// gap or let an old lap alias its replacement at the same offset.
+	if(_index && key && _index->hot.UNIXtime == key && _index->hot.serial >= lowSerial &&
+	   _index->hot.serial <= highSerial && key >= lowKey && key <= highKey){
+		++_stats.hits;
+		publish(callerRecord, _index->hot);
+		return OK;
+	}
 	for(uint32_t i=0; i<_cacheSize; i++){
 		if(_cacheSerial[i] < lowSerial) continue;
 		uint32_t cacheKey = _cacheKey[i];
@@ -307,6 +423,13 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 		if(rc == CORRUPT && serial == _firstGood) rc = readThrough(&rec, serial, 1);
 		if(rc) return rc;
 	}
+	// HA repeats the local midnight anchor and often uses the last poll's
+	// Current endpoint as its next start. Admit only exact validated keys.
+	// UTC quarter hours cover local midnight across modern time zones.
+	// A minute-aligned query end should not displace the History anchor.
+	bool anchor = _interval == 60 && key < _lastKey && key % 900 == 0;
+	bool endpoint = _interval == 5 && key == _lastKey;
+	if(_index && key == rec.UNIXtime && (anchor || endpoint)) _index->hot = rec;
 	publish(callerRecord, rec);
 	callerRecord->UNIXtime = key;
 	return key > _lastKey || key < _firstKey ? OUT_OF_RANGE : OK;
@@ -322,6 +445,9 @@ int IotaLog::readNext(IotaLogRecord* callerRecord){
 }
 
 int IotaLog::end(){
+	invalidate();
+	if(_index) _index->claimed = false;
+	_index = nullptr;
 	_degraded = false;
 	return IotaFile.close() ? OK : IO_ERROR;
 }
@@ -376,10 +502,12 @@ int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 int IotaLog::reconcile(){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
+	if(IotaFile.fileSize() < _physicalSize) return ioError();
 	if(!_resync) return OK;
+	invalidate();
 	uint32_t previous = _lastKey;
 	if(!IotaFile.sync()) return IO_ERROR;
-	if(int rc = recover()) return rc;
+	if(int rc = recover()){ invalidate(); return rc; }
 	for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
 	_ackRecovered = _lastKey > previous;
 	_syncedKey = _lastKey;
@@ -405,14 +533,16 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	IotaLogRecord rec;
 	memcpy(&rec, callerRecord, _recordSize);
 	rec.serial = serial;
-	if(!IotaFile.seekSet(pos)) return IO_ERROR;
+	if(!seekTo(pos)) return ioError();
 	_resync = _partial = capacity != 0;
-	if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
+	if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+	remember();
 	_partial = false;
 	if(!capacity && pos == _physicalSize && _preformat){
 		rec = IotaLogRecord();
 		for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
-			if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return IO_ERROR;
+			if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+			remember();
 		}
 	}
 
@@ -420,18 +550,20 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	// update only once per minute of data (12 Current records, one History).
 	bool syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
 	if(_lastKey != _syncedKey) _resync = true;
-	if(syncDue && !IotaFile.sync()) return IO_ERROR;
+	if(syncDue && !IotaFile.sync()) return ioError();
 
 	if(capacity){
 		// Restore the writer position without walking the FAT back after the probe.
 		uint32_t first = serial + 1 - capacity;
 		fspos_t writer;
 		IotaFile.fgetpos(&writer);
+		_writerSaved = true;
 		LogHeader oldest;
 		uint32_t start = max(first, uint32_t(_firstGood));
 		uint32_t minKey = _firstKey + (_firstPending || first > uint32_t(_firstGood));
 		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit);
-		IotaFile.fsetpos(&writer);
+		if(_writerSaved) IotaFile.fsetpos(&writer);
+		_writerSaved = false;
 		if(rc) return rc;
 		_capacity = capacity;
 		_firstSerial = first;

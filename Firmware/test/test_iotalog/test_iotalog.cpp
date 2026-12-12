@@ -685,6 +685,141 @@ static void test_quarantine_preserves_unrecoverable_log(void){
   TEST_ASSERT_TRUE(d->pages == original);
 }
 
+// Synthetic noon poll. Current's six-record lookback straddles a cluster;
+// History serves minute-aligned anchors. Compare every payload byte against
+// a plain FatFile. Reopen on a different chain without changing logical data.
+static void test_fat_seek_budget(){
+  for(uint32_t bytes : {32768u, 4096u}) for(bool history : {false, true}){
+    SD.clusterBytes = bytes;
+    uint32_t n = history ? 4131061 : 6307200, interval = history ? 60 : 5;
+    uint32_t oldest = history ? 0 : n - 125;
+    uint32_t now = 1797076800 + (history ? 0 : 15);
+    auto file = SD.create(PATH);
+    file->size = n * 256;
+    file->generator = [=](uint64_t pos, uint8_t* out, size_t len){
+      while(len){
+        IotaLogRecord r;
+        uint32_t slot = pos / 256, off = pos % 256;
+        r.serial = slot < oldest ? slot + n : slot;
+        r.UNIXtime = now - (oldest + n - 1 - r.serial) * interval;
+        r.logHours = r.serial / 3600.0;
+        r.accum2[14] = r.serial * 9.25;
+        size_t chunk = min(len, sizeof(r) - off);
+        memcpy(out, (uint8_t*)&r + off, chunk);
+        pos += chunk; out += chunk; len -= chunk;
+      }
+    };
+    IotaLog log(256, interval);
+    for(uint32_t step : {1u, 129u}){
+      FatFile::step = step;
+      FatFile::maxSeek = FatFile::links = 0;
+      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+      unsigned boot = FatFile::links, longest = FatFile::maxSeek;
+      TEST_ASSERT_TRUE(boot <= 2 * file->size / bytes);
+      TEST_ASSERT_TRUE(log.seekStats().slices >= boot / 128);
+      for(uint32_t key : {history ? 1797033600u : now - 30, 1767225600u}){
+        if(!history && key == 1767225600u) continue;
+        uint32_t end = (oldest + n - 1) % n;
+        uint32_t target = end - (now - key) / interval;
+        FatFile plain;
+        IotaLogRecord expected, actual;
+        TEST_ASSERT_TRUE(plain.open(PATH, O_RDONLY));
+        TEST_ASSERT_TRUE(plain.seekSet((end + 1) * 256));
+        FatFile::links = 0;
+        TEST_ASSERT_TRUE(plain.seekSet(target * 256));
+        TEST_ASSERT_EQUAL_INT(256, plain.read((uint8_t*)&expected, 256));
+        unsigned before = FatFile::links;
+        for(int poll = 0; poll < 2; ++poll){
+          if(history){
+            actual.UNIXtime = log.lastKey();
+            TEST_ASSERT_EQUAL_INT(0, log.readKey(&actual));
+          } else TEST_ASSERT_EQUAL_INT(0, log.readSerial(&actual, log.lastSerial()));
+          uint32_t hits = log.seekStats().hits;
+          FatFile::links = 0;
+          actual.UNIXtime = key;
+          TEST_ASSERT_EQUAL_INT(0, log.readKey(&actual));
+          TEST_ASSERT_EQUAL_MEMORY(&expected, &actual, 256);
+          printf("FAT %u step=%u key=%u boot=%u max=%u poll=%d %u -> %u\n",
+                 bytes, step, key, boot, longest, poll, before, unsigned(FatFile::links));
+          TEST_ASSERT_TRUE(FatFile::links <= 1 + file->size / bytes / 128);
+          if(history && poll){
+            TEST_ASSERT_EQUAL_UINT32(0, FatFile::links);
+            TEST_ASSERT_EQUAL_UINT32(hits + 1, log.seekStats().hits);
+          } else TEST_ASSERT_EQUAL_UINT32(FatFile::links, log.seekStats().lastLinks);
+        }
+      }
+      TEST_ASSERT_TRUE(longest <= 8);
+      TEST_ASSERT_EQUAL_UINT32(0, FatFile::stale);
+      TEST_ASSERT_EQUAL_INT(0, log.end());
+    }
+  }
+  SD.clusterBytes = 32768;
+  FatFile::step = 1;
+}
+
+// Force multiple stride doublings from empty. The next poll's start is the
+// previous endpoint. After each fault change the chain under the fake so a
+// single stale fsetpos (including a writer restore) is detectable.
+static void test_checkpoint_lifetime(){
+  SD.clusterBytes = 4096;
+  FatFile::step = 129;
+  IotaLog log(256, 5, 1, 24);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  auto file = SD.data(PATH);
+  const int n = 17280;
+  for(int i = 0; i < n - 6; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  IotaLogRecord start, r;
+  start.UNIXtime = log.lastKey();
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&start));
+  for(int i = n - 6; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  unsigned reads = file->reads;
+  r.UNIXtime = log.lastKey() - 30;
+  TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+  TEST_ASSERT_EQUAL_MEMORY(&start, &r, sizeof r);
+  TEST_ASSERT_EQUAL_UINT32(reads, file->reads);
+
+  auto check = [&](int serial){
+    IotaLogRecord expected;
+    expected.serial = serial;
+    expected.UNIXtime = T0 + 5 * serial;
+    expected.logHours = expected.UNIXtime / 5.0;
+    TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, serial));
+    TEST_ASSERT_EQUAL_MEMORY(&expected, &r, sizeof r);
+    TEST_ASSERT_EQUAL_UINT32(0, FatFile::stale);
+  };
+  check(0);
+  FatFile::links = 0;
+  check(n - 1);
+  TEST_ASSERT_TRUE(FatFile::links <= 16);
+  for(bool seek : {true, false}){
+    file->failSeek = seek;
+    file->shortRead = !seek;
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.readSerial(&r, n / 2));
+    file->failSeek = file->shortRead = false;
+    ++FatFile::first;
+    FatFile::seekMs = 4;
+    unsigned slices = log.seekStats().slices;
+    check(n - 1);
+    TEST_ASSERT_TRUE(log.seekStats().slices - slices >= 128);
+    FatFile::seekMs = 0;
+    check(n / 2);
+  }
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
+  check(n);
+  check(n - 1);
+  file->failSync = true;
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, log.lastKey() + 60));
+  file->failSync = false;
+  ++FatFile::first;
+  check(n - 1);  // forces reconcile and recovery
+  TEST_ASSERT_EQUAL_INT(n + 1, log.lastSerial());
+  file->size -= 256;
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.readSerial(&r, n - 1));
+  SD.clusterBytes = 32768;
+  FatFile::first = 128;
+  FatFile::step = 1;
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_new_log_is_empty);
@@ -720,5 +855,7 @@ int main(int, char**){
   RUN_TEST(test_huge_wrapped_log_over_2GB);
   RUN_TEST(test_setDays_clamps);
   RUN_TEST(test_reopen_does_not_leak_path);
+  RUN_TEST(test_fat_seek_budget);
+  RUN_TEST(test_checkpoint_lifetime);
   return UNITY_END();
 }
