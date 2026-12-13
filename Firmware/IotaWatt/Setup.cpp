@@ -259,11 +259,11 @@ void endLedCycle(){
 
 void ledBlink(){
   if(wifiPortalActive()) return;       // loop drives the setup indication
-  digitalWrite(greenLed, LOW);
+  // GPIO0 is ADC0 CS. Never select it from a timer, even with bad config
+  // (the web server can still be using the card). Blink red only.
   digitalWrite(redLed, LOW);
   if(ledColor[ledCount] == 0) ledCount = 0;
   if(ledColor[ledCount] == 'R')digitalWrite(redLed, HIGH);
-  else if(ledColor[ledCount] == 'G')digitalWrite(greenLed, HIGH);
   ledCount++;
 }
 

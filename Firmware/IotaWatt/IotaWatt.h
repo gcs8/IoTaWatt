@@ -174,11 +174,11 @@ struct EEprom {
 
 #define LED_CONNECT_WIFI            "R.G.G..."              // Connecting to WiFi, AP active
 #define LED_CONNECT_WIFI_NO_RTC     "R.R.G..."              // Connecting to WiFi, AP active, nofail
-#define LED_SD_INIT_FAILURE         "G.R.R..."              // SD initialization failed
-#define LED_DUMPING_LOG             "R.G.R..."              // Dtatlog damage, creating diagnostic file
+#define LED_SD_INIT_FAILURE         "R.R..."                // SD initialization failed
+#define LED_DUMPING_LOG             "R.R.R.R.R..."          // Data log damage, creating diagnostic file
 #define LED_HALT                    "R.R.R..."              // Fatal error, IoTaWatt halted
-#define LED_NO_CONFIG               "G.R.R.R..."            // No configuration file found
-#define LED_BAD_CONFIG              "G.R.R.G..."            // Could not parse config file
+#define LED_NO_CONFIG               "R..."                  // No configuration file found
+#define LED_BAD_CONFIG              "R.R.R.R..."            // Could not parse config file
 #define LED_UPDATING                "R.G."                  // Downloading new release
 
       // ADC descriptors
@@ -186,7 +186,6 @@ struct EEprom {
 #define ADC_BITS 12
 #define ADC_RANGE 4096      // 2^12
 
-extern uint32_t firstCrossUs;          // Time cycle at usec resolution for phase calculation
 extern uint32_t lastCrossUs;
 extern uint32_t bingoTime;
 
@@ -297,7 +296,6 @@ extern const char     base64codes_P[];
 
 extern uint32_t sumVsq;                           // sampleCycle will compute these while collecting samples    
 extern uint32_t sumIsq;
-extern int32_t  sumVI;
 extern int16_t  samples;                          // Number of samples taken in last sampling
 extern int16_t  Vsample [MAX_SAMPLES];            // voltage/current pairs during sampling
 extern int16_t  Isample [MAX_SAMPLES];

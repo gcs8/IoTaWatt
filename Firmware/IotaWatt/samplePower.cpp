@@ -1,13 +1,65 @@
 #include <new>
 #include "IotaWatt.h"
+#include "adcBus.h"
+
+static SampleResult measureVoltage(uint8_t channel, float calibration, float& volts);
+static uint16_t pendingFaults;
+
+// Coalesce even transient faults. Never write the SD message log in the
+// sampling path or when another device is selected. Bit i means input i.
+void reportSampleFaults(){
+  static uint32_t last;
+  uint32_t now = millis();
+  if(IotaInputChannel::cappedAges && AdcBus::idle()){
+    log("Bucket age capped at 1h: inputs mask 0x%04x", unsigned(IotaInputChannel::cappedAges));
+    IotaInputChannel::cappedAges = 0;
+  }
+  if(pendingFaults && now && (!last || now - last >= 3600000u) && AdcBus::idle()){
+    last = now;
+    log("ADC fault: skipped inputs mask 0x%04x", unsigned(pendingFaults));
+    pendingFaults = 0;
+  }
+}
+
+static void skipSample(IotaInputChannel* input, SampleResult reason){
+  // Only a good reading or known zero ends a hold. An interruption is
+  // neither evidence of a rail/busy fault nor evidence of recovery.
+  bool suspect = reason == BadBias || reason == SpiBusy;
+  if(suspect && input->_holdCycles < 3) ++input->_holdCycles;
+  if(reason == Interrupted || (suspect && input->_holdCycles < 3)){
+    // Persistent half-cycle asymmetry can otherwise hold stale watts forever.
+    constexpr uint8_t maxMisses = 128; // scheduled visits, not individual VT retries
+    if(input->_missedVisits < maxMisses) ++input->_missedVisits;
+    if(input->_missedVisits < maxMisses) return;
+    // Don't overwrite a more specific ADC fault with a missing-cycle alarm.
+    auto fault = input->_sampleFault;
+    if(fault == BadAref || fault == BadBias || fault == SpiBusy) return;
+    reason = NoValidCycle;
+  }
+
+  // Close the healthy interval before suppressing accrual through recovery.
+  if(input->_sampleFault == SampleOK) input->ageBuckets(millis());
+  if(reason == NoVoltage){
+    if(input->_type == channelTypeVoltage){
+      input->setHz(0);
+      input->setVoltage(0);
+    } else {
+      input->setPower(0, 0);
+      input->_reversed = false;
+    }
+    input->_sampleFault = NoVoltage;
+    return; // switched-off VT, not an ADC fault
+  }
+  input->_sampleFault = reason;
+  pendingFaults |= 1u << input->_channel;
+  ++sampleSkips;
+}
   
   /***************************************************************************************************
   *  samplePower()  Sample a channel.
   *  
   ****************************************************************************************************/
 void samplePower(int channel, int overSample){
-  uint32_t timeNow = millis();
-
   trace(T_POWER,0,channel);
   if( ! inputChannel[channel]->isActive()){
     return;
@@ -17,10 +69,12 @@ void samplePower(int channel, int overSample){
 
   trace(T_POWER,0);
   if(inputChannel[channel]->_type == channelTypeVoltage){
-    float VRMS = sampleVoltage(channel, inputChannel[channel]->_calibration);
-    if(VRMS >= 0.0){
-      inputChannel[channel]->setVoltage(VRMS);                                                                        
-    }
+    float VRMS;
+    auto input = inputChannel[channel];
+    SampleResult result = measureVoltage(channel, input->_calibration, VRMS);
+    if(result != SampleOK) skipSample(input, result);
+    else if(VRMS >= 0.0) input->setVoltage(VRMS);
+    else skipSample(input, Interrupted); // no publishable voltage this visit
     return;
   }
 
@@ -42,17 +96,14 @@ void samplePower(int channel, int overSample){
   double _Vrms = 0;
   double _VA = 0;
 
-  int16_t* VsamplePtr = Vsample;
   int16_t* IsamplePtr = Isample;
    
         // Invoke high speed sample collection.
         // If it fails, return.
  
-  if(int rtc = sampleCycle(Vchannel, Ichannel)) {
+  if(SampleResult rtc = sampleCycle(Vchannel, Ichannel)) {
     trace(T_POWER,2);
-    if(rtc == 2){
-      Ichannel->setPower(0.0, 0.0);
-    }
+    skipSample(Ichannel, rtc);
     return;
   }          
       
@@ -60,7 +111,9 @@ void samplePower(int channel, int overSample){
         // Input voltage is further attenuated with voltage dividing resistors (Vadj_3).
         // So ratio of voltage at ADC vs line is calibration * Vadj_3.
     
-  double Vratio = Vchannel->_calibration * Vadj_3 * getAref(Vchan) / double(ADC_RANGE);
+  float Vref = getAref(Vchan);
+  if(Vref <= 0) return skipSample(Ichannel, Vref < 0 ? SpiBusy : BadAref);
+  double Vratio = Vchannel->_calibration * Vadj_3 * Vref / double(ADC_RANGE);
 
         // Compute Vrms from raw samples
 
@@ -68,7 +121,9 @@ void samplePower(int channel, int overSample){
   
         // Iratio is straight Amps/ADC volt.
   
-  double Iratio = Ichannel->_calibration * getAref(Ichan) / double(ADC_RANGE);
+  float Iref = getAref(Ichan);
+  if(Iref <= 0) return skipSample(Ichannel, Iref < 0 ? SpiBusy : BadAref);
+  double Iratio = Ichannel->_calibration * Iref / double(ADC_RANGE);
 
         // Compute Irms from raw samples
 
@@ -96,9 +151,12 @@ void samplePower(int channel, int overSample){
 
   int16_t rawV;
   int16_t rawI;  
-  double _sumVI = 0;
-  double _sumVsq = 0;
-  double _sumIsq = 0;
+  // Products are integers. Sum exactly, then convert once: worst case
+  // 999 * 2048^2 exceeds signed 32 bits but is exact in double.
+  int64_t _sumVI = 0;
+  int64_t _sumVsq = 0;
+  // Phase correction changes only V. Reuse the exact current sum of
+  // squares (<= 999 * 2048^2, fits uint32_t) and its RMS.
             
   Isample[samples] = Isample[0];
   Vsample[samples] = Vsample[0];      
@@ -108,16 +166,14 @@ void samplePower(int channel, int overSample){
     rawV = Vsample[Vindex]; 
     rawV += int(stepFraction * (Vsample[Vindex + 1] - Vsample[Vindex]));
     _sumVsq += rawV * rawV;
-    _sumIsq += rawI * rawI;
     _sumVI += rawV * rawI;      
     IsamplePtr++;
-    Vindex = ++Vindex % samples;
+    if(++Vindex == samples) Vindex = 0;
   }
 
         // Compute Vrms, Irms, Power, etc.
 
   _Vrms = Vratio * sqrt((double)_sumVsq / samples);
-  _Irms = Iratio * sqrt((double)_sumIsq / samples);
   _watts = Vratio * Iratio * ((double)_sumVI / samples);
   _VA = _Vrms * _Irms;
 
@@ -144,27 +200,6 @@ void samplePower(int channel, int overSample){
   return;
 }
 
-//**********************************************************************************************
-//
-//        readADC(uint8_t channel)
-//
-//**********************************************************************************************
-
-int readADC(uint8_t channel){ 
-  uint32_t align = 0;               // SPI requires out and in to be word aligned                                                                 
-  uint8_t ADC_out [4] = {0, 0, 0, 0};
-  uint8_t ADC_in  [4] = {0, 0, 0, 0};  
-  uint8_t ADCselectPin;
-  
-  SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0));  // SD may have changed this
-  ADCselectPin = ADC_selectPin[inputChannel[channel]->_addr >> 3];    
-  ADC_out[0] = 0x18 | (inputChannel[channel]->_addr & 0x07);
-  digitalWrite(ADCselectPin, LOW);                  // Lower the chip select
-  SPI.transferBytes(ADC_out, ADC_in, 3);            // Do business
-  digitalWrite(ADCselectPin, HIGH);                 // Raise the chip select to deselect and reset
-  return (word(ADC_in[1] & 0x3F, ADC_in[2]) >> (14 - ADC_BITS)); // Put the result together and return
-}
-
 /****************************************************************************************************
  * sampleVoltage() is used to sample just voltage and is also used by the voltage calibration handler.
  * It uses sampleCycle specifying the voltage channel for both channel parameters thus 
@@ -172,23 +207,24 @@ int readADC(uint8_t channel){
  * It returns the voltage corresponding to the supplied calibration factor
  ****************************************************************************************************/
 float sampleVoltage(uint8_t Vchan, float Vcal){
-  IotaInputChannel* Vchannel = inputChannel[Vchan];
-  uint32_t sumVsq = 0;
+  float volts;
+  SampleResult result = measureVoltage(Vchan, Vcal, volts);
+  if(result == NoVoltage) return 0;
+  return result == SampleOK ? volts : -1.0f;
+}
+
+static SampleResult measureVoltage(uint8_t Vchan, float Vcal, float& volts){
+  auto input = inputChannel[Vchan];
   int retries = 0;
-  while(int rtc = sampleCycle(Vchannel, Vchannel)){
-    if(rtc == 2){
-      return 0.0;
-    }
-    if(retries ++ > 3){
-      return -1.0;
-    }
+  while(SampleResult rtc = sampleCycle(input, input)){
+    if(rtc != Interrupted || retries++ > 3) return rtc;
   }
-  for(int i=0; i<samples; i++){  
-    sumVsq += Vsample[i] * Vsample[i];
-    sumVsq += Isample[i] * Isample[i];
-  }
-  double Vratio = Vcal * Vadj_3 * getAref(Vchan) / double(ADC_RANGE);
-  return  Vratio * sqrt((double)(sumVsq / (samples * 2)));
+  float ref = getAref(Vchan);
+  if(ref <= 0) return ref < 0 ? SpiBusy : BadAref;
+  double Vratio = Vcal * Vadj_3 * ref / double(ADC_RANGE);
+  // The integer division before sqrt is part of the existing calibration.
+  volts = Vratio * sqrt((double)((sumVsq + sumIsq) / (samples * 2)));
+  return SampleOK;
 }
 //**********************************************************************************************
 //
@@ -196,23 +232,17 @@ float sampleVoltage(uint8_t Vchan, float Vcal){
 //
 //**********************************************************************************************
 
-float getAref(int channel) { 
-  uint32_t align = 0;               // SPI requires out and in to be word aligned                                                                 
-  uint8_t ADC_out [4] = {0, 0, 0, 0};
-  uint8_t ADC_in  [4] = {0, 0, 0, 0};  
-  uint8_t ADCselectPin;
-  
-  SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0));  // SD may have changed this
-  ADCselectPin = ADC_selectPin[inputChannel[channel]->_aRef >> 3];    
-  ADC_out[0] = 0x18 | (inputChannel[channel]->_aRef & 0x07);            
+static float reference(const AdcBus& bus, int channel){
+  int value = bus.read(inputChannel[channel]->_aRef);
+  if(value < 0) return -1; // SPI timeout, distinct from an invalid reference
+  if(value == 0 || value == ADC_RANGE - 1) return 0;
+  float volts = VrefVolts * ADC_RANGE / value;
+  return volts >= 2.8f && volts <= 3.6f ? volts : 0;
+}
 
-  digitalWrite(ADCselectPin, LOW);                  // Lower the chip select
-  SPI.transferBytes(ADC_out, ADC_in, 3);            // Start reading the results
-  digitalWrite(ADCselectPin, HIGH);                 // Raise the chip select to deselect and reset
-                                                    // Put the result together and return
-  uint16_t ADCvalue = (word(ADC_in[1] & 0x3F, ADC_in[2]) >> (14 - ADC_BITS));
-  if(ADCvalue == 4095 | ADCvalue == 0) return 0;    // no ADC
-  return VrefVolts * ADC_RANGE / ADCvalue;  
+float getAref(int channel){
+  AdcBus bus;
+  return bus ? reference(bus, channel) : -1;
 }
 
 //**********************************************************************************************
@@ -292,12 +322,10 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
   int32_t sumC = 0;
   int32_t samples = 0;
 
-  int32_t Iwait = 0;
-  int32_t Cwait = 0;
-
-  SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0));
- 
-  rawI = (readADC(Ichan) << 2) - offsetI;                    // Prime the pump
+  AdcBus bus;
+  int prime = bus ? bus.read(Ichannel->_addr) : -1;
+  if(prime < 0){ delete[] isamples; return -998.0; }
+  rawI = (prime << 2) - offsetI;
   samples = 0;
 
           // Sample to get offsets
@@ -322,8 +350,7 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
           lastI = rawI;
           crossGuard--;    
           
-        while(SPI1CMD & SPIBUSY) {}                                         // Loop till SPI completes
-        GPOS = ADC_CselectMask;                                             // digitalWrite(ADC_CselectPin, HIGH); Deselect the ADC 
+        if(!bus.finish(ADC_CselectMask)){ delete[] isamples; return -999.0; }
         rawC = (word(*fifoPtr8 & 0x01, *(fifoPtr8+1)) << 5) + ((*(fifoPtr8+2) & 0xE0) >> 3) - offsetC;
         if(Creverse) rawC = -rawC;
 
@@ -337,14 +364,11 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
         SPI1CMD |= SPIBUSY;
                
           if((uint32_t)(millis()-startMs)>timeoutMs){                   // Something is wrong
-            GPOS = ADC_IselectMask;                                     // ADC select pin high 
             delete[] isamples;                               
-            Serial.printf("crosscount %d, samples %d\r\n", crossCount, samples);                                              
             return -998.0;  
           }
         
-        while(SPI1CMD & SPIBUSY) {}                                 
-        GPOS = ADC_IselectMask;
+        if(!bus.finish(ADC_IselectMask)){ delete[] isamples; return -999.0; }
         rawI = (word(*fifoPtr8 & 0x01, *(fifoPtr8+1)) << 5) + ((*(fifoPtr8+2) & 0xE0) >> 3) - offsetI;                           // digitalWrite(ADC_IselectPin, HIGH);  Deselect the ADC                       
         if(Ireverse) rawI = -rawI;
 
@@ -374,7 +398,9 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
 
   offsetI += sumI / samples;
   offsetC = offsetI;
-  rawI = (readADC(Ichan) << 2) - offsetI;                 // Prime the pump
+  prime = bus.read(Ichannel->_addr);
+  if(prime < 0){ delete[] isamples; return -999.0; }
+  rawI = (prime << 2) - offsetI;
   sumI = sumC = samples = 0;
   crossCount = 0;
   crossGuard = 10;
@@ -414,8 +440,7 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
           
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {Cwait++;}                                         // Loop till SPI completes
-        GPOS = ADC_CselectMask;                                             // digitalWrite(ADC_CselectPin, HIGH); Deselect the ADC 
+        if(!bus.finish(ADC_CselectMask)){ delete[] isamples; return -999.0; }
         rawC = (word(*fifoPtr8 & 0x01, *(fifoPtr8+1)) << 5) + ((*(fifoPtr8+2) & 0xE0) >> 3) - offsetC;
         if(Creverse) rawC = -rawC;
 
@@ -437,15 +462,13 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
               // So handling needs to be robust.
         
           if((uint32_t)(millis()-startMs)>timeoutMs){                   // Something is wrong
-            GPOS = ADC_IselectMask;                                     // ADC select pin high 
             delete[] isamples;                               
             return -999.0;                                                // Return a failure
           }
                               
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {Iwait++;}                                 
-        GPOS = ADC_IselectMask;
+        if(!bus.finish(ADC_IselectMask)){ delete[] isamples; return -999.0; }
         rawI = (word(*fifoPtr8 & 0x01, *(fifoPtr8+1)) << 5) + ((*(fifoPtr8+2) & 0xE0) >> 3) - offsetI;                           // digitalWrite(ADC_IselectPin, HIGH);  Deselect the ADC                       
         if(Ireverse) rawI = -rawI;
 
@@ -476,8 +499,12 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
   double IC = sumIC / samples;
   float  phaseDiff = ((double)57.29578 * acos(IC / (Irms * Crms))) - 0.040;
   double shiftDeg = (double)shift * (360.0 * (float)cycles) / (float)samples;
-  *VPri = Irms * getAref(0) / 16384.0;
-  *VSec = Crms * getAref(0) / 16384.0;
+  float primary = reference(bus, 0);
+  if(primary <= 0) return -999.0;
+  float secondary = reference(bus, 0);
+  if(secondary <= 0) return -999.0;
+  *VPri = Irms * primary / 16384.0;
+  *VSec = Crms * secondary / 16384.0;
 
   return phaseDiff-shiftDeg; 
 } 

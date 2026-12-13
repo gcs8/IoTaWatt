@@ -4,6 +4,8 @@
 #include <IotaWatt.h>
 #endif
 
+uint16_t IotaInputChannel::cappedAges;
+
 void IotaInputChannel::reset(){
     delete[] _name;
 	_name = nullptr;
@@ -20,21 +22,34 @@ void IotaInputChannel::reset(){
     _signed = false; 
     _reverse = false;
     _double = false;
+    _sampleFault = SampleOK;
+    _holdCycles = _missedVisits = 0;
 }
 
 void IotaInputChannel::ageBuckets(uint32_t timeNow) {
-    if(timeNow > dataBucket.timeThen){
-        double elapsedHrs = double((uint32_t)(timeNow - dataBucket.timeThen)) / 3600000E0;
-        dataBucket.accum1 += dataBucket.value1 * elapsedHrs;
-        dataBucket.accum2 += dataBucket.value2 * elapsedHrs;
-        dataBucket.timeThen = timeNow;
-    }    
+    // Signed modular distance accepts a millis wrap but not a stale caller.
+    int32_t elapsed = int32_t(timeNow - dataBucket.timeThen);
+    if(elapsed <= 0) return;
+    dataBucket.timeThen = timeNow;
+    // Logger ticks during a fault and the first good sample only move time.
+    if(_sampleFault != SampleOK) return;
+    // Even the slow logger normally ages every few seconds. Never project
+    // one instantaneous reading over an arbitrarily long scheduling gap.
+    if(elapsed > 3600000){
+        elapsed = 3600000;
+        cappedAges |= 1u << _channel;
+    }
+    double elapsedHrs = double(elapsed) / 3600000E0;
+    dataBucket.accum1 += dataBucket.value1 * elapsedHrs;
+    dataBucket.accum2 += dataBucket.value2 * elapsedHrs;
 }
 
 void IotaInputChannel::setVoltage(float volts){
     if(_type != channelTypeVoltage) return;
     dataBucket.volts = volts;
     ageBuckets(millis());
+    _sampleFault = SampleOK;
+    _holdCycles = _missedVisits = 0;
 }
 
 void IotaInputChannel::setHz(float Hz){
@@ -47,6 +62,8 @@ void IotaInputChannel::setPower(float watts, float VA){
     dataBucket.watts = watts;
     dataBucket.VA = VA;
     ageBuckets(millis());
+    _sampleFault = SampleOK;
+    _holdCycles = _missedVisits = 0;
 }
 
 float IotaInputChannel::getPhase(const float var){

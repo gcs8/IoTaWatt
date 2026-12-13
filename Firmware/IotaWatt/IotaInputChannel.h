@@ -5,6 +5,11 @@ enum channelTypes:byte {channelTypeUndefined=0,
                         channelTypeVoltage=1,
                         channelTypePower=2};
 						
+// Also reported as inputs[].sample_fault. Keep existing sampleCycle codes.
+enum SampleResult : uint8_t {
+    SampleOK = 0, Interrupted = 1, NoVoltage = 2, SpiBusy = 3, BadBias = 4, BadAref = 5, NoValidCycle = 6
+};
+
 union dataBuckets {
 	  struct {
         double value1;
@@ -59,6 +64,11 @@ class IotaInputChannel {
     bool         _reverse;                    // Reverse ADC input from CT (emulate physical reverse)
     bool         _double;                     // Double power (120/240V single CT)
     
+    SampleResult _sampleFault : 4;
+    uint8_t      _holdCycles : 2;          // combined bias and SPI evidence
+    uint8_t      _missedVisits;            // includes interrupted acquisitions
+    static uint16_t cappedAges;            // input mask, logged outside acquisition
+
     IotaInputChannel(uint8_t channel)
     :_name(nullptr)
 	  ,_model(nullptr)
@@ -80,6 +90,9 @@ class IotaInputChannel {
     ,_signed(false)
     ,_reverse(false)
     ,_double(false)
+    ,_sampleFault(SampleOK)
+    ,_holdCycles(0)
+    ,_missedVisits(0)
     {}
 
 	  ~IotaInputChannel(){}
@@ -94,7 +107,7 @@ class IotaInputChannel {
     void    active(bool _active_){_active = _active_;}
     double  getVoltage(){return dataBucket.volts;}	
     double  getPower(){return dataBucket.watts;}
-    double  getPf(){return dataBucket.watts / dataBucket.VA;}
+    double  getPf(){return _sampleFault == NoVoltage ? 0 : dataBucket.watts / dataBucket.VA;}
     float   getPhase(float var);
     float   lookupPhase(int16_t* pArray, float var);
 	

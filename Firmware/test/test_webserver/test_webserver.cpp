@@ -64,6 +64,7 @@ void tearDown(void){
 }
 
 static void test_status_stats_wifi_passwords_device(void){
+  spiSkips = 13; sampleSkips = 17;
   samplesPerCycle = 643.25f; cycleSampleRate = 39.75f; frequency = 59.96f; programStartTime = hostUTC - 4185;
   hostMillis = 4185000; RTCrunning = false; RTClowBat = true;
   wifiConnectTime = hostUTC - 100; deviceName = (char*)"house";
@@ -74,6 +75,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Reimagined", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
   TEST_ASSERT_TRUE(d["stats"]["wifi_restarts"] == 3);
+  TEST_ASSERT_TRUE(d["stats"]["spi_skips"] == 13 && d["stats"]["sample_skips"] == 17);
   TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
   TEST_ASSERT_TRUE(d["stats"]["time_conflict"] == false);
   RTCrunning = true; RTClowBat = false;
@@ -87,6 +89,7 @@ static void test_status_stats_wifi_passwords_device(void){
 }
 
 static void test_status_inputs_and_outputs(void){
+  chans[1]->_sampleFault = BadAref;
   statRecord = IotaLogRecord(); statRecord.accum1[0] = 120.5; statRecord.accum2[0] = 60;
   statRecord.accum1[1] = 900; statRecord.accum2[1] = 1000;            // 900 W, 1000 VA: PF 0.9
   statRecord.accum1[2] = 1.4;                                          // |W| < 2: reported as 0
@@ -94,6 +97,8 @@ static void test_status_inputs_and_outputs(void){
   handleStatus();
   JsonDocument d = lastJson();
   JsonArray in = d["inputs"];
+  TEST_ASSERT_TRUE(in[0]["sample_fault"].isNull() && in[1]["sample_fault"] == 5);
+  chans[1]->_sampleFault = SampleOK;
   TEST_ASSERT_EQUAL_INT(3, in.size());
   TEST_ASSERT_FLOAT_WITHIN(0.01, 120.5, in[0]["Vrms"].as<float>());
   TEST_ASSERT_EQUAL_STRING("900", in[1]["Watts"].as<const char*>());   // Watts is a string in the API
@@ -102,6 +107,12 @@ static void test_status_inputs_and_outputs(void){
   JsonArray out = d["outputs"];
   TEST_ASSERT_EQUAL_STRING("Total", out[0]["name"].as<const char*>());
   TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
+  chans[0]->_sampleFault = chans[1]->_sampleFault = NoVoltage;
+  request({{"inputs", ""}}); handleStatus();
+  d = lastJson();
+  chans[0]->_sampleFault = chans[1]->_sampleFault = SampleOK;
+  TEST_ASSERT_TRUE(d["inputs"][0]["sample_fault"] == 2 && d["inputs"][0]["Vrms"] == 0);
+  TEST_ASSERT_TRUE(d["inputs"][1]["Watts"] == "0" && d["inputs"][1]["Pf"] == 0);
   statRecord.accum1[1] = INFINITY;
   request({{"inputs", ""}, {"outputs", ""}}); handleStatus();
   d = lastJson(); statRecord.accum1[1] = 900;

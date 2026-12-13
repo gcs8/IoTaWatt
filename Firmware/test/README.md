@@ -25,6 +25,7 @@ another environment's entry.
 
 | Test | Covers |
 |---|---|
+| `test_sampling` | Real SPI acquisition on simulated MCP3208 FIFOs, fault recovery, wrap, power and 720-hour energy at 49–51 and 59–61 Hz. See below. |
 | `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions, checked against values generated from ArduinoJson 5.13.4 |
 | `test_splitstr` | `splitstr` parsing, trimming and edge cases (run under AddressSanitizer) |
 | `test_ntp` | `ntpReplyPlausible()`: NTP reply validation across 2028, the 2036 NTP rollover, up to 2106 |
@@ -45,3 +46,35 @@ another environment's entry.
 | `test_spiffs` | `spiffs.cpp` (the Files page's `/esp_spiffs/` layer) on a flat SPIFFS stand-in: write/append/read, remove takes only the name given (not every name with that prefix), missing file, pseudo-directory listing |
 | `test_xurl` | URL splitting for uploader URLs: parts, rejects, build round trip, setters, 20,000 fuzzed URLs |
 | `test_webserver` | Web handlers against a fake web server that records responses: `/status` sections (stats, wifi, inputs, outputs, uploaders, datalogs, passwords, device), `/vcal` and `/command` incl. out-of-range channels, password set/change/clear and bad JSON, feed list, graph save/list/delete incl. bad graph files, SD directory listing, `/query` streaming and its time-limit abort; embedded web UI: each file decompresses to its `SD/` source, served gzipped, SD override with fallback and `?ui=embedded` rescue, non-UI files untouched, boot cleanup of old SD copies |
+
+## Sampling
+
+`pio test -e native -f test_sampling` clocks the production crossing, interpolation and bucket code with
+synthetic ADC replies. The 42 load/frequency pairs compare W and Wh with the continuous sine product
+(0.02%, or 2 mW absolute for the three-count signal, scaled by elapsed hours). The near-zero case
+includes the existing one-count deadband. A biased or railed CT can be detected, but a disconnected CT
+sitting at midscale is electrically indistinguishable from no load. Never require a minimum current.
+
+`/status?inputs` omits `sample_fault` when clear. Code 2 means no voltage: show zero, including on
+`/vcal`, without counting an ADC fault. Codes 3 (SPI busy/timeout) and 4 (implausible bias) latch on
+the third such visit in any combination without a good reading. Interruptions do not erase that
+evidence. Bias requires a whole-cycle mean at least 960 counts off center;
+for current, the waveform must also stay outside the central ±256 counts. Code 5 means invalid
+reference (rail or inferred supply outside 2.8 to 3.6 V). Code 6 stops an otherwise unconfirmed hold
+after 128 missed visits, including interruptions. All retries in one scheduled voltage visit count once.
+A good sample or known zero clears the hold. Close the healthy interval at fault entry and resume
+accrual after recovery.
+Bucket aging ignores stale timestamps, caps one step at one hour and reports caps in the message log.
+
+`/status?stats` counts `sample_skips` for confirmed ADC faults and `spi_skips` for all bus refusals
+and timeouts including calibration. The message log combines affected inputs in a hexadecimal mask
+(bit 0 = input 0), at most once an hour when idle. The red-only error codes use one flash for missing
+config, two for SD initialization failure, three for halt, four for bad config and five for a log dump.
+Unlike upstream, the timer leaves GPIO0 alone because it selects ADC0.
+
+Fixed-point phase interpolation was measured, not worthwhile. On x86-64 (GCC 13.3, `-O2`, one CPU,
+median of nine runs of 10,000 `samplePower` calls, 641 pairs at 60 Hz, 35% third harmonic, 0.1 rad lag,
+-1.35° correction), the full simulated cycle took 18.24 µs on 2875aaac, 12.41 µs with guards and reused
+sums, 11.91 µs with exact integer product sums, and 12.07 µs also rounding the fraction to Q16.
+Q16 changed 28 of 36,006 W/VA pairs sweeping -30° to +30° in 0.01° steps at the six frequencies
+(0.71 rad lag). Keep float interpolation. Host cost includes the FIFO model, not real SPI wait time.

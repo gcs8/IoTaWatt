@@ -1,4 +1,5 @@
 #include <IotaWatt.h>
+#include "adcBus.h"
 
 /**********************************************************************************************
   * 
@@ -41,10 +42,11 @@
   *   0 - success
   *   1 - low quality sample (low sample rate, probably interrupted)
   *   2 - failure (probably no voltage reference or voltage unplugged during sampling)
-  *   
+  *   3 - SPI busy or timed out
+  *   4 - implausible bias
   ****************************************************************************************************/
 
-int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycles)
+SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycles)
 {
 
   int Vchan = Vchannel->_channel;
@@ -87,9 +89,14 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
   bool Vreverse = inputChannel[Vchan]->_reverse;
   bool Ireverse = inputChannel[Ichan]->_reverse;
   
-  SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0));
- 
-  rawV = readADC(Vchan) - offsetV;                    // Prime the pump
+  uint32_t firstCrossUs = 0;
+  AdcBus bus;
+  int prime = bus ? bus.read(Vchannel->_addr) : -1;
+  if(prime < 0){
+    lastCrossUs = micros(); // leave the scheduler a service slice even on a stuck bus
+    return SpiBusy;
+  }
+  rawV = prime - offsetV;
   samples = 0;                                        // Start with nothing
 
           // Have at it.
@@ -120,9 +127,8 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
             samples++;                                    // Count samples
             if(samples >= MAX_SAMPLES){                   // If over the legal limit
               trace(T_SAMP,0);                            // shut down and return
-              GPOS = ADC_IselectMask;                     // (Chip select high) 
-              Serial.println(F("Max samples exceeded."));
-              return 2;
+              lastCrossUs = micros();
+              return NoVoltage;
             }
           }
 
@@ -138,8 +144,7 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {}                                         // Loop till SPI completes
-        GPOS = ADC_IselectMask;                                             // digitalWrite(ADC_IselectPin, HIGH); Deselect the ADC 
+        if(!bus.finish(ADC_IselectMask)){ lastCrossUs = micros(); return SpiBusy; }
 
               // extract the rawV from the SPI hardware buffer and adjust with offset. 
                                                                     
@@ -165,9 +170,12 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           if((uint32_t)(millis()-startMs)>timeoutMs){                   // Something is wrong
             trace(T_SAMP,2,Ichan);                                      // Leave a meaningful trace
             trace(T_SAMP,2,Vchan);
-            GPOS = ADC_VselectMask;                                     // ADC select pin high
-            lastCrossUs = micros();                       
-            return 2;                                                   // Return a failure
+            lastCrossUs = micros();
+            // A long preemption can expire the deadline before the next
+            // crossing. crossGuard counts down once per pair from 4 or 10.
+            // Fewer than 400 pairs (<10.5 ms) cannot explain a 12 ms wait.
+            int pairs = (crossCount ? 10 : 4) - crossGuard;
+            return pairs < 400 ? Interrupted : NoVoltage;
           }
 
               // Check that a significant voltage reading was found before first zero cross.
@@ -176,16 +184,14 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           else if(!crossGuard && !Vsensed){
             trace(T_SAMP,3,Ichan);                                      // Leave a meaningful trace
             trace(T_SAMP,3,Vchan);
-            GPOS = ADC_VselectMask;                                     // ADC select pin high
             lastCrossUs = micros();                       
-            return 2;                                                   // Return a failure
+            return NoVoltage;                                                   // Return a failure
           }
           if(rawI >= -1 && rawI <= 1) rawI = 0;
                               
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {}                                 
-        GPOS = ADC_VselectMask;                           // digitalWrite(ADC_VselectPin, HIGH);  Deselect the ADC                       
+        if(!bus.finish(ADC_VselectMask)){ lastCrossUs = micros(); return SpiBusy; }
 
               // extract the rawI from the SPI hardware buffer and adjust with offset.
  
@@ -229,7 +235,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
   int32_t sumV = 0;
   sumVsq = 0;
   sumIsq = 0;
-  sumVI = 0;
   for(int i=0; i<samples; i++){
     sumV += *VsamplePtr;
     sumI += *IsamplePtr;
@@ -237,7 +242,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
     if(Ireverse) *IsamplePtr = - *IsamplePtr;
     sumVsq += *VsamplePtr * *VsamplePtr;
     sumIsq += *IsamplePtr * *IsamplePtr;
-    sumVI  += *IsamplePtr * *VsamplePtr;
     VsamplePtr++;
     IsamplePtr++;
   }
@@ -247,8 +251,19 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
     // reject the cycle.
   
   if(samples < MAX(320, (lastCrossUs - firstCrossUs) * 100 / 2604 - 10)){
-    Serial.printf_P(PSTR("Low sample count %d\r\n"), samples);
-    return 1;
+    return Interrupted;
+  }
+
+  // A missing peak skews the mean. Only test bias after proving the sample
+  // rate, but before symmetry: real VT bias moves the zero crossings.
+  if(sumVsq < 100u * samples) return NoVoltage;
+  if(abs(sumV) >= samples * 960) return BadBias;
+  if(abs(sumI) >= samples * 960){
+    // Clipped half waves and motor inrush can have large DC offsets, but
+    // still swing back toward midscale. Never require a minimum current.
+    int i = 0;
+    while(i < samples && abs(Isample[i]) > 256) ++i;
+    if(i == samples) return BadBias;
   }
 
     // The sample count for each half of the cycle should be equal.
@@ -256,7 +271,7 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
     // Reject the cycle if the difference is more than 8.
 
   if(abs(samples - (midCrossSamples * 2)) > 8){
-      return 1;
+      return Interrupted;
   }
 
             // Update damped frequency.
@@ -273,5 +288,5 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
   samplesPerCycle = samplesPerCycle * .9 + (samples / cycles) * .1;
   cycleSamples++;
   
-  return 0;
+  return SampleOK;
 }

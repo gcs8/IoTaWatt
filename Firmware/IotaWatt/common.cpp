@@ -161,7 +161,6 @@ traceUnion traceEntry;
        * We try to run everything else during the half-wave intervals between power sampling.  
        **************************************************************************************************/
        
-uint32_t firstCrossUs = 0;                // Time cycle at usec resolution for phase calculation
 uint32_t lastCrossUs = 0;
 uint32_t bingoTime = 0;                   // When just enough fuel to get to the next crossing      
 
@@ -260,7 +259,7 @@ const char base64codes_P[] PROGMEM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 
 uint32_t  sumVsq;                                   // sampleCycle will compute these while collecting samples    
 uint32_t  sumIsq;
-int32_t   sumVI; 
+uint64_t  spiSkips = 0, sampleSkips = 0;
 int16_t   samples = 0;                              // Number of samples taken in last sampling
 int16_t   Vsample [MAX_SAMPLES];                    // voltage/current pairs during sampling
 int16_t   Isample [MAX_SAMPLES];

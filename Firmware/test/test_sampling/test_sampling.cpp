@@ -1,0 +1,308 @@
+#include <unity.h>
+// Drive the real acquisition loop at the FIFO boundary. One V/I pair per
+// 26 us; the I conversion sits midway between consecutive voltage reads.
+#include "host_iotawatt.h"
+#include "iotaInputChannel.cpp"
+#define IotaWatt_h
+#include "samplePower.h"
+#define WDT_FEED() ((void)0)
+constexpr int ADC_BITS=12, ADC_RANGE=4096, Vadj_3=13, MAX_SAMPLES=1000;
+constexpr int SPILMISO=8, SPILMOSI=17, SPIMMISO=511, SPIMMOSI=511;
+constexpr int SPIBUSY=1<<18, MSBFIRST=1, SPI_MODE0=0, pin_CS_SDcard=15;
+constexpr int pin_CS_ADC0=0, pin_CS_ADC1=2;
+uint8_t ADC_selectPin[]={0,2};
+float VrefVolts=2.5f, samplesPerCycle;
+uint64_t spiSkips, sampleSkips;
+uint32_t sumVsq, sumIsq, lastCrossUs, SPI1W0, SPI1U1;
+int16_t cycleSamples, samples, Vsample[MAX_SAMPLES], Isample[MAX_SAMPLES];
+int word(int a, int b){ return 256*a+b; }
+
+static constexpr unsigned idle=(1<<15)|5;
+static unsigned GPO=idle, transfers, jamAt, us, stallAt;
+static int transactions, refCode=3200, pos, count;
+static int volts[MAX_SAMPLES], amps[MAX_SAMPLES];
+struct Pin {
+  bool high;
+  void operator=(unsigned mask){ if(high) GPO|=mask; else GPO&=~mask; }
+} GPOS{true}, GPOC{false};
+struct SPISettings { SPISettings(int,int,int){} };
+struct {
+  void beginTransaction(SPISettings){ ++transactions; }
+  void endTransaction(){ --transactions; }
+} SPI;
+struct Command {
+  unsigned busy=0;
+  operator unsigned() const { return busy; }
+  void operator=(unsigned v){ busy=v; }
+  void operator|=(unsigned){
+    if(++transfers==jamAt){ busy=SPIBUSY; return; }
+    const bool slow=((SPI1U1>>SPILMOSI)&511)==23;
+    const int port=(SPI1W0>>(slow?0:3))&7;
+    const int code=!(GPO&4) ? refCode : port ? amps[pos] : volts[pos];
+    SPI1W0=slow ? ((code>>6)<<8)|((code&63)<<18)
+                : (code>>11)|(((code>>3)&255)<<8)|((code&7)<<21);
+    us+=13;
+    if(transfers==stallAt){ us+=3510; pos=(pos+135)%count; }
+    if(!slow && !(transfers&1)) pos=(pos+1)%count;
+  }
+} SPI1CMD;
+#define micros() us
+#define millis() (uint32_t(hostMillis) + us/1000)
+#include "SampleCycle.cpp"
+#undef millis
+#include "samplePower.cpp"
+
+static IotaInputChannel vt(0), ct(1);
+static IotaInputChannel *channels[]={&vt,&ct};
+static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
+  inputChannel=channels;
+  vt=IotaInputChannel(0); ct=IotaInputChannel(1);
+  vt._type=channelTypeVoltage; ct._type=channelTypePower;
+  vt._calibration=10; ct._calibration=25; ct._vmult=1;
+  vt._active=ct._active=ct._signed=true;
+  count=lround(1e6/(26*hz));
+  SPI1CMD=0;
+  pos=transfers=jamAt=stallAt=us=0;
+  GPO=idle; refCode=3200;
+  for(int i=0;i<count;i++){
+    const double a=(i-20.25)*2*M_PI/count, b=a+M_PI/count;
+    volts[i]=2047+lround(1500*sin(a));
+    amps[i]=2047+lround(peak*(sin(b-lag)+harmonic*sin(3*b)));
+  }
+}
+
+void setUp(){ hostMillis=spiSkips=sampleSkips=pendingFaults=0; hostLog.clear(); wave(); }
+void tearDown(){ TEST_ASSERT_EQUAL(0,transactions); }
+
+static void bus_exclusion_and_timeout(){
+  for(unsigned mask : {1u, 4u, 1u<<15}){
+    GPO=idle^mask;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(idle^mask,GPO);
+  }
+  GPO=idle; SPI1CMD=SPIBUSY;
+  samplePower(1,0);
+  TEST_ASSERT_EQUAL(SPIBUSY,SPI1CMD.busy);
+  TEST_ASSERT_EQUAL(0,transfers);
+  TEST_ASSERT_EQUAL(4,spiSkips);
+  for(unsigned i : {1u, 2u, 3u}){ // prime, I and V
+    wave(); jamAt=i;
+    TEST_ASSERT_EQUAL(3,sampleCycle(&vt,&ct));
+    TEST_ASSERT_EQUAL(idle,GPO);
+    TEST_ASSERT_EQUAL(0,SPI1CMD.busy);
+  }
+  wave(); jamAt=2;
+  TEST_ASSERT_TRUE(samplePhase(0,1)<-900);
+  TEST_ASSERT_EQUAL(idle,GPO);
+  TEST_ASSERT_EQUAL(8,spiSkips);
+  wave(); samplePower(1,0);
+  TEST_ASSERT_TRUE(ct.getPower()>590);
+  unsigned lastRead=transfers;
+  for(unsigned read : {lastRead-1,lastRead}){ // Vref and Iref
+    wave(); jamAt=read;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+    TEST_ASSERT_EQUAL(idle,GPO);
+    TEST_ASSERT_EQUAL(0,SPI1CMD.busy);
+  }
+}
+
+static void reject_faults_without_backfilling(){
+  ct.setPower(5000,5000);
+  hostMillis=500;
+  for(int code : {0,4095,100,3800}){
+    refCode=code;
+    pos=transfers=0;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(BadAref,ct._sampleFault);
+    hostMillis+=100;
+    ct.ageBuckets(millis()); // statService / dataLog between failed samples
+  }
+  TEST_ASSERT_EQUAL(4,sampleSkips);
+  GPO=5; reportSampleFaults(); // no message log while SD selected
+  TEST_ASSERT_TRUE(hostLog.empty());
+  GPO=idle; reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  TEST_ASSERT_TRUE(hostLog[0].find("0x0002")!=std::string::npos);
+  pos=transfers=0; samplePower(1,0); reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  refCode=3200; pos=transfers=0; hostMillis=1000;
+  samplePower(1,0);
+  TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+  double wh=5000.*500/3600000;
+  TEST_ASSERT_EQUAL_DOUBLE(wh,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL_DOUBLE(wh,ct.dataBucket.VAHrs);
+  hostMillis+=3600000; ct.ageBuckets(millis());
+  TEST_ASSERT_EQUAL_DOUBLE(wh+ct.getPower(),ct.dataBucket.wattHrs);
+}
+
+static void incomplete_cycle_is_not_a_bias_fault(){
+  stallAt=240; // omit 3.51 ms around the positive peak
+  TEST_ASSERT_EQUAL(Interrupted,sampleCycle(&vt,&ct));
+  transfers=pos=0;
+  samplePower(0,0); // voltage retries the interrupted cycle
+  TEST_ASSERT_TRUE(vt.getVoltage()>100 && vt._sampleFault==SampleOK);
+}
+
+static void busy_visit_holds_energy(){
+  ct.setPower(3600,3600);
+  hostMillis=500; GPO=5;
+  samplePower(1,0);
+  hostMillis=1000; ct.setPower(3600,3600);
+  TEST_ASSERT_EQUAL_DOUBLE(1,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL(1,spiSkips);
+  for(int n=0;n<3;n++) samplePower(1,0);
+  TEST_ASSERT_EQUAL(SpiBusy,ct._sampleFault);
+}
+
+static void good_cycle_clears_bias_evidence(){
+  for(int code : {0,4095,3047}){
+    wave(); std::fill_n(amps,count,code);
+    samplePower(1,0); pos=transfers=0; samplePower(1,0);
+    std::fill_n(amps,count,2047); // one valid cycle must break the streak
+    pos=transfers=0; samplePower(1,0);
+    std::fill_n(amps,count,code);
+    for(int n=1;n<=3;n++){
+      hostMillis+=1000; pos=transfers=0;
+      samplePower(1,0);
+      TEST_ASSERT_EQUAL(n==3 ? BadBias : SampleOK,ct._sampleFault);
+      TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VAHrs);
+    }
+  }
+}
+
+static void mixed_failures_do_not_renew_the_hold(){
+  // R = rail, S = interrupted rail read, D = bus selected by SD.
+  for(const char* pattern : {"RRSR", "RSRSR", "RRD"}){
+    wave(); ct.setPower(3600,3600);
+    std::fill_n(amps,count,4095);
+    for(const char* p=pattern; *p; ++p){
+      pos=transfers=0; stallAt=*p=='S' ? 240 : 0;
+      GPO=*p=='D' ? 5 : idle;
+      hostMillis+=1000; samplePower(1,0);
+      TEST_ASSERT_EQUAL_MESSAGE(p[1] ? SampleOK : (*p=='D' ? SpiBusy : BadBias),ct._sampleFault,pattern);
+    }
+    GPO=idle; hostMillis+=5000; ct.ageBuckets(millis());
+    TEST_ASSERT_EQUAL_DOUBLE(strlen(pattern),ct.dataBucket.wattHrs);
+  }
+}
+
+static void persistent_asymmetry_stops_stale_energy(){
+  ct.setPower(3600,3600); vt.setVoltage(120);
+  for(int i=0;i<count;i++) volts[i]+=500;
+  for(int n=1;n<=128;n++){
+    hostMillis+=1000;
+    for(int ch : {0,1}){
+      pos=transfers=0; samplePower(ch,0);
+      inputChannel[ch]->ageBuckets(millis()); // logger must not renew the hold
+      TEST_ASSERT_EQUAL(n<128 ? SampleOK : NoValidCycle,inputChannel[ch]->_sampleFault);
+    }
+  }
+  TEST_ASSERT_EQUAL(3,pendingFaults);
+  TEST_ASSERT_EQUAL(2,sampleSkips);
+  hostMillis+=5000; ct.ageBuckets(millis());
+  for(int i=0;i<count;i++) volts[i]-=500;
+  hostMillis+=1000; pos=transfers=0; samplePower(1,0);
+  TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+  TEST_ASSERT_EQUAL_DOUBLE(128,ct.dataBucket.wattHrs);
+}
+
+static void asymmetric_loads_are_not_bias_faults(){
+  for(bool inrush : {false,true}){
+    wave();
+    for(int n=0;n<12;n++){
+      for(int i=0;i<count;i++){
+        double a=(i-19.75)*2*M_PI/count, t=(n+i/double(count))/60;
+        double raw=inrush ? 1800*(sin(a)-exp(-t/.5)) : 6000*(std::max(0.,sin(a))-1/M_PI);
+        amps[i]=std::clamp(2047L+lround(raw),0L,4095L);
+      }
+      hostMillis+=17; pos=transfers=0;
+      samplePower(1,0);
+      TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+      TEST_ASSERT_TRUE(ct.getPower()>0);
+    }
+  }
+}
+
+static void no_voltage_is_not_an_adc_fault(){
+  for(int code : {0,2047,4095}){
+    wave(); vt.setVoltage(120); ct.setPower(2400,2400);
+    std::fill_n(volts,count,code); hostMillis+=1000;
+    samplePower(0,0); samplePower(1,0);
+    TEST_ASSERT_EQUAL(NoVoltage,vt._sampleFault);
+    TEST_ASSERT_EQUAL(NoVoltage,ct._sampleFault);
+    TEST_ASSERT_EQUAL_DOUBLE(0,vt.getVoltage());
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.getPower());
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VA);
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.getPf());
+    TEST_ASSERT_EQUAL_FLOAT(0,sampleVoltage(0,10));
+    TEST_ASSERT_EQUAL(idle,GPO);
+  }
+  TEST_ASSERT_EQUAL(0,sampleSkips);
+  TEST_ASSERT_EQUAL(0,pendingFaults);
+  wave(); refCode=4095;
+  samplePower(0,0);
+  TEST_ASSERT_EQUAL(BadAref,vt._sampleFault);
+  TEST_ASSERT_EQUAL(1,sampleSkips);
+}
+
+static void accumulate_across_millis_wrap(){
+  hostMillis=UINT32_MAX-499; wave();
+  hostMillis+=1000; ct.setPower(-3600,3600);
+  TEST_ASSERT_EQUAL_DOUBLE(-1,ct.dataBucket.wattHrs);
+  ct.ageBuckets(millis()-1); // stale caller, not another wrap
+  TEST_ASSERT_EQUAL_DOUBLE(-1,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL(millis(),ct.dataBucket.timeThen);
+  hostMillis+=7200000; ct.ageBuckets(millis());
+  TEST_ASSERT_EQUAL_DOUBLE(-3601,ct.dataBucket.wattHrs);
+  reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  TEST_ASSERT_TRUE(hostLog[0].find("age capped")!=std::string::npos);
+}
+
+static void waveform_energy(){
+  // Peak V * peak I * cos(lag) / 2. A current third harmonic adds
+  // apparent but no real power against a pure sine voltage.
+  struct Load { int peak; double lag, harmonic; float phase, cal; };
+  const Load loads[]={{400,0,0,0,25}, {3,0,0,0,.25f}, {0,0,0,0,25},
+                      {400,M_PI,0,0,25}, {400,M_PI/3,0,0,25},
+                      {400,0,.35,0,25}, {400,0,0,-1.35f,25}};
+  for(int hz : {49,50,51,59,60,61}) for(auto load : loads){
+    hostMillis=0;
+    wave(hz,load.peak,load.lag,load.harmonic);
+    ct._calibration=load.cal; ct._phase=load.phase;
+    double v=1500*130*2.5/3200, i=load.peak*load.cal*2.5/3200;
+    double watts=v*i*cos(load.lag+load.phase*M_PI/180)/2;
+    double tolerance=load.peak==3 ? .002 : fabs(watts)*.0002;
+    for(int hour=0;hour<720;hour++){
+      hostMillis+=3600000; pos=transfers=us=0;
+      samplePower(1,0);
+    }
+    pos=transfers=us=0; samplePower(0,0);
+    TEST_ASSERT_EQUAL(0,sampleSkips);
+    TEST_ASSERT_DOUBLE_WITHIN(.05,hz,vt.getHz());
+    TEST_ASSERT_DOUBLE_WITHIN(.002,v/sqrt(2),vt.getVoltage());
+    TEST_ASSERT_DOUBLE_WITHIN(tolerance,watts,ct.getPower());
+    TEST_ASSERT_DOUBLE_WITHIN(720*tolerance,720*watts,ct.dataBucket.wattHrs);
+  }
+  // Exact main (2875aaac) vector at an interpolation truncation boundary.
+  // Q16 moves this result by 0.17 W.
+  wave(49,400,.71,.35); ct._phase=30; samplePower(1,0);
+  TEST_ASSERT_TRUE(ct.getPower()==0x1.8a5a8ep+7 && ct.dataBucket.VA==0x1.3b3f68p+9);
+}
+
+int main(){
+  UNITY_BEGIN();
+  RUN_TEST(bus_exclusion_and_timeout);
+  RUN_TEST(reject_faults_without_backfilling);
+  RUN_TEST(incomplete_cycle_is_not_a_bias_fault);
+  RUN_TEST(busy_visit_holds_energy);
+  RUN_TEST(good_cycle_clears_bias_evidence);
+  RUN_TEST(mixed_failures_do_not_renew_the_hold);
+  RUN_TEST(persistent_asymmetry_stops_stale_energy);
+  RUN_TEST(asymmetric_loads_are_not_bias_faults);
+  RUN_TEST(no_voltage_is_not_an_adc_fault);
+  RUN_TEST(accumulate_across_millis_wrap);
+  RUN_TEST(waveform_energy);
+  return UNITY_END();
+}
