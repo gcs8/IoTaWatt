@@ -5,6 +5,22 @@
 // sdUnique directly: sdCanRemove logs failures, which would recurse here.
 namespace MessageFile {
 constexpr size_t limit = 256 * 1024;
+// A cut between linking .old and unlinking .txt leaves two names on one
+// chain. Never free either. Keep a bounded replacement for fresh messages.
+inline bool alternate(const uint8_t* data, size_t length){
+    const String path(F("/iotawatt/iotamsgs.alt"));
+    if(!path.length()) return false;
+    File file = SD.open(path.c_str(), FILE_WRITE);
+    if(!file || file.isDirectory() || !sdUnique(path)) return false;
+    if(file.size() > limit - length){
+        file.close();
+        if(!sdUnique(path) || !SD.remove(path.c_str())) return false;
+        file = SD.open(path.c_str(), FILE_WRITE);
+        if(!file || file.size() || !sdUnique(path)) return false;
+    }
+    return file.write(data, length) == length;
+}
+
 inline bool append(const uint8_t* data, size_t length){
     if(!length || length > limit) return false;
     const String path(F(IOTA_MESSAGE_LOG_PATH));
@@ -14,7 +30,7 @@ inline bool append(const uint8_t* data, size_t length){
         SD.mkdir("/iotawatt");
         file = SD.open(path.c_str(), FILE_WRITE);
     }
-    if(!file || file.isDirectory() || !sdUnique(path)) return false;
+    if(!file || file.isDirectory() || !sdUnique(path)) return alternate(data,length);
     if(file.size() > limit - length){
         file.close();
         const String previous(F("/iotawatt/iotamsgs.old"));
@@ -24,6 +40,6 @@ inline bool append(const uint8_t* data, size_t length){
         file = SD.open(path.c_str(), FILE_WRITE);
         if(!file || file.size() || !sdUnique(path)) return false;
     }
-    return file.write(data, length) == length;
+    return file.write(data, length) == length || alternate(data,length);
 }
 }

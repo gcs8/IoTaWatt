@@ -2,18 +2,23 @@
 #include "messageFile.h"
 
 void messageLog::flushBuffer(){
-    Serial.write(buf, bufPos);
-    if(hasSD) MessageFile::append(buf, bufPos);
+    flushing = true;
+    size_t length = bufPos;
     bufPos = 0;
+    Serial.write(buf, length);
+    if(hasSD) MessageFile::append(buf, length);
+    flushing = false;
 }
 
 void messageLog::endMsg(){
     println();
+    if(flushing) return;
     flushBuffer();
     newMsg = true;
 }
 
 size_t messageLog::write(uint8_t byte){
+    if(flushing) return Serial.write(byte);
     if(newMsg){
         newMsg = false;
         if(restart){

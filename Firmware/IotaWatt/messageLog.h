@@ -16,6 +16,7 @@ class messageLog: public Print {
         void flushBuffer();
         uint8_t buf[48];
         uint8_t bufPos = 0;
+        bool flushing = false;
         bool newMsg = true;
         bool restart = true;
 };
