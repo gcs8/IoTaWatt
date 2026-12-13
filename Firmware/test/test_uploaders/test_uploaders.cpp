@@ -92,7 +92,7 @@ static void test_influxdb_v1_query_and_write(void){
   auto L = lines(w.body);
   TEST_ASSERT_TRUE(L.size() >= 4);
   for(size_t i = 0; i + 1 < L.size(); i += 2){
-    uint32_t t = resume + 10 * (uint32_t)(i / 2 + 1);       // resume is already in Influx: start one interval later
+    uint32_t t = resume + 10 * (uint32_t)(i / 2);           // replay the possibly partial latest row
     char want[160];
     snprintf(want, sizeof want, "Main,device=iotawatt value=%.2f %u", wattsAt(t), t);
     TEST_ASSERT_EQUAL_STRING(want, L[i].c_str());
@@ -326,7 +326,7 @@ static void test_influxdb_v2_query_and_write(void){
   const HostHttpRequest& w = hostHttpLog[1];
   TEST_ASSERT_EQUAL_STRING("http://influx2.lan:8086/api/v2/write?precision=s&orgID=0123456789abcdef&bucket=energy", w.url.c_str());
   auto L = lines(w.body);
-  char want[160]; uint32_t t = resume + 10;
+  char want[160]; uint32_t t = resume; // same replay guard for Flux discovery
   snprintf(want, sizeof want, "Main,device=IotaWatt value=%.2f %u", wattsAt(t), t);
   TEST_ASSERT_EQUAL_STRING(want, L[0].c_str());
   delete u;
@@ -1008,6 +1008,42 @@ static void test_influx_422_backlog(){
   TEST_ASSERT_EQUAL(1, notes);
 }
 
+// A daily probe is a real write, even when the two outputs fit in one POST.
+static void test_influx_restart_after_probe(){
+  std::string probe, sibling;
+  {
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    auto sb = hostServices.back();
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+    for(int i=0; i<5; ++i) hostHttpReplies.push_back({422,"field type conflict"});
+    hostHttpReplies.push_back({204,""}); // Volts at +10 after Main is quarantined
+    runUntil(sb,8);
+    TEST_ASSERT_EQUAL(8,hostHttpLog.size());
+    auto batch = lines(hostHttpLog[2].body);
+    TEST_ASSERT_TRUE(batch.size() >= 4);
+    TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[1]+"\n");
+    sb->service(sb); sb->service(sb);
+    hostUTC += 86400;
+    hostHttpReplies.push_back({204,""});
+    runUntil(sb,9);
+    probe = hostHttpLog.back().body;
+    TEST_ASSERT_TRUE(probe == batch[2]+"\n"); // only Main at +20
+    sibling = batch[3]+"\n";
+    sb->service(sb); sb->service(sb);
+    delete sb; hostServices.pop_back();
+  }
+  // Restart before the production row. Discovery reports the accepted probe.
+  influxDB_uploader restarted;
+  TEST_ASSERT_TRUE(restarted.config(influxV1Config().c_str()));
+  hostHttpReplies.push_back({200,influxSeries("Main",std::stoul(probe.substr(probe.rfind(' ')+1)))});
+  hostHttpReplies.push_back({200,influxSeries("Volts",T0+10)});
+  hostHttpReplies.push_back({204,""});
+  runUntil(hostServices.back(),hostHttpLog.size()+3);
+  TEST_ASSERT_TRUE_MESSAGE(hostHttpLog.back().body.find(sibling) == probe.size(), hostHttpLog.back().body.c_str());
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find(probe) == 0);
+}
+
 static void test_influx_wide_record_retry(){
   influxDB_uploader u;
   auto cfg = influxV1Config();
@@ -1080,6 +1116,7 @@ int main(int, char**){
   RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influx_isolate_bad_point);
   RUN_TEST(test_influx_wide_record_retry);
+  RUN_TEST(test_influx_restart_after_probe);
   RUN_TEST(test_influx_point_oom);
   RUN_TEST(test_influx_empty_expansion);
   RUN_TEST(test_influx_bad_revision_stays_stopped);
