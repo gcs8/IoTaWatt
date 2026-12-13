@@ -119,8 +119,10 @@ void samplePower(int channel, int overSample){
 
   int16_t rawV;
   int16_t rawI;  
-  double _sumVI = 0;
-  double _sumVsq = 0;
+  // Products are integers. Sum exactly, then convert once: worst case
+  // 999 * 2048^2 exceeds signed 32 bits but is exact in double.
+  int64_t _sumVI = 0;
+  int64_t _sumVsq = 0;
   // Phase correction changes only V. Reuse the exact current sum of
   // squares (<= 999 * 2048^2, fits uint32_t) and its RMS.
             
