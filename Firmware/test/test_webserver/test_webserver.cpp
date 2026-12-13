@@ -1617,6 +1617,22 @@ static void test_nested_message(){
   TEST_ASSERT_TRUE(body.endsWith("outer\r\n") && body.indexOf("nested") < 0);
 }
 
+static void test_message_tail_after_transient_failure(){
+  SD.reset();
+  auto append = [](const char* line){ return MessageFile::append((const uint8_t*)line, strlen(line)); };
+  TEST_ASSERT_TRUE(append("before\n"));
+  hostSDSpace = 0;
+  bool saved = append("full\n");
+  hostSDSpace = -1;
+  TEST_ASSERT_FALSE(saved);
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotamsgs.alt"));
+  TEST_ASSERT_TRUE(append("after\n"));
+  TEST_ASSERT_TRUE(sdUnique(IOTA_MESSAGE_LOG_PATH));
+  request({{"textpos","-4000"}});
+  TEST_ASSERT_TRUE(loadFromSdCard(IOTA_MESSAGE_LOG_PATH));
+  TEST_ASSERT_EQUAL(strlen("before\nafter\n"),server.contentLength);
+}
+
 static void test_torn_message_rename(){
   SD.reset();
   auto full = SD.create(IOTA_MESSAGE_LOG_PATH);
@@ -1714,6 +1730,7 @@ int main(int, char**){
   RUN_TEST(test_previous_boot_stats);
   RUN_TEST(test_message_tail);
   RUN_TEST(test_torn_message_rename);
+  RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_delete_both_with_one_log);

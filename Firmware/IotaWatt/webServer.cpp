@@ -604,7 +604,8 @@ bool loadFromSdCard(String path){
 
   // The tail viewer should follow the writer after a torn log rename.
   // Leave explicit file downloads alone for recovery.
-  if(lowerPath == F(IOTA_MESSAGE_LOG_PATH) && server.hasArg(F("textpos")) && SD.exists(F("/iotawatt/iotamsgs.alt")))
+  if(lowerPath == F(IOTA_MESSAGE_LOG_PATH) && server.hasArg(F("textpos")) &&
+     SD.exists(F("/iotawatt/iotamsgs.alt")) && !sdUnique(path))
     path = F("/iotawatt/iotamsgs.alt");
   File dataFile = SD.open(path.c_str());
   if(dataFile.isDirectory()){
