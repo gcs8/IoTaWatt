@@ -7,7 +7,7 @@ enum channelTypes:byte {channelTypeUndefined=0,
 						
 // Also reported as inputs[].sample_fault. Keep existing sampleCycle codes.
 enum SampleResult : uint8_t {
-    SampleOK = 0, Interrupted = 1, NoVoltage = 2, SpiBusy = 3, BadBias = 4, BadAref = 5
+    SampleOK = 0, Interrupted = 1, NoVoltage = 2, SpiBusy = 3, BadBias = 4, BadAref = 5, NoValidCycle = 6
 };
 
 union dataBuckets {
@@ -64,9 +64,9 @@ class IotaInputChannel {
     bool         _reverse;                    // Reverse ADC input from CT (emulate physical reverse)
     bool         _double;                     // Double power (120/240V single CT)
     
-    SampleResult _sampleFault = SampleOK;
-    uint8_t      _biasCycles : 2;
-    uint8_t      _busyCycles : 2;
+    SampleResult _sampleFault : 4;
+    uint8_t      _holdCycles : 2;          // combined bias and SPI evidence
+    uint8_t      _missedVisits;            // includes interrupted acquisitions
     static uint16_t cappedAges;            // input mask, logged outside acquisition
 
     IotaInputChannel(uint8_t channel)
@@ -90,8 +90,9 @@ class IotaInputChannel {
     ,_signed(false)
     ,_reverse(false)
     ,_double(false)
-    ,_biasCycles(0)
-    ,_busyCycles(0)
+    ,_sampleFault(SampleOK)
+    ,_holdCycles(0)
+    ,_missedVisits(0)
     {}
 
 	  ~IotaInputChannel(){}

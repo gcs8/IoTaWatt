@@ -23,7 +23,7 @@ void IotaInputChannel::reset(){
     _reverse = false;
     _double = false;
     _sampleFault = SampleOK;
-    _biasCycles = _busyCycles = 0;
+    _holdCycles = _missedVisits = 0;
 }
 
 void IotaInputChannel::ageBuckets(uint32_t timeNow) {
@@ -49,7 +49,7 @@ void IotaInputChannel::setVoltage(float volts){
     dataBucket.volts = volts;
     ageBuckets(millis());
     _sampleFault = SampleOK;
-    _biasCycles = _busyCycles = 0;
+    _holdCycles = _missedVisits = 0;
 }
 
 void IotaInputChannel::setHz(float Hz){
@@ -63,7 +63,7 @@ void IotaInputChannel::setPower(float watts, float VA){
     dataBucket.VA = VA;
     ageBuckets(millis());
     _sampleFault = SampleOK;
-    _biasCycles = _busyCycles = 0;
+    _holdCycles = _missedVisits = 0;
 }
 
 float IotaInputChannel::getPhase(const float var){

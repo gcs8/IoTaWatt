@@ -155,7 +155,7 @@ static void busy_visit_holds_energy(){
   TEST_ASSERT_EQUAL(SpiBusy,ct._sampleFault);
 }
 
-static void bias_needs_consecutive_bad_cycles(){
+static void good_cycle_clears_bias_evidence(){
   for(int code : {0,4095,3047}){
     wave(); std::fill_n(amps,count,code);
     samplePower(1,0); pos=transfers=0; samplePower(1,0);
@@ -169,6 +169,42 @@ static void bias_needs_consecutive_bad_cycles(){
       TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VAHrs);
     }
   }
+}
+
+static void mixed_failures_do_not_renew_the_hold(){
+  // R = rail, S = interrupted rail read, D = bus selected by SD.
+  for(const char* pattern : {"RRSR", "RSRSR", "RRD"}){
+    wave(); ct.setPower(3600,3600);
+    std::fill_n(amps,count,4095);
+    for(const char* p=pattern; *p; ++p){
+      pos=transfers=0; stallAt=*p=='S' ? 240 : 0;
+      GPO=*p=='D' ? 5 : idle;
+      hostMillis+=1000; samplePower(1,0);
+      TEST_ASSERT_EQUAL_MESSAGE(p[1] ? SampleOK : (*p=='D' ? SpiBusy : BadBias),ct._sampleFault,pattern);
+    }
+    GPO=idle; hostMillis+=5000; ct.ageBuckets(millis());
+    TEST_ASSERT_EQUAL_DOUBLE(strlen(pattern),ct.dataBucket.wattHrs);
+  }
+}
+
+static void persistent_asymmetry_stops_stale_energy(){
+  ct.setPower(3600,3600); vt.setVoltage(120);
+  for(int i=0;i<count;i++) volts[i]+=500;
+  for(int n=1;n<=128;n++){
+    hostMillis+=1000;
+    for(int ch : {0,1}){
+      pos=transfers=0; samplePower(ch,0);
+      inputChannel[ch]->ageBuckets(millis()); // logger must not renew the hold
+      TEST_ASSERT_EQUAL(n<128 ? SampleOK : NoValidCycle,inputChannel[ch]->_sampleFault);
+    }
+  }
+  TEST_ASSERT_EQUAL(3,pendingFaults);
+  TEST_ASSERT_EQUAL(2,sampleSkips);
+  hostMillis+=5000; ct.ageBuckets(millis());
+  for(int i=0;i<count;i++) volts[i]-=500;
+  hostMillis+=1000; pos=transfers=0; samplePower(1,0);
+  TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+  TEST_ASSERT_EQUAL_DOUBLE(128,ct.dataBucket.wattHrs);
 }
 
 static void asymmetric_loads_are_not_bias_faults(){
@@ -261,7 +297,9 @@ int main(){
   RUN_TEST(reject_faults_without_backfilling);
   RUN_TEST(incomplete_cycle_is_not_a_bias_fault);
   RUN_TEST(busy_visit_holds_energy);
-  RUN_TEST(bias_needs_consecutive_bad_cycles);
+  RUN_TEST(good_cycle_clears_bias_evidence);
+  RUN_TEST(mixed_failures_do_not_renew_the_hold);
+  RUN_TEST(persistent_asymmetry_stops_stale_energy);
   RUN_TEST(asymmetric_loads_are_not_bias_faults);
   RUN_TEST(no_voltage_is_not_an_adc_fault);
   RUN_TEST(accumulate_across_millis_wrap);

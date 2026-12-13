@@ -22,13 +22,20 @@ void reportSampleFaults(){
 }
 
 static void skipSample(IotaInputChannel* input, SampleResult reason){
-  // Hold the last good reading on a partial cycle or an isolated refusal.
-  // Never integrate a suspect waveform while waiting for confirmation.
-  if(reason != BadBias) input->_biasCycles = 0;
-  if(reason != SpiBusy) input->_busyCycles = 0;
-  if(reason == Interrupted) return;
-  if(reason == BadBias && input->_biasCycles < 2){ ++input->_biasCycles; return; }
-  if(reason == SpiBusy && input->_busyCycles < 2){ ++input->_busyCycles; return; }
+  // Only a good reading or known zero ends a hold. An interruption is
+  // neither evidence of a rail/busy fault nor evidence of recovery.
+  bool suspect = reason == BadBias || reason == SpiBusy;
+  if(suspect && input->_holdCycles < 3) ++input->_holdCycles;
+  if(reason == Interrupted || (suspect && input->_holdCycles < 3)){
+    // Persistent half-cycle asymmetry can otherwise hold stale watts forever.
+    constexpr uint8_t maxMisses = 128; // scheduled visits, not individual VT retries
+    if(input->_missedVisits < maxMisses) ++input->_missedVisits;
+    if(input->_missedVisits < maxMisses) return;
+    // Don't overwrite a more specific ADC fault with a missing-cycle alarm.
+    auto fault = input->_sampleFault;
+    if(fault == BadAref || fault == BadBias || fault == SpiBusy) return;
+    reason = NoValidCycle;
+  }
 
   // Close the healthy interval before suppressing accrual through recovery.
   if(input->_sampleFault == SampleOK) input->ageBuckets(millis());
@@ -67,6 +74,7 @@ void samplePower(int channel, int overSample){
     SampleResult result = measureVoltage(channel, input->_calibration, VRMS);
     if(result != SampleOK) skipSample(input, result);
     else if(VRMS >= 0.0) input->setVoltage(VRMS);
+    else skipSample(input, Interrupted); // no publishable voltage this visit
     return;
   }
 

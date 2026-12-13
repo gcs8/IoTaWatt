@@ -56,6 +56,13 @@ its own. `git log` explains each change.
 IoTaWatt Reimagined runs on IoTaWatt 5.0 hardware. It has been tested on one device so far. More
 reports from other devices and setups are very welcome (see [Contributing](#contributing)).
 
+### Red diagnostic flashes
+
+This fork differs from the upstream LED codes. The green LED shares GPIO0 with an ADC chip
+select, so the error timer blinks only red. Count flashes between pauses: two means SD card
+initialization failed and four means the configuration could not be parsed. The other reserved
+patterns are one for missing configuration, three for halt and five for a diagnostic log dump.
+
 ## Installing
 
 Your configuration and data logs live on the SD card and are kept. Before you change firmware:

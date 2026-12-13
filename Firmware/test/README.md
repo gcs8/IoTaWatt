@@ -57,17 +57,20 @@ sitting at midscale is electrically indistinguishable from no load. Never requir
 
 `/status?inputs` omits `sample_fault` when clear. Code 2 means no voltage: show zero, including on
 `/vcal`, without counting an ADC fault. Codes 3 (SPI busy/timeout) and 4 (implausible bias) latch on
-the third consecutive affected visit. Bias requires a whole-cycle mean at least 960 counts off center;
+the third such visit in any combination without a good reading. Interruptions do not erase that
+evidence. Bias requires a whole-cycle mean at least 960 counts off center;
 for current, the waveform must also stay outside the central ±256 counts. Code 5 means invalid
-reference (rail or inferred supply outside 2.8 to 3.6 V). Interrupted cycles retain the original
-retry/hold behavior. Close the healthy interval at fault entry and resume accrual after recovery.
+reference (rail or inferred supply outside 2.8 to 3.6 V). Code 6 stops an otherwise unconfirmed hold
+after 128 missed visits, including interruptions. All retries in one scheduled voltage visit count once.
+A good sample or known zero clears the hold. Close the healthy interval at fault entry and resume
+accrual after recovery.
 Bucket aging ignores stale timestamps, caps one step at one hour and reports caps in the message log.
 
 `/status?stats` counts `sample_skips` for confirmed ADC faults and `spi_skips` for all bus refusals
 and timeouts including calibration. The message log combines affected inputs in a hexadecimal mask
 (bit 0 = input 0), at most once an hour when idle. The red-only error codes use one flash for missing
-config, two for SD initialization failure, three for halt and four for bad config. GPIO0 stays off limits
-to the timer because it selects ADC0.
+config, two for SD initialization failure, three for halt, four for bad config and five for a log dump.
+Unlike upstream, the timer leaves GPIO0 alone because it selects ADC0.
 
 Fixed-point phase interpolation was measured, not worthwhile. On x86-64 (GCC 13.3, `-O2`, one CPU,
 median of nine runs of 10,000 `samplePower` calls, 641 pairs at 60 Hz, 35% third harmonic, 0.1 rad lag,
