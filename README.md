@@ -86,14 +86,14 @@ First installation from stock or Reimagined firmware must be done over USB.
    esptool --port /dev/ttyUSB0 read-flash 0 0x400000 iotawatt-backup.bin
    ```
 
-3. **Check the EEPROM marker area on units without passwords.** Before flashing a unit that has never had passwords configured, verify bytes 2048 to 4095 of the EEPROM sector (flash offset `0x3fb800`, length `0x800`, also at that offset inside `iotawatt-backup.bin`) are erased (`0xFF`):
+3. **Check the EEPROM marker area.** Before flashing any unit, verify bytes 2048 to 4095 of the EEPROM sector (flash offset `0x3fb800`, length `0x800`, also at that offset inside `iotawatt-backup.bin`) are erased (`0xFF`):
 
    ```sh
    esptool --port /dev/ttyUSB0 read-flash 0x3fb000 0x1000 eeprom.bin
    python3 -c 'b=open("eeprom.bin","rb").read()[2048:4096]; print("OK (all 0xFF)" if set(b)=={0xFF} else "NON-ERASED DATA FOUND")'
    ```
 
-   If non-erased bytes exist there and the card has no `/iotawatt/auth.txt`, the unit will boot auth-locked. Clear it over the same USB serial link using `auth clear` (see [Recovery](#recovery)). Units with an existing `/iotawatt/auth.txt` migrate automatically and are unaffected.
+   If non-erased bytes exist there, the new firmware reads them as "a password was set" and boots auth-locked, even when the card has a legacy `/iotawatt/auth.txt`. After flashing, send `auth clear` over the same USB serial link (see [Recovery](#recovery)). The unit then imports `/iotawatt/auth.txt` if present, or starts without passwords.
 
 4. **Flash the built firmware at `0x0` in `dio` mode:**
 

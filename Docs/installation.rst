@@ -25,17 +25,17 @@ Your existing SD card configuration and data logs are kept. Before flashing:
 
        esptool --port /dev/ttyUSB0 read-flash 0 0x400000 iotawatt-backup.bin
 
-3. On a unit that has never had passwords configured, check that bytes 2048 to
-   4095 of the EEPROM sector (flash offset ``0x3fb800``, length ``0x800``) are
-   erased (``0xFF``)::
+3. On every unit, check that bytes 2048 to 4095 of the EEPROM sector (flash
+   offset ``0x3fb800``, length ``0x800``) are erased (``0xFF``)::
 
        esptool --port /dev/ttyUSB0 read-flash 0x3fb000 0x1000 eeprom.bin
        python3 -c 'b=open("eeprom.bin","rb").read()[2048:4096]; print("OK" if set(b)=={0xFF} else "NON-ERASED")'
 
-   Non-erased data in that region makes a unit without ``/iotawatt/auth.txt``
-   boot auth-locked. Clear it on the USB serial console with ``auth clear`` as
-   described in :doc:`troubleshooting`. Units with an existing
-   ``/iotawatt/auth.txt`` migrate automatically.
+   Non-erased data in that region reads as "a password was set", so the unit
+   boots auth-locked even when the card has a legacy ``/iotawatt/auth.txt``.
+   After flashing, send ``auth clear`` on the USB serial console as described
+   in :doc:`troubleshooting`. The unit then imports ``/iotawatt/auth.txt`` if
+   present, or starts without passwords.
 4. Flash the built ``core3`` image at address ``0x0`` without changing flash
    mode (``dio``)::
 
