@@ -10,6 +10,10 @@ static uint16_t pendingFaults;
 void reportSampleFaults(){
   static uint32_t last;
   uint32_t now = millis();
+  if(IotaInputChannel::cappedAges && AdcBus::idle()){
+    log("Bucket age capped at 1h: inputs mask 0x%04x", unsigned(IotaInputChannel::cappedAges));
+    IotaInputChannel::cappedAges = 0;
+  }
   if(pendingFaults && now && (!last || now - last >= 3600000u) && AdcBus::idle()){
     last = now;
     log("ADC fault: skipped inputs mask 0x%04x", unsigned(pendingFaults));
@@ -18,7 +22,27 @@ void reportSampleFaults(){
 }
 
 static void skipSample(IotaInputChannel* input, SampleResult reason){
-  if(reason == Interrupted) return; // preserve the usual short-cycle retry/hold
+  // Hold the last good reading on a partial cycle or an isolated refusal.
+  // Never integrate a suspect waveform while waiting for confirmation.
+  if(reason != BadBias) input->_biasCycles = 0;
+  if(reason != SpiBusy) input->_busyCycles = 0;
+  if(reason == Interrupted) return;
+  if(reason == BadBias && input->_biasCycles < 2){ ++input->_biasCycles; return; }
+  if(reason == SpiBusy && input->_busyCycles < 2){ ++input->_busyCycles; return; }
+
+  // Close the healthy interval before suppressing accrual through recovery.
+  if(input->_sampleFault == SampleOK) input->ageBuckets(millis());
+  if(reason == NoVoltage){
+    if(input->_type == channelTypeVoltage){
+      input->setHz(0);
+      input->setVoltage(0);
+    } else {
+      input->setPower(0, 0);
+      input->_reversed = false;
+    }
+    input->_sampleFault = NoVoltage;
+    return; // switched-off VT, not an ADC fault
+  }
   input->_sampleFault = reason;
   pendingFaults |= 1u << input->_channel;
   ++sampleSkips;
@@ -176,7 +200,9 @@ void samplePower(int channel, int overSample){
  ****************************************************************************************************/
 float sampleVoltage(uint8_t Vchan, float Vcal){
   float volts;
-  return measureVoltage(Vchan, Vcal, volts) == SampleOK ? volts : -1.0f;
+  SampleResult result = measureVoltage(Vchan, Vcal, volts);
+  if(result == NoVoltage) return 0;
+  return result == SampleOK ? volts : -1.0f;
 }
 
 static SampleResult measureVoltage(uint8_t Vchan, float Vcal, float& volts){

@@ -1302,18 +1302,21 @@ void handleStatus(){
           out.field(F("channel"), inputChannel[i]->_channel);
           if(inputChannel[i]->_sampleFault != SampleOK)
             out.field(F("sample_fault"), uint8_t(inputChannel[i]->_sampleFault));
+          // The stats window can still contain the pre-outage reading.
+          bool off = inputChannel[i]->_sampleFault == NoVoltage;
           if(inputChannel[i]->_type == channelTypeVoltage){
-            out.field(F("Vrms"), statRecord.accum1[i]);
-            out.field(F("Hz"), statRecord.accum2[i]);
+            out.field(F("Vrms"), off ? 0 : statRecord.accum1[i]);
+            out.field(F("Hz"), off ? 0 : statRecord.accum2[i]);
             out.field(F("phase"), inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts));
           }
           else if(inputChannel[i]->_type == channelTypePower){
             if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
-            if(isfinite(statRecord.accum1[i])) out.field(F("Watts"), String(statRecord.accum1[i],0));
+            double watts = off ? 0 : statRecord.accum1[i];
+            if(isfinite(watts)) out.field(F("Watts"), String(watts,0));
             else out.field(F("Watts"), nullptr);
-            double pf = statRecord.accum2[i];
+            double pf = off ? 0 : statRecord.accum2[i];
             if(pf != 0){
-              pf = statRecord.accum1[i] / pf;
+              pf = watts / pf;
             }
             out.field(F("Pf"), pf);
             if(inputChannel[i]->_reversed){

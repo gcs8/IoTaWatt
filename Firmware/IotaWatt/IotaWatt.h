@@ -174,11 +174,11 @@ struct EEprom {
 
 #define LED_CONNECT_WIFI            "R.G.G..."              // Connecting to WiFi, AP active
 #define LED_CONNECT_WIFI_NO_RTC     "R.R.G..."              // Connecting to WiFi, AP active, nofail
-#define LED_SD_INIT_FAILURE         "G.R.R..."              // SD initialization failed
+#define LED_SD_INIT_FAILURE         "R.R..."                // SD initialization failed
 #define LED_DUMPING_LOG             "R.G.R..."              // Dtatlog damage, creating diagnostic file
 #define LED_HALT                    "R.R.R..."              // Fatal error, IoTaWatt halted
-#define LED_NO_CONFIG               "G.R.R.R..."            // No configuration file found
-#define LED_BAD_CONFIG              "G.R.R.G..."            // Could not parse config file
+#define LED_NO_CONFIG               "R..."                  // No configuration file found
+#define LED_BAD_CONFIG              "R.R.R.R..."            // Could not parse config file
 #define LED_UPDATING                "R.G."                  // Downloading new release
 
       // ADC descriptors

@@ -18,7 +18,7 @@ int16_t cycleSamples, samples, Vsample[MAX_SAMPLES], Isample[MAX_SAMPLES];
 int word(int a, int b){ return 256*a+b; }
 
 static constexpr unsigned idle=(1<<15)|5;
-static unsigned GPO=idle, transfers, jamAt, us;
+static unsigned GPO=idle, transfers, jamAt, us, stallAt;
 static int transactions, refCode=3200, pos, count;
 static int volts[MAX_SAMPLES], amps[MAX_SAMPLES];
 struct Pin {
@@ -42,6 +42,7 @@ struct Command {
     SPI1W0=slow ? ((code>>6)<<8)|((code&63)<<18)
                 : (code>>11)|(((code>>3)&255)<<8)|((code&7)<<21);
     us+=13;
+    if(transfers==stallAt){ us+=3510; pos=(pos+135)%count; }
     if(!slow && !(transfers&1)) pos=(pos+1)%count;
   }
 } SPI1CMD;
@@ -61,7 +62,7 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
   vt._active=ct._active=ct._signed=true;
   count=lround(1e6/(26*hz));
   SPI1CMD=0;
-  pos=transfers=jamAt=us=0;
+  pos=transfers=jamAt=stallAt=us=0;
   GPO=idle; refCode=3200;
   for(int i=0;i<count;i++){
     const double a=(i-20.25)*2*M_PI/count, b=a+M_PI/count;
@@ -100,23 +101,21 @@ static void bus_exclusion_and_timeout(){
   for(unsigned read : {lastRead-1,lastRead}){ // Vref and Iref
     wave(); jamAt=read;
     samplePower(1,0);
-    TEST_ASSERT_EQUAL(SpiBusy,ct._sampleFault);
+    TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
     TEST_ASSERT_EQUAL(idle,GPO);
     TEST_ASSERT_EQUAL(0,SPI1CMD.busy);
   }
 }
 
 static void reject_faults_without_backfilling(){
-  hostMillis=3600000;
-  samplePower(1,0);
-  double wh=ct.dataBucket.wattHrs, vah=ct.dataBucket.VAHrs;
-  TEST_ASSERT_TRUE(wh>590);
+  ct.setPower(5000,5000);
+  hostMillis=500;
   for(int code : {0,4095,100,3800}){
     refCode=code;
-    hostMillis+=10000; pos=transfers=0;
+    pos=transfers=0;
     samplePower(1,0);
     TEST_ASSERT_EQUAL(BadAref,ct._sampleFault);
-    hostMillis+=10000;
+    hostMillis+=100;
     ct.ageBuckets(millis()); // statService / dataLog between failed samples
   }
   TEST_ASSERT_EQUAL(4,sampleSkips);
@@ -127,39 +126,102 @@ static void reject_faults_without_backfilling(){
   TEST_ASSERT_TRUE(hostLog[0].find("0x0002")!=std::string::npos);
   pos=transfers=0; samplePower(1,0); reportSampleFaults();
   TEST_ASSERT_EQUAL(1,hostLog.size());
-  refCode=3200; pos=transfers=0; hostMillis+=10000;
+  refCode=3200; pos=transfers=0; hostMillis=1000;
   samplePower(1,0);
   TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+  double wh=5000.*500/3600000;
   TEST_ASSERT_EQUAL_DOUBLE(wh,ct.dataBucket.wattHrs);
-  TEST_ASSERT_EQUAL_DOUBLE(vah,ct.dataBucket.VAHrs);
+  TEST_ASSERT_EQUAL_DOUBLE(wh,ct.dataBucket.VAHrs);
   hostMillis+=3600000; ct.ageBuckets(millis());
-  TEST_ASSERT_EQUAL_DOUBLE(2*wh,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL_DOUBLE(wh+ct.getPower(),ct.dataBucket.wattHrs);
 }
 
-static void rails_and_open_voltage(){
-  for(int code : {0,4095}){
-    wave(); std::fill_n(amps,count,code); hostMillis+=1000;
-    samplePower(1,0);
-    TEST_ASSERT_EQUAL(BadBias,ct._sampleFault);
-    TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VAHrs);
+static void incomplete_cycle_is_not_a_bias_fault(){
+  stallAt=240; // omit 3.51 ms around the positive peak
+  TEST_ASSERT_EQUAL(Interrupted,sampleCycle(&vt,&ct));
+  transfers=pos=0;
+  samplePower(0,0); // voltage retries the interrupted cycle
+  TEST_ASSERT_TRUE(vt.getVoltage()>100 && vt._sampleFault==SampleOK);
+}
+
+static void busy_visit_holds_energy(){
+  ct.setPower(3600,3600);
+  hostMillis=500; GPO=5;
+  samplePower(1,0);
+  hostMillis=1000; ct.setPower(3600,3600);
+  TEST_ASSERT_EQUAL_DOUBLE(1,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL(1,spiSkips);
+  for(int n=0;n<3;n++) samplePower(1,0);
+  TEST_ASSERT_EQUAL(SpiBusy,ct._sampleFault);
+}
+
+static void bias_needs_consecutive_bad_cycles(){
+  for(int code : {0,4095,3047}){
+    wave(); std::fill_n(amps,count,code);
+    samplePower(1,0); pos=transfers=0; samplePower(1,0);
+    std::fill_n(amps,count,2047); // one valid cycle must break the streak
+    pos=transfers=0; samplePower(1,0);
+    std::fill_n(amps,count,code);
+    for(int n=1;n<=3;n++){
+      hostMillis+=1000; pos=transfers=0;
+      samplePower(1,0);
+      TEST_ASSERT_EQUAL(n==3 ? BadBias : SampleOK,ct._sampleFault);
+      TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VAHrs);
+    }
   }
+}
+
+static void asymmetric_loads_are_not_bias_faults(){
+  for(bool inrush : {false,true}){
+    wave();
+    for(int n=0;n<12;n++){
+      for(int i=0;i<count;i++){
+        double a=(i-19.75)*2*M_PI/count, t=(n+i/double(count))/60;
+        double raw=inrush ? 1800*(sin(a)-exp(-t/.5)) : 6000*(std::max(0.,sin(a))-1/M_PI);
+        amps[i]=std::clamp(2047L+lround(raw),0L,4095L);
+      }
+      hostMillis+=17; pos=transfers=0;
+      samplePower(1,0);
+      TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+      TEST_ASSERT_TRUE(ct.getPower()>0);
+    }
+  }
+}
+
+static void no_voltage_is_not_an_adc_fault(){
   for(int code : {0,2047,4095}){
-    wave(); std::fill_n(volts,count,code);
+    wave(); vt.setVoltage(120); ct.setPower(2400,2400);
+    std::fill_n(volts,count,code); hostMillis+=1000;
     samplePower(0,0); samplePower(1,0);
     TEST_ASSERT_EQUAL(NoVoltage,vt._sampleFault);
     TEST_ASSERT_EQUAL(NoVoltage,ct._sampleFault);
+    TEST_ASSERT_EQUAL_DOUBLE(0,vt.getVoltage());
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.getPower());
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VA);
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.getPf());
+    TEST_ASSERT_EQUAL_FLOAT(0,sampleVoltage(0,10));
     TEST_ASSERT_EQUAL(idle,GPO);
   }
+  TEST_ASSERT_EQUAL(0,sampleSkips);
+  TEST_ASSERT_EQUAL(0,pendingFaults);
   wave(); refCode=4095;
   samplePower(0,0);
   TEST_ASSERT_EQUAL(BadAref,vt._sampleFault);
-  TEST_ASSERT_EQUAL(9,sampleSkips);
+  TEST_ASSERT_EQUAL(1,sampleSkips);
 }
 
 static void accumulate_across_millis_wrap(){
   hostMillis=UINT32_MAX-499; wave();
   hostMillis+=1000; ct.setPower(-3600,3600);
   TEST_ASSERT_EQUAL_DOUBLE(-1,ct.dataBucket.wattHrs);
+  ct.ageBuckets(millis()-1); // stale caller, not another wrap
+  TEST_ASSERT_EQUAL_DOUBLE(-1,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL(millis(),ct.dataBucket.timeThen);
+  hostMillis+=7200000; ct.ageBuckets(millis());
+  TEST_ASSERT_EQUAL_DOUBLE(-3601,ct.dataBucket.wattHrs);
+  reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  TEST_ASSERT_TRUE(hostLog[0].find("age capped")!=std::string::npos);
 }
 
 static void waveform_energy(){
@@ -197,7 +259,11 @@ int main(){
   UNITY_BEGIN();
   RUN_TEST(bus_exclusion_and_timeout);
   RUN_TEST(reject_faults_without_backfilling);
-  RUN_TEST(rails_and_open_voltage);
+  RUN_TEST(incomplete_cycle_is_not_a_bias_fault);
+  RUN_TEST(busy_visit_holds_energy);
+  RUN_TEST(bias_needs_consecutive_bad_cycles);
+  RUN_TEST(asymmetric_loads_are_not_bias_faults);
+  RUN_TEST(no_voltage_is_not_an_adc_fault);
   RUN_TEST(accumulate_across_millis_wrap);
   RUN_TEST(waveform_energy);
   return UNITY_END();

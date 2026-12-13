@@ -107,6 +107,12 @@ static void test_status_inputs_and_outputs(void){
   JsonArray out = d["outputs"];
   TEST_ASSERT_EQUAL_STRING("Total", out[0]["name"].as<const char*>());
   TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
+  chans[0]->_sampleFault = chans[1]->_sampleFault = NoVoltage;
+  request({{"inputs", ""}}); handleStatus();
+  d = lastJson();
+  chans[0]->_sampleFault = chans[1]->_sampleFault = SampleOK;
+  TEST_ASSERT_TRUE(d["inputs"][0]["sample_fault"] == 2 && d["inputs"][0]["Vrms"] == 0);
+  TEST_ASSERT_TRUE(d["inputs"][1]["Watts"] == "0" && d["inputs"][1]["Pf"] == 0);
   statRecord.accum1[1] = INFINITY;
   request({{"inputs", ""}, {"outputs", ""}}); handleStatus();
   d = lastJson(); statRecord.accum1[1] = 900;

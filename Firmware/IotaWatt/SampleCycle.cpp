@@ -170,8 +170,12 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
           if((uint32_t)(millis()-startMs)>timeoutMs){                   // Something is wrong
             trace(T_SAMP,2,Ichan);                                      // Leave a meaningful trace
             trace(T_SAMP,2,Vchan);
-            lastCrossUs = micros();                       
-            return NoVoltage;                                                   // Return a failure
+            lastCrossUs = micros();
+            // A long preemption can expire the deadline before the next
+            // crossing. crossGuard counts down once per pair from 4 or 10.
+            // Fewer than 400 pairs (<10.5 ms) cannot explain a 12 ms wait.
+            int pairs = (crossCount ? 10 : 4) - crossGuard;
+            return pairs < 400 ? Interrupted : NoVoltage;
           }
 
               // Check that a significant voltage reading was found before first zero cross.
@@ -242,18 +246,24 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
     IsamplePtr++;
   }
 
-  // Both inputs are AC coupled around midscale. Test the whole-cycle
-  // mean, not individual clipped peaks or a minimum current. A centered
-  // open CT is indistinguishable from zero load. Voltage must be present.
-  if(sumVsq < 100u * samples) return NoVoltage;
-  if(abs(sumI) > samples * 256 || abs(sumV) > samples * 256) return BadBias;
-
     // A sample (V & I pair) should take 26.04us.
     // If we get 10 or more less than that, or less than 320,
     // reject the cycle.
   
   if(samples < MAX(320, (lastCrossUs - firstCrossUs) * 100 / 2604 - 10)){
     return Interrupted;
+  }
+
+  // A missing peak skews the mean. Only test bias after proving the sample
+  // rate, but before symmetry: real VT bias moves the zero crossings.
+  if(sumVsq < 100u * samples) return NoVoltage;
+  if(abs(sumV) >= samples * 960) return BadBias;
+  if(abs(sumI) >= samples * 960){
+    // Clipped half waves and motor inrush can have large DC offsets, but
+    // still swing back toward midscale. Never require a minimum current.
+    int i = 0;
+    while(i < samples && abs(Isample[i]) > 256) ++i;
+    if(i == samples) return BadBias;
   }
 
     // The sample count for each half of the cycle should be equal.

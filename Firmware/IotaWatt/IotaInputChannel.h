@@ -65,6 +65,9 @@ class IotaInputChannel {
     bool         _double;                     // Double power (120/240V single CT)
     
     SampleResult _sampleFault = SampleOK;
+    uint8_t      _biasCycles : 2;
+    uint8_t      _busyCycles : 2;
+    static uint16_t cappedAges;            // input mask, logged outside acquisition
 
     IotaInputChannel(uint8_t channel)
     :_name(nullptr)
@@ -87,6 +90,8 @@ class IotaInputChannel {
     ,_signed(false)
     ,_reverse(false)
     ,_double(false)
+    ,_biasCycles(0)
+    ,_busyCycles(0)
     {}
 
 	  ~IotaInputChannel(){}
@@ -101,7 +106,7 @@ class IotaInputChannel {
     void    active(bool _active_){_active = _active_;}
     double  getVoltage(){return dataBucket.volts;}	
     double  getPower(){return dataBucket.watts;}
-    double  getPf(){return dataBucket.watts / dataBucket.VA;}
+    double  getPf(){return _sampleFault == NoVoltage ? 0 : dataBucket.watts / dataBucket.VA;}
     float   getPhase(float var);
     float   lookupPhase(int16_t* pArray, float var);
 	
