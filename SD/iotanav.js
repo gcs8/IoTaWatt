@@ -91,7 +91,7 @@
         var li = el("li", { "class": "nav-item dropdown" });
         li.appendChild(el("a", { "class": "nav-link dropdown-toggle", href: "#", role: "button",
                                  "data-bs-toggle": "dropdown", "aria-expanded": "false" }, label));
-        var ul = el("ul", { "class": "dropdown-menu" });
+        var ul = el("ul", { "class": "dropdown-menu dropdown-menu-end" });
         items.forEach(function (s) {
             var item = el("li");
             item.appendChild(entry(s, "dropdown-item"));
