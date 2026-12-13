@@ -87,7 +87,19 @@ To build it yourself, see [Building](#building).
 ## Update trust
 
 Set an admin password. **Signed** (default) trusts only the built-in release key.
-Without `IOTA_RELEASE_KEY_FILE` the build embeds an empty placeholder and accepts no release signer.
+The maintainer holds the private key and signs release builds with it. Default builds embed
+[`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). From the repository root,
+verify the public key by comparing this command's output and the build log with the SHA-256
+fingerprint of the DER public key:
+`a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`.
+
+```sh
+openssl pkey -pubin -in Firmware/keys/release-public.pem -outform DER | openssl dgst -sha256
+```
+
+Forks can set `IOTA_RELEASE_KEY_FILE` to their own public PEM path at build time.
+Set `IOTA_RELEASE_KEY_FILE=none` to trust no release signer in Signed mode.
+
 **Pinned** uses the public PEM you upload, optionally alongside the release key. Compare its
 SHA-256 fingerprint with the signer's output. **Unsigned** disables signature checks for
 15 minutes or until restart. Keeping checks off needs a second confirmation and shows a warning.
@@ -97,7 +109,7 @@ does not authenticate the request body. An attacker on the LAN path could change
 or substitute a pin during an admin request. Image signatures do not secure that channel.
 The card's trust records have checksums, not protection against physical replacement.
 
-Generate the RSA key pair once on an offline signing machine, outside this repository:
+For a fork, generate the RSA key pair once on an offline signing machine, outside this repository:
 
 ```sh
 umask 077
@@ -105,9 +117,9 @@ openssl genrsa -out /offline/release.key 2048
 openssl pkey -in /offline/release.key -pubout -out /offline/release.pem
 ```
 
-Keep the private key in the owner's secret store (BWS), never in the repository, firmware,
-SD card or CI. Use an isolated offline copy only while signing. Supply the **public** PEM
-on every release build. With the locked PlatformIO packages already installed:
+Keep the private key in a secret store, never in the repository, firmware,
+SD card or CI. Use an isolated offline copy only while signing. Supply the fork’s **public** PEM
+on every fork build. With the locked PlatformIO packages already installed:
 
 ```sh
 cd Firmware
