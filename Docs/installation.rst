@@ -1,57 +1,74 @@
+============
 Installation
 ============
 
-Software vs. Hardware
+Hardware and firmware
 ---------------------
 
-Strictly speaking, IoTaWatt began as a software project
-with no specific hardware platform in mind.
-That objective was soon supplanted by an open hardware 
-design based on the ESP8266. Typical IoTaWatt installations 
-use a commercially manufactured unit that is certified to 
-UL and CE safety standards and complies with FCC requirements.
+Commercial IoTaWatt units use an open ESP8266 hardware design manufactured by
+IoTaWatt, Inc. with UL, CE, and FCC compliance. Factory units ship with
+official IoTaWatt firmware (``02_08_xx``).
 
-The IoTaWatt firmware is factory installed. IoTaWatt Reimagined replaces it
-over USB (see the README) and never updates itself: a new version is installed
-only when you install it.
-This section of the documentation deals with the physical 
-installation of the commercial IoTaWatt unit with factory 
-installed firmware.
+This fork replaces factory or IoTaWatt Reimagined firmware over USB. Official
+and Reimagined release bundles are refused by signature in default ``signed``
+mode, and automatic updates are removed. New firmware installs only when you
+upload a signed image or flash over USB.
 
-Components
-----------
+First install over USB
+----------------------
 
-IoTaWatt has 15 input channels.  
-One is reserved for monitoring voltage, 
-and the remaining 14 can be used to monitor power *or* voltage.
-The minimum requirements for operation are:
+Your existing SD card configuration and data logs are kept. Before flashing:
 
-    * IoTaWatt
-    * USB power supply
-    * AC voltage reference transformer
-    * Current Transformer (one or more)
+1. Power off the IoTaWatt, remove the SD card, and back up all files on it (at
+   least ``config.txt`` and ``iotawatt/``).
+2. Connect the unit over USB and back up the full 4 MB flash::
 
+       esptool --port /dev/ttyUSB0 read-flash 0 0x400000 iotawatt-backup.bin
 
-Voltage and Frequency
+3. On a unit that has never had passwords configured, check that bytes 2048 to
+   4095 of the EEPROM sector (flash offset ``0x3fb800``, length ``0x800``) are
+   erased (``0xFF``)::
+
+       esptool --port /dev/ttyUSB0 read-flash 0x3fb000 0x1000 eeprom.bin
+       python3 -c 'b=open("eeprom.bin","rb").read()[2048:4096]; print("OK" if set(b)=={0xFF} else "NON-ERASED")'
+
+   Non-erased data in that region makes a unit without ``/iotawatt/auth.txt``
+   boot auth-locked. Clear it on the USB serial console with ``auth clear`` as
+   described in :doc:`troubleshooting`. Units with an existing
+   ``/iotawatt/auth.txt`` migrate automatically.
+4. Flash the built ``core3`` image at address ``0x0`` without changing flash
+   mode (``dio``)::
+
+       esptool --port /dev/ttyUSB0 write-flash --flash-mode dio 0x0 Firmware/.pio/build/core3/firmware.bin
+
+With esptool v4 or earlier, use ``esptool.py read_flash`` and ``write_flash``.
+Subsequent updates use **Tools -> Firmware update** (see :doc:`firmwareUpdate`).
+To revert to earlier firmware, write ``iotawatt-backup.bin`` over USB.
+
+Hardware components
+-------------------
+
+IoTaWatt has 15 input channels. Channel 0 is reserved for a voltage reference
+transformer, and channels 1 through 14 monitor current or additional voltage
+references. Minimum hardware for operation:
+
+* IoTaWatt unit
+* 5 V DC USB power supply
+* AC voltage reference transformer (9 V AC)
+* One or more current transformers (CTs)
+
+Voltage and frequency
 ---------------------
 
-IoTaWatt can work with all common line voltages at 50Hz/60Hz.
-Additionally, it can use multiple voltage references for 
-polyphase measurement.
-The most common environments are 120/240V 60Hz and 230V 50Hz.
-The USB power supply and AC transformer must be appropriate for the power system.
+IoTaWatt supports 50 Hz and 60 Hz line power, including 120/240 V split-phase,
+230 V single-phase, and polyphase systems using multiple voltage references.
+Match the USB power supply and AC voltage transformer to your local mains.
 
-Connections
------------
+Physical connections
+--------------------
 
-Setup is simple:
+1. Connect the 5 V DC USB power supply to ``5V DC USB``.
+2. Connect the AC reference transformer to ``9V AC REF``.
+3. Plug both adapters into wall outlets.
 
- #. Connect the USB power supply to the ``5V DC USB``
- #. Connect the AC transformer to the ``9V AC REF``
- #. Plug the power supply and AC transformer into a wall socket
-
-That's it.
-
-Next step: `connecting to WiFi <connectWiFi.html>`__
-
- 
+Next step: :doc:`connectWiFi`.

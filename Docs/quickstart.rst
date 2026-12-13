@@ -2,13 +2,18 @@
 Quickstart
 ==========
 
-So now you have your new IoTaWatt and can't wait to hook it up and
-start monitoring - but you couldn't find the quickstart guide
-in the box.  That's because there is no quickstart guide per-se.
+Use the first sections of this guide in order to bring up an IoTaWatt running
+this firmware:
 
-However...  The first few topics that follow contain all you
-need to know about getting up and running, and will get
-you going pretty quickly.  Each step produces a result
-and at the end you will know how to do all of the basics.
+1. Review :doc:`forkChanges` to see how this fork differs from upstream
+   IoTaWatt and IoTaWatt Reimagined, including current verification status.
+2. Follow :doc:`installation` to back up your SD card and flash, install this
+   firmware over USB, and connect power and transformers.
+3. Connect the unit to Wi-Fi in :doc:`connectWiFi`.
+4. Set the device name, time zone, and time servers in :doc:`devConfig`.
+5. Configure your voltage transformer (:doc:`VTconfig`) and current
+   transformers (:doc:`CTconfig`).
+6. Set an admin password and optional read-only user password in
+   :doc:`passConfig`.
 
-So just press "Next" below and get started on the first topic.
+Each step produces a working result you can check on the :doc:`status` page.
