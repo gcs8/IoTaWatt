@@ -14,8 +14,6 @@ periods like days, weeks, months and years.
 
 Values can be requested for a variety of measurements such as Watts, Volts or Amps. 
 
-The Query API provides data to the Graph+ utility.
-
 ------------
 Query types
 ------------
@@ -189,8 +187,7 @@ select=[*series1* [, *series2* ...]]
     
     Query is a blocking request. 
     The IoTaWatt does not sample power while responding to a query.
-    Short queries, as issued by Graph+, are of little consequence.
-    They process in a second or less.
+    Start with short queries to limit the gap in sampling.
     To avoid unintended long lapses, a limit is placed on the  number
     of lines (groups) that are returned by the query.
     To understand the time required for longer queries,

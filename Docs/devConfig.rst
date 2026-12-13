@@ -35,7 +35,7 @@ If your zone isn't in the list, choose ``Other: enter the UTC offset``, enter th
 daylight saving rules IoTaWatt knows (most of North America, Europe, Australia and New Zealand).
 
 All measurements are stored in UTC. The time zone only changes how times are shown:
-`log messages <messageLog.html>`_, Graph+, and queries asking for local time.
+`log messages <messageLog.html>`_ and queries asking for local time.
 
 Time servers
 ------------

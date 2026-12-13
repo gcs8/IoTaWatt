@@ -83,19 +83,18 @@ array.
 
 The Emoncms-compatible interface (used by Emoncms-style graph apps). ``list.json`` returns the feeds:
 per input or output ``id`` (``IV``, ``IP`` or ``IE`` plus the name: voltage, power, energy), ``tag``,
-``name``. ``data.json?id=<id>[,<id>...]&start=<ms>&end=<ms>&interval=<s>`` (or ``mode=dailyweekly
-monthly|yearly``) returns one array per interval, from ``start``, with a value per id in the order
+``name``. ``data.json?id=<id>[,<id>...]&start=<ms>&end=<ms>&interval=<s>`` (or ``mode=daily|weekly|monthly|yearly``) returns one array per interval, from ``start``, with a value per id in the order
 asked (at most 64 ids; the rows carry no time). Times outside the
 data log (before its start, or past its last entry, such as the last point of a range ending now) give
 ``null``: the original firmware repeated the last value there. A request with neither ``interval`` nor a
 recognised ``mode`` is refused (400): the original firmware reused the previous request's interval.
 ``start`` and ``end`` are read as unsigned, so times after 2038 work.
 
-/graph/getallplus
-.................
-
-The graphs saved with Graph+: names and ids (``/graphs/<id>`` returns one). A graph file larger than
-8 KB (which Graph+ never saves) is left out of the list.
+Both endpoints use the heavy request limit. The feed list streams as a JSON array.
+For data, request at most 64 ids (2048 bytes in the decoded ``id`` argument), 2001 rows
+including the start, and 8192 values (rows times ids). Split larger requests into smaller
+windows or select fewer ids. Oversized requests return ``400``. If the device cuts off a
+long response, discard the partial result and retry a shorter range.
 
 -----------------
 Errors and limits
@@ -111,12 +110,11 @@ Errors and limits
 ``413``
     A request body too large to hold in memory (file uploads aside): over 1 KB on data plane paths
     (none of them takes a body) or about 24 KB on the others, or sent with
-    ``Transfer-Encoding: chunked``. Refused before the body is read, and the connection is closed. Some
-    endpoints also answer ``413`` for content they can't store (a saved graph over 8 KB).
+    ``Transfer-Encoding: chunked``. Refused before the body is read, and the connection is closed.
 ``503``
     Busy: the device is low on memory, or this caller sent data requests faster than it can serve
     them. Wait for the ``Retry-After`` seconds and repeat. Each caller (IP address) may send 10 heavy
-    requests (``/status``, ``/query``, ``/feed/*``, graph lists) back to back, then one more every
+    requests (``/status``, ``/query``, ``/feed/*``) back to back, then one more every
     0.4 seconds; other callers aren't affected. Only a request whose login succeeded counts: a Digest
     challenge (``401``) is free.
 
