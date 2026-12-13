@@ -1,9 +1,11 @@
 ===================================
-IoTaWatt (gcs8 fork) documentation
+IoTaWatt Steadfast documentation
 ===================================
 
 User documentation for the `gcs8/IoTaWatt <https://github.com/gcs8/IoTaWatt>`__
-firmware fork for IoTaWatt ESP8266 energy monitors.
+firmware fork for IoTaWatt ESP8266 energy monitors. This is not an official
+IoTaWatt release. See the `latest manual <https://gcs8.github.io/IoTaWatt/latest/>`__
+for changes on the main branch.
 
 This firmware forks `IoTaWatt Reimagined <https://github.com/johnsoncarlp/IoTaWatt-Reimagined>`__
 (commit ``57e33067``), which builds on Bob Lemaire's original

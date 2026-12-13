@@ -1,15 +1,23 @@
-# IoTaWatt (gcs8 fork)
+# IoTaWatt Steadfast
 
-This repository holds a fork of IoTaWatt Reimagined for the [IoTaWatt](https://iotawatt.com) ESP8266 energy monitor. It targets unattended multi-year operation on the ESP8266 with non-destructive log recovery, automatic safe mode, fail-closed settings and update checks, bounded memory use under Home Assistant and InfluxDB load, and bounded ADC sampling. The firmware version string in source is currently `01_00_r1` (inherited from IoTaWatt Reimagined 1.0-rc1 and not comparable with original `02_08_xx` version numbers).
+IoTaWatt Steadfast is a fork of IoTaWatt Reimagined for the [IoTaWatt](https://iotawatt.com) ESP8266 energy monitor. It adds log recovery, automatic safe mode, configuration and update checks, and limits on memory use and sampling time.
 
-> **Not an official release.** This firmware is not made, endorsed, or supported by IoTaWatt, Inc., Bob Lemaire, or the IoTaWatt Reimagined maintainer. Report problems in this repository's issues, not upstream. "IoTaWatt" refers only to the hardware this firmware runs on.
+[Read the latest manual](https://gcs8.github.io/IoTaWatt/latest/) or open **Help -> Documentation** on the device for the manual that matches its firmware.
+
+> **Not an official release.** This firmware is not made, endorsed, or supported by IoTaWatt, Inc., Bob Lemaire, or the IoTaWatt Reimagined maintainer. Report problems in this repository's issues, not upstream. The name identifies the hardware this firmware runs on.
+
+## Firmware versions
+
+Steadfast starts at `26_12_00`. The eight characters in `YY_MM_NN` give the two-digit year, month and release number within that month, starting at `00`. The web interface shows `26.12.00`. Git tags use `vYY.MM.NN`, for example `v26.12.00`.
+
+The startup log and `/status?stats` use `26_12_00`. These numbers are independent of upstream releases. The updater checks the build timestamp for downgrades, not the version string.
 
 ## Lineage and credit
 
 This firmware builds on two projects:
 
 1. **IoTaWatt** by Bob Lemaire and [IoTaWatt, Inc.](https://stuff.iotawatt.com) ([boblemaire/IoTaWatt](https://github.com/boblemaire/IoTaWatt), firmware `02_08_xx`). Bob Lemaire designed the open hardware, measurement and calibration code, data logs, uploaders, query API, and original web interface. This GitHub repository is a fork of `boblemaire/IoTaWatt`. The original README is preserved in [UPSTREAM-README.rst](UPSTREAM-README.rst), and the original user documentation is at [iotawatt.readthedocs.io](https://iotawatt.readthedocs.io).
-2. **IoTaWatt Reimagined** by johnsoncarlp ([johnsoncarlp/IoTaWatt-Reimagined](https://github.com/johnsoncarlp/IoTaWatt-Reimagined), version 1.0-rc1, `01_00_r1`, commit `57e33067`). Reimagined modernized the build to PlatformIO and ESP8266 Arduino core 3.1.2, fixed roughly 100 upstream bugs, added a sanitizer-backed host test suite, and embedded a redesigned offline web interface.
+2. **IoTaWatt Reimagined** by johnsoncarlp ([johnsoncarlp/IoTaWatt-Reimagined](https://github.com/johnsoncarlp/IoTaWatt-Reimagined), version 1.0-rc1, `01_00_r1`, commit `57e33067`). Reimagined forked Bob Lemaire's IoTaWatt, modernized the build to PlatformIO and ESP8266 Arduino core 3.1.2, fixed roughly 100 upstream bugs, added a sanitizer-backed host test suite, and embedded a redesigned offline web interface.
 
 This fork (`gcs8/IoTaWatt`) branches from IoTaWatt Reimagined `57e33067` with git history intact and adds 15 merged pull requests (#1, #2, #3, #9, #10, #13, #14, #16, #17, #19, #20, #21, #22, #23, #25). User documentation for this fork lives in [Docs/](Docs/) and builds with Sphinx. See [Docs/forkChanges.rst](Docs/forkChanges.rst) for the per-PR summary.
 
@@ -69,7 +77,7 @@ These figures come from host test models and synthetic replays, not live ESP8266
 
 ## Compatibility
 
-- **Home Assistant.** Works with Home Assistant's built-in `iotawatt` integration (`ha-iotawattpy 0.3.0`). Host replays verify byte-identical responses on `/status` and `/query` (PRs #10, #20, #23, #25), preserving positional input order, MAC/channel/unit IDs, output names and units, daily local resets, and cumulative Wh. See [Docs/homeAssistant.rst](Docs/homeAssistant.rst).
+- **Home Assistant.** Works with Home Assistant's built-in `iotawatt` integration (`ha-iotawattpy 0.3.0`). Host replays verify byte-identical responses to the integration's `/status` and `/query` requests (PRs #10, #20, #23, #25), preserving positional input order, MAC/channel/unit IDs, output names and units, daily local resets, and cumulative Wh. See [Docs/homeAssistant.rst](Docs/homeAssistant.rst).
 - **SD card data.** Existing `config.txt`, `auth.txt`, `tables.txt`, and Current/History data logs are preserved. Boot imports `config.txt` and `auth.txt` into `/iotawatt/config.a`/`.b` and `/iotawatt/auth.a`/`.b`; the old files are not updated afterward. Always export backups via **Tools -> Backup and restore** or `GET /config.txt`.
 - **Uploaders and HTTP API.** InfluxDB v1, InfluxDB v2, Emoncms, PVOutput, `/status`, `/query`, and `/feed/*` remain supported. See [Docs/uploaders.rst](Docs/uploaders.rst) and [Docs/api.rst](Docs/api.rst).
 - **Removed graphing.** Graph+, uPlot, and `/graph*` endpoints return HTTP 404. Existing files under `/graphs` on the SD card are not deleted. See [Docs/dataVisualization.rst](Docs/dataVisualization.rst).
@@ -155,6 +163,8 @@ IOTA_CORE_TEST=1 pio test -e native                         # CI native suite in
 ```
 
 See [Firmware/test/README.md](Firmware/test/README.md) for the list of test suites.
+
+GitHub Pages serves `main` under `latest/`. Each release has two paths to the same manual, for example `v26.12.00/` for the tag and `26_12_00/` for device Help. If a version has no manual yet, the site opens the same page under `latest/`.
 
 To build the Sphinx user documentation locally:
 

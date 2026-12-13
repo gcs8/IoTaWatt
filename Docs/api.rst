@@ -39,8 +39,8 @@ Streamed in 256-byte chunks. Include one or more query parameters to request
 sections (for example ``/status?inputs=yes&outputs=yes`` or
 ``/status?wifi=yes``):
 
-* ``stats``. Firmware ``version`` (currently ``01_00_r1``), ``build`` (git
-  commit hash), ``product`` (currently ``IoTaWatt Reimagined`` in wire output),
+* ``stats``. Firmware ``version`` (``26_12_00`` for the first release), ``build`` (git
+  commit hash), ``product`` (``IoTaWatt Steadfast``),
   ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
   ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``,
   ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,

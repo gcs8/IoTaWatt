@@ -29,8 +29,9 @@ Home Assistant's built-in integration (``ha-iotawattpy 0.3.0``) polls every
 
 In this fork:
 
-* Host replay tests verify that ``/status`` and ``/query`` response bodies are
-  byte-identical to earlier firmware (PRs #10, #20, #23, #25).
+* Host replays of the integration's ``/status`` and ``/query`` requests match
+  earlier firmware byte for byte (PRs #10, #20, #23, #25). The integration
+  does not request ``stats`` or parse ``stats.product`` or ``stats.version``.
 * Positional input order, MAC/channel/unit IDs, output names and units, daily
   local resets, and cumulative Wh totals are preserved.
 * ``inputs[].sample_fault`` is omitted on healthy channels.
