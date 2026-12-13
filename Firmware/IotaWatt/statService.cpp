@@ -15,6 +15,7 @@ uint32_t statService(struct serviceBlock* _serviceBlock) {
   uint32_t timeNow = millis();
 
   trace(T_stats, 0);
+  reportSampleFaults();
   if(!started){
     trace(T_stats, 1);
     log("statService: started.");

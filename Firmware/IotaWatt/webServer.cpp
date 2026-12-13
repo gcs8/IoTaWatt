@@ -1248,6 +1248,7 @@ void handleStatus(){
       trace(T_WEB,14);
       stats[F("chanrate")] = cycleSampleRate;
       stats[F("spi_skips")] = spiSkips;
+      stats[F("sample_skips")] = sampleSkips;
       trace(T_WEB,14);
       stats[F("starttime")] = programStartTime;
       trace(T_WEB,14);
@@ -1299,6 +1300,8 @@ void handleStatus(){
         if(inputChannel[i]->isActive()){
           if(!out.object()) return;
           out.field(F("channel"), inputChannel[i]->_channel);
+          if(inputChannel[i]->_sampleFault != SampleOK)
+            out.field(F("sample_fault"), uint8_t(inputChannel[i]->_sampleFault));
           if(inputChannel[i]->_type == channelTypeVoltage){
             out.field(F("Vrms"), statRecord.accum1[i]);
             out.field(F("Hz"), statRecord.accum2[i]);

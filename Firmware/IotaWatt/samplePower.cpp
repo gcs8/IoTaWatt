@@ -1,14 +1,34 @@
 #include <new>
 #include "IotaWatt.h"
 #include "adcBus.h"
+
+static SampleResult measureVoltage(uint8_t channel, float calibration, float& volts);
+static uint16_t pendingFaults;
+
+// Coalesce even transient faults. Never write the SD message log in the
+// sampling path or when another device is selected. Bit i means input i.
+void reportSampleFaults(){
+  static uint32_t last;
+  uint32_t now = millis();
+  if(pendingFaults && now && (!last || now - last >= 3600000u) && AdcBus::idle()){
+    last = now;
+    log("ADC fault: skipped inputs mask 0x%04x", unsigned(pendingFaults));
+    pendingFaults = 0;
+  }
+}
+
+static void skipSample(IotaInputChannel* input, SampleResult reason){
+  if(reason == Interrupted) return; // preserve the usual short-cycle retry/hold
+  input->_sampleFault = reason;
+  pendingFaults |= 1u << input->_channel;
+  ++sampleSkips;
+}
   
   /***************************************************************************************************
   *  samplePower()  Sample a channel.
   *  
   ****************************************************************************************************/
 void samplePower(int channel, int overSample){
-  uint32_t timeNow = millis();
-
   trace(T_POWER,0,channel);
   if( ! inputChannel[channel]->isActive()){
     return;
@@ -18,10 +38,11 @@ void samplePower(int channel, int overSample){
 
   trace(T_POWER,0);
   if(inputChannel[channel]->_type == channelTypeVoltage){
-    float VRMS = sampleVoltage(channel, inputChannel[channel]->_calibration);
-    if(VRMS >= 0.0){
-      inputChannel[channel]->setVoltage(VRMS);                                                                        
-    }
+    float VRMS;
+    auto input = inputChannel[channel];
+    SampleResult result = measureVoltage(channel, input->_calibration, VRMS);
+    if(result != SampleOK) skipSample(input, result);
+    else if(VRMS >= 0.0) input->setVoltage(VRMS);
     return;
   }
 
@@ -43,17 +64,14 @@ void samplePower(int channel, int overSample){
   double _Vrms = 0;
   double _VA = 0;
 
-  int16_t* VsamplePtr = Vsample;
   int16_t* IsamplePtr = Isample;
    
         // Invoke high speed sample collection.
         // If it fails, return.
  
-  if(int rtc = sampleCycle(Vchannel, Ichannel)) {
+  if(SampleResult rtc = sampleCycle(Vchannel, Ichannel)) {
     trace(T_POWER,2);
-    if(rtc == 2){
-      Ichannel->setPower(0.0, 0.0);
-    }
+    skipSample(Ichannel, rtc);
     return;
   }          
       
@@ -61,7 +79,9 @@ void samplePower(int channel, int overSample){
         // Input voltage is further attenuated with voltage dividing resistors (Vadj_3).
         // So ratio of voltage at ADC vs line is calibration * Vadj_3.
     
-  double Vratio = Vchannel->_calibration * Vadj_3 * getAref(Vchan) / double(ADC_RANGE);
+  float Vref = getAref(Vchan);
+  if(Vref <= 0) return skipSample(Ichannel, Vref < 0 ? SpiBusy : BadAref);
+  double Vratio = Vchannel->_calibration * Vadj_3 * Vref / double(ADC_RANGE);
 
         // Compute Vrms from raw samples
 
@@ -69,7 +89,9 @@ void samplePower(int channel, int overSample){
   
         // Iratio is straight Amps/ADC volt.
   
-  double Iratio = Ichannel->_calibration * getAref(Ichan) / double(ADC_RANGE);
+  float Iref = getAref(Ichan);
+  if(Iref <= 0) return skipSample(Ichannel, Iref < 0 ? SpiBusy : BadAref);
+  double Iratio = Ichannel->_calibration * Iref / double(ADC_RANGE);
 
         // Compute Irms from raw samples
 
@@ -99,7 +121,8 @@ void samplePower(int channel, int overSample){
   int16_t rawI;  
   double _sumVI = 0;
   double _sumVsq = 0;
-  double _sumIsq = 0;
+  // Phase correction changes only V. Reuse the exact current sum of
+  // squares (<= 999 * 2048^2, fits uint32_t) and its RMS.
             
   Isample[samples] = Isample[0];
   Vsample[samples] = Vsample[0];      
@@ -109,16 +132,14 @@ void samplePower(int channel, int overSample){
     rawV = Vsample[Vindex]; 
     rawV += int(stepFraction * (Vsample[Vindex + 1] - Vsample[Vindex]));
     _sumVsq += rawV * rawV;
-    _sumIsq += rawI * rawI;
     _sumVI += rawV * rawI;      
     IsamplePtr++;
-    Vindex = ++Vindex % samples;
+    if(++Vindex == samples) Vindex = 0;
   }
 
         // Compute Vrms, Irms, Power, etc.
 
   _Vrms = Vratio * sqrt((double)_sumVsq / samples);
-  _Irms = Iratio * sqrt((double)_sumIsq / samples);
   _watts = Vratio * Iratio * ((double)_sumVI / samples);
   _VA = _Vrms * _Irms;
 
@@ -152,24 +173,22 @@ void samplePower(int channel, int overSample){
  * It returns the voltage corresponding to the supplied calibration factor
  ****************************************************************************************************/
 float sampleVoltage(uint8_t Vchan, float Vcal){
-  IotaInputChannel* Vchannel = inputChannel[Vchan];
-  uint32_t sumVsq = 0;
+  float volts;
+  return measureVoltage(Vchan, Vcal, volts) == SampleOK ? volts : -1.0f;
+}
+
+static SampleResult measureVoltage(uint8_t Vchan, float Vcal, float& volts){
+  auto input = inputChannel[Vchan];
   int retries = 0;
-  while(int rtc = sampleCycle(Vchannel, Vchannel)){
-    if(rtc == 3) return -1.0;
-    if(rtc == 2){
-      return 0.0;
-    }
-    if(retries ++ > 3){
-      return -1.0;
-    }
+  while(SampleResult rtc = sampleCycle(input, input)){
+    if(rtc != Interrupted || retries++ > 3) return rtc;
   }
-  for(int i=0; i<samples; i++){  
-    sumVsq += Vsample[i] * Vsample[i];
-    sumVsq += Isample[i] * Isample[i];
-  }
-  double Vratio = Vcal * Vadj_3 * getAref(Vchan) / double(ADC_RANGE);
-  return  Vratio * sqrt((double)(sumVsq / (samples * 2)));
+  float ref = getAref(Vchan);
+  if(ref <= 0) return ref < 0 ? SpiBusy : BadAref;
+  double Vratio = Vcal * Vadj_3 * ref / double(ADC_RANGE);
+  // The integer division before sqrt is part of the existing calibration.
+  volts = Vratio * sqrt((double)((sumVsq + sumIsq) / (samples * 2)));
+  return SampleOK;
 }
 //**********************************************************************************************
 //
@@ -179,13 +198,15 @@ float sampleVoltage(uint8_t Vchan, float Vcal){
 
 static float reference(const AdcBus& bus, int channel){
   int value = bus.read(inputChannel[channel]->_aRef);
-  if(value <= 0 || value == ADC_RANGE - 1) return 0;
-  return VrefVolts * ADC_RANGE / value;
+  if(value < 0) return -1; // SPI timeout, distinct from an invalid reference
+  if(value == 0 || value == ADC_RANGE - 1) return 0;
+  float volts = VrefVolts * ADC_RANGE / value;
+  return volts >= 2.8f && volts <= 3.6f ? volts : 0;
 }
 
 float getAref(int channel){
   AdcBus bus;
-  return bus ? reference(bus, channel) : 0;
+  return bus ? reference(bus, channel) : -1;
 }
 
 //**********************************************************************************************
@@ -442,8 +463,12 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
   double IC = sumIC / samples;
   float  phaseDiff = ((double)57.29578 * acos(IC / (Irms * Crms))) - 0.040;
   double shiftDeg = (double)shift * (360.0 * (float)cycles) / (float)samples;
-  *VPri = Irms * reference(bus, 0) / 16384.0;
-  *VSec = Crms * reference(bus, 0) / 16384.0;
+  float primary = reference(bus, 0);
+  if(primary <= 0) return -999.0;
+  float secondary = reference(bus, 0);
+  if(secondary <= 0) return -999.0;
+  *VPri = Irms * primary / 16384.0;
+  *VSec = Crms * secondary / 16384.0;
 
   return phaseDiff-shiftDeg; 
 } 

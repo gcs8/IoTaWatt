@@ -296,7 +296,6 @@ extern const char     base64codes_P[];
 
 extern uint32_t sumVsq;                           // sampleCycle will compute these while collecting samples    
 extern uint32_t sumIsq;
-extern int32_t  sumVI;
 extern int16_t  samples;                          // Number of samples taken in last sampling
 extern int16_t  Vsample [MAX_SAMPLES];            // voltage/current pairs during sampling
 extern int16_t  Isample [MAX_SAMPLES];

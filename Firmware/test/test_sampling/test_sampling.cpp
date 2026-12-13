@@ -12,7 +12,7 @@ constexpr int SPIBUSY=1<<18, MSBFIRST=1, SPI_MODE0=0, pin_CS_SDcard=15;
 constexpr int pin_CS_ADC0=0, pin_CS_ADC1=2;
 uint8_t ADC_selectPin[]={0,2};
 float VrefVolts=2.5f, samplesPerCycle;
-uint32_t spiSkips; int32_t sumVI;
+uint64_t spiSkips, sampleSkips;
 uint32_t sumVsq, sumIsq, lastCrossUs, SPI1W0, SPI1U1;
 int16_t cycleSamples, samples, Vsample[MAX_SAMPLES], Isample[MAX_SAMPLES];
 int word(int a, int b){ return 256*a+b; }
@@ -61,7 +61,7 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
   vt._active=ct._active=ct._signed=true;
   count=lround(1e6/(26*hz));
   SPI1CMD=0;
-  pos=transfers=jamAt=us=transactions=0;
+  pos=transfers=jamAt=us=0;
   GPO=idle; refCode=3200;
   for(int i=0;i<count;i++){
     const double a=(i-20.25)*2*M_PI/count, b=a+M_PI/count;
@@ -70,7 +70,7 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
   }
 }
 
-void setUp(){ hostMillis=spiSkips=0; hostLog.clear(); wave(); }
+void setUp(){ hostMillis=spiSkips=sampleSkips=pendingFaults=0; hostLog.clear(); wave(); }
 void tearDown(){ TEST_ASSERT_EQUAL(0,transactions); }
 
 static void bus_exclusion_and_timeout(){
@@ -96,10 +96,77 @@ static void bus_exclusion_and_timeout(){
   TEST_ASSERT_EQUAL(8,spiSkips);
   wave(); samplePower(1,0);
   TEST_ASSERT_TRUE(ct.getPower()>590);
+  unsigned lastRead=transfers;
+  for(unsigned read : {lastRead-1,lastRead}){ // Vref and Iref
+    wave(); jamAt=read;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(SpiBusy,ct._sampleFault);
+    TEST_ASSERT_EQUAL(idle,GPO);
+    TEST_ASSERT_EQUAL(0,SPI1CMD.busy);
+  }
+}
+
+static void reject_faults_without_backfilling(){
+  hostMillis=3600000;
+  samplePower(1,0);
+  double wh=ct.dataBucket.wattHrs, vah=ct.dataBucket.VAHrs;
+  TEST_ASSERT_TRUE(wh>590);
+  for(int code : {0,4095,100,3800}){
+    refCode=code;
+    hostMillis+=10000; pos=transfers=0;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(BadAref,ct._sampleFault);
+    hostMillis+=10000;
+    ct.ageBuckets(millis()); // statService / dataLog between failed samples
+  }
+  TEST_ASSERT_EQUAL(4,sampleSkips);
+  GPO=5; reportSampleFaults(); // no message log while SD selected
+  TEST_ASSERT_TRUE(hostLog.empty());
+  GPO=idle; reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  TEST_ASSERT_TRUE(hostLog[0].find("0x0002")!=std::string::npos);
+  pos=transfers=0; samplePower(1,0); reportSampleFaults();
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  refCode=3200; pos=transfers=0; hostMillis+=10000;
+  samplePower(1,0);
+  TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
+  TEST_ASSERT_EQUAL_DOUBLE(wh,ct.dataBucket.wattHrs);
+  TEST_ASSERT_EQUAL_DOUBLE(vah,ct.dataBucket.VAHrs);
+  hostMillis+=3600000; ct.ageBuckets(millis());
+  TEST_ASSERT_EQUAL_DOUBLE(2*wh,ct.dataBucket.wattHrs);
+}
+
+static void rails_and_open_voltage(){
+  for(int code : {0,4095}){
+    wave(); std::fill_n(amps,count,code); hostMillis+=1000;
+    samplePower(1,0);
+    TEST_ASSERT_EQUAL(BadBias,ct._sampleFault);
+    TEST_ASSERT_EQUAL_DOUBLE(0,ct.dataBucket.VAHrs);
+  }
+  for(int code : {0,2047,4095}){
+    wave(); std::fill_n(volts,count,code);
+    samplePower(0,0); samplePower(1,0);
+    TEST_ASSERT_EQUAL(NoVoltage,vt._sampleFault);
+    TEST_ASSERT_EQUAL(NoVoltage,ct._sampleFault);
+    TEST_ASSERT_EQUAL(idle,GPO);
+  }
+  wave(); refCode=4095;
+  samplePower(0,0);
+  TEST_ASSERT_EQUAL(BadAref,vt._sampleFault);
+  TEST_ASSERT_EQUAL(9,sampleSkips);
+}
+
+static void accumulate_across_millis_wrap(){
+  hostMillis=UINT32_MAX-499; wave();
+  hostMillis+=1000; ct.setPower(-3600,3600);
+  TEST_ASSERT_EQUAL_DOUBLE(-1,ct.dataBucket.wattHrs);
 }
 
 int main(){
   UNITY_BEGIN();
   RUN_TEST(bus_exclusion_and_timeout);
+  RUN_TEST(reject_faults_without_backfilling);
+  RUN_TEST(rails_and_open_voltage);
+  RUN_TEST(accumulate_across_millis_wrap);
   return UNITY_END();
 }

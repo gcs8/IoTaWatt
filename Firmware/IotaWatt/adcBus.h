@@ -9,7 +9,8 @@ class AdcBus {
   static constexpr unsigned all = selects | (1u << pin_CS_SDcard);
   bool acquired;
 public:
-  AdcBus() : acquired((GPO & all) == all && !(SPI1CMD & SPIBUSY)) {
+  static bool idle(){ return (GPO & all) == all && !(SPI1CMD & SPIBUSY); }
+  AdcBus() : acquired(idle()) {
     if(acquired) SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
     else ++spiSkips;
   }

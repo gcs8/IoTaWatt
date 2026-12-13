@@ -5,6 +5,11 @@ enum channelTypes:byte {channelTypeUndefined=0,
                         channelTypeVoltage=1,
                         channelTypePower=2};
 						
+// Also reported as inputs[].sample_fault. Keep existing sampleCycle codes.
+enum SampleResult : uint8_t {
+    SampleOK = 0, Interrupted = 1, NoVoltage = 2, SpiBusy = 3, BadBias = 4, BadAref = 5
+};
+
 union dataBuckets {
 	  struct {
         double value1;
@@ -59,6 +64,8 @@ class IotaInputChannel {
     bool         _reverse;                    // Reverse ADC input from CT (emulate physical reverse)
     bool         _double;                     // Double power (120/240V single CT)
     
+    SampleResult _sampleFault = SampleOK;
+
     IotaInputChannel(uint8_t channel)
     :_name(nullptr)
 	  ,_model(nullptr)

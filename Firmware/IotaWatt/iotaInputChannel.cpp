@@ -20,10 +20,14 @@ void IotaInputChannel::reset(){
     _signed = false; 
     _reverse = false;
     _double = false;
+    _sampleFault = SampleOK;
 }
 
 void IotaInputChannel::ageBuckets(uint32_t timeNow) {
-    if(timeNow > dataBucket.timeThen){
+    // Both loggers age between samples. Skip the outage through the first
+    // good sample, not just until the last failed attempt. millis() wraps.
+    if(_sampleFault != SampleOK) dataBucket.timeThen = timeNow;
+    else if(timeNow != dataBucket.timeThen){
         double elapsedHrs = double((uint32_t)(timeNow - dataBucket.timeThen)) / 3600000E0;
         dataBucket.accum1 += dataBucket.value1 * elapsedHrs;
         dataBucket.accum2 += dataBucket.value2 * elapsedHrs;
@@ -35,6 +39,7 @@ void IotaInputChannel::setVoltage(float volts){
     if(_type != channelTypeVoltage) return;
     dataBucket.volts = volts;
     ageBuckets(millis());
+    _sampleFault = SampleOK;
 }
 
 void IotaInputChannel::setHz(float Hz){
@@ -47,6 +52,7 @@ void IotaInputChannel::setPower(float watts, float VA){
     dataBucket.watts = watts;
     dataBucket.VA = VA;
     ageBuckets(millis());
+    _sampleFault = SampleOK;
 }
 
 float IotaInputChannel::getPhase(const float var){
