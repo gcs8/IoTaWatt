@@ -7,15 +7,16 @@
 static constexpr size_t writeBytes = 768;
 
 bool influxBase::point(String& line, Script* script, double value, uint32_t key, bool heap){
-    line = heap ? String(F("heap")) : lpMeasurement(varStr(_measurement, script).c_str());
+    auto append = [&](const String& part){ return part.length() && line.concat(part.c_str()); };
+    if(heap ? !line.concat("heap") : !append(lpMeasurement(varStr(_measurement, script).c_str()))) return false;
     for(auto tag = _tagSet; tag; tag = tag->next){
-        if(!line.concat(",") || !line.concat(lpKey(tag->key).c_str()) || !line.concat("=") ||
-           !line.concat(lpKey(varStr(tag->value, script).c_str()).c_str())) return false;
+        if(!line.concat(",") || !append(lpKey(tag->key)) || !line.concat("=") ||
+           !append(lpKey(varStr(tag->value, script).c_str()))) return false;
     }
     char suffix[64];
     int n = snprintf_P(suffix, sizeof suffix, PSTR("=%.*f %u\n"), heap ? 0 : script->precision(), value, key);
     return n > 0 && size_t(n) < sizeof suffix && line.concat(" ") &&
-           line.concat(heap ? "value" : lpKey(varStr(_fieldKey, script).c_str()).c_str()) && line.concat(suffix);
+           (heap ? line.concat("value") : append(lpKey(varStr(_fieldKey, script).c_str()))) && line.concat(suffix);
 }
 
 // A reboot can lose the field cursor between POSTs. If this configuration
@@ -24,6 +25,31 @@ bool influxBase::point(String& line, Script* script, double value, uint32_t key,
 void influxBase::replayPartial(){
     if(_wide && _lastSent > MAX(Current_log.firstKey(), _uploadStartDate) && _lastSent >= uint32_t(_interval))
         _lastSent -= _interval;
+}
+
+// A short String/row is local pressure, not a rejected sample. Rebuild from
+// the confirmed cursor, including any prefix built on an earlier tick.
+uint32_t influxBase::retryBuild(){
+    reqData.flush();
+    freeRecords();
+    return UTCtime() + backoff();
+}
+
+bool influxBase::rejected(unsigned field, int code){
+    for(auto& bad : _rejected){
+        if(!bad.field){
+            if(!code) return false;
+            bad = {field, UINT16_MAX, uint16_t(code)};
+        }
+        if(bad.field != field) continue;
+        uint32_t day = UTCtime() / 86400;
+        if(day != bad.day){
+            bad.day = day;
+            log("%s: skipping rejected field %u (HTTP %d)", _id, field, bad.code);
+        }
+        return true;
+    }
+    return false;
 }
 
 uint32_t influxBase::handle_write_s(){
@@ -39,9 +65,11 @@ uint32_t influxBase::handle_write_s(){
     // optional telemetry here: it must never poison a production point.
     bool isolate = _isolateThrough != 0;
     String heap;
-    if(_heap && !isolate && point(heap, _outputs->first(), ESP.getFreeHeap(), UTCtime(), true)
-       && heap.length() <= limit/2) limit -= heap.length();
-    else heap = "";
+    if(_heap && !isolate){
+        if(!point(heap, _outputs->first(), ESP.getFreeHeap(), UTCtime(), true)) return retryBuild();
+        if(heap.length() <= limit/2) limit -= heap.length();
+        else heap = "";
+    }
 
     while(newRecord->UNIXtime + _interval <= Current_log.lastKey()){
         if(micros() > bingoTime) return 10;
@@ -60,14 +88,11 @@ uint32_t influxBase::handle_write_s(){
         bool full = false;
         for(Script* script = _outputs->first(); script; script = script->next()){
             if(++index <= _skip && key == _skipKey) continue;
+            if(rejected(index)) continue;
             double value = script->run(oldRecord, newRecord);
             if(!isfinite(value)) continue;
             String line;
-            if(!point(line, script, value, key, false) || line.length() > writeBytes){
-                log("%s: point too large, stopping at %u", _id, key);
-                stop();
-                return 1;
-            }
+            if(!point(line, script, value, key, false) || line.length() > writeBytes) return retryBuild();
             if(line.length() > limit){ heap = ""; limit = writeBytes; }
             if(reqData.available() + row.length() + line.length() > limit || (isolate && row.length())){
                 full = true;
@@ -75,12 +100,12 @@ uint32_t influxBase::handle_write_s(){
                 break;
             }
             if(isolate) _postField = index;
-            if(!row.concat(line.c_str())){ stop(); return 1; }
+            if(!row.concat(line.c_str())) return retryBuild();
         }
         if(full && reqData.available()) break;
         if(!row.length()) continue;
         if(reqData.write((const uint8_t*)row.c_str(), row.length()) != row.length()){
-            reqData.flush(); freeRecords(); return UTCtime() + backoff();
+            return retryBuild();
         }
         _postKey = key;
         if(_postSkip) break;
@@ -97,7 +122,7 @@ uint32_t influxBase::handle_write_s(){
     }
     if(heap.length() && reqData.available() + heap.length() <= writeBytes &&
        reqData.write(heap.c_str()) != heap.length()){
-        reqData.flush(); freeRecords(); return UTCtime() + backoff();
+        return retryBuild();
     }
     freeRecords();
     HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
@@ -123,7 +148,7 @@ uint32_t influxBase::backoff(unsigned first){
 uint32_t influxBase::handle_checkWrite_s(){
     int code = _request->responseHTTPcode();
     bool pointError = false;
-    if(code == 400){
+    if(code == 400 || code == 422){
         char reason[192];
         size_t n = _request->responseRead((uint8_t*)reason, sizeof reason - 1);
         reason[n] = 0;
@@ -141,6 +166,12 @@ uint32_t influxBase::handle_checkWrite_s(){
     if(_isolateThrough && (_badKey != _postKey || _badField != _postField)) _bad = 0;
     _badKey = _postKey;
     _badField = _postField;
+    if(pointError && _heap){
+        // Retry the production batch without optional telemetry before
+        // blaming any of its measurements.
+        _heap = false;
+        pointError = false;
+    }
     if(!pointError) _bad = 0;
     else if(++_bad == 2 && !_isolateThrough){
         _isolateThrough = _postKey;
@@ -152,13 +183,32 @@ uint32_t influxBase::handle_checkWrite_s(){
         _statusMessage = charstar(msg);
         return UTCtime() + backoff(code == 429 ? 30 : 10);
     }
-    if(code != 204) log("%s: skipping rejected field %u at %u (HTTP 400)", _id, _postField, _postKey);
+    if(code != 204) rejected(_postField, code);
     _bad = _failures = 0;
     _lastSent = _lastPost;
     _skip = _postSkip;
     _skipKey = _postKey;
     if(_lastSent >= _isolateThrough) _isolateThrough = 0;
     return 1;
+}
+
+void influxBase::discardRequest(){
+    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
+    delete _request; _request = nullptr;
+    delete _POSTrequest; _POSTrequest = nullptr;
+    reqData.flush(); freeRecords();
+}
+
+bool influxBase::config(const char* json){
+    if(Uploader::config(json)) return true;
+    // The common parser has already replaced the URL and scripts. Never
+    // dispatch a rejected revision, even when reconfiguring a live service.
+    if(_serviceStarted){
+        discardRequest();
+        stop();
+        _revision = -1;
+    }
+    return false;
 }
 
 bool influxBase::configLineProtocol(JsonObject& config){
@@ -186,14 +236,6 @@ bool influxBase::configLineProtocol(JsonObject& config){
     delete _tagSet;
     _tagSet = nullptr;
     JsonArray tagset = config[F("tagset")];
-    // A new configuration invalidates both the field cursor and queued bytes.
-    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
-    delete _request; _request = nullptr;
-    delete _POSTrequest; _POSTrequest = nullptr;
-    reqData.flush(); freeRecords();
-    _state = initialize_s;
-    _readRetry.reset();
-    _lastSent = _resume = _isolateThrough = _skip = _bad = _failures = 0;
     if(tagset.size() > 16) return false;
     if ( ! tagset.isNull())
     {
@@ -242,6 +284,11 @@ bool influxBase::configLineProtocol(JsonObject& config){
     _outputs->sort([this](Script* a, Script* b)->int {
         return strcmp(varStr(_measurement, a).c_str(), varStr(_measurement, b).c_str());
     });
+    discardRequest();
+    _state = initialize_s;
+    _readRetry.reset();
+    _lastSent = _resume = _isolateThrough = _skip = _bad = _failures = 0;
+    for(auto& bad : _rejected) bad = {};
     return true;
 }
 
@@ -252,19 +299,19 @@ String influxBase::varStr(const char* in, Script* script)
   String out;
   while(*in){ 
     if(strncmp(in,"$device",7) == 0){                  // strncmp: memcmp read past the end of short strings
-      out += deviceName;
+      if(!out.concat(deviceName)) return {};
       in += 7;
     }
     else if(strncmp(in,"$name",5) == 0){
-      out += script->name();
+      if(!out.concat(script->name())) return {};
       in += 5;
     }
     else if(strncmp(in,"$units",6) == 0){
-      out += script->getUnits();
+      if(!out.concat(script->getUnits())) return {};
       in += 6;
     }
     else {
-      out += *(in++);
+      if(!out.concat(in++, 1)) return {};
     }
   } 
   return out;

@@ -52,8 +52,13 @@ class String {
   String& operator+=(const class __FlashStringHelper* o) { return *this += reinterpret_cast<const char*>(o); }
   String& operator+=(char c) { _s += c; return *this; }
   String& operator+=(int v) { _s += std::to_string(v); return *this; }
-  bool concat(const char* o) { if (o) _s += o; return true; }
-  bool concat(const char* o, unsigned int n) { if (o) _s.append(o, n); return true; }   // as the core's
+  static inline int failConcat = -1; // simulate an Arduino String allocation refusal
+  bool concat(const char* o) { return concat(o, o ? strlen(o) : 0); }
+  bool concat(const char* o, unsigned int n) {
+    if(failConcat >= 0 && failConcat-- == 0) return false;
+    if(o) _s.append(o, n);
+    return true;
+  }   // as the core's
   friend String operator+(String a, const String& b) { a += b; return a; }
   friend String operator+(String a, const char* b) { a += b; return a; }
   friend String operator+(const char* a, const String& b) { return String(a) + b; }

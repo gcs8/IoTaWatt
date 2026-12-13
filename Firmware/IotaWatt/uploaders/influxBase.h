@@ -26,6 +26,7 @@ class influxBase : public Uploader
             ,_traceModule(traceModule)
             {}
 
+        bool config(const char*) override;
         virtual ~influxBase(){
             delete[] _measurement;
             delete[] _fieldKey;
@@ -57,6 +58,12 @@ class influxBase : public Uploader
         uint8_t _failures = 0, _bad = 0;
         uint32_t _badKey = 0;
         unsigned _badField = 0, _postField = 0;
+        // A sorted output index identifies its expanded measurement, tags and field
+        // for this configuration. Never evict a known reject to chase another.
+        struct Rejected { unsigned field; uint16_t day, code; } _rejected[8]{};
+        bool rejected(unsigned field, int code = 0);
+        void discardRequest();
+        uint32_t retryBuild();
         uint32_t backoff(unsigned first = 10);
         uint32_t transportRetry() override;
         bool point(String&, Script*, double, uint32_t, bool);

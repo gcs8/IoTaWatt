@@ -376,7 +376,7 @@ static void test_influx_heap_line_both_versions(void){
         hostHttpReplies.push_back({200, r});
       }
     }
-    hostHttpReplies.push_back({204, ""});
+    hostHttpReplies.push_back({v2 ? 422 : 400, "field type conflict: heap"});
     runUntil(hostServices.back(), v2 ? 2 : 3);
     const HostHttpRequest& w = hostHttpLog.back();
     TEST_ASSERT_EQUAL_STRING(v2 ? "http://influx2.lan:8086/api/v2/write?precision=s&orgID=0123456789abcdef&bucket=energy"
@@ -385,6 +385,9 @@ static void test_influx_heap_line_both_versions(void){
     TEST_ASSERT_TRUE(L.size() >= 3);
     char want[64]; snprintf(want, sizeof want, "heap,device=IotaWatt value=%u ", ESP.getFreeHeap());
     TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE(want, L.back().c_str(), strlen(want), L.back().c_str());
+    runUntil(hostServices.back(), hostHttpLog.size()+1);
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.find("heap,") == std::string::npos);
+    TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == L.front());
     delete u;
   }
 }
@@ -904,7 +907,77 @@ static void test_influx_isolate_bad_point(){
   send(204, "");
   TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[1] + "\n");
   TEST_ASSERT_EQUAL_UINT(10, send(500, "down"));
-  TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == batch[2]);
+  TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == batch[3]);
+}
+
+static void test_influx_point_oom(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
+  auto sb = hostServices.back();
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  for(int i=0; i<20 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  // Refuse successive appends including the completed row and the next interval.
+  for(int at=0; at<40; ++at){
+    String::failConcat = at;
+    auto next = sb->service(sb);
+    String::failConcat = -1;
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_TRUE(next > hostUTC);
+    hostUTC = next;
+  }
+  runUntil(sb,3);
+  TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+  auto data = lines(hostHttpLog.back().body);
+  auto first = "Main,site=foo value=100.00 " + std::to_string(T0+10);
+  TEST_ASSERT_TRUE(!data.empty() && data.front() == first);
+  TEST_ASSERT_FALSE(logged("skipping rejected"));
+}
+
+static void test_influx_bad_revision_stays_stopped(){
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  auto sb = hostServices.back();
+  sb->service(sb);
+  TEST_ASSERT_FALSE(u.config(influxV1Config(2, ",\"tagset\":[{\"key\":\"oops\"}]").c_str()));
+  TEST_ASSERT_EQUAL(Uploader::stopped_s, u._state);
+  runUntil(sb,1,10);
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  runUntil(sb,1,10);
+  TEST_ASSERT_EQUAL(1,hostHttpLog.size());
+}
+
+static void test_influx_422_backlog(){
+  influxDB2_uploader u;
+  std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
+      std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  hostHttpReplies.push_back({200, ",result,table,_measurement,_time\r\n,_result,0,Main," + std::to_string(T0) + "\r\n"});
+  auto sb = hostServices.back();
+  runUntil(sb,1);
+  uint32_t expected = T0+10;
+  for(int i=0; i<100 && expected < Current_log.lastKey(); ++i){
+    for(int j=0; j<10 && u._state != Uploader::HTTPpost_s; ++j) sb->service(sb);
+    TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u._state);
+    // First two mixed, then three isolated Main rejections. No later
+    // request may include Main, even on the next timestamp.
+    if(i<5) hostHttpReplies.push_back({422, "partial write: field type conflict"});
+    else hostHttpReplies.push_back({204,""});
+    sb->service(sb); sb->service(sb);
+    auto next = sb->service(sb); if(next > hostUTC) hostUTC = next;
+    auto& body = hostHttpLog.back().body;
+    if(i == 2) TEST_ASSERT_EQUAL(1, lines(body).size());
+    if(i >= 5) for(auto& line : lines(body)){
+      TEST_ASSERT_TRUE(line.find("Volts ") == 0);
+      TEST_ASSERT_EQUAL_UINT32(expected, std::stoul(line.substr(line.rfind(' ')+1)));
+      expected += 10;
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), expected);
+  printf("422 backlog: %zu POSTs, %u good points\n",hostHttpLog.size()-1,(expected-T0)/10-1);
+  unsigned notes = 0;
+  for(auto& msg : hostLog) if(msg.find("HTTP 422") != std::string::npos) ++notes;
+  TEST_ASSERT_EQUAL(1, notes);
 }
 
 static void test_influx_wide_record_retry(){
@@ -979,6 +1052,9 @@ int main(int, char**){
   RUN_TEST(test_influx_read_faults_retry_same_interval);
   RUN_TEST(test_influx_isolate_bad_point);
   RUN_TEST(test_influx_wide_record_retry);
+  RUN_TEST(test_influx_point_oom);
+  RUN_TEST(test_influx_bad_revision_stays_stopped);
+  RUN_TEST(test_influx_422_backlog);
   RUN_TEST(test_influxdb_v1_query_and_write);
   RUN_TEST(test_influx_escaping_v1);
   RUN_TEST(test_influx_escaping_v2);
