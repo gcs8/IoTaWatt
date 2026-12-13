@@ -292,10 +292,10 @@ static void setupPage(){
   server.send(200, F("text/html"), F(
     "<!doctype html><html lang=en><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>IoTaWatt Wi-Fi</title><style>body{font:1rem system-ui;margin:2rem auto;"
+    "<title>" IOTAWATT_PRODUCT " Wi-Fi</title><style>body{font:1rem system-ui;margin:2rem auto;"
     "max-width:22rem;padding:1rem}input,button{display:block;margin:.4rem 0 1rem;"
     "padding:.6rem;font:inherit;width:100%;box-sizing:border-box}</style>"
-    "<h1>IoTaWatt Wi-Fi</h1><p>Connect to a 2.4 GHz network. Settings are saved only after a successful connection.</p>"
+    "<h1>" IOTAWATT_PRODUCT " Wi-Fi</h1><p>Connect to a 2.4 GHz network. Settings are saved only after a successful connection.</p>"
     "<form method=post action=/wifi><label>Network name<input name=ssid maxlength=32 required autocapitalize=none></label>"
     "<label>Password (blank for open networks)<input name=psk type=password maxlength=64 autocomplete=off></label>"
     "<button>Connect</button></form></html>"));
