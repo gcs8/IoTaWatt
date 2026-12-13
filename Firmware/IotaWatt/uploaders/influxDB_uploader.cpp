@@ -70,13 +70,17 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
         }
         else {
             trace(T_influx1,33);
-            sprintf_P(message, PSTR("Query failed, code %d, response: %.50s"), HTTPcode, _request->responseText().c_str());
+            char reason[51];
+            reason[_request->responseRead((uint8_t*)reason, sizeof reason - 1)] = 0;
+            snprintf_P(message, sizeof message, PSTR("Query failed, code %d, response: %.50s"), HTTPcode, reason);
         }
         trace(T_influx1,31);
         delete[] _statusMessage;                // B136: it was replaced without freeing the old one
         _statusMessage = charstar(message);
         _script = nullptr;
-        delay(5, query_s);
+        delete _request;
+        _request = nullptr;
+        delay(backoff(5), query_s);
         return 15;
     }
 
@@ -118,6 +122,8 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     }
     trace(T_influx1,37);
 
+    _failures = 0;
+    replayPartial();
     _lastSent = MAX(_lastSent, _uploadStartDate);
     if(_lastSent == 0){
         _lastSent = Current_log.lastKey();
@@ -145,37 +151,6 @@ String influxDB_uploader::writeEndpoint(){
     return endpoint;
 }
 
-/*****************************************************************************************
- *          handle_checkWrite_s()
- * **************************************************************************************/
-uint32_t influxDB_uploader::handle_checkWrite_s(){
-    trace(T_influx1,91);
-
-    // Check the result of a write transaction.
-    // Usually success (204) just note the lastSent and
-    // return to buildPost.
-
-    if(_request->responseHTTPcode() == 204){
-        delete[] _statusMessage;
-        _statusMessage = nullptr;
-        _lastSent = _lastPost; 
-        _state = write_s;
-        trace(T_influx1,93);
-        return 1;
-    }
-
-    // Deal with failure.
-
-    trace(T_influx1,92);
-    char msg[100];
-    sprintf_P(msg, PSTR("Post failed %d"), _request->responseHTTPcode());
-    delete[] _statusMessage;
-    _statusMessage = charstar(msg);
-    delete _request;
-    _request = nullptr;
-    _state = write_s;
-    return UTCtime() + 10;
-}
 
 /*****************************************************************************************
  *          setRequestHeaders()
@@ -215,6 +190,7 @@ bool influxDB_uploader::configCB(JsonObject& config){
     _pwd = charstar(jStr(config[F("pwd")]));
     delete[] _retention;                // was delete: allocated with new[] (charstar)
     _retention = charstar(jStr(config[F("retp")]));
+    if(!_database || strlen(_database) > 128 || (_retention && strlen(_retention) > 128)) return false;
     if( ! configLineProtocol(config)) return false;
 
     // If port wasn't specified, set influxDB_v1 default port.

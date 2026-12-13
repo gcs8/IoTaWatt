@@ -1,66 +1,42 @@
 #include "IotaWatt.h"
+#include "messageFile.h"
 
-            messageLog::messageLog()
-                :bufPos(0)
-                ,bufLen(60)
-                ,newMsg(true)
-                ,restart(true)
-                {}
+void messageLog::flushBuffer(){
+    flushing = true;
+    size_t length = bufPos;
+    bufPos = 0;
+    Serial.write(buf, length);
+    if(hasSD) MessageFile::append(buf, length);
+    flushing = false;
+}
 
-void        messageLog::endMsg(){
-                this->println();
-                Serial.write(buf, bufPos);
-                if(hasSD) msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
-                if(msgFile) {
-                    msgFile.write(buf, bufPos);
-                    msgFile.close();
-                }
-                delete[] buf;
-                newMsg= true;
-                return;
-            }
+void messageLog::endMsg(){
+    println();
+    if(flushing) return;
+    flushBuffer();
+    newMsg = true;
+}
 
-size_t      messageLog::write(const uint8_t byte){
-                if(newMsg){
-                    newMsg = false;
-                    buf = new uint8_t[bufLen];
-                    bufPos = 0;
-                    if(restart){
-                        restart = false;
-                        this->printf_P("\r\n** Restart **\r\n\n");
-                    }
-                    if(timeValid){
-                        this->printf("%s ", datef(localTime(),"M/DD/YY hh:mm:ss").c_str());
-                        if(localTimeDiff == 0){
-                            buf[bufPos-1] = 'z';
-                            buf[bufPos++] = ' ';
-                        }
-                    }
-                }
-                if(bufPos >= bufLen) {
-                    Serial.write(buf, bufPos);
-                    if(hasSD) msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
-                    if(hasSD && !msgFile){
-                        String msgDir = IOTA_MESSAGE_LOG_PATH;
-                        msgDir.remove(msgDir.indexOf('/',1));
-                        SD.mkdir(msgDir.c_str());
-                        msgFile = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
-                    }
-                    if(msgFile) {
-                        msgFile.write(buf, bufPos);
-                        msgFile.close();
-                    }
-                    bufPos = 0;
-                }
-                buf[bufPos++] = byte;
-                return 1;
-            }
+size_t messageLog::write(uint8_t byte){
+    if(flushing) return Serial.write(byte);
+    if(newMsg){
+        newMsg = false;
+        if(restart){
+            restart = false;
+            print(F("\r\n** Restart **\r\n\n"));
+        }
+        if(timeValid){
+            print(datef(localTime(), "M/DD/YY hh:mm:ss"));
+            if(!localTimeDiff) write('z');
+            write(' ');
+        }
+    }
+    if(bufPos == sizeof buf) flushBuffer();
+    buf[bufPos++] = byte;
+    return 1;
+}
 
-size_t      messageLog::write(const uint8_t* buf, const size_t len){
-                for(int i=0; i<len; i++) write(buf[i]);
-                return len;
-            }
-
-
-  
-  
+size_t messageLog::write(const uint8_t* data, size_t len){
+    for(size_t i=0; i<len; ++i) write(data[i]);
+    return len;
+}

@@ -78,7 +78,29 @@ static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 charact
       // Declare global instances of classes
 
 extern WiFiClient WifiClient;
-extern ESP8266WebServer server;
+// Keep the pinned core's headers (including keep-alive), but let the
+// streaming handlers check every write, including the terminating chunk.
+class IotaWebServer : public ESP8266WebServer {
+public:
+  using ESP8266WebServer::ESP8266WebServer;
+  bool streamHeader(String& header, const char* type){
+    if(!_currentVersion){ // close-delimited, without changing the server's keep-alive flag
+      header = F("HTTP/1.0 200 OK\r\nContent-Type: ");
+      header += FPSTR(type);
+      header += F("\r\nConnection: close\r\n");
+      header += _responseHeaders;
+      _responseHeaders = "";
+      header += F("\r\n");
+      return false;
+    }
+    setContentLength(CONTENT_LENGTH_UNKNOWN);
+    _prepareHeader(header, 200, type, 0);
+    bool chunked = _chunked;
+    _chunked = false; // prevent _finalizeResponse() after a failed transfer
+    return chunked;
+  }
+};
+extern IotaWebServer server;
 extern IotaLog Current_log;
 extern IotaLog History_log;
 extern IotaLog *Export_log;

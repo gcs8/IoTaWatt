@@ -92,10 +92,9 @@ static void webGuardLog(){
   webGuard.logged = true;
 }
 
-static bool webGuardRefuse(const String& uri, bool charge = true){
-  bool deviceOnly = server.args() == 1 && server.hasArg(F("device"));      // the menu bar's /status?device=yes
-  webGuardReason reason = webGuardCheck(webGuard, webRequestCost(uri.c_str(), deviceOnly), ESP.getFreeHeap(), millis(),
-                                        (uint32_t)server.client().remoteIP(), charge);
+static bool webGuardRefuse(webGuardCost cost, bool charge){
+  webGuardReason reason = webGuardCheck(webGuard, cost, ESP.getFreeHeap(), millis(),
+                                        (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
   bool due = millis() - webGuard.lastLogMs >= 60000UL;
   if(reason == webGuardOK){
     if(due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();   // the refusals since the last line
@@ -107,6 +106,11 @@ static bool webGuardRefuse(const String& uri, bool charge = true){
   server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
   server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
   return true;
+}
+
+static bool webGuardRefuse(const String& uri, bool charge = true){
+  bool deviceOnly = uri == F("/status") && server.args() == 1 && server.hasArg(F("device"));
+  return webGuardRefuse(webRequestCost(uri.c_str(), !hasSD || server.hasArg(F("stats"))), charge && !deviceOnly);
 }
 
 /*****************************************************************************************************
@@ -255,6 +259,13 @@ bool webSetupNetwork(){
 }
 
 void webPollSetupNetwork(){
+  // Poll recovery between requests too: HA may only ask every 30 s.
+  static uint32_t sampled;
+  uint32_t now = millis();
+  if((webGuard.heavy.shed || webGuard.poll.shed) && now - sampled >= 250){
+    sampled = now;
+    webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), now);
+  }
   OTA::expire();
   if(!setupIP) return;
   if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
@@ -591,6 +602,11 @@ bool loadFromSdCard(String path){
     return true;
   }
 
+  // The tail viewer should follow the writer after a torn log rename.
+  // Leave explicit file downloads alone for recovery.
+  if(lowerPath == F(IOTA_MESSAGE_LOG_PATH) && server.hasArg(F("textpos")) &&
+     SD.exists(F("/iotawatt/iotamsgs.alt")) && !sdUnique(path))
+    path = F("/iotawatt/iotamsgs.alt");
   File dataFile = SD.open(path.c_str());
   if(dataFile.isDirectory()){
     path += F("/index.htm");
@@ -624,7 +640,7 @@ bool loadFromSdCard(String path){
   if (server.hasArg(F("download"))){
     if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");  
     else if(server.arg(F("download")) == "yes"){
-      handleQuery();
+      if(!webGuardRefuse(F("/query"))) handleQuery();
       return true;
     }
   } 
@@ -738,6 +754,7 @@ void handleFileUpload(){
     uploadFile.close();
     uploadStarted = true;                 // uploadFailed stays: a failed earlier file of this POST counts
     uploadAccepted = false;
+    if(webGuardRefuse(webHeavy, false)) return webCloseRefused(server.client());
   }
   if(upload.filename.startsWith(F("/esp_spiffs/"))){
     handleSpiffsUpload();
@@ -1094,14 +1111,126 @@ static void bootStats(JsonObject stats, const Boot::Ledger& boot){
   stats[F("prior_trace")] = boot.priorTrace;
 }
 
+// The core's sendContent() ignores short writes. Own framing through the
+// last byte so only a complete response can end with a zero chunk.
+class WebStream {
+  unsigned long savedTimeout = server.client().getTimeout();
+  bool chunked = false;
+  bool part(const void* data, size_t len){
+    // Only time a pending write. Producing the next chunk (SD seeks etc.)
+    // isn't a stalled peer. Every completed write earns a fresh deadline.
+    uint32_t start = millis();
+    auto expired = [&]{ return uint32_t(millis() - start) >= budget; };
+    auto& client = server.client();
+    // WiFiClient's timeout restarts on progress. Wait for room for the
+    // entire part first, then give write only the remaining budget.
+    while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
+    uint32_t elapsed = millis() - start;
+    if(!client.connected() || elapsed >= budget) return abort(expired());
+    client.setTimeout(budget - elapsed);
+    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort(expired());
+    return true;
+  }
+protected:
+  bool failed = false;
+public:
+  static constexpr uint32_t budget = 3000;
+  ~WebStream(){ server.client().setTimeout(savedTimeout); }
+  bool stalled = false;
+  bool abort(bool timeout = false){
+    stalled |= timeout;
+    failed = true;
+    server.client().stop(1); // no default multi-second ACK wait
+    return false;
+  }
+  bool begin(const char* type){
+    String header;
+    chunked = server.streamHeader(header, type);
+    if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    return part(header.c_str(), header.length());
+  }
+  bool chunk(const uint8_t* data, size_t len){
+    if(!chunked) return part(data, len);
+    char prefix[12];
+    int n = snprintf_P(prefix, sizeof prefix, PSTR("%x\r\n"), unsigned(len));
+    return part(prefix, n) && part(data, len) && part("\r\n", 2);
+  }
+  void finish(){
+    if(failed) return;
+    if(chunked) part("0\r\n\r\n", 5);
+    else server.client().stop(budget);
+  }
+};
+
+// Serialize scalars with ArduinoJson (including its escaping and rounding),
+// but keep neither a tree of channels nor a copy of the response.
+class StatusStream : public WebStream {
+  uint32_t started = millis();
+  uint8_t buf[256];
+  size_t used = 0;
+  bool first = true;
+public:
+  void flush(){
+    if(!failed && used){
+      chunk(buf, used);
+      yield();
+      used = 0;
+    }
+  }
+  size_t write(uint8_t ch){
+    if(failed) return 0;
+    buf[used++] = ch;
+    if(used == sizeof buf) flush();
+    return 1;
+  }
+  size_t write(const uint8_t* data, size_t n){
+    size_t i = 0;
+    while(i<n && write(data[i])) ++i;
+    return i;
+  }
+  void separator(){ if(!first) write(','); first = false; }
+  // Avoid a full variant pool for a double. Mirror ArduinoJson 7.4.3's
+  // VariantData::setFloat narrowing before using its own wire formatter.
+  void scalar(double value){
+    ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
+    if(value == float(value)) json.writeFloat(float(value));
+    else json.writeFloat(value);
+  }
+  template<class T> void scalar(T value){
+    JsonDocument v;
+    if(!v.set(value)) failed = true;
+    serializeJson(v, *this);
+  }
+  template<class K, class V> void field(K key, V value){
+    separator(); scalar(key); write(':'); scalar(value);
+  }
+  // Fixed-size metadata sections, and one uploader at a time.
+  bool members(JsonDocument& doc){
+    if(doc.overflowed()) failed = true;
+    for(JsonPair p : doc.as<JsonObject>()){
+      separator(); scalar(p.key().c_str()); write(':'); serializeJson(p.value(), *this);
+    }
+    doc.clear();
+    return !failed || abort();
+  }
+  template<class K> void array(K key){
+    separator(); scalar(key); write(':'); write('['); first = true;
+  }
+  bool object(){
+    if(failed || uint32_t(millis() - started) >= 60000) return abort();
+    separator(); write('{'); first = true; return true;
+  }
+  void close(char ch){ write(ch); first = false; }
+};
+
 void handleStatus(){
   trace(T_WEB,0);
-  uint32_t heapEntry = ESP.getFreeHeap();
-  String response = "";
+  StatusStream out;
+  if(!out.begin(appJson_P)) return;
+  out.write('{');
   {
     JsonDocument jsonDoc;
     JsonObject root = jsonDoc.to<JsonObject>();
-
     if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::status(root);
     if(server.hasArg(F("device"))){
       JsonObject device = root[F("device")].to<JsonObject>();
@@ -1160,118 +1289,103 @@ void handleStatus(){
       bootStats(stats, Boot::ledger);
       if(Boot::previous.magic) bootStats(stats[F("previous_boot")].to<JsonObject>(), Boot::previous);
     }
-    
+    if(!out.members(jsonDoc)) return;
+
     if(server.hasArg(F("inputs"))){
       trace(T_WEB,15);
-      JsonArray channelArray = root["inputs"].to<JsonArray>();
+      out.array(F("inputs"));
       for(int i=0; i<maxInputs; i++){
         if(inputChannel[i]->isActive()){
-          JsonObject channelObject = channelArray.add<JsonObject>();
-          channelObject[F("channel")] = inputChannel[i]->_channel;
+          if(!out.object()) return;
+          out.field(F("channel"), inputChannel[i]->_channel);
           if(inputChannel[i]->_type == channelTypeVoltage){
-            channelObject[F("Vrms")] = statRecord.accum1[i];
-            channelObject[F("Hz")] = statRecord.accum2[i];
-            channelObject["phase"] = inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts);
+            out.field(F("Vrms"), statRecord.accum1[i]);
+            out.field(F("Hz"), statRecord.accum2[i]);
+            out.field(F("phase"), inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts));
           }
           else if(inputChannel[i]->_type == channelTypePower){
             if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
-            if(isfinite(statRecord.accum1[i])) channelObject[F("Watts")] = String(statRecord.accum1[i],0);
-            else channelObject[F("Watts")] = nullptr;
+            if(isfinite(statRecord.accum1[i])) out.field(F("Watts"), String(statRecord.accum1[i],0));
+            else out.field(F("Watts"), nullptr);
             double pf = statRecord.accum2[i];
             if(pf != 0){
               pf = statRecord.accum1[i] / pf;
             }
-            channelObject["Pf"] = pf;
+            out.field(F("Pf"), pf);
             if(inputChannel[i]->_reversed){
-              channelObject[F("reversed")] = true;
+              out.field(F("reversed"), true);
             }
             double volts = inputChannel[inputChannel[i]->_vchannel]->dataBucket.volts;
             double amps = (volts < 50) ? 0 : inputChannel[i]->dataBucket.VA / volts;
-            channelObject["phase"] = inputChannel[i]->getPhase(amps);
-            channelObject["lastphase"] = inputChannel[i]->_lastPhase;
+            out.field(F("phase"), inputChannel[i]->getPhase(amps));
+            out.field(F("lastphase"), inputChannel[i]->_lastPhase);
           }
+          out.close('}');
         }
       }
+      out.close(']');
     }
 
     if(server.hasArg(F("outputs"))){
       trace(T_WEB,16);
-      JsonArray outputArray = root["outputs"].to<JsonArray>();
+      out.array(F("outputs"));
       Script* script = outputs->first();
       statRecord.UNIXtime = UTCtime();
       statRecord.logHours = 1;
       while(script){
         trace(T_WEB,16,1);
-        JsonObject channelObject = outputArray.add<JsonObject>();
-        channelObject[F("name")] = script->name();
-        channelObject[F("units")] = script->getUnits();
-        if(Boot::ledger.tier == Boot::Restricted) channelObject[F("value")] = nullptr;
-        else channelObject[F("value")] = script->run(nullptr, &statRecord);
+        if(!out.object()) return;
+        out.field(F("name"), script->name());
+        out.field(F("units"), script->getUnits());
+        if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
+        else out.field(F("value"), script->run(nullptr, &statRecord));
+        out.close('}');
         script = script->next();
       }
+      out.close(']');
       trace(T_WEB,16,2);
     }
 
     if(server.hasArg(F("uploaders"))){
-      char **uploader_names = get_uploader_list();
-      int i = -1;
-      JsonArray uploaders = root[F("uploaders")].to<JsonArray>();
-      while(uploader_names[++i]){
-        Uploader *uploader = get_uploader_instance(uploader_names[i]);
-        if (uploader){
-          JsonObject status = uploaders.add<JsonObject>();
-          uploader->getStatusJson(status);
-        }
+      out.array(F("uploaders"));
+      auto emit = [&](auto* uploader){
+        if(!out.object()) return false;
+        JsonObject status = jsonDoc.to<JsonObject>();
+        uploader->getStatusJson(status);
+        if(!out.members(jsonDoc)) return false;
+        out.close('}');
+        return true;
+      };
+      for(char** name = get_uploader_list(); *name; ++name){
+        Uploader* uploader = get_uploader_instance(*name);
+        if(uploader && !emit(uploader)) return;
       }
-
-      trace(T_WEB,17,4);
-      if(PVoutput){
-        JsonObject status = uploaders.add<JsonObject>();
-        PVoutput->getStatusJson(status);
-      }
+      if(PVoutput && !emit(PVoutput)) return;
+      out.close(']');
     }
 
     if(server.hasArg(F("datalogs"))){
-      trace(T_WEB,18,1);
-      JsonArray datalogs = root[F("datalogs")].to<JsonArray>();
-
-      JsonObject currlog = datalogs.add<JsonObject>();
-      currlog[F("id")] = "Current";
-      currlog[F("firstkey")] = Current_log.firstKey();
-      currlog[F("lastkey")] = Current_log.lastKey();
-      currlog[F("size")] = Current_log.fileSize();
-      currlog[F("interval")] = Current_log.interval();
-      //currlog["wrap"] = Current_log._wrap ? true : false;
-
-      trace(T_WEB,18,2);  
-      JsonObject histlog = datalogs.add<JsonObject>();
-      histlog[F("id")] = "History";
-      histlog[F("firstkey")] = History_log.firstKey();
-      histlog[F("lastkey")] = History_log.lastKey();
-      histlog[F("size")] = History_log.fileSize();
-      histlog[F("interval")] = History_log.interval();
-
-      trace(T_WEB,18,3);  
-      Script *script = integrations->first();
-      while(script){
-        integrator *intgr = (integrator *)script->getParm();
-        IotaLog *log = intgr ? intgr->get_log() : nullptr;
-        if( ! log){                           // integration log not open (yet)
-          script = script->next();
-          continue;
-        }
-        JsonObject intlog = datalogs.add<JsonObject>();
-        intlog[F("id")] = script->name();
-        intlog[F("firstkey")] = log->firstKey();
-        intlog[F("lastkey")] = log->lastKey();
-        intlog[F("size")] = log->fileSize();
-        intlog[F("interval")] = log->interval();
-        script = script->next();
+      out.array(F("datalogs"));
+      auto emit = [&](const char* id, IotaLog& data){
+        if(!out.object()) return false;
+        out.field(F("id"), id);
+        out.field(F("firstkey"), data.firstKey());
+        out.field(F("lastkey"), data.lastKey());
+        out.field(F("size"), data.fileSize());
+        out.field(F("interval"), data.interval());
+        out.close('}');
+        return true;
+      };
+      if(!emit("Current", Current_log) || !emit("History", History_log)) return;
+      for(Script* script = integrations->first(); script; script = script->next()){
+        integrator* intgr = (integrator*)script->getParm();
+        IotaLog* data = intgr ? intgr->get_log() : nullptr;
+        if(data && !emit(script->name(), *data)) return;
       }
-
-      trace(T_WEB,18,4);
+      out.close(']');
     }
 
+    root = jsonDoc.to<JsonObject>();
     if(hasSD && server.hasArg(F("wifi"))){
       trace(T_WEB,19,1);
       JsonObject wifi = root[F("wifi")].to<JsonObject>();
@@ -1295,9 +1409,11 @@ void handleStatus(){
       passwords[F("user")] = userH1 != nullptr;
       passwords[F("localAccess")] = localAccess;
     }
-    serializeJson(root, response);
+    if(!out.members(jsonDoc)) return;
   }
-  server.send(200, appJson_P, response);
+  out.close('}');
+  out.flush();
+  out.finish();
 }
 
 void handleVcal(){
@@ -1497,14 +1613,15 @@ void handleGetFeedData(){
 
 void sendMsgFile(File &dataFile, int32_t relPos){
     trace(T_WEB,20);
-    int32_t absPos = relPos;
-    if(relPos < 0) absPos = dataFile.size() + relPos;
-    dataFile.seek(absPos);
-    while(dataFile.available()){
-      if(dataFile.read() == '\n') break;
+    uint32_t size = dataFile.size();
+    uint32_t pos = relPos < 0 ? size - MIN(size, 0U - uint32_t(relPos)) : MIN(size, uint32_t(relPos));
+    if(!dataFile.seek(pos)) return unavailable();
+    while(pos && dataFile.available()){
+      int ch = dataFile.read();
+      if(ch < 0) return unavailable();
+      if(ch == '\n') break;
     }
-    absPos = dataFile.position();
-    server.setContentLength(dataFile.size() - absPos);
+    server.setContentLength(size - dataFile.position());
     server.send(200, txtPlain_P, "");
     WiFiClient _client = server.client();
 #ifdef CORE_3_0
@@ -1534,43 +1651,21 @@ void handleQuery(){
     server.send(400, txtPlain_P, response);
   } else {
     trace(T_WEB,52);
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    if(server.hasArg(F("download"))){
-      trace(T_WEB,53);
-      server.send(200,"application/octet-stream","");
-    }
-    else if(query->isJson()){
-      trace(T_WEB,54);
-      server.send(200, appJson_P, "");
-    }
-    else {
-      trace(T_WEB,55);
-      server.send(200, txtPlain_P, "");
-    }
-      
-    uint8_t* buf = new uint8_t[1440];
-    int read = 0;
-    size_t size = 0;
-    trace(T_WEB,56);
-    bool clientGone = false;
-    while((read = query->readResult(buf, 1440))){
-      trace(T_WEB,57);
-      server.sendContent((char*)buf, read);
-      size += read;
-      trace(T_WEB,58);
-      clientGone = ! server.client().connected();     // B127: nobody is listening; don't read the log for it
-      if(clientGone){
-        log("query: client disconnected, transfer stopped after %u bytes.", (unsigned)size);
-        break;
+    const char* type = server.hasArg(F("download")) ? PSTR("application/octet-stream") :
+                       query->isJson() ? appJson_P : txtPlain_P;
+    uint8_t buf[256];
+    WebStream stream;
+    if(stream.begin(type)){
+      while(true){
+        size_t n = query->readResult(buf, sizeof buf);
+        if(!n || !stream.chunk(buf, n)) break;
+        yield();
       }
-      yield();
+      if(stream.stalled || query->timedOut() || query->unavailable()){
+        stream.abort();
+        log("query: %s, transfer aborted.", query->unavailable() ? "log read failed" : "time limit reached");
+      } else stream.finish();
     }
-    trace(T_WEB,56);
-    if(!clientGone && (query->timedOut() || query->unavailable())){
-      log("query: %s, transfer aborted.", query->timedOut() ? "time limit reached" : "log read failed");
-      server.client().stop();                 // no final chunk: the client sees an error, not partial data
-    }
-    delete[] buf;
   }
   delete query;
   trace(T_WEB,59);
@@ -1678,7 +1773,7 @@ void handleUpdateUpload(){
     uploadSize = 0;
     uploadError = nullptr;
     uploadRequest = server.header(F("Authorization"));
-    uploadAuthorized = ! localUpdateAnswer(localUpdateCheck());
+    uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)

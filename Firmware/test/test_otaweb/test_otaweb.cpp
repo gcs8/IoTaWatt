@@ -79,7 +79,7 @@ static void test_policy_routes(){
 }
 static void test_signed_default(){
   handleStatus();
-  TEST_ASSERT_NOT_NULL(strstr(server.responses.back().body.c_str(), "\"update_mode\":\"signed\""));
+  TEST_ASSERT_NOT_NULL(strstr(server.content.c_str(), "\"update_mode\":\"signed\""));
 }
 static void test_legacy_removed(){
   server.reset(); server._uri = "/update/key"; server._method = HTTP_POST;
@@ -250,7 +250,7 @@ static int post(std::string route,std::map<std::string,std::string> args,bool he
   return server.responses.empty() ? -1 : server.responses.back().code;
 }
 static std::string statusBody(){
-  server.reset(); handleStatus(); return server.responses.back().body;
+  server.reset(); handleStatus(); return server.content;
 }
 static void noCopy(){
   TEST_ASSERT_TRUE(hostCopy.empty());
@@ -281,11 +281,11 @@ static void test_status_never_reads_trust_slots(){
   server.reset(); server.argv = {{"inputs","yes"},{"outputs","yes"}};
   handleStatus();
   TEST_ASSERT_EQUAL(0,SD.opens);
-  TEST_ASSERT_NULL(strstr(server.responses.back().body.c_str(),"update_"));
+  TEST_ASSERT_NULL(strstr(server.content.c_str(),"update_"));
   for(auto arg : {"","update","stats"}){
     server.reset(); if(*arg) server.argv[arg] = "yes";
     handleStatus();
-    auto& body = server.responses.back().body;
+    auto& body = server.content;
     TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_mode\":\"pinned\""));
     TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"\"update_also_release\":true"));
     TEST_ASSERT_NOT_NULL(strstr(body.c_str(),"update_pin"));

@@ -17,6 +17,7 @@
 #define IOTAWATT_PRODUCT "IoTaWatt Reimagined"
 #define IOTA_SYSTEM_DIR       "/iotawatt/"            // as IotaWatt.h
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
+#define IOTA_MESSAGE_LOG_PATH "/iotawatt/iotamsgs.txt"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #define IOTA_AUTH_PATH        "/iotawatt/auth.txt"
@@ -42,14 +43,38 @@ struct HostClient {
   bool stopped = false; std::string written;
   bool gone = false;                               // a client that disappeared mid-reply (B127)
   bool connected() { return ! stopped && ! gone; }
-  void stop() { stopped = true; }
+  void stop(unsigned = 0) { stopped = true; }
+  unsigned timeout = 5000, writes = 0, shortAt = 0;
+  unsigned getTimeout() const { return timeout; }
+  void setTimeout(unsigned ms){ timeout = ms; }
+  int availableForWrite(){ return 2920; }
+  bool finalChunk = false, capture = false, http10 = false;
+  std::string* sink = nullptr;
+  uint32_t stall = 0;
+  unsigned stallAt = 0;
+  int disconnectAfter = -1;
   std::string received;                            // S37: unread request bytes (webCloseRefused drains them)
   int available() { return (int)received.size(); }
   int read(uint8_t* b, size_t n) { n = std::min(n, received.size()); memcpy(b, received.data(), n); received.erase(0, n); return (int)n; }
   IPAddress ip = IPAddress(192, 168, 1, 10);       // tests may change the caller
   IPAddress remoteIP() { return ip; }
   size_t write(const char* b, size_t n) { written.append(b, n); return n; }
-  size_t write(const uint8_t* b, size_t n) { written.append((const char*)b, n); return n; }
+  size_t write(const uint8_t* b, size_t n) {
+    ++writes;
+    auto data = (const char*)b;
+    size_t sent = writes == shortAt ? n-1 : n;
+    if(sink && writes > 1){
+      if(http10 || writes % 3 == 0){
+        if(writes == stallAt) stall = 10000;
+        hostMillis += std::min(stall, timeout);
+        if(stall >= timeout) sent = 0;
+        sink->append(data, sent);
+        if(disconnectAfter > 0 && !--disconnectAfter) gone = true;
+      } else if(sent == 5 && !memcmp(data,"0\r\n\r\n",5)) finalChunk = true;
+    }
+    if(!sink || capture) written.append(data, sent);
+    return sent;
+  }
   size_t write(File& f) { uint8_t b[512]; int n; size_t t = 0; while ((n = f.read(b, sizeof b)) > 0) { written.append((char*)b, n); t += n; } return t; }
 };
 typedef HostClient WiFiClient;
@@ -83,6 +108,15 @@ class HostWebServer {
   void setContentLength(size_t n) { contentLength = n; }
   void sendContent(const String& s) { chunkSent(); content += s.str(); hostMillis += millisPerChunk; }
   void sendContent(const char* s, size_t n) { chunkSent(); content.append(s, n); hostMillis += millisPerChunk; }
+  bool streamHeader(String& header, const char* type){
+    setContentLength(CONTENT_LENGTH_UNKNOWN);
+    send(200,type,"");
+    _client.sink = &content;
+    _client.stall = millisPerChunk;
+    _client.disconnectAfter = sendsBeforeGone;
+    header = _client.http10 ? "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n" : "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    return !_client.http10;
+  }
   HostClient& client() { return _client; }
   HTTPUpload& upload() { return _upload; }
   bool hasHeader(const char* n) { return reqHeaders.count(n); }
@@ -180,5 +214,6 @@ class PVoutput_uploader {
   void getStatusJson(JsonObject& s) { s["id"] = "PVoutput"; s["status"] = "stopped"; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
-inline int logReadKey(IotaLogRecord* r) { return Current_log.readKey(r); }   // history log not open
+inline unsigned hostReadMs = 0;
+inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open
 inline uint32_t logFirstKey() { return Current_log.firstKey(); }

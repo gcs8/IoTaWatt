@@ -74,8 +74,13 @@ class Script {
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units); // Run w/overide units
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, const char* overideUnits);
 
+    static double runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* newRec, units);
     void    print();
     int     precision();
+
+  private:
+    Script() = default; // value-initialized for the two-token input evaluator
+    double evaluate(uint8_t*, IotaLogRecord*, IotaLogRecord*, units);
 
   protected:
 

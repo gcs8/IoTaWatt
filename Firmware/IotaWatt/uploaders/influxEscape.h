@@ -21,8 +21,8 @@
 inline String influxBackslash(const char* s, const char* specials){
   String out;
   for(; s && *s; s++){
-    if(strchr(specials, *s)) out += '\\';
-    out += *s;
+    if(strchr(specials, *s) && !out.concat("\\")) return {};
+    if(!out.concat(s, 1)) return {};
   }
   return out;
 }

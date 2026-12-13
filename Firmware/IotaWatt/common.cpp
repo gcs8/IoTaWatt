@@ -196,7 +196,7 @@ IotaLogRecord statRecord;                 // Maintained by statService with real
 
 // ****************************** SDWebServer stuff ****************************
 
-ESP8266WebServer server(80);
+IotaWebServer server(80);
 bool    hasSD = false;
 bool    logFailed = false;
 File    uploadFile;

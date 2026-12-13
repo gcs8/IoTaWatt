@@ -22,11 +22,11 @@ class influxBase : public Uploader
             :_tagSet(nullptr)
             ,_measurement(nullptr)
             ,_fieldKey(nullptr)
-            ,_staticKeySet(false)
             ,_heap(false)
             ,_traceModule(traceModule)
             {}
 
+        bool config(const char*) override;
         virtual ~influxBase(){
             delete[] _measurement;
             delete[] _fieldKey;
@@ -53,8 +53,26 @@ class influxBase : public Uploader
 
         char *_measurement;
         char *_fieldKey;
-        bool _staticKeySet;
+        uint32_t _skipKey = 0, _postKey = 0, _isolateThrough = 0;
+        unsigned _skip = 0, _postSkip = 0;
+        uint8_t _failures = 0, _bad = 0;
+        uint32_t _badKey = 0;
+        unsigned _badField = 0, _postField = 0;
+        // A sorted output index identifies its expanded measurement, tags and field
+        // for this configuration. Never evict a known reject to chase another.
+        struct Rejected { unsigned field; uint32_t retry; } _rejected[8]{}, _heapReject{};
+        Rejected* _probe = nullptr;
+        bool _sentHeap = false;
+        Rejected* rejected(unsigned field);
+        uint32_t probe(Rejected& bad, const String& line);
+        void discardRequest();
+        uint32_t retryBuild();
+        uint32_t backoff(unsigned first = 10);
+        uint32_t transportRetry() override;
+        bool point(String&, Script*, double, uint32_t, bool);
+        uint32_t handle_checkWrite_s() override;
         bool _heap;
+        void replayPartial();
         const uint8_t _traceModule;                         // T_influx1 or T_influx2
 
         uint32_t handle_write_s();                          // build the line protocol and post it

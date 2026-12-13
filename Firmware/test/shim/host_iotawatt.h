@@ -72,7 +72,8 @@ struct HostESP {
   bool flashWrite(uint32_t a, const uint32_t* d, size_t n);
   bool flashEraseSector(uint32_t sector);
   void wdtFeed() {}
-  uint32_t getMaxFreeBlockSize() { return freeHeap; }
+  uint32_t maxBlock = UINT32_MAX;
+  uint32_t getMaxFreeBlockSize() { return std::min(maxBlock, freeHeap); }
   int restarts = 0;
   void restart() { restarts++; }       // the device never returns from this; tests check the count
   uint32_t freeHeap = 40000;            // tests may lower it (webGuard)

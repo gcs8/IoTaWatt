@@ -16,14 +16,16 @@ uint32_t influxDB2_uploader::handle_query_s(){
     uint32_t rangeFloor = MAX(Current_log.firstKey(), _uploadStartDate);
     uint32_t timenow = UTCtime();
     timenow -= timenow % _interval;
-    uint32_t rangeStop = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
-    _lookbackHours = _lookbackHours ? (_lookbackHours * 10) : 1;
-    uint32_t rangeBegin = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
-    
+    if(!_script){
+        _rangeStop = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
+        _lookbackHours = _lookbackHours ? (_lookbackHours * 10) : 1;
+        _rangeBegin = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
+    }
+
     // If entire range searched (with no success),
     // Set to start at _uploadStartDate or now()
     
-    if(rangeBegin >= rangeStop){
+    if(_rangeBegin >= _rangeStop){
         _lastSent = timenow;
         if(_uploadStartDate){
             _lastSent = rangeFloor;
@@ -38,13 +40,13 @@ uint32_t influxDB2_uploader::handle_query_s(){
     
     reqData.flush();
     reqData.printf_P(PSTR("from(bucket: %s)\n"), fluxString(_bucket).c_str());
-    reqData.printf_P(PSTR("  |> range(start: %d, stop: %d)\n"), rangeBegin, rangeStop);
+    reqData.printf_P(PSTR("  |> range(start: %u, stop: %u)\n"), _rangeBegin, _rangeStop);
     reqData.printf_P(PSTR("  |> filter(fn: (r) =>"));
     
         // add each measurement
 
     String connectOr("");
-    Script *script = _outputs->first();
+    Script *script = _script ? _script : _outputs->first();
     trace(T_influx2,20);
     while(script)
     {
@@ -61,7 +63,9 @@ uint32_t influxDB2_uploader::handle_query_s(){
         reqData.printf_P(PSTR(" and r._field == %s)"), fluxString(varStr(_fieldKey, script).c_str()).c_str());
         connectOr = " or";
         script = script->next();
+        if(reqData.available() >= 768) break;
     }
+    _script = script;  // resume the same range with the next bounded filter
     trace(T_influx2,20);
     reqData.print(F(")\n  |> last()\n  |> map(fn: (r) => ({_measurement: r._measurement, _time: (uint(v:r._time)) / uint(v:1000000000)}))\n"));
     reqData.print(F("  |> sort (columns: [\"_time\"], desc: true)\n"));
@@ -95,9 +99,11 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
         trace(T_influx2,31);
         delete[] _statusMessage;
         _statusMessage = charstar(F("Last sent query failed. HTTPcode "), String(_request->responseHTTPcode()).c_str());
-        Serial.println(_request->responseText());
+        _script = nullptr;
         _lookbackHours = 0;
-        delay(60, query_s);
+        delete _request;
+        _request = nullptr;
+        delay(backoff(60), query_s);
         return 1;
     }
 
@@ -114,8 +120,7 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
     trace(T_influx2,32);
     if(!datapos){
         trace(T_influx2,33);
-        _state = query_s;
-        return 1;
+        return queryComplete();
     }
 
     // Have second line, parse that
@@ -124,30 +129,43 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
     splitstr dataline(datapos + 1, ',', '\n');
     trace(T_influx2,34);
     if(dataline.length() == 0 || dataline.length() != headline.length()){
-        _state = query_s;
-        return 1;
+        return queryComplete();
     }
     for (int i = 0; i < headline.length(); i++){
         if(strcmp(headline[i],"_time") == 0 || strcmp(headline[i],"_time\r") == 0){   // lines end in CRLF
             char *data = dataline[i];
             if(data){
-                _lastSent = strtol(data, 0, 10);
-                if(_lastSent >= MAX(Current_log.firstKey(), _uploadStartDate)){
-                    if( ! _stop){
-                        log("%s: Resume posting %s", _id, localDateString(_lastSent + _interval).c_str());
-                    }
-                    _lookbackHours = 0;
-                    _state = write_s;
-                    return 1;
-                }
+                uint32_t latest = strtoul(data, nullptr, 10);
+                if(latest >= MAX(Current_log.firstKey(), _uploadStartDate)) return queryComplete(latest);
             }
         }
     }
     delete[] _statusMessage;
     _statusMessage = charstar("Last sent query invalid, delay and retry.");
     _lookbackHours = 0;
-    delay(600, query_s);
+    _script = nullptr;
+    delay(backoff(60), query_s);
     return 1;
+}
+
+uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
+    _lastSent = MAX(latest, _lastSent);
+    _state = query_s;
+    if(_script) return 1;
+    _failures = 0;
+    if(_lastSent){
+        replayPartial();
+        _lookbackHours = 0;
+        _state = write_s;
+        if(!_stop) log("%s: Resume posting %s", _id, localDateString(_lastSent + _interval).c_str());
+    }
+    return 1;
+}
+
+uint32_t influxDB2_uploader::transportRetry(){
+    auto wait = influxBase::transportRetry();
+    if(_state == query_s){ _script = nullptr; _lookbackHours = 0; }
+    return wait;
 }
 
 /*****************************************************************************************
@@ -159,51 +177,6 @@ String influxDB2_uploader::writeEndpoint(){
     endpoint += "&bucket=";
     endpoint += urlEncode(_bucket);
     return endpoint;
-}
-
-/*****************************************************************************************
- *          handle_checkWrite_s()
- * **************************************************************************************/
-uint32_t influxDB2_uploader::handle_checkWrite_s(){
-    trace(T_influx2,91);
-
-    // Check the result of a write transaction.
-    // Usually success (204) just note the lastSent and
-    // return to buildPost.
-
-    if(_request->responseHTTPcode() == 204){
-        delete[] _statusMessage;
-        _statusMessage = nullptr;
-        _lastSent = _lastPost; 
-        _state = write_s;
-        trace(T_influx2,93);
-        return 1;
-    }
-
-    // Deal with failure.
-
-    // B109: rate limited (InfluxDB Cloud). The request is already finished and freed, so build the
-    // same post again (from _lastSent) after a wait. delay(5, HTTPpost_s) reused the freed request.
-
-    if(_request->responseHTTPcode() == 429){
-        log("%s: Rate exceeded, retrying in 30 seconds", _id);
-        delete[] _statusMessage;
-        _statusMessage = charstar(F("Rate limited (429), retrying."));
-        delete _request;
-        _request = nullptr;
-        _state = write_s;
-        return UTCtime() + 30;
-    }
-
-    trace(T_influx2,92);
-    char msg[100];
-    sprintf_P(msg, PSTR("Post failed %d"), _request->responseHTTPcode());
-    delete[] _statusMessage;
-    _statusMessage = charstar(msg);
-    delete _request;
-    _request = nullptr; 
-    _state = write_s;
-    return UTCtime() + 2;
 }
 
 //********************************************************************************************************************
@@ -219,7 +192,8 @@ bool influxDB2_uploader::configCB(JsonObject& config){
     trace(T_influx2, 101);
     delete[] _bucket;
     _bucket = charstar(jStr(config[F("bucket")]));
-    if ( ! _bucket || strlen(_bucket) == 0)
+    _lookbackHours = 0;
+    if ( ! _bucket || strlen(_bucket) > 128 || strlen(_bucket) == 0)
     {
         log("%s: Bucket not specified", _id);
         return false;

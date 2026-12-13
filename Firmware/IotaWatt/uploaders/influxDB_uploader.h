@@ -47,7 +47,6 @@ class influxDB_uploader : public influxBase
         void queryLast();
         uint32_t handle_query_s();
         uint32_t handle_checkQuery_s();
-        uint32_t handle_checkWrite_s();
         String writeEndpoint();
         bool configCB(JsonObject &);
 
