@@ -33,6 +33,29 @@ static void appendChunked(char* buf, size_t& bufPos, size_t chunkSize, const Str
 // shorter window for wider requests. Both endpoints are inclusive.
 #define FEED_MAX_VALUES 8192
 
+// Accept bare or bracketed lists. Validate before allocating request nodes;
+// a well-formed ID whose channel no longer exists still produces null.
+static unsigned feedIdCount(const String& ids){
+  unsigned end = ids.length();
+  if(!end || end > 2048) return 0;
+  unsigned start = 0;
+  if(ids[0] == '['){
+    if(ids[--end] != ']') return 0;
+    start = 1;
+  }
+  unsigned count = 0;
+  for(unsigned i = start; i <= end; ++i){
+    if(i == end || ids[i] == ','){
+      if(i - start < 3 || ++count > FEED_MAX_IDS) return 0;
+      char source = ids[start], type = ids[start + 1];
+      if(source != 'I' && source != 'O') return 0;
+      if(type != 'V' && type != 'P' && type != 'E' && !(source == 'O' && type == 'O')) return 0;
+      start = i + 1;
+    } else if(ids[i] == '[' || ids[i] == ']' || (unsigned char)ids[i] <= ' ') return 0;
+  }
+  return count;
+}
+
 uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
   // trace T_GFD
 
@@ -92,10 +115,9 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
           // Parse the ID parm into a list.
       
       String idParm = server.arg("id");
-      int idCount = 1;
-      for(unsigned int c=0; c<idParm.length(); c++) if(idParm[c] == ',') idCount++;
+      const unsigned idCount = feedIdCount(idParm);
       const uint32_t rows = 1 + (endUnixTime - startUnixTime) / intervalSeconds;
-      if(!idParm.length() || idParm.length() > 2048 || idCount > FEED_MAX_IDS || rows * idCount > FEED_MAX_VALUES){
+      if(!idCount || rows * idCount > FEED_MAX_VALUES){
         server.send(400, "text/plain", "Invalid or oversized feed request");
         state = setup;
         serverAvailable = true;

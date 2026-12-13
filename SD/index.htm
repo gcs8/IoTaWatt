@@ -3263,6 +3263,8 @@
         }
 
         function statusBegin() {
+            clearTimeout(statusTimer);
+            statusTimer = null;
             EbyId("tabWifi").style.display = "none";
             // EbyId("statusInflux1Div").style.display = config.influxdb !== undefined ? "inline" : "none";
             // EbyId("statusInflux2Div").style.display = config.influxdb2 !== undefined ? "inline" : "none";
@@ -3295,8 +3297,8 @@
             xmlHttp.onreadystatechange = function() {
                 if (this.readyState != 4) return;
                 statusPending = false;
+                if (!getStatus) return;
                 if (this.status == 200) {
-                    if (!getStatus) return;
                     try { statusDisplay(xmlHttp.responseText); }
                     catch (e) {                            // B123: an unexpected status stopped the display for good
                         console.error("Status:", e);
