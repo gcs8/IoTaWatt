@@ -5,7 +5,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>IoTaWatt</title>
+    <title>IoTaWatt Steadfast</title>
     <link rel="stylesheet" href="bootstrap.min.css">
     <link rel="stylesheet" href="cnfstyle.css">
     <script src="bootstrap.min.js"></script>
@@ -42,7 +42,7 @@
             <!-- *************** Device configuration ******************-->
 
             <div id="configDevice" class="body color_body" style="display: none">
-                <h3>Configure IoTaWatt Device</h3>
+                <h3>Configure device</h3>
                 <table id="deviceTable"></table>
                 <p>
                     <button class="btn btn-outline-secondary actionCancel" id="deviceCancel" onclick="deviceCancel()">cancel</button>
@@ -122,17 +122,16 @@
             <!-- *************** Password configuration ******************-->
 
             <div id="setPasswords" class="body color_body" style="display: none">
-                <h3>Configure Optional IoTaWatt Passwords</h3>
+                <h3>Configure optional passwords</h3>
                 <p>
                     The initial configuration places no restrictions on who can modify or otherwise access the device. If the device is in a home and connected to a secure WiFi LAN, that may be adequate to protect the integrity of the device and privacy of the data collected.
                     If the LAN does not provide suitable protection, or there is a need to provide port-forward passthough from the internet, access control is recommended.
                 </p>
                 <p>
-                    IoTaWatt uses the cryptographic Digest authorization method that employs an encrypted password. Data is transfered in plaintext, but IoTaWatt will not accept unauthorized requests to view or change data when passwords are enabled. Given the limitations
-                    of an IoT device, you may find it is a reasonable balance between exposure and data value.
+                    IoTaWatt Steadfast uses HTTP Digest authentication. It does not encrypt the data sent over the network.
                 </p>
                 <p>
-                    To enable authorization, specify an admin password. Subsequently, all configuration and access, except for user level access described below, will require the password to initiate the session. Be sure to carefully note the password that you set, as IoTaWatt
+                    To enable authorization, specify an admin password. Subsequently, all configuration and access, except for user level access described below, will require the password to initiate the session. Be sure to carefully note the password that you set, as the device
                     does not store the actual value and it cannot be recovered. There is a procedure to remove the password, but it involves physically removing the SDcard.
                 </p>
                 <p>
@@ -188,7 +187,7 @@
               <p>Tags are optional key-value pairs of metadata that can be associated with the measurement.
               Because they are indexed, queries on tags perform better than queries on fields.
               </p>
-              <p>When tags are specified, IoTaWatt assumes the first tag is unique to this measurement
+              <p>When tags are specified, IoTaWatt Steadfast assumes the first tag is unique to this measurement
               and is referenced to determine the time of last measurement during restart recovery. 
               In that way, an IoTaWatt can maintain context and continuity where multiple data
               sources are writing to a single database.</p>
@@ -205,7 +204,9 @@
             <div id="setProxy" class="body color_body" style="display:none">
                 <h3>Specify HTTPS Proxy Server</h3>
                 <p>
-                    Secure (HTTPS) internet connections are possible using a proxy server on the local LAN. Information about setting up an NGINX proxy server and using this feature are included in the <a href="https://docs.iotawatt.com" target="_blank">IoTaWatt online documentation</a>.<br><br>                    When you specify the URL of your proxy server here, uploaders and other services will use the proxy when https is specified.<br><br>
+                    To use HTTPS, set up a proxy on the local network. See the
+                    <a href="https://gcs8.github.io/IoTaWatt/latest/HTTPSproxy.html" target="_blank" rel="noopener" data-docs="HTTPSproxy.html">IoTaWatt Steadfast proxy guide</a>.<br><br>
+                    Uploaders and other services use this proxy for HTTPS URLs.<br><br>
                 </p>
                 Proxy URL <input id="proxyURL" oninput="validateProxy()" size="48">
                 <p>
@@ -240,7 +241,7 @@
                     </table>
                 </div>
 
-                <button id="tabStats" class="groupTab" onclick="toggleDisplay('statusStatsDiv')">IoTaWatt Statistics</button>
+                <button id="tabStats" class="groupTab" onclick="toggleDisplay('statusStatsDiv')">Statistics</button>
                 <div id="statusStatsDiv" class="statusDiv" style="display: none;">
                     <table width="100%">
                         <tr>
@@ -980,6 +981,7 @@
                 var response = await fetch("/status?stats&update", {cache: "no-store"});
                 if (!response.ok) throw Error();
                 var s = await response.json();
+                if (window.iotanav) iotanav.setVersion(s.stats.version);
                 EbyId("uploadVersion").textContent = firmwareName(s.stats) + " · build " + s.stats.build;
                 label.className = s.update_warning ? "fw-bold text-danger" : "fw-bold";
                 label.textContent = "Active: " + s.update_mode + (s.update_persistent_unsigned ?
@@ -2426,7 +2428,7 @@
                 "If a page from the SD card doesn't work, open http://" + location.host + "/?ui=embedded to get back here.";
             sdWebui.setAttribute("onchange", "config.device.sdwebui = this.checked || undefined; checkDevice();");
 
-            // IoTaWatt Reimagined never installs official IoTaWatt releases by itself ("update" is ignored).
+            // IoTaWatt Steadfast never installs official IoTaWatt releases by itself ("update" is ignored).
             addTableText(deviceTable, "Auto-update:", "Off. Install new firmware over USB (see the README).");
         }
 
@@ -3255,11 +3257,11 @@
         /***********************************************************************************************
          *                        Setup and run status display
          * *******************************************************************************************/
-        // "IoTaWatt Reimagined 3.0.0 (03_00_00)"; older firmware has no product name.
+        // "IoTaWatt Steadfast 26.12.00"; older firmware has no product name.
         function firmwareName(stats) {
             var v = stats.version || "";
             var shown = window.iotanav ? iotanav.version(v) : v;
-            return (stats.product ? stats.product + " " : "") + shown + (shown != v ? " (" + v + ")" : "");
+            return (stats.product ? stats.product + " " : "") + shown;
         }
 
         function statusBegin() {
@@ -3719,7 +3721,6 @@
                     }
                     noConfig = false;
                     checkConfig();
-                    document.title = config.device.name;
                     iotanav.setName(config.device.name);
                     if (callback !== undefined) callback();
                     iotanav.configLoaded();
