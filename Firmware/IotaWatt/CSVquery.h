@@ -16,7 +16,7 @@ class  CSVquery {
     public:
         CSVquery();
         ~CSVquery();
-        bool    setup();
+        bool    setup(uint32_t streamBudget = 0);
         size_t  readResult(uint8_t* buf, int len);
         bool    isJson();
         bool    timedOut(){return _timedOut;}   // caller must abort the transfer (output is incomplete)
@@ -62,7 +62,7 @@ class  CSVquery {
         bool        _integrations;              // Period and Group should work with integrations
         bool        _firstLine;                 // True when no lines have been generated
         bool        _lastLine;                  // True when last line has been generated
-        uint32_t    _startMs;                   // millis() when the select started (time budget)
+        uint32_t    _startMs, _streamBudget;
         bool        _timedOut = false;          // Headerless JSON hit the time budget: no marker possible
         bool        _unavailable = false;       // fail before headers, or abort a bad stream
         bool        _newValid = false;

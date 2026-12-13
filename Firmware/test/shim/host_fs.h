@@ -181,7 +181,9 @@ class File {
 class SDClass {
  public:
   unsigned opens = 0;
+  void (*onOpen)() = nullptr;
   File open(const char* path, int mode = FILE_READ) {
+    if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
     ++opens;
     std::string p = norm(path);
     if (isDir(p)) return File::directory(p);

@@ -10,8 +10,8 @@
  * webGuardCheck() decides whether to answer "503 Service Unavailable" with a Retry-After instead:
  *
  *  - free heap below WEB_GUARD_MIN_HEAP: every request is refused (static files included);
- *  - "heavy" requests (status, queries, feed data, file lists, graph lists) also need
- *    a contiguous free block (smaller for the streamed HA poll), and take a token from the caller's bucket, which holds WEB_GUARD_BURST
+ *  - streamed polls need a contiguous block; stats, lists and uploads also need the heavy heap floor.
+ *    Rate-limited handlers take a token from the caller's bucket, which holds WEB_GUARD_BURST
  *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (Graph+ loading, a dashboard refreshing)
  *    pass; a caller asking faster than that, sustained, is told to retry.
  *
@@ -30,7 +30,9 @@
 
 #define WEB_GUARD_MIN_HEAP        6000      // bytes: below this, refuse everything
 #define WEB_GUARD_MIN_BLOCK       4096
-#define WEB_GUARD_POLL_BLOCK      1536
+#define WEB_GUARD_POLL_BLOCK      2048
+#define WEB_GUARD_HEAVY_HEAP     10000
+#define WEB_GUARD_RECOVER_MS      3000
 #define WEB_GUARD_BURST             10      // heavy requests allowed back to back: one Home Assistant
                                             // poll is 7 (its connect() runs twice), so 6 covered three
 #define WEB_GUARD_REFILL_MS        400      // one more heavy request allowed every this many ms
@@ -46,16 +48,32 @@ struct WebGuardClient {
   bool     started = false;
 };
 
+struct WebGate {
+  bool shed = false, recovering = false;
+  uint32_t since = 0;
+  void sample(bool enough, uint32_t now){
+    if(!enough){ shed = true; recovering = false; }
+    else if(shed){
+      if(!recovering){ since = now; recovering = true; }
+      if(now - since >= WEB_GUARD_RECOVER_MS) shed = false;
+    }
+  }
+};
+
 struct WebGuard {
   WebGuardClient clients[WEB_GUARD_CLIENTS];
   uint32_t refusedHeap = 0;                         // counts since the last log line
   uint32_t refusedFast = 0;
   uint32_t lastLogMs = 0;
   bool     logged = false;
-  bool     shedHeavy = false, shedPoll = false;
+  WebGate heavy, poll;
+  void sample(uint32_t heap, uint32_t block, uint32_t now){
+    poll.sample(heap >= WEB_GUARD_MIN_HEAP && block >= WEB_GUARD_POLL_BLOCK, now);
+    heavy.sample(heap >= WEB_GUARD_HEAVY_HEAP && block >= WEB_GUARD_MIN_BLOCK, now);
+  }
 };
 
-webGuardCost   webRequestCost(const char* uri, bool statusDeviceOnly = false);
+webGuardCost   webRequestCost(const char* uri, bool stats = false);
 webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP = 0, bool charge = true, uint32_t block = UINT32_MAX);
 uint32_t       webGuardRetryAfter(webGuardReason reason);   // seconds, for the Retry-After header
 

@@ -13,11 +13,12 @@ static const char heavyUris[][18] PROGMEM = {
   "/status", "/query", "/feed/data.json", "/feed/list.json", "/list", "/graph/getall", "/graph/getallplus"
 };
 
-webGuardCost webRequestCost(const char* uri, bool statusDeviceOnly){
+webGuardCost webRequestCost(const char* uri, bool stats){
   if( ! uri) return webLight;
   for(const auto& h : heavyUris){
     if(strcmp_P(uri, h) == 0){
-      return statusDeviceOnly && strcmp(uri, "/status") == 0 ? webLight : webHeavy;
+      if(!strcmp_P(uri, PSTR("/query")) || (!stats && !strcmp_P(uri, PSTR("/status")))) return webPoll;
+      return webHeavy;
     }
   }
   return webLight;
@@ -40,13 +41,9 @@ static WebGuardClient& webGuardClient(WebGuard& guard, uint32_t ip, uint32_t now
 }
 
 webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP, bool charge, uint32_t block){
-  if(freeHeap < WEB_GUARD_MIN_HEAP) return webGuardLowHeap;
-  if(cost == webLight) return webGuardOK;
-  // Keep the absolute safety floor for all clients. Fragmentation determines
-  // admission above it. Require 25% headroom to reopen a shed class.
-  guard.shedHeavy = block < WEB_GUARD_MIN_BLOCK + (guard.shedHeavy ? WEB_GUARD_MIN_BLOCK/4 : 0);
-  guard.shedPoll = block < WEB_GUARD_POLL_BLOCK + (guard.shedPoll ? WEB_GUARD_POLL_BLOCK/4 : 0);
-  if(cost == webPoll ? guard.shedPoll : guard.shedHeavy) return webGuardLowHeap;
+  if(cost == webLight) return freeHeap < WEB_GUARD_MIN_HEAP ? webGuardLowHeap : webGuardOK;
+  guard.sample(freeHeap, block, nowMs);
+  if(cost == webPoll ? guard.poll.shed : guard.heavy.shed) return webGuardLowHeap;
   if( ! charge) return webGuardOK;          // B142: only the heap is checked here; the bucket is charged
                                             // when a handler will actually run (after the login)
 

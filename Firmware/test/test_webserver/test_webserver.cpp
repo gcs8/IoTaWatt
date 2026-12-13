@@ -506,11 +506,14 @@ static void test_query_streaming_and_timeout_abort(void){
   JsonDocument d; TEST_ASSERT_FALSE_MESSAGE(deserializeJson(d, server.content), server.content.c_str());
   TEST_ASSERT_EQUAL_INT(2, d.size());
   TEST_ASSERT_FALSE(server.client().stopped);
-  // Past the budget: each streamed chunk takes 30 s, so the 60 s budget runs out mid-transfer.
+  // The peer makes progress, but the whole transfer still has one deadline.
   request({{"select", "[time.utc.unix,Main.watts]"}, {"begin", std::to_string(T0)}, {"end", std::to_string(T0 + 3 * 3600)},
            {"group", "5s"}, {"format", "json"}, {"limit", "none"}});
-  server.millisPerChunk = 30000;
+  server.millisPerChunk = 1200;
+  auto start = millis();
   handleQuery();
+  TEST_ASSERT_EQUAL_UINT32(3000, millis()-start);
+  TEST_ASSERT_FALSE(server.client().finalChunk);
   TEST_ASSERT_TRUE(server.client().stopped);                            // transfer aborted: no final chunk
   JsonDocument partial; TEST_ASSERT_TRUE((bool)deserializeJson(partial, server.content));   // incomplete, not a valid array
   bool logged = false; for(auto& l : hostLog) logged |= l.find("time limit reached") != std::string::npos;
@@ -733,8 +736,8 @@ static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
 
 // ---- overload guard (webGuard.cpp) ----
 static void test_guard_cost(void){
-  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/status"));
-  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/query"));
+  TEST_ASSERT_EQUAL_INT(webPoll, webRequestCost("/status"));
+  TEST_ASSERT_EQUAL_INT(webPoll, webRequestCost("/query"));
   TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/feed/data.json"));
   TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/graph/getallplus"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/"));
@@ -742,8 +745,8 @@ static void test_guard_cost(void){
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/statusx"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/nullreq"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost(nullptr));
-  TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/status", true));    // the menu bar's /status?device=yes
-  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/query", true));
+  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/status", true));    // stats
+  TEST_ASSERT_EQUAL_INT(webPoll, webRequestCost("/query", true));
 }
 
 // A burst of WEB_GUARD_BURST heavy requests passes, the next is too fast; tokens come back one per
@@ -859,6 +862,69 @@ static void test_query_stops_when_client_gone(void){
   TEST_ASSERT_TRUE_MESSAGE(partial < full, "nothing was cut short");
 }
 
+static void test_stream_deadline(){
+  for(int kind=0; kind<3; ++kind){
+    if(kind==0) request({{"stats","yes"},{"inputs","yes"}});
+    if(kind==1) request({{"show","series"}});
+    if(kind==2) request({{"select","[Main.watts]"},{"begin","d"},{"end","s"},{"group","5s"}});
+    server.millisPerChunk = 10000;
+    auto start = millis();
+    if(kind==0) handleStatus(); else handleQuery();
+    TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+    TEST_ASSERT_LESS_OR_EQUAL(3000, millis()-start);
+  }
+}
+
+static void test_stream_short_write(){
+  for(bool http10 : {false,true}){
+    request({{"show","series"}});
+    auto& c = server.client(); c.capture = true; c.http10 = http10;
+    handleQuery();
+    char size[16]; snprintf(size,sizeof size,"%zx\r\n",server.content.size());
+    auto wire = c.written.substr(c.written.find("\r\n\r\n")+4);
+    TEST_ASSERT_TRUE(wire == (http10 ? server.content : size + server.content + "\r\n0\r\n\r\n"));
+  }
+  for(unsigned fail=1; fail<=5; ++fail){ // headers, length, body, CRLF, final
+    request({{"show","series"}});
+    auto& c = server.client(); c.shortAt = fail;
+    handleQuery();
+    TEST_ASSERT_TRUE(c.stopped && !c.finalChunk);
+    TEST_ASSERT_EQUAL(fail,c.writes);
+  }
+}
+
+static void test_guard_recovery(){
+  webGuard = {};
+  auto get = [](const char* uri, unsigned heap, unsigned block, bool stats=false){
+    request({}); server._uri = uri;
+    if(stats) server.argv["stats"] = "yes";
+    else if(server._uri == "/query") server.argv["show"] = "series";
+    else server.argv["wifi"] = "yes";
+    ESP.freeHeap = heap; ESP.maxBlock = block;
+    handleRequest();
+    ESP.freeHeap = 40000; ESP.maxBlock = UINT32_MAX;
+    return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(503,get("/list",7000,4500));
+  TEST_ASSERT_EQUAL(503,get("/status",9999,4500,true));
+  TEST_ASSERT_EQUAL(200,get("/status",7000,2048));
+  TEST_ASSERT_EQUAL(200,get("/query",7000,2048));
+  TEST_ASSERT_EQUAL(503,get("/query",7000,1500));
+  ESP.freeHeap = 7000; ESP.maxBlock = 4500;
+  hostMillis += 250; webPollSetupNetwork();
+  hostMillis += 3000; webPollSetupNetwork();
+  hostMillis += 26750;
+  TEST_ASSERT_EQUAL(200,get("/query",7000,4500));
+  TEST_ASSERT_EQUAL(503,get("/feed/list.json",7000,4500));
+  request({}); server._uri = "/edit"; server._method = HTTP_POST;
+  server.upload().status = UPLOAD_FILE_START;
+  ESP.freeHeap = 9000; handleFileUpload(); ESP.freeHeap = 40000;
+  TEST_ASSERT_EQUAL(503,server.responses.back().code);
+  TEST_ASSERT_TRUE(server.client().stopped);
+  server.upload().status = UPLOAD_FILE_ABORTED; handleFileUpload();
+  webGuard = {};
+}
+
 static void test_fragmented_heap_sheds_queries_first(){
   webGuard = {};
   auto get = [](bool status, uint32_t block){
@@ -870,15 +936,19 @@ static void test_fragmented_heap_sheds_queries_first(){
     ESP.maxBlock = UINT32_MAX;
     return server.responses.back().code;
   };
-  TEST_ASSERT_EQUAL(503, get(false, 3500));
+  TEST_ASSERT_EQUAL(200, get(false, 3500));
   TEST_ASSERT_EQUAL(200, get(true, 3500));
   request({{"download","yes"},{"show","series"}}); server._uri = "/data.csv";
-  ESP.maxBlock = 3500; handleRequest(); ESP.maxBlock = UINT32_MAX;
+  ESP.maxBlock = 1500; handleRequest(); ESP.maxBlock = UINT32_MAX;
   TEST_ASSERT_EQUAL(503, server.responses.back().code);
-  TEST_ASSERT_EQUAL(503, get(false, 4300));
-  TEST_ASSERT_EQUAL(200, get(false, 5200));
-  TEST_ASSERT_EQUAL(200, get(false, 4300));
-  TEST_ASSERT_EQUAL(503, get(true, 1000));
+  TEST_ASSERT_EQUAL(503, get(false, 4500));
+  hostMillis += 2500;
+  TEST_ASSERT_EQUAL(503, get(true, 1000)); // restart the recovery timer
+  TEST_ASSERT_EQUAL(503, get(true, 4500));
+  hostMillis += 1000;
+  TEST_ASSERT_EQUAL(503, get(false, 4500));
+  hostMillis += 2000;
+  TEST_ASSERT_EQUAL(200, get(false, 4500));
   webGuard = {};
 }
 
@@ -887,7 +957,8 @@ static void test_guard_low_heap(void){
   TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webLight, WEB_GUARD_MIN_HEAP - 1, 0));
   TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webLight, WEB_GUARD_MIN_HEAP, 0));
   TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP - 1, 0));
-  TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webHeavy, WEB_GUARD_MIN_HEAP, 0));
+  TEST_ASSERT_EQUAL_INT(webGuardLowHeap, webGuardCheck(g, webHeavy, 10000, UINT32_MAX-2000, 0, true, 4096));
+  TEST_ASSERT_EQUAL_INT(webGuardOK, webGuardCheck(g, webHeavy, 10000, 1000, 0, true, 4096));
   TEST_ASSERT_EQUAL_UINT32(5, webGuardRetryAfter(webGuardLowHeap));
   TEST_ASSERT_EQUAL_UINT32(1, webGuardRetryAfter(webGuardTooFast));
 }
@@ -1480,6 +1551,46 @@ static void test_ha_with_influx(){
   TEST_ASSERT_LESS_THAN(6000, Heap::overall);
 }
 
+// Exercise the real log writer including re-entry from a storage diagnostic.
+struct Print {
+  virtual size_t write(uint8_t) = 0;
+  void print(const String& s){ for(char c : s.str()) write(c); }
+  void println(){ print("\r\n"); }
+};
+static struct {
+  std::string bytes;
+  size_t write(uint8_t c){ bytes += c; return 1; }
+  size_t write(const uint8_t* data, size_t n){ bytes.append((const char*)data, n); return n; }
+} logSerial;
+#define Serial logSerial
+#define IotaWatt_h
+#include "messageLog.h"
+#include "messageLog.cpp"
+#undef log
+#undef Serial
+#undef IotaWatt_h
+
+static void test_nested_message(){
+  static messageLog logger;
+  SD.reset();
+  SD.onOpen = []{ logger.print("nested"); logger.endMsg(); };
+  logger.print("outer"); logger.endMsg();
+  TEST_ASSERT_TRUE(logSerial.bytes.find("nested\r\n") != std::string::npos);
+  auto body = SD.open(IOTA_MESSAGE_LOG_PATH).readString();
+  TEST_ASSERT_TRUE(body.endsWith("outer\r\n") && body.indexOf("nested") < 0);
+}
+
+static void test_torn_message_rename(){
+  SD.reset();
+  auto full = SD.create(IOTA_MESSAGE_LOG_PATH);
+  full->size = MessageFile::limit;
+  SD.renameAcrossSectors(IOTA_MESSAGE_LOG_PATH, "/iotawatt/iotamsgs.old", 1);
+  TEST_ASSERT_TRUE(MessageFile::append((const uint8_t*)"boot",4));
+  TEST_ASSERT_EQUAL(MessageFile::limit, full->size);
+  TEST_ASSERT_TRUE(SD.data("/iotawatt/iotamsgs.old") == full);
+  TEST_ASSERT_TRUE(SD.open("/iotawatt/iotamsgs.alt").readString() == "boot");
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1542,6 +1653,9 @@ int main(int, char**){
   RUN_TEST(test_guard_per_client);
   RUN_TEST(test_guard_low_heap);
   RUN_TEST(test_fragmented_heap_sheds_queries_first);
+  RUN_TEST(test_guard_recovery);
+  RUN_TEST(test_stream_deadline);
+  RUN_TEST(test_stream_short_write);
   RUN_TEST(test_guard_challenge_is_free);
   RUN_TEST(test_query_stops_when_client_gone);
   RUN_TEST(test_guard_home_assistant_poll);
@@ -1556,6 +1670,8 @@ int main(int, char**){
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
   RUN_TEST(test_message_tail);
+  RUN_TEST(test_torn_message_rename);
+  RUN_TEST(test_nested_message);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);

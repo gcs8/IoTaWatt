@@ -92,11 +92,7 @@ static void webGuardLog(){
   webGuard.logged = true;
 }
 
-static bool webGuardRefuse(const String& uri, bool charge = true){
-  bool deviceOnly = server.args() == 1 && server.hasArg(F("device"));      // the menu bar's /status?device=yes
-  auto cost = webRequestCost(uri.c_str(), deviceOnly);
-  if(uri == F("/status") && server.args() == 2 && server.hasArg(F("inputs")) && server.hasArg(F("outputs")))
-    cost = webPoll;
+static bool webGuardRefuse(webGuardCost cost, bool charge){
   webGuardReason reason = webGuardCheck(webGuard, cost, ESP.getFreeHeap(), millis(),
                                         (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
   bool due = millis() - webGuard.lastLogMs >= 60000UL;
@@ -110,6 +106,11 @@ static bool webGuardRefuse(const String& uri, bool charge = true){
   server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
   server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
   return true;
+}
+
+static bool webGuardRefuse(const String& uri, bool charge = true){
+  bool deviceOnly = uri == F("/status") && server.args() == 1 && server.hasArg(F("device"));
+  return webGuardRefuse(webRequestCost(uri.c_str(), !hasSD || server.hasArg(F("stats"))), charge && !deviceOnly);
 }
 
 /*****************************************************************************************************
@@ -258,6 +259,13 @@ bool webSetupNetwork(){
 }
 
 void webPollSetupNetwork(){
+  // Poll recovery between requests too: HA may only ask every 30 s.
+  static uint32_t sampled;
+  uint32_t now = millis();
+  if((webGuard.heavy.shed || webGuard.poll.shed) && now - sampled >= 250){
+    sampled = now;
+    webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), now);
+  }
   OTA::expire();
   if(!setupIP) return;
   if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
@@ -741,6 +749,7 @@ void handleFileUpload(){
     uploadFile.close();
     uploadStarted = true;                 // uploadFailed stays: a failed earlier file of this POST counts
     uploadAccepted = false;
+    if(webGuardRefuse(webHeavy, false)) return webCloseRefused(server.client());
   }
   if(upload.filename.startsWith(F("/esp_spiffs/"))){
     handleSpiffsUpload();
@@ -1097,20 +1106,61 @@ static void bootStats(JsonObject stats, const Boot::Ledger& boot){
   stats[F("prior_trace")] = boot.priorTrace;
 }
 
+// The core's sendContent() ignores short writes. Own framing through the
+// last byte so only a complete response can end with a zero chunk.
+class WebStream {
+  uint32_t start = millis();
+  bool chunked = false;
+  bool part(const void* data, size_t len){
+    auto& client = server.client();
+    // WiFiClient's timeout restarts on progress. Wait for room for the
+    // entire part first, then give write only the remaining budget.
+    while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
+    uint32_t elapsed = millis() - start;
+    if(!client.connected() || elapsed >= budget) return abort();
+    client.setTimeout(budget - elapsed);
+    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort();
+    return true;
+  }
+protected:
+  bool failed = false;
+public:
+  static constexpr uint32_t budget = 3000;
+  bool expired() const { return uint32_t(millis() - start) >= budget; }
+  bool abort(){
+    failed = true;
+    server.client().stop(1); // no default multi-second ACK wait
+    return false;
+  }
+  bool begin(const char* type){
+    String header;
+    chunked = server.streamHeader(header, type);
+    if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    return part(header.c_str(), header.length());
+  }
+  bool chunk(const uint8_t* data, size_t len){
+    if(!chunked) return part(data, len);
+    char prefix[12];
+    int n = snprintf_P(prefix, sizeof prefix, PSTR("%x\r\n"), unsigned(len));
+    return part(prefix, n) && part(data, len) && part("\r\n", 2);
+  }
+  void finish(){
+    if(failed || expired()) abort();
+    else if(chunked) part("0\r\n\r\n", 5);
+  }
+};
+
 // Serialize scalars with ArduinoJson (including its escaping and rounding),
-// but keep neither a tree of channels nor a copy of the response. The server
-// supplies the final HTTP chunk when the handler returns.
-class StatusStream {
+// but keep neither a tree of channels nor a copy of the response.
+class StatusStream : public WebStream {
   uint8_t buf[256];
   size_t used = 0;
   bool first = true;
-  bool failed = false;
 public:
   void flush(){
     if(!failed && used){
-      server.sendContent((const char*)buf, used);
+      chunk(buf, used);
       yield();
-      failed = !server.client().connected();
       used = 0;
     }
   }
@@ -1148,14 +1198,13 @@ public:
       separator(); scalar(p.key().c_str()); write(':'); serializeJson(p.value(), *this);
     }
     doc.clear();
-    if(failed) server.client().stop();
-    return !failed;
+    return !failed || abort();
   }
   template<class K> void array(K key){
     separator(); scalar(key); write(':'); write('['); first = true;
   }
   bool object(){
-    if(failed){ server.client().stop(); return false; }
+    if(failed || expired()) return abort();
     separator(); write('{'); first = true; return true;
   }
   void close(char ch){ write(ch); first = false; }
@@ -1163,9 +1212,8 @@ public:
 
 void handleStatus(){
   trace(T_WEB,0);
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200, appJson_P, "");
   StatusStream out;
+  if(!out.begin(appJson_P)) return;
   out.write('{');
   {
     JsonDocument jsonDoc;
@@ -1352,6 +1400,7 @@ void handleStatus(){
   }
   out.close('}');
   out.flush();
+  out.finish();
 }
 
 void handleVcal(){
@@ -1577,8 +1626,9 @@ void handleQuery(){
   if(!server.arg(F("show")).equalsIgnoreCase("series") &&
      (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
+  WebStream stream;
   CSVquery* query = new CSVquery();
-  if( ! query->setup()){
+  if( ! query->setup(WebStream::budget)){
     trace(T_WEB,51);
     if(query->unavailable()){
       delete query;
@@ -1589,41 +1639,19 @@ void handleQuery(){
     server.send(400, txtPlain_P, response);
   } else {
     trace(T_WEB,52);
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    if(server.hasArg(F("download"))){
-      trace(T_WEB,53);
-      server.send(200,"application/octet-stream","");
-    }
-    else if(query->isJson()){
-      trace(T_WEB,54);
-      server.send(200, appJson_P, "");
-    }
-    else {
-      trace(T_WEB,55);
-      server.send(200, txtPlain_P, "");
-    }
-      
+    const char* type = server.hasArg(F("download")) ? PSTR("application/octet-stream") :
+                       query->isJson() ? appJson_P : txtPlain_P;
     uint8_t buf[256];
-    int read = 0;
-    size_t size = 0;
-    trace(T_WEB,56);
-    bool clientGone = false;
-    while((read = query->readResult(buf, sizeof buf))){
-      trace(T_WEB,57);
-      server.sendContent((char*)buf, read);
-      size += read;
-      trace(T_WEB,58);
-      clientGone = ! server.client().connected();     // B127: nobody is listening; don't read the log for it
-      if(clientGone){
-        log("query: client disconnected, transfer stopped after %u bytes.", (unsigned)size);
-        break;
+    if(stream.begin(type)){
+      while(!stream.expired()){
+        size_t n = query->readResult(buf, sizeof buf);
+        if(!n || !stream.chunk(buf, n)) break;
+        yield();
       }
-      yield();
-    }
-    trace(T_WEB,56);
-    if(!clientGone && (query->timedOut() || query->unavailable())){
-      log("query: %s, transfer aborted.", query->timedOut() ? "time limit reached" : "log read failed");
-      server.client().stop();                 // no final chunk: the client sees an error, not partial data
+      if(stream.expired() || query->timedOut() || query->unavailable()){
+        stream.abort();
+        log("query: %s, transfer aborted.", query->unavailable() ? "log read failed" : "time limit reached");
+      } else stream.finish();
     }
   }
   delete query;
@@ -1732,7 +1760,7 @@ void handleUpdateUpload(){
     uploadSize = 0;
     uploadError = nullptr;
     uploadRequest = server.header(F("Authorization"));
-    uploadAuthorized = ! localUpdateAnswer(localUpdateCheck());
+    uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)

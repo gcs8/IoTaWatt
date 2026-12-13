@@ -46,7 +46,9 @@ CSVquery::~CSVquery(){
 #define QUERY_TIME_BUDGET_MS 60000UL
 #define QUERY_MAX_COLUMNS 64              // S33: far more than any graph or integration asks for
 
-bool    CSVquery::setup(){
+bool CSVquery::setup(uint32_t streamBudget){
+    _startMs = millis();
+    _streamBudget = streamBudget;
     trace(T_CSVquery,10);
 
                 // query - show=series
@@ -97,7 +99,6 @@ bool    CSVquery::setup(){
         _prefetched = true;
     }
     trace(T_CSVquery,20);
-    _startMs = millis();
     _query = select;
     return true;
 }
@@ -484,6 +485,11 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
             int written = 0;
             while(true){
                 trace(T_CSVquery,41);
+                if((_streamBudget || _query == show) && uint32_t(millis() - _startMs) >=
+                   (_streamBudget ? _streamBudget : QUERY_TIME_BUDGET_MS)){
+                    _timedOut = true;
+                    return written;
+                }
 
                     // Transfer _buffer to caller buffer
 
