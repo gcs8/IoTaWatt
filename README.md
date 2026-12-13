@@ -1,125 +1,124 @@
-# IoTaWatt Reimagined
+# IoTaWatt (gcs8 fork)
 
-Firmware for the [IoTaWatt](https://iotawatt.com) energy monitor, version 1.0.0. It is a fork of the
-original IoTaWatt firmware by Bob Lemaire ([boblemaire/IoTaWatt](https://github.com/boblemaire/IoTaWatt)).
-Its version numbers count its own releases, starting at 1.0.0; they are not comparable with the
-original firmware's (02_08_xx).
-The fork goes well beyond the original. It modernizes the build, fixes a long list of bugs, adds a test
-suite, redesigns the web interface and adds new features. The full list is under
-[What's different](#whats-different).
+This repository holds a fork of IoTaWatt Reimagined for the [IoTaWatt](https://iotawatt.com) ESP8266 energy monitor. It targets unattended multi-year operation on the ESP8266 with non-destructive log recovery, automatic safe mode, fail-closed settings and update checks, bounded memory use under Home Assistant and InfluxDB load, and bounded ADC sampling. The firmware version string in source is currently `01_00_r1` (inherited from IoTaWatt Reimagined 1.0-rc1 and not comparable with original `02_08_xx` version numbers).
 
-> **Not an official IoTaWatt release.** IoTaWatt Reimagined is not made, endorsed or supported by
-> IoTaWatt, Inc. or Bob Lemaire. Please don't ask them for help with it. Use this repository's
-> issues instead. "IoTaWatt" is used only to say which hardware this firmware runs on.
+> **Not an official release.** This firmware is not made, endorsed, or supported by IoTaWatt, Inc., Bob Lemaire, or the IoTaWatt Reimagined maintainer. Report problems in this repository's issues, not upstream. "IoTaWatt" refers only to the hardware this firmware runs on.
 
-## Credit
+## Lineage and credit
 
-IoTaWatt is Bob Lemaire's work: the hardware, the measurement and calibration code, the data logs, the
-uploaders and the original web interface. This fork builds on years of his work, and on
-[IoTaWatt, Inc.](https://stuff.iotawatt.com), which makes and certifies the hardware. If you don't
-have an IoTaWatt yet, buy one there. The original project's description is kept in
-[UPSTREAM-README.rst](UPSTREAM-README.rst). The original firmware's user documentation is at
-[iotawatt.readthedocs.io](https://iotawatt.readthedocs.io). This fork's ([Docs/](Docs/)) describes IoTaWatt
-Reimagined and is published for each version at
-[johnsoncarlp.github.io/IoTaWatt-Reimagined](https://johnsoncarlp.github.io/IoTaWatt-Reimagined/).
+This firmware builds on two projects:
 
-Fixes for bugs that also affect the original firmware are offered back upstream as small, separate
-pull requests.
+1. **IoTaWatt** by Bob Lemaire and [IoTaWatt, Inc.](https://stuff.iotawatt.com) ([boblemaire/IoTaWatt](https://github.com/boblemaire/IoTaWatt), firmware `02_08_xx`). Bob Lemaire designed the open hardware, measurement and calibration code, data logs, uploaders, query API, and original web interface. This GitHub repository is a fork of `boblemaire/IoTaWatt`. The original README is preserved in [UPSTREAM-README.rst](UPSTREAM-README.rst), and the original user documentation is at [iotawatt.readthedocs.io](https://iotawatt.readthedocs.io).
+2. **IoTaWatt Reimagined** by johnsoncarlp ([johnsoncarlp/IoTaWatt-Reimagined](https://github.com/johnsoncarlp/IoTaWatt-Reimagined), version 1.0-rc1, `01_00_r1`, commit `57e33067`). Reimagined modernized the build to PlatformIO and ESP8266 Arduino core 3.1.2, fixed roughly 100 upstream bugs, added a sanitizer-backed host test suite, and embedded a redesigned offline web interface.
 
-The firmware is licensed under the GNU General Public License v3, as the original ([LICENSE](LICENSE)). The libraries
-built into it keep their own licences: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+This fork (`gcs8/IoTaWatt`) branches from IoTaWatt Reimagined `57e33067` with git history intact and adds 15 merged pull requests (#1, #2, #3, #9, #10, #13, #14, #16, #17, #19, #20, #21, #22, #23, #25). User documentation for this fork lives in [Docs/](Docs/) and builds with Sphinx. See [Docs/forkChanges.rst](Docs/forkChanges.rst) for the per-PR summary.
 
-## What's different
+## Status and known limits
 
-Compared with the original firmware's last state (02_08_04, master of March 2026):
+Everything in this fork has been verified on host models, native unit tests under AddressSanitizer and UndefinedBehaviorSanitizer, fault-injection probes, headless browser checks, and CI. **It has not yet run on a real IoTaWatt device.** Bench hardware tests and a canary run of at least two weeks on one unit are pending (see open issue [#18](https://github.com/gcs8/IoTaWatt/issues/18) and the remaining tracked follow-up issues [#4](https://github.com/gcs8/IoTaWatt/issues/4), [#5](https://github.com/gcs8/IoTaWatt/issues/5), [#6](https://github.com/gcs8/IoTaWatt/issues/6), [#11](https://github.com/gcs8/IoTaWatt/issues/11), and [#12](https://github.com/gcs8/IoTaWatt/issues/12)).
 
-| Area | IoTaWatt Reimagined |
-|---|---|
-| Build | PlatformIO with the current ESP8266 Arduino core (3.1.2) and libraries (ArduinoJson 7). The build fails if the firmware gets close to the device's flash or RAM limits. CI on every push. |
-| Bugs | About 100 bugs in the original firmware fixed. Among them: time sync stopping for good on 1 Jan 2028, data log errors for logs over 2 GB, memory leaks and crashes in the uploaders, queries that could run until the watchdog restarted the device, and crashes or boot loops from unusual configurations. Each one is recorded with the upstream commit that introduced it. |
-| Configuration checks | A value the firmware can't use safely is refused and logged instead of applied: a phase correction beyond ±90° (measurement then uses 0 — no normal CT or VT needs more), an ADC reference channel over 15, a multiplier that isn't a number. |
-| Tests | A host test suite (more than 20 programs and 200 test cases, listed in `Firmware/test/README.md`) runs the firmware's own code on a PC under AddressSanitizer and UndefinedBehaviorSanitizer. Covered: the data log, scripts, DST rules, configuration, queries, release files, uploaders, the web server and more. |
-| Web interface | The firmware includes the setup pages, status display and file editor. They work offline and support an SD override. Status refreshes every five seconds while visible. For charts, use an external dashboard with the [HTTP API](Docs/api.rst) or an uploader. [Upgrading from Graph+](Docs/dataVisualization.rst) |
-| Backup and restore | Tools → Backup and restore saves the configuration to your computer and restores it: the file is checked, and what it holds (device name, inputs, outputs) is shown for you to confirm before it is written. |
-| Files | A rebuilt file manager: folders with sizes, upload into the folder you're in under the file's own name, new files and folders, download and delete. The editor (built in, works offline) has line numbers, colours for JSON, HTML, JavaScript and CSS, a clear Save and Discard changes, a JSON check before `config.txt` is saved, and warns before leaving unsaved text. For heavier editing, download a file, edit it in your own editor and upload it back. Large text files (the message log) open read-only showing their last 10 KB. |
-| Time | Time servers can be configured, or taken from DHCP. Sync interval setting. If a time server never answers, the next source is tried. The time zone is picked by name from a list (with its daylight saving rules), UTC by default. |
-| Wi-Fi | Moves to a clearly stronger access point of the same network ("roaming"). Tools → Wi-Fi changes the network of a working IoTaWatt, with a scan of the networks in range, without going back to setup mode; if the new network doesn't connect within a minute, it returns to the old one. |
-| Web server | Refuses requests with "503, retry" when memory is low or a single caller polls too fast, instead of running out of memory. |
-| Updates | Admins install a browser upload or an SD image. Both paths verify staged flash before restart. There is no automatic updater. |
-| Code | Dead and duplicated code removed. Long functions split into named steps. |
+Accepted residual risks that affect operation:
 
-Every change is tracked with its reason and origin, and every commit builds and passes the tests on
-its own. `git log` explains each change.
+- **Plain HTTP admin channel.** The device serves plain HTTP. HTTP Digest `qop=auth` does not cover request bodies, so an on-path LAN attacker who can tamper with an admin session can alter settings, update modes, or pinned keys. Firmware signatures verify image origin, not the admin channel. Keep the device on a trusted LAN.
+- **Physical SD card access.** Slot files and trust records have CRC32 checksums, not tamper-proof storage. Someone with physical access to the SD card can replace or remove trust records and logs.
+- **Diagnostic LED codes differ from upstream.** The green LED shares GPIO0 with ADC0 chip select, so the error timer blinks only red. See [Recovery](#recovery) and [Docs/troubleshooting.rst](Docs/troubleshooting.rst).
+- **Power loss during flash copy.** After a verified update triggers reboot, eboot copies the staged image to address `0x0` in place over a few seconds. Power loss during that copy can require USB recovery. There is no dual-image A/B bootloader.
+- **42-day routine restart.** The six-week scheduled restart (`Boot::Calendar`) remains enabled until a hardware soak verifies all remaining timer-wrap paths.
+- **Auth marker compaction window.** When the 256-record flash marker log fills (or holds foreign bytes), compacting it erases and rewrites the EEPROM sector. Power loss between the erase and the rewrite can lose the factory calibration bytes, the same exposure window as calibration saves.
 
-## Status
+## What this fork changed
 
-IoTaWatt Reimagined runs on IoTaWatt 5.0 hardware. It has been tested on one device so far. More
-reports from other devices and setups are very welcome (see [Contributing](#contributing)).
+Detailed per-PR notes live in [Docs/forkChanges.rst](Docs/forkChanges.rst). Summary by area against IoTaWatt Reimagined `57e33067`:
 
-### Red diagnostic flashes
+- **Build and reset recovery** (PRs #1, #3). Builds only `core3` (ESP8266 Arduino core 3.1.2) and removes the legacy core 2.6 environment. Watchdog and exception resets log diagnostics and resume booting instead of halting forever. Two CRC-protected 64-byte RTC boot-ledger slots track reset reasons, planned restart tags, heap/block minima, and crash streaks. Three consecutive failed boots enter safe mode (tier 1 restricted, then automatic 10-minute query and uploader trials after 30 healthy minutes, backing off up to 6 hours on failure). The datalog watchdog runs without SD or heap work in SYS context, zero-input configs no longer starve the scheduler, and SD initialization tries 25, 8, and 4 MHz with bounded retries.
+- **Logs and SD safety** (PRs #2, #9, #10). Damaged data logs are quarantined by rename and never auto-deleted. `IotaLog` enforces a positional ring invariant, checks seeks/writes/syncs on one `FatFile`, and advances cursors only after sync. An in-memory FAT checkpoint table bounds backward seeks without rewriting the card or forking SdFat, and failed reads mark the cursor untrusted to prevent misdirected writes. Query, feed, uploader, and integrator consumers validate reads, return HTTP 503 with `Retry-After` on unreadable boundaries instead of stale or fabricated values, emit JSON `null` instead of `NaN`/`Inf`, and retry failed boundaries before skipping confirmed local holes.
+- **Time and scheduling** (PR #13). Implements [Firmware/TIME_POLICY.md](Firmware/TIME_POLICY.md) (Time policy v2.1). DNS and UDP NTP run asynchronously with 3-second deadlines. Single-source time can only slew (at most 1% rate); steps require two agreeing IPs, and disputes over 15 minutes against a trusted RTC require six corroborated confirmations over at least six hours. RTC checks validate oscillator stop, BCD encoding, and advancing time (low battery is a warning). Scheduler deadlines use 64-bit monotonic milliseconds. Uploaders and integrators wait for valid time. Logs stuck more than 60 seconds ahead of corroborated time quarantine-rotate automatically after seven days (or earlier via authenticated `GET /command?rotatelogs=yes`), with a first-sector delete guard against shared FAT chains.
+- **Configuration and credential storage** (PRs #14, #16). Config and passwords move to preallocated A/B slot files (`/iotawatt/config.a` and `.b`, 16 KiB payload limit; `/iotawatt/auth.a` and `.b`, 1 KiB payload limit) with CRC32 and STAGING/COMMITTED headers overwritten in place without FAT unlinks or renames. SPIFFS serves as a read-only config mirror fallback and never auto-formats on mount failure. Strict JSON validation rejects malformed edits. Credentials fail closed on slot damage, missing peers, or lost files when the append-only EEPROM flash marker (bytes 2048 to 4095) is set. Compaction always attempts to restore calibration bytes even if the marker record write fails.
+- **Wi-Fi and setup hotspot** (PR #17). Removes WiFiManager (saving 37.8 KB flash and 1.36 KB static RAM) and starts sampling without waiting for Wi-Fi. Station reconnect runs asynchronously with 5 to 290 second backoff, a two-phase gateway ARP check, and stuck-radio restarts with 1 to 24 hour backoff. With saved credentials, the setup hotspot opens only 60 seconds after power-on if still offline, or after 30 minutes offline when an admin password is set (2-minute idle window, 15-minute hard cap, non-overlapping AP subnet, LAN polling continues during overlap). Roaming defaults off. mDNS and LLMNR refresh on reconnect, IP/hostname change, and late SD mount.
+- **Firmware updates and trust modes** (PRs #19, #22). Browser uploads and SD `.bin` installs share one verifier on inactive flash before eboot copies. Removes legacy HMAC `localupdates`, the iotawatt.com auto-updater, and WiFiManager's unsigned updater. HTTPS URL pull is deferred (71 KB flash cost, blocking behavior, and 4 KiB MFLN limits). Default `signed` mode embeds this project's RSA-3072 release public key (`Firmware/keys/release-public.pem`); `pinned` accepts an owner-uploaded RSA public PEM; `unsigned` allows a 15-minute window or confirmed persistent bypass. Checks flash mode (`dio`) before staging and requires explicit downgrade approval for older build timestamps.
+- **Memory and load under Home Assistant and InfluxDB** (PRs #20, #23, #25). Streams `/status`, `/query`, and `/feed/list.json` in small chunks. Adds two-tier heap and largest-block admission (6,000 B floor and 2,048 B block for light `/status` and `/query`; 10,000 B free and 4,096 B block for stats, feeds, directories, and uploads; 3-second recovery hold). Adds a 3-second per-chunk write stall deadline and keeps the 60-second soft query budget. Bounds `/feed/data.json` (64 IDs, 2,048 decoded ID bytes, 2,001 rows, 8,192 values), validates ID lists, and aborts streams on allocation failure. InfluxDB v1/v2 stream backlogs in POSTs up to 768 B, cap failure backoff at 300 seconds, isolate point-specific HTTP 400/422 errors with 24-hour re-probes, and replay the newest multi-output timestamp on restart. Message logs rotate at 256 KiB with one backup and a torn-rename fallback (`/iotawatt/iotamsgs.alt`).
+- **Sampling and sensor fault handling** (PR #21). Checks SPI CS and BUSY before ADC transfers, bounds waits, and keeps the error timer off GPIO0. Latches per-input faults (`sample_fault`: 2 no voltage, 3 SPI busy, 4 gross bias, 5 bad reference, 6 no valid cycle after 128 missed visits) without backfilling Wh across gaps. Fixes a `millis()` rollover bug that stopped energy accrual after about 49.7 days of uptime, and caps single aging steps at one hour. Uses exact integer product sums while keeping float phase interpolation; healthy-input results stay bit-identical to prior firmware.
+- **Web interface** (PRs #23, #25). Keeps the embedded offline setup, status, backup/restore, firmware update, and file manager/editor pages (8 gzipped files, 89,487 B). Removes Graph+, uPlot, and saved-graph handlers at the maintainer's request while keeping `/query` and `/feed/*` intact. Status polls every 5 seconds while visible, pauses in hidden tabs, honors `Retry-After`, and restarts cleanly on reopen.
 
-This fork differs from the upstream LED codes. The green LED shares GPIO0 with an ADC chip
-select, so the error timer blinks only red. Count flashes between pauses: two means SD card
-initialization failed and four means the configuration could not be parsed. The other reserved
-patterns are one for missing configuration, three for halt and five for a diagnostic log dump.
+## Measured numbers
 
-## Installing
+Build figures were measured with the locked PlatformIO ESP8266 Arduino core 3.1.2 toolchain (`pio run -e core3`) on clean archives of IoTaWatt Reimagined `57e33067` and this fork's `main` (`4f56c100`).
 
-Your configuration and data logs live on the SD card and are kept. Before you change firmware:
+### Firmware size (core3, ESP-12E 4 MB flash)
 
-1. **Back up the SD card** (copy everything on it), or at least `config.txt` and the `iotawatt/` folder.
-2. **Back up the current firmware** over USB: `esptool --port /dev/ttyUSB0 read-flash 0 0x400000 iotawatt-backup.bin`.
-3. Note the firmware version shown on the Status page.
+| Metric | Reimagined `57e33067` | This fork `4f56c100` | Delta | CI gate |
+|---|---:|---:|---:|---:|
+| Program flash (of 1,044,464 B) | 782,037 B (74.9%) | 759,653 B (72.7%) | -22,384 B | 85% (887,794 B) |
+| Static RAM (of 81,920 B) | 42,952 B (52.4%) | 42,464 B (51.8%) | -488 B | 55% (45,056 B) |
+| Built `firmware.bin` | 786,192 B | 763,808 B | -22,384 B | n/a |
+| Embedded web UI (gzip) | 12 files, 129,044 B | 8 files, 89,487 B | -4 files, -39,557 B | n/a |
 
-Flash the firmware image over USB:
+### Host replay and synthetic measurements
 
-    esptool --port /dev/ttyUSB0 write-flash 0x0 iotawatt-reimagined-1.0.0.bin
+These figures come from host test models and synthetic replays, not live ESP8266 hardware.
 
-To go back to the original firmware, write your backup (or an official image) the same way.
+| Measurement | Before | After | Source |
+|---|---:|---:|---|
+| Peak requested heap, 3 polling clients + InfluxDB backfill | 15,749 B | 4,839 B | PR #20 (`test_ha_with_influx`) |
+| Peak requested heap, `/status?inputs=yes&outputs=yes` | 4,510 B | 65 B | PR #20 (`test_ha_with_influx`) |
+| FAT cluster-chain walk (32 KiB clusters), Current `s-30s` | 49,273 links | 379 links | PR #9 (`test_iotalog`) |
+| FAT cluster-chain walk (32 KiB clusters), History midnight | 32,268 links | 138 links | PR #9 (`test_iotalog`) |
+| FAT cluster-chain walk (32 KiB clusters), History Jan 1 | 28,387 links | 52 links | PR #9 (`test_iotalog`) |
+| Sampling host cycle cost (60 Hz, x86-64 GCC 13.3 `-O2`) | 18.45 us (44,277 ticks) | 12.57 us (30,157 ticks) | PR #21 (`samplePower`) |
+| Native host test suite (`IOTA_CORE_TEST=1`) | 282 cases (26 suites) | 437 cases (28 suites) | PR #25, CI |
 
-Use **Tools → Firmware update** for later updates. See [Firmware update](Docs/firmwareUpdate.rst) for signing and installation requirements.
+## Compatibility
 
-The commands are for [esptool](https://github.com/espressif/esptool) v5; esptool v4 and earlier spell them
-`esptool.py … read_flash` and `write_flash`.
+- **Home Assistant.** Works with Home Assistant's built-in `iotawatt` integration (`ha-iotawattpy 0.3.0`). Host replays verify byte-identical responses on `/status` and `/query` (PRs #10, #20, #23, #25), preserving positional input order, MAC/channel/unit IDs, output names and units, daily local resets, and cumulative Wh. See [Docs/homeAssistant.rst](Docs/homeAssistant.rst).
+- **SD card data.** Existing `config.txt`, `auth.txt`, `tables.txt`, and Current/History data logs are preserved. Boot imports `config.txt` and `auth.txt` into `/iotawatt/config.a`/`.b` and `/iotawatt/auth.a`/`.b`; the old files are not updated afterward. Always export backups via **Tools -> Backup and restore** or `GET /config.txt`.
+- **Uploaders and HTTP API.** InfluxDB v1, InfluxDB v2, Emoncms, PVOutput, `/status`, `/query`, and `/feed/*` remain supported. See [Docs/uploaders.rst](Docs/uploaders.rst) and [Docs/api.rst](Docs/api.rst).
+- **Removed graphing.** Graph+, uPlot, and `/graph*` endpoints return HTTP 404. Existing files under `/graphs` on the SD card are not deleted. See [Docs/dataVisualization.rst](Docs/dataVisualization.rst).
+- **Firmware images.** Stock IoTaWatt (`02_08_xx`) and IoTaWatt Reimagined images are rejected by signature in default `signed` mode. First installation from stock or Reimagined firmware requires USB flashing.
 
-To build it yourself, see [Building](#building).
+## Installing and first flash
 
-## Update trust
+First installation from stock or Reimagined firmware must be done over USB.
 
-Set an admin password. **Signed** (default) trusts only the built-in release key.
-The maintainer holds the private key and signs release builds with it. Default builds embed
-[`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). From the repository root,
-verify the public key by comparing this command's output and the build log with the SHA-256
-fingerprint of the DER public key:
-`a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`.
+1. **Back up the SD card.** Power off the unit, remove the card, and copy everything on it (at minimum `config.txt` and `iotawatt/`).
+2. **Back up the current flash over USB:**
 
-```sh
-openssl pkey -pubin -in Firmware/keys/release-public.pem -outform DER | openssl dgst -sha256
-```
+   ```sh
+   esptool --port /dev/ttyUSB0 read-flash 0 0x400000 iotawatt-backup.bin
+   ```
 
-Forks can set `IOTA_RELEASE_KEY_FILE` to their own public PEM path at build time.
-Set `IOTA_RELEASE_KEY_FILE=none` to trust no release signer in Signed mode.
+3. **Check the EEPROM marker area.** Before flashing any unit, verify bytes 2048 to 4095 of the EEPROM sector (flash offset `0x3fb800`, length `0x800`, also at that offset inside `iotawatt-backup.bin`) are erased (`0xFF`):
 
-**Pinned** uses the public PEM you upload, optionally alongside the release key. Compare its
-SHA-256 fingerprint with the signer's output. **Unsigned** disables signature checks for
-15 minutes or until restart. Keeping checks off needs a second confirmation and shows a warning.
+   ```sh
+   esptool --port /dev/ttyUSB0 read-flash 0x3fb000 0x1000 eeprom.bin
+   python3 -c 'b=open("eeprom.bin","rb").read()[2048:4096]; print("OK (all 0xFF)" if set(b)=={0xFF} else "NON-ERASED DATA FOUND")'
+   ```
 
-**Protect the admin connection and SD card.** The device uses plain HTTP. Digest `qop=auth`
-does not authenticate the request body. An attacker on the LAN path could change the mode
-or substitute a pin during an admin request. Image signatures do not secure that channel.
-The card's trust records have checksums, not protection against physical replacement.
+   If non-erased bytes exist there, the new firmware reads them as "a password was set" and boots auth-locked, even when the card has a legacy `/iotawatt/auth.txt`. After flashing, send `auth clear` over the same USB serial link (see [Recovery](#recovery)). The unit then imports `/iotawatt/auth.txt` if present, or starts without passwords.
 
-For a fork, generate the RSA key pair once on an offline signing machine, outside this repository:
+4. **Flash the built firmware at `0x0` in `dio` mode:**
 
-```sh
-umask 077
-openssl genrsa -out /offline/release.key 2048
-openssl pkey -in /offline/release.key -pubout -out /offline/release.pem
-```
+   ```sh
+   esptool --port /dev/ttyUSB0 write-flash --flash-mode dio 0x0 Firmware/.pio/build/core3/firmware.bin
+   ```
 
-Keep the private key in a secret store, never in the repository, firmware,
-SD card or CI. Use an isolated offline copy only while signing. Supply the fork’s **public** PEM
-on every fork build. With the locked PlatformIO packages already installed:
+The commands above use [esptool](https://github.com/espressif/esptool) v5 syntax. With esptool v4 and earlier, spell them `esptool.py read_flash` and `write_flash`.
+
+To roll back to previous firmware, write `iotawatt-backup.bin` over USB the same way. If you edited settings after migration, export `config.txt` first because the legacy `config.txt` on the card is not updated after A/B slot migration.
+
+## Updating and signing
+
+After the first USB install, update through **Tools -> Firmware update** (browser upload or absolute SD `.bin` path). Both paths require an admin password and verify the staged image on inactive flash before eboot copies it. Full instructions and API endpoints are in [Docs/firmwareUpdate.rst](Docs/firmwareUpdate.rst).
+
+- **Signed (default).** Accepts only images signed by the built-in RSA-3072 release key at [`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). The maintainer keeps the private key in a secret store. It is never stored in this repository, in CI or on the device. Verify the embedded public key SHA-256 (DER) fingerprint against `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`:
+
+  ```sh
+  openssl pkey -pubin -in Firmware/keys/release-public.pem -outform DER | openssl dgst -sha256
+  ```
+
+- **Pinned.** Upload your own RSA public PEM (2048 to 4096 bits, byte-aligned, `e=65537`, `rsaEncryption`, not RSA-PSS) stored in `/iotawatt/trust.a` and `.b`, optionally alongside the built-in release key.
+- **Unsigned.** Arms a 15-minute window (cleared on restart) that accepts unsigned images. Keeping unsigned mode across restarts requires a second confirmation and displays a warning in Status and `/status`.
+
+Downstream forks can override the embedded key at build time with `IOTA_RELEASE_KEY_FILE=/offline/release.pem` (or `none` to trust no release signer in signed mode), build for `esp12e` in `dio` mode, and sign with `Firmware/scripts/sign_release.py`:
 
 ```sh
 cd Firmware
@@ -128,128 +127,49 @@ IOTA_RELEASE_KEY_FILE=/offline/release.pem pio run -e core3
 python3 scripts/sign_release.py --key /offline/release.key
 ```
 
-Build for **esp12e, flash mode `dio`**. Provision `.pio/build/core3/firmware.bin` over USB
-without changing its flash mode. For subsequent installs use **Tools → Firmware update**
-to upload `firmware.signed.bin` from the same directory or select its absolute SD path.
-The signer checks the signature before publishing and refuses to overwrite an existing file.
-Older build timestamps require explicit downgrade permission. Old release bundles are incompatible;
-use the embedded UI rather than stale SD overrides.
+## Recovery
 
-If `/status` reports `update_mode: locked`, power off and back up the card on a PC.
-Restore `iotawatt/trust.a` and `iotawatt/trust.b` together from a trusted backup, or remove
-both to reset to **signed** (not the old pin). Leave the auth and config slots untouched.
-Reinsert the card, restart, verify `/status?update` and reapply the intended pin if necessary.
+Detailed procedures are in [Docs/troubleshooting.rst](Docs/troubleshooting.rst) and [Docs/firmwareUpdate.rst](Docs/firmwareUpdate.rst).
 
-## Building
+- **Safe mode.** Three consecutive failed boots enter tier 1 (Restricted), keeping sampling, logging, Wi-Fi, and maintenance active while pausing uploaders and returning 503 for `/query` and `/feed/*`. After 30 healthy minutes the firmware runs 10-minute trials for queries (tier 2) and uploaders (tier 3) before returning to normal (tier 0), backing off 30 to 360 minutes on failed trials. An authenticated admin can advance a trial immediately with `GET /command?safemode=exit`.
+- **Locked credentials.** Damaged auth slots, a missing peer slot, or missing slots with the EEPROM auth marker set lock every authenticated route. Recovery requires physical access. Power off, back up the SD card, delete `/iotawatt/auth.a`, `/iotawatt/auth.b`, and (unless you want to re-import it) `/iotawatt/auth.txt`, reinsert the card, connect USB at 115200 baud, power up, and send the exact line `auth clear` followed by Enter. The unit prints `auth marker cleared` and opens so you can set a new password immediately. `auth clear` refuses to clear the marker while a valid slot exists on the card.
+- **Locked update trust.** If `/status` reports `update_mode: locked`, power off, back up the SD card, and either restore `/iotawatt/trust.a` and `/iotawatt/trust.b` together from a trusted backup or remove both to reset to `signed` mode. Leave auth and config slots untouched.
+- **Broken SD web UI override.** Open `http://<device>/?ui=embedded` to load the built-in pages, then turn off **Use web UI files from SD card** under **Setup -> Device**.
+- **Diagnostic LED codes.** Steady dull green means connected with a running RTC. Steady dull red means Wi-Fi is disconnected or the RTC is not running. Pulsing red over green means the setup hotspot is open. Red-only flash sequences (counted between pauses) indicate errors:
+  - 1 red flash. Missing configuration file.
+  - 2 red flashes. SD card initialization failed.
+  - 3 red flashes. Fatal halt.
+  - 4 red flashes. Configuration file could not be parsed.
+  - 5 red flashes. Diagnostic log dump (reserved).
 
-    cd Firmware
-    pio run -e core3            # the firmware: .pio/build/core3/firmware.bin
-    pio test -e native          # the host tests
+## Building and testing
 
-The build uses exact versions of everything it downloads: the platform's packages and the libraries are
-pinned in `platformio.ini` (git dependencies by commit), and `dependencies.lock` holds the SHA-256 of each
-of them and of the vendored web files. Every build checks it first and stops if anything differs.
-`scripts/lock_check.py` says how to record a deliberate version change. CI installs PlatformIO from
-`requirements-ci.txt` (exact versions, checked hashes) and uses GitHub Actions pinned by commit.
+Dependencies are pinned in `Firmware/platformio.ini` and verified by SHA-256 against `Firmware/dependencies.lock` on every build. CI installs PlatformIO from `Firmware/requirements-ci.txt` with checked hashes.
 
-`Firmware/test/README.md` describes the tests.
+```sh
+cd Firmware
+python3 -B -m unittest discover -s scripts -p 'test_*.py'   # 6 build-script tests
+pio run -e core3                                            # firmware: .pio/build/core3/firmware.bin
+pio test -e native                                          # standalone native host suite (435 cases)
+IOTA_CORE_TEST=1 pio test -e native                         # CI native suite incl. real core OTA end() (437 cases)
+```
 
-## Integrations
+See [Firmware/test/README.md](Firmware/test/README.md) for the list of test suites.
 
-Data leaves the device in two ways: it **pushes** it to a service on a schedule, or another program
-**pulls** it when it wants it. Both can run at once; the device keeps its own logs either way.
+To build the Sphinx user documentation locally:
 
-**Push (uploaders).** Set up under Setup → Data uploaders. Each uploader remembers the last point it
-sent and, after an outage of the network or the service, uploads the backlog from the device's log.
+```sh
+python3 -m venv .venv-docs
+.venv-docs/bin/pip install -r Docs/requirements.txt
+.venv-docs/bin/sphinx-build -W --keep-going -b html Docs _build/html
+```
 
-| Uploader | Sends to | Setup |
-|---|---|---|
-| Emoncms | emoncms.org or your own Emoncms server (optionally encrypted) | [Docs/Emoncms.rst](Docs/Emoncms.rst) |
-| InfluxDB v1 | InfluxDB 1.x: database and retention policy, user and password | [Docs/influxDB.rst](Docs/influxDB.rst) |
-| InfluxDB v2 | InfluxDB 2.x and InfluxDB Cloud: organization and bucket, API token | [Docs/influxDB.rst](Docs/influxDB.rst) |
-| PVOutput | pvoutput.org: solar generation and consumption | [Docs/PVoutput.rst](Docs/PVoutput.rst) |
+## License and third-party notices
 
-Overview: [Docs/uploaders.rst](Docs/uploaders.rst). An https server needs an HTTPS proxy
-(Setup → HTTPS proxy server, [Docs/HTTPSproxy.rst](Docs/HTTPSproxy.rst)).
+This firmware is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), matching upstream IoTaWatt and IoTaWatt Reimagined. Bundled libraries and web assets keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-**Pull (HTTP API).** Home Assistant, Telegraf, Node-RED, Emoncms-style graph apps and scripts read the
-device through its data plane: `/status`, `/query` and `/feed/*`, documented in
-[Docs/api.rst](Docs/api.rst) (query parameters in [Docs/query.rst](Docs/query.rst)). Give them a **user**
-login: it reads measurements and status, never the configuration, passwords or files. Those are the
-control plane: the web interface, with the admin login. The data plane stays compatible: fields are
-added, never removed.
+## Reporting issues and security
 
-## Changing settings from scripts
+Open bug reports and questions in [this repository's issues](https://github.com/gcs8/IoTaWatt/issues). Include the firmware version, commit build ID, reset reason, and relevant message log lines from **Tools -> Message Log** or `/status?stats`.
 
-Scripts with the admin login can still change settings, as in the original firmware (for example post a
-configuration to `/edit`, or `GET /command?restart=yes`): that is the control plane, not a stable API. One protection is added: a change that a **browser** sends on behalf of
-**another web site** is refused (403). Browsers say where a request comes from (the `Sec-Fetch-Site`
-header); a page on some other site that tries to restart your IoTaWatt, delete its logs or upload a file
-is turned away, with or without passwords. Requests from the IoTaWatt's own pages, URLs typed into the
-address bar, and scripts and curl (which don't send that header) are not affected.
-
-Browsers from before 2023 don't send `Sec-Fetch-Site`, so for them only an admin password protects the
-settings. The Status page reminds you when none is set. Setting one is recommended, but not required.
-
-## Recovering settings
-
-Boot imports a valid legacy `config.txt` into `/iotawatt/config.a` and `/iotawatt/config.b`.
-Passwords use `/iotawatt/auth.a` and `/iotawatt/auth.b`. The first save seeds both files;
-subsequent saves alternate between them. Each file has a 16-byte header with a generation,
-payload length and CRC32. Leave room for both pairs. The payload limits are 16 KiB for config
-and 1 KiB for credentials. A larger legacy config runs read-only without migration. Upload a
-smaller replacement to start using the slots.
-
-**Back up the current configuration through Setup or GET `/config.txt`.** The old files on the
-card are migration inputs, not updated copies. Changing them after migration will not override
-valid slots. The browser still uploads `config+1.txt` to `/edit`; no pending SD file is needed.
-Boot tries the newest valid configuration, its alternate, then the SPIFFS mirror and its previous
-generation. The mirror can run directly from flash if the card is full or read-only. Check the
-message log for the source. A failed flash mount never triggers a format. Verify the calibration
-before trusting readings if the flash burden override was unavailable.
-
-If a startup configuration fails to parse, an administrator can still download the stored bytes
-and upload a correction using the `X-configSHA256` returned by GET. Uploads over 16 KiB get HTTP 413.
-
-### Locked credentials
-
-At boot, each auth slot is put in one of these classes:
-
-- **Valid:** a full-size record that passes its CRC.
-- **Staging:** a full-size slot whose save was interrupted.
-- **Missing or unfinished:** the file is absent, or it is shorter than a slot and holds only the start of a new allocation, or zeros.
-- **Damaged:** anything else, including any slot larger than full size, a full-size slot of zeros, a failed CRC, or an unknown header.
-
-The firmware also keeps an "auth configured" marker in the ESP's flash, at bytes 2048–4095 of the sector that holds the factory calibration block. The calibration bytes are left as they are. The marker is set once a password record, or an explicit "no password" record, has been committed to the card. If the last marker record is damaged, or the flash can't be read, the marker counts as set.
-
-Access is decided in this order:
-
-1. Any damaged slot locks access.
-2. Otherwise the newest valid slot is used. A valid slot next to a missing or unfinished one also locks. Both files are full size from the first save on, so the other one may have held a newer password.
-3. With no valid slot, a set marker locks access: a password existed and its record is gone.
-4. Otherwise a legacy `/iotawatt/auth.txt` is imported, or the unit starts open, as a new one does.
-
-A power cut during a save leaves either the old or the new password. During the very first save it leaves the new password or a still-unconfigured unit, never a lock. A unit that boots without a mountable card stays locked if the marker is set. A locked unit logs the reason once. Every request that needs a login is refused, including the password page, so a locked unit cannot save new passwords.
-
-To recover a locked unit you need physical access:
-
-1. Power down and put the card in a computer. Image it first if you may need its data.
-2. Delete `/iotawatt/auth.a` and `/iotawatt/auth.b`. Also delete `/iotawatt/auth.txt`, unless you want that old password imported. Put the card back.
-3. Connect USB, open a serial terminal at 115200 baud and power up. On a line of its own, type exactly `auth clear` and press Enter (if nothing happens, press Enter once and type it again).
-4. The unit answers `auth marker cleared`, logs it, and reloads credentials. With no credential files it is open, as a new unit is. Set a password straight away.
-
-`auth clear` won't clear the marker while a valid record is on the card; it answers `auth marker kept`. It cannot open a unit whose slots are damaged either.
-
-Keep **both slots and the old card files** private: they may contain old password hashes or API keys. Do not downgrade with a migrated card without accounting for the stale legacy settings.
-
-## Contributing
-
-Contributions from the community are expected and welcome. Use the **issues** for bugs, questions about
-this firmware and ideas. Send changes as **pull requests**. A good pull request:
-
-- does one thing, and explains why in the commit message;
-- includes a test that fails without the change, for a bug fix;
-- builds and passes `pio test -e native` at every commit.
-
-For a security problem, don't open a public issue: use GitHub's private vulnerability reporting on
-this repository (Security, "Report a vulnerability").
+Do not report security issues in public issues. Use GitHub's private vulnerability reporting under the repository's **Security** tab.

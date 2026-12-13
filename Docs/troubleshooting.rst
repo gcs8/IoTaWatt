@@ -2,175 +2,163 @@
 Troubleshooting
 ===============
 
-Led Indicator
+LED indicator
 -------------
 
-The IotaWatt has a bi-color external LED indicator that is usefull in 
-determining the current state and for explicitely indicating 
-serious problems. Whenever there is a question about whether 
-something may be wrong, it is important to look at the LED indicator. 
-The LED can blink RED (R) or GREEN (G). 
-When indicating a device state, it will repeat a sequence of 
-colored blinks.
+IoTaWatt has a bi-color external LED (red and green). In this fork, the green
+LED shares GPIO0 with the ADC0 chip-select line, so the error timer drives only
+the red LED. **Diagnostic flash codes therefore differ from upstream
+IoTaWatt.**
 
-Dull Green Glow
----------------
+Steady and setup states
+^^^^^^^^^^^^^^^^^^^^^^^
 
-This typically means that the device is connected and working properly.
+* **Steady dull green.** Normal operation with Wi-Fi connected and the
+  real-time clock running.
+* **Steady dull red.** Normal sampling, but either Wi-Fi is disconnected or the
+  real-time clock is not running. Check whether the web interface opens from
+  the LAN. If it opens, check RTC status on :doc:`status` (the CR1220 battery
+  or NTP connectivity). If it does not open, see :doc:`connectWiFi`.
+* **Pulsing red over green.** The setup hotspot is open while sampling
+  continues. See :doc:`connectWiFi` for when the hotspot opens and how to join
+  it.
+* **Not illuminated.** Check the 5 V DC USB power supply and cable. Try another
+  power supply before suspecting hardware failure.
 
-Dull Red Glow
--------------
+Red-only error flash codes
+^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This indicates that the device is working properly, 
-but either there is no WiFi connection or the real time clock 
-is not initialized and the time cannot be established from 
-time-servers on the internet via WiFi. 
-As long as the real time clock is initialized, 
-the IotaWatt can run indefinitely without WiFi. 
-If you are logging to Emoncms or another server, 
-that will be suspended, but IotaWatt will recognize 
-when the WiFi connection is restored, 
-change the led to dull green, 
-and send all of the data that it was unable to send during the outage.
+Count the red flashes between pauses:
 
-To determine if IotaWatt is connected to the WiFi network, 
-try to run the IotaWatt app from a browser on a device that 
-is connected to the same WiFi network. 
-If it works, the problem was probably the real time clock. 
+* **1 red flash.** No configuration file found on the SD card. Check that the
+  card is seated and has a valid configuration (``/iotawatt/config.a``/``.b``
+  or legacy ``config.txt``).
+* **2 red flashes.** SD card initialization failed. Startup tries 25, 8, and
+  4 MHz and retries once a minute without blocking the web server. While no
+  card is mounted, the unit serves embedded UI pages and ``/status?stats`` but
+  refuses maintenance writes. Power off, reseat the card, or test the card in a
+  computer.
+* **3 red flashes.** Fatal halt. Inspect the message log or connect a 115200
+  baud USB serial terminal for boot diagnostics.
+* **4 red flashes.** Configuration could not be parsed. An authenticated admin
+  can download the stored bytes via ``GET /config.txt`` and upload a repaired
+  file (using the ``X-configSHA256`` header), or inspect the card on a
+  computer.
+* **5 red flashes.** Diagnostic log dump (reserved).
 
-If the app doesn't start, there is a problem with the WiFi connection. 
-To be sure, restart the IotaWatt by disconnecting the 5VDC power momentarily 
-and then observe the led during startup. 
-Follow the troubleshooting guide for led indications during startup.
+Unlike upstream firmware, this fork never shows a continuous alternating
+red-green auto-update sequence. If you see alternating red-green blinks, the
+unit is running upstream firmware.
 
-Not Illuminated
----------------
+Data log damage and recovery
+----------------------------
 
-Under virtually all circumstances, the led should be illuminated. 
-If not, the most probable cause is that there is no 5VDC supply. 
-The power supply may be faulty or the USB plug may not be inserted all the way.
-Check these things first. Try unplugging the 5VDC USB supply and reconnecting. 
-Try a different 5VDC supply if available. If all else fails, a more serious 
-problem with the device must be considered. 
-Consult the supplier or someone who can troubleshoot electronic the hardware.
+This fork never auto-deletes a damaged data log. If ``Current`` or ``History``
+cannot establish valid bounds at boot or during recovery, the firmware
+quarantines the file by renaming it aside and starts a fresh log (or disables
+writes if the rename fails). You can inspect quarantined files on a computer.
 
-Continuous Red-Green-Red-Green.....
+Clock ahead of logs (``log_ahead``)
 -----------------------------------
 
-The original IoTaWatt firmware is downloading a new release (its automatic
-update): it does nothing else meanwhile, then installs the release and restarts,
-usually within a minute. IoTaWatt Reimagined never downloads releases, so it
-doesn't show this sequence. If you see it, the device is running the original
-firmware.
+If a log's newest timestamp is more than 60 seconds ahead of device UTC time,
+``/status?stats`` sets ``log_ahead: true`` and the logger pauses writes until
+time catches up. If ``log_ahead`` persists for seven days while corroborated
+NTP (``ntp2``) and a trusted RTC agree, the firmware automatically
+quarantine-rotates History, configured integration logs, and Current using a
+``.ahead-<utc>`` suffix and restarts.
 
-Led Sequences
--------------
+An authenticated admin can rotate earlier with ``GET /command?rotatelogs=yes``.
+No log files are deleted.
 
-Pulsing red over green
-^^^^^^^^^^^^^^^^^^^^^^
+Safe mode after recurring resets
+--------------------------------
 
-The setup hotspot is open. See `Connecting to WiFi <connectWiFi.html>`_ for
-when it opens and how to enter a new network. The monitor continues measuring.
+Watchdog and exception resets log the reset reason and trace and resume booting
+instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
+failed boots and recovery tiers:
 
-red-green-red
-^^^^^^^^^^^^^
+* **Tier 0 (Normal).** All services enabled. Ten minutes of continuous healthy
+  progress clears the crash streak.
+* **Tier 1 (Restricted).** Entered after three consecutive failed boots.
+  Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
+  pages, and signed firmware updates stay available. Uploaders pause (still
+  honoring stop/remove), ``/query`` and ``/feed/*`` return HTTP 503 with
+  ``Retry-After``, and ``/status?outputs`` retains output names and units with
+  ``null`` values.
+* **Tier 2 (Query trial).** Entered automatically after 30 healthy minutes in
+  Restricted mode. Re-enables queries for a 10-minute trial.
+* **Tier 3 (Uploader trial).** Entered after 10 healthy minutes in tier 2.
+  Re-enables uploaders for a 10-minute trial before returning to tier 0.
 
-A corrupted datalog (current or history) has been discovered. 
-The file is being scanned from beginning top end and a diagnostic 
-file will be created. This can take an hour or more for large logs. 
-Allow to run to completion, after which the damaged log will be 
-deleted and a new log created.
+If a trial crashes, the unit returns to Restricted mode and backs off the next
+wait (30, 60, 120, 240, then 360 minutes). An authenticated admin can advance
+one trial immediately with ``GET /command?safemode=exit``. Inspect
+``safe_mode``, ``tier``, ``crash_streak``, ``reset_reason``, ``restart_tag``,
+and ``previous_boot`` in ``/status?stats``.
 
-red-red-green
-^^^^^^^^^^^^^
+Locked credentials recovery
+---------------------------
 
-The configured WiFi network is unavailable and the real-time-clock 
-is not running. IoTaWatt can run without WiFi, 
-but it cannot accumulate log data if it doesn't know what time it is, 
-and it sets the real-time-clock from the internet. 
-Determine the problem with your WiFi network or connect to a new network.
+Passwords live in preallocated A/B slots (``/iotawatt/auth.a`` and
+``/iotawatt/auth.b``) paired with an append-only "auth configured" marker in
+ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
+slot next to a missing or unfinished peer, or missing slots while the flash
+marker is set locks every authenticated route (including the password page) so
+SD damage never fails open.
 
-green-red-red
-^^^^^^^^^^^^^
+Recovery requires physical access:
 
-IoTaWatt is having trouble accessing the SDcard inside the device. 
-This typically happens during a restart of the device. 
-You will need to power off the device and open it up by 
-removing the four screws located under the rubber feet. 
-Check that the SDcard is firmly seated in the socket and retry.
+1. Power off the unit and put the SD card in a computer. Image the card first
+   if you need its data.
+2. Delete ``/iotawatt/auth.a`` and ``/iotawatt/auth.b``. Also delete
+   ``/iotawatt/auth.txt`` unless you want that legacy password imported.
+   Reinsert the card.
+3. Connect USB, open a serial terminal at 115200 baud, and power up.
+4. Send the exact line ``auth clear`` and press Enter (if nothing prints, press
+   Enter once and type it again).
+5. The unit replies ``auth marker cleared``, logs the event, and reloads
+   credentials. With no auth files present it opens like a new unit. Set an
+   admin password immediately.
 
-If problem persists, your card may have failed. 
-You can try to insert the card into a computer that accepts SD 
-cards to see if it can be read. If so, the problem is probably 
-the IoTaWatt SD card socket and the device will need to be replaced. 
-The good news is that the card should work in a replacement device 
-and pick up where you left off with all historical data intact.
+``auth clear`` refuses to clear the marker while a valid auth slot exists on
+the card (replying ``auth marker kept``) and cannot unlock damaged slots.
 
-If your card cannot be read by another device, it is probably 
-the card itself. Unfortunately, these things do fail from time-to-time. 
-To be sure, insert any other available SDcard and try to restart. 
-If the error indication changes to something else, it is probably 
-a failure of the SDcard. Sadly, you will need to obtain a new 
-one and initialize it with the files that are in the SD directory 
-of the GitHub project. All historical data is lost and you will 
-need to reconfigure the device as if were new.
+Web pages and HTTP errors
+-------------------------
 
-red-red-red
-^^^^^^^^^^^
+Broken SD web UI override
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This is a catch-all panic code, where the firmware has detected a 
-situation that should not happen, or is impossible to deal with. 
-Possibly there will be some diagnostic clues in the message log, 
-or it may require connecting a serial terminal to the USB port 
-to obtain further diagnostics. Problems in this category are beyond 
-the scope of this document.
+The web pages are built into firmware flash. If **Use web UI files from SD
+card** is enabled under **Setup -> Device** and a file on the card is broken or
+stale, open ``http://<device>/?ui=embedded`` to load the built-in pages, then
+turn the SD override off.
 
-green-red-red-red
-^^^^^^^^^^^^^^^^^
+HTTP 503 ("Busy, try again shortly")
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The config.txt file was not found on the SDcard.  Possibly
-the SDcard has been damaged, or the file was inadvertently
-deleted.  The card must be removed, examined in another 
-computer, and a new config.txt file provided.
+The firmware answers HTTP 503 with ``Retry-After`` instead of exhausting heap
+or returning corrupted data:
 
-green-red-red-green
-^^^^^^^^^^^^^^^^^^^
+* **Memory admission.** Above the 6,000 B absolute heap floor, light
+  ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
+  largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
+  listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
+  block. Admission reopens after 3 seconds above those thresholds.
+* **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
+  refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
+* **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503
+  in safe mode tier 1, or when the clock, config, or requested log endpoint
+  cannot be read.
 
-The config.txt file format is invalid (not valid Json)
-and could not be used.  This could be the result of
-editing the file improperly, or an error in saving the
-configuration.  It may be possible to repair the file 
-by mounting the SDcard in another computer and using
-a Json linter to find the errors.  Otherwise, it may 
-be necessary to replace the config.txt file.
+Clients that retry (including Home Assistant) recover automatically. For custom
+scripts, honor ``Retry-After`` and slow down polling. See :doc:`api`.
 
-Web pages and requests
-----------------------
+Firmware upload pauses logging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The web pages don't work after changing files on the SD card
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The pages are built into the firmware. If ``Use web UI files from SD card`` is on (Setup → Device) and
-a page on the card is broken or out of date, open ``http://iotawatt.local/?ui=embedded`` (or the
-device's address) to get the built-in pages back, then turn the setting off.
-
-"Busy, try again shortly" (503)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The IoTaWatt answers 503 instead of running out of memory: when its free memory is low, or when one
-caller sends data requests faster than it can serve them (10 back to back, then one every 0.4 seconds).
-Programs that retry (Home Assistant does) recover by themselves. If a script of yours gets it often,
-slow it down; see `HTTP API for integrations <api.html>`_.
-
-A firmware upload pauses logging
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-While a firmware file is being received, and again while it is installed, the IoTaWatt doesn't measure or
-log. The data therefore has a gap for as long as the transfer takes: usually seconds, but a slow Wi-Fi
-link or a busy SD card can make it a few minutes. The gap is expected — it doesn't mean anything else
-went wrong.
-
-A transfer and installation may take up to ten minutes. If one takes longer, the IoTaWatt restarts
-and keeps the firmware it had: nothing is half installed. The message log then shows
-"datalog WDT - restarting" and no "firmware … installed from upload" line. Upload the file again over
-a better connection.
+While a firmware image is uploaded and verified, sampling and logging pause. A
+short data gap during the update is normal. Transfers have a 10-minute datalog
+watchdog lease. If a transfer exceeds that limit, the unit restarts into the
+previous firmware with nothing half-installed; upload again over a better link.

@@ -1,83 +1,95 @@
-Device Configuration
+====================
+Device configuration
 ====================
 
-Successful startup will be indicated by a dull green glow on the LED.
-If the LED is off, or blinking a sequence,
-see the `troubleshooting <troubleshooting.html>`_ section.
+A steady dull green LED indicates normal operation with Wi-Fi connected and the
+real-time clock running. If the LED is off or blinking, see
+:doc:`troubleshooting`.
 
-After successful startup, you can connect to the device with your 
-web browser to access the configuration app. 
-Use the url: ``http://iotawatt.local`` or, if your device
-has been renamed, use ``http://<newname>.local``. The configuration app starts with a row of buttons:
-
-Hover over Setup and click Device in the dropdown menu.
+Open ``http://iotawatt.local`` (or ``http://<device-name>.local`` if renamed,
+or the unit's IP address) in a browser, then select **Setup -> Device**.
 
 Device name
 -----------
 
-You can change the ``Device name`` to another 8 character name if you wish.
-If you have more than one IoTaWatt you will need to do this so that they
-each have unique names. When you press save, the IoTaWatt will restart using
-the new name. From then on, ``http://<newname>.local`` will be the url
-that you will use to access the device from your browser, and the new 
-``Device name`` will be the password that you must use to 
-connect to the AP if configuring for a different WiFi network.
+Change **Device name** to an 8-character name to give each IoTaWatt on your
+network a unique hostname. Saving a new name restarts the unit. Access the
+device afterward at ``http://<newname>.local``. The device name also serves as
+the setup hotspot WPA password when it is 8 to 63 bytes long.
+
+While passwords are set, the device name cannot be changed because it is part
+of the Digest authentication realm hash. Remove passwords first, rename the
+device, and set passwords again.
 
 Time zone
 ---------
 
-Pick your time zone from the list; its daylight saving rules come with it. The list marks the zone
-your browser is in ("this browser's"), and the page shows the local time the setting gives,
-so you can check it before you save. The default is UTC.
+Pick your time zone from the list; its daylight saving rules are included. The
+list marks the browser's zone and previews the resulting local time before you
+save. The default zone is UTC.
 
-If your zone isn't in the list, choose ``Other: enter the UTC offset``, enter the offset in hours
-(-12 to 13, half hours allowed) and check ``Allow Daylight Time`` if your zone uses one of the
-daylight saving rules IoTaWatt knows (most of North America, Europe, Australia and New Zealand).
+If your zone is not listed, choose ``Other: enter the UTC offset``, enter the
+offset in hours (-12 to 13, half-hour steps allowed), and enable **Allow
+Daylight Time** if your region uses one of the built-in DST rules (most of
+North America, Europe, Australia, and New Zealand).
 
-All measurements are stored in UTC. The time zone only changes how times are shown:
-`log messages <messageLog.html>`_ and queries asking for local time.
+All measurements are stored in UTC. The time zone affects only local-time
+display in :doc:`messageLog` and local-time queries.
 
-Time servers
-------------
+Time servers and time policy
+----------------------------
 
-IoTaWatt sets its clock from time servers (NTP). ``Time server(s)`` takes up to three server names or
-IP addresses, separated by commas. Left blank ("automatic"), it uses the time servers your network's
-DHCP server announces, or else ``time1.google.com`` to ``time4.google.com``. If a server doesn't
-answer, the next one is tried.
+IoTaWatt syncs time over NTP asynchronously with 3-second DNS and UDP
+deadlines. **Time server(s)** accepts up to three comma-separated hostnames or
+IP addresses. Left blank ("automatic"), the firmware uses servers announced via
+DHCP option 42, or falls back to ``time1.google.com`` through
+``time4.google.com``.
 
-``Time sync interval`` is how often the clock is checked, in minutes (5 to 1440; blank: every 60).
-Between checks the IoTaWatt keeps time with its own clock chip.
+**Time sync interval** sets the check interval in minutes (5 to 1440; default
+60). Between checks, the firmware holds time with the onboard PCF8523 or M41T81
+RTC and a 64-bit monotonic millisecond clock.
+
+Time acceptance follows ``Firmware/TIME_POLICY.md`` (Time policy v2.1):
+
+* Single-source NTP corrections only slew system time (at most 1% rate) and
+  never step the clock backward.
+* Large steps require two distinct agreeing IP addresses. Disputes over 15
+  minutes against a trusted RTC raise ``time_conflict`` and require six
+  corroborated confirmations spanning at least six hours before stepping.
+* Missing or damaged data logs never affect time acceptance. If logs stay more
+  than 60 seconds ahead of corroborated time and a trusted RTC for seven days,
+  the firmware quarantine-rotates the logs automatically (or an admin can run
+  ``GET /command?rotatelogs=yes``).
 
 Wi-Fi access points
 -------------------
 
-``Move to the strongest Wi-Fi access point`` (off by default): where your network has several access
-points with the same name, the IoTaWatt moves to one that is clearly stronger when its signal is weak.
-It checks every few minutes and moves at most once every 10 minutes. To change networks, see
-`Connecting to WiFi <connectWiFi.html>`_.
+**Move to the strongest Wi-Fi access point** (roaming) is off by default. When
+enabled on a multi-AP network sharing one SSID, the unit moves to a clearly
+stronger AP (at least 8 dB better) when signal is weak, at most once every 10
+minutes. To switch to a different network, see :doc:`connectWiFi`.
 
 Web interface from the SD card
 ------------------------------
 
-The web pages are built into the firmware, so they always match it. ``Use web UI files from SD card``
-(off by default) serves the pages from the SD card instead, for custom or test versions. If a page
-from the SD card doesn't work, open ``http://iotawatt.local/?ui=embedded`` (or the device's address)
-to get the built-in pages back and turn the setting off.
+The web pages are embedded in firmware flash so they stay matched to the
+running build. **Use web UI files from SD card** is off by default. Enable it
+only to test custom UI files on the card. If an SD UI file breaks the page,
+open ``http://<device>/?ui=embedded`` to load the built-in pages and turn the
+override off.
 
 Firmware updates
 ----------------
 
-IoTaWatt Reimagined never installs official IoTaWatt releases by itself: automatic updates are off,
-and the ``update`` setting of older configurations is ignored. Install a new version from Tools →
-Firmware update (see `Firmware update <firmwareUpdate.html>`_), or over USB as described in the
-README.
+Automatic updates from ``iotawatt.com`` are removed, and legacy ``update``
+class entries in ``config.txt`` are ignored. Install updates manually under
+**Tools -> Firmware update** (see :doc:`firmwareUpdate`) or over USB.
 
 Save
-~~~~
+----
 
-Click Save. Your changes will be saved. 
-If you changed the name of your device,
-it will restart when you press save and you will need to 
-restart the configuration application from ``http://<newname>.local``.
+Click **Save** to store changes into the preallocated configuration slots
+(``/iotawatt/config.a`` and ``/iotawatt/config.b``). If you changed the device
+name, the unit restarts and listens at ``http://<newname>.local``.
 
-The next step is `VT Configuration <VTconfig.html>`__
+Next step: :doc:`VTconfig`.

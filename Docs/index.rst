@@ -1,15 +1,22 @@
-==================================
-IoTaWatt Reimagined documentation
-==================================
+===================================
+IoTaWatt (gcs8 fork) documentation
+===================================
 
-Documentation for IoTaWatt Reimagined, a fork of the IoTaWatt firmware by Bob Lemaire. Most pages are his
-original documentation, updated where this firmware works differently. The version is shown at the top
-of the menu; the device's Help menu opens the documentation of the firmware it runs.
+User documentation for the `gcs8/IoTaWatt <https://github.com/gcs8/IoTaWatt>`__
+firmware fork for IoTaWatt ESP8266 energy monitors.
+
+This firmware forks `IoTaWatt Reimagined <https://github.com/johnsoncarlp/IoTaWatt-Reimagined>`__
+(commit ``57e33067``), which builds on Bob Lemaire's original
+`IoTaWatt <https://github.com/boblemaire/IoTaWatt>`__ hardware and firmware.
+Most hardware and setup pages come from Bob Lemaire's original documentation
+and IoTaWatt Reimagined, updated where this fork behaves differently. See
+:doc:`forkChanges` for what changed in this fork and current verification status.
 
 ..  toctree::
     :maxdepth: 2
     :caption: Contents:
 
+    Changes in this fork <forkChanges>
     Quickstart <quickstart>
     Installation <installation>
     Connecting to WiFi <connectWiFi>
@@ -17,7 +24,7 @@ of the menu; the device's Help menu opens the documentation of the firmware it r
     VT Configuration <VTconfig>
     CT Configuration <CTconfig>
     Status Display <status>
-    Outputs <outputs.rst>
+    Outputs <outputs>
     Integrators <integrators>
     Uploaders <uploaders>
     Configure PVoutput <PVoutput>
@@ -29,14 +36,12 @@ of the menu; the device's Help menu opens the documentation of the firmware it r
     Firmware update <firmwareUpdate>
     Three-phase power <threePhase>
     CT Basics <CTbasics>
-    Split-phase power <split-phase.rst>
+    Split-phase power <split-phase>
     Data Visualization <dataVisualization>
     File Manager and Editor <fileManager>
-    Query API <query.rst>
+    Query API <query>
     HTTP API for integrations <api>
-    HTTPS Proxy Server <HTTPSproxy.rst>
+    HTTPS Proxy Server <HTTPSproxy>
     Message Log <messageLog>
     Troubleshooting <troubleshooting>
     Accessing iotawatt.local <dotlocal>
-    
-

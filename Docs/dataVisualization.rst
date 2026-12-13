@@ -1,19 +1,26 @@
-=================================
-Data Visualization
-=================================
+==================
+Data visualization
+==================
 
-Use Status for current readings. For historical charts, connect an external dashboard to
-:doc:`the HTTP API <api>` or send measurements to InfluxDB, Emoncms or PVOutput using
-:doc:`uploaders`. To download data directly, use :doc:`query` with JSON or CSV output.
+Use :doc:`status` for live readings. For historical charts, connect an external
+dashboard (such as Home Assistant or Grafana with InfluxDB) through :doc:`api`
+or push measurements with :doc:`uploaders`. To export raw tables directly, use
+:doc:`query` in JSON or CSV format.
 
 Upgrading from Graph+
 ---------------------
 
-The firmware no longer includes Graph, Graph+ or the saved graph API. Old bookmarks and
-requests for saved graphs return 404 after authentication. The upgrade does not delete
-files on the card. To recover saved definitions, read the ``graphs`` directory from the
-card with a computer. The definitions are separate from your measurement logs.
+This fork removed Graph, Graph+, uPlot, and the saved-graph API to save roughly
+50 KB of flash. Old bookmarks, ``/graph*`` routes, and saved-graph asset URLs
+return HTTP 404 after authentication, even if stale files remain on the SD
+card.
 
-If you enabled **Use web UI files from SD card**, an old menu can still link to Graph+.
-Switch back to the embedded UI or replace the UI files with the matching ``SD/`` assets.
-Keep your own configuration, tables and logs.
+Upgrading does not delete files on the SD card. To retrieve earlier saved graph
+definitions, read the ``/graphs`` directory from the card on a computer. Saved
+graph files are separate from measurement logs.
+
+If **Use web UI files from SD card** is enabled, an old SD menu can still show
+a Graph+ link. Switch back to the embedded UI (or open
+``http://<device>/?ui=embedded``) or replace the SD UI assets with the matching
+``SD/`` files from this repository while keeping your configuration, tables,
+and logs.

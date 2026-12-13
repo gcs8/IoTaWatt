@@ -1,86 +1,84 @@
 =====================
-Device Status Display
+Device status display
 =====================
 
 Overview
 --------
 
-Select Status to see current readings and device information in expandable tabs.
-The page waits five seconds between requests and pauses polling while the browser
-tab is hidden. If the device is busy it can ask the page to wait longer.
+Select **Status** to inspect current readings and device diagnostics in
+expandable sections. The page polls every five seconds while the browser tab is
+visible, pauses polling when the tab is hidden, restarts immediately when you
+reopen Status, and honors server ``Retry-After`` delays.
 
-The initial display will always have the Inputs/Outputs Status tab expanded.  
-Simply clicking on that tab, or any of the other tabs, 
-will toggle them between expanded and collapsed. 
-The various tabs as of this writing are detailed as follows:
+The **Inputs/Outputs** section expands by default. Click any section header to
+expand or collapse it.
 
-Inputs/Outputs
---------------
+Inputs and outputs
+------------------
 
-This tab lists all of the configured input channels on the left, 
-and all of the defined outputs on the right. 
-Both columns show the current measurement value. 
-Input channels values are in Watts or Volts for CT and VT 
-channels respectively.  
-CT channels also will display the power-factor (PF) 
-when the power is sufficient to develop that reliably.
-Output channel values are in the units configured.  
-They may be Volts, Watts, Amps, VA, Hz, or PF.
-All values are damped, which is to say they are averaged 
-with an exponential decay 
-algorithm so that they will not jump around excessively.  
-That said, the algorithm does respond to large changes quickly and 
-settles in on small changes within a few seconds.
+This section lists active input channels on the left and configured outputs on
+the right.
+
+* Voltage inputs report ``Vrms``, ``Hz``, and phase angle.
+* Power inputs report damped ``Watts`` and power factor (``Pf``) when power is
+  sufficient.
+* Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
+  Hz, PF). In safe mode tier 1 (Restricted), output names and units remain
+  present with ``null`` values so integrations keep their entity definitions.
+
+If an input has an active sampling fault, ``/status?inputs`` includes
+``sample_fault`` (omitted when healthy):
+
+* ``2`` (No voltage). Displays zero without counting an ADC fault.
+* ``3`` (SPI busy or timeout). Latched on the third faulty visit without a good
+  reading.
+* ``4`` (Implausible bias). Latched on the third faulty visit without a good
+  reading.
+* ``5`` (Invalid voltage reference). Rail or inferred supply outside 2.8 to
+  3.6 V.
+* ``6`` (No valid cycle). Latched after 128 missed visits without a good sample
+  or known zero.
 
 Statistics
 ----------
 
-The statistics tab provides insight into the current operation of the 
-IoTaWatt with the following information:
-    
-    * **Firmware version:** Release of IoTaWatt firmware.
-    * **Running Time:** Since last restart.
-    * **free Heap:** An indication of the working memory 
-      available to the firmware.
-    * **Samples per AC cycle:** Average samples IoTaWatt is 
-      achieving when sampling a channel.
-    * **AC cycles sampled/second:** Average number of channels 
-      that are measured per second.
-    * **Hz:** Current AC frequency.
+The Statistics section and ``/status?stats`` report operating and recovery
+telemetry:
 
-Web Servers
------------
+* **Firmware and build.** ``version`` (currently ``01_00_r1``), ``build``
+  (8-character git commit hash, plus ``+`` if built dirty), and ``product``.
+* **Runtime and memory.** ``runseconds``, ``stack`` (free heap in bytes),
+  ``uptime_ms``, ``min_heap``, and ``min_block``.
+* **Sampling.** ``cyclerate`` (samples per AC cycle), ``chanrate`` (AC cycles
+  sampled per second), ``frequency`` (Hz), ``spi_skips`` (SPI bus refusals and
+  timeouts), and ``sample_skips`` (confirmed ADC faults).
+* **Clock and RTC.** ``time_valid``, ``ntp_synced``, ``time_source`` (``rtc``,
+  ``rtc_low``, ``ntp1``, ``ntp2``, or ``none``), ``time_conflict``,
+  ``time_step`` (recorded for 7 days after any step over 15 minutes),
+  ``log_ahead``, ``rtc_ok``, and ``rtc_lowbat`` (also ``lowbat``).
+* **Storage and logging.** ``sd_ok``, ``log_failed``, ``log_pending`` (a write
+  awaiting retry), and ``log_age_s`` (seconds since last successful log write).
+* **Network.** ``wifi_restarts`` (radio restart attempts since boot).
+* **Reset recovery.** ``safe_mode``, ``tier`` (0 Normal, 1 Restricted, 2 Query
+  trial, 3 Uploader trial), ``crash_streak``, ``reset_reason``,
+  ``restart_tag``, ``prior_trace``, and ``previous_boot`` (present after a
+  valid warm boot).
+* **Update trust.** ``update_mode`` (``signed``, ``pinned``, ``unsigned``, or
+  ``locked``) and warnings when signature checks are disabled or locked.
 
-These tabs appear when `data upload <webServer.html>`_ to PVoutput, 
-Emoncms, influxDB has been configured.  
-They indicate the state of the services that are responsible for 
-sending the data to the respective server.
-
-    **Start/Stop button:**  Use to pause and resume uploading data.
-    This button works asynchronously, and may take awhile 
-    to perform the action. Pressing multiple time may cause 
-    it to go out of sync.  Use it carefully.
-
-    **Running/Stopped:** The current state of the service.
-
-    **Last Update:** Data/time of the last data sent to the server.
-
-Data Logs
+Uploaders
 ---------
 
-This tab displays the date/time of the first and last entry 
-in both the Current Log and the History Log.  
-These dates may take a few seconds to become accurate as the IoTaWatt starts. 
-The History Log should begin from the data/time when the 
-IoTaWatt was first installed, 
-or when the History log was last created after being deleted.  
-It should increment every minute while the unit is running.
+Configured data uploaders (PVOutput, Emoncms, InfluxDB v1/v2; see
+:doc:`uploaders`) appear in this section with their state (``running`` or
+``stopped``), last posted timestamp, status messages, and a **Start/Stop**
+button. Start/Stop runs asynchronously; wait for the state to update before
+clicking again.
 
-The Current Log contains up to a year's worth of data, 
-and maintains that data at 5 second resolution.  
-When the approximate year capacity is reached, it will "wrap" back around 
-and begin writing over the oldest entries.  
-Newer logs will show the same start date as the History Log.  
-As the log ages and reaches capacity, the start date/time 
-will advance at 5 second intervals along with the 
-ending date/time.
+Data logs
+---------
+
+Displays the first entry, last entry, file size, and interval for the Current
+Log (5-second resolution, wrapping ring up to roughly one year), the History
+Log (60-second resolution), and any configured integration logs. Damaged logs
+are quarantined by rename rather than deleted; see :doc:`troubleshooting`.

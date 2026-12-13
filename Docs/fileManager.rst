@@ -1,62 +1,64 @@
 =======================
-File Manager and Editor
+File manager and editor
 =======================
 
-IoTaWatt file systems
----------------------
+File systems
+------------
 
-IoTaWatt has two file systems.
-The primary file system is on the SD card, formatted as FAT32. It holds the configuration, the data and
-message logs, and any files you put there.
+IoTaWatt uses two file systems:
 
-The ESP8266 also has a small onboard file system (SPIFFS), which IoTaWatt uses for a few device-specific
-files. Its names are flat, but the file manager shows it as folders under ``/esp_spiffs``.
+* **SD card (FAT32).** Stores configuration slots, auth and update trust slots,
+  data logs, message logs, and user files.
+* **Onboard flash (SPIFFS).** Mounted under ``/esp_spiffs`` for device-specific
+  files and the read-only configuration mirror. In this fork, a failed SPIFFS
+  mount never triggers an automatic format.
 
-The web pages themselves are built into the firmware, so you don't need to keep them on the SD card
-(see `Device Configuration <devConfig.html>`_ for serving them from the SD card instead).
+The web UI pages are embedded in firmware flash and do not need copies on the
+SD card (see :doc:`devConfig` for the optional SD override).
 
 File manager
 ------------
 
-Open it from ``Tools → Files``. It needs the admin login.
+Open **Tools -> Files** (requires admin login).
 
-The left side is the folder tree, with each file's size. Click a folder to open it; the folder you
-opened last is the *current folder*, shown in bold and named in the toolbar. Click a text file to open
-it in the editor, or an image to preview it. Right-click a file or folder for more:
+The left pane lists folders and file sizes. Click a folder to select it as the
+current folder, click a text file to open it in the editor, or click an image
+to preview it. Right-click an entry for actions:
 
-* **Files:** ``Edit`` (or ``View the end`` for a large file), ``Preview`` (images), ``Download``,
+* **Files.** ``Edit`` (or ``View the end`` for files over 10 KB), ``Preview``,
+  ``Download``, ``Delete``.
+* **Folders.** ``Expand`` / ``Collapse``, ``Refresh``, ``Upload here``,
   ``Delete``.
-* **Folders:** ``Expand`` / ``Collapse``, ``Refresh``, ``Upload here``, ``Delete`` (with everything in
-  it).
 
-Every delete asks for confirmation first.
+Deletes ask for confirmation. The delete guard refuses to unlink paths that
+share a starting FAT sector with an active log or sibling directory entry.
 
 Uploading and creating files
 ----------------------------
 
-``Upload`` puts a file from your computer into the current folder under its own name, which the path
-box shows and lets you change. You can also drop a file on the toolbar or on a folder. An existing file
-is replaced only after you confirm. ``New file`` and ``New folder`` create them in the current folder.
+Click **Upload** (or drop a file on the toolbar or a folder) to upload into the
+current folder. Overwriting an existing file requires confirmation. **New
+file** and **New folder** create entries in the current folder.
 
 Protected files
 ---------------
 
-Some files can't be changed from here, so a slip can't break the device:
+To prevent accidental damage:
 
-* ``config.txt`` (the configuration) is changed under Setup, or restored with
-  `Backup and restore <backupRestore.html>`_.
-* The IoTaWatt's own files in ``/iotawatt/`` (the data logs, the message log, the passwords) can't be
-  replaced, and the ``/iotawatt`` folder can't be deleted.
+* ``config.txt`` is managed through **Setup** and :doc:`backupRestore`.
+* Internal files under ``/iotawatt/`` (data logs, message logs,
+  ``config.a``/``.b``, ``auth.a``/``.b``, ``trust.a``/``.b``) cannot be
+  overwritten from the file manager, and ``/iotawatt`` cannot be deleted.
 
-Editor
-------
+Built-in editor
+---------------
 
-The editor is built in and works without an internet connection. It has line numbers and colours for
-JSON, HTML, JavaScript and CSS. ``Save`` (or Ctrl+S) writes the file; ``Discard changes`` reloads it as
-saved. Before a ``.json`` file or ``config.txt`` is saved, it is checked to be valid JSON, and the
-problem is shown with its line number if not. Leaving the page with unsaved changes asks first.
+The editor is embedded in firmware and works offline with line numbers and
+syntax highlighting for JSON, HTML, JavaScript, and CSS. **Save** (``Ctrl+S``)
+writes changes; **Discard changes** reloads the saved file. Saving a ``.json``
+file or ``config.txt`` validates JSON syntax first and reports line numbers on
+errors. Leaving with unsaved edits prompts before discarding.
 
-Text files larger than 10 KB (the message log, for example) open read-only, showing their last 10 KB:
-saving only that part would replace the whole file. Download them to see all of it.
-
-For heavier editing, download the file, edit it in your own editor and upload it back.
+Text files larger than 10 KB (including ``iotamsgs.txt``) open read-only
+showing the last 10 KB so saving cannot truncate the rest of the file. Download
+large files to view or edit them locally.

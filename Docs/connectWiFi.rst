@@ -2,80 +2,84 @@
 Connecting to WiFi
 ==================
 
-Purpose
--------
+Startup behavior
+----------------
 
-When IoTaWatt powers up, it attempts to connect to the 
-last WiFi network used.
-A connection must be established to an internet connected network if the real
-time clock is not set, or to run the configuration utility,
-or if logging to an external server like Emoncms is desired.
-*It is strongly recommended to connect the IoTaWatt to a WiFi network
-with a reliable internet connection*.
+IoTaWatt starts sampling power immediately at boot without waiting for Wi-Fi.
+When saved Wi-Fi credentials exist, the firmware reconnects in the background
+with staged backoff from 5 seconds to 290 seconds. A missing router or DHCP
+outage cycles only the radio, not the device. If the radio cannot enter station
+mode for one hour, the unit performs a planned Wi-Fi restart; consecutive radio
+restarts double that wait up to 24 hours.
 
-If the power-up connection is successful, 
-the LED will begin to glow dull green.
-This indicates that the IoTaWatt has connected 
-and is in normal operating mode.
-At this point you can skip ahead to the next 
-section `Device Configuration <devConfig.html>`__
+Once connected, the firmware checks the gateway ARP entry every 30 seconds and
+reassociates at most once per hour after three unanswered probes. It refreshes
+mDNS and LLMNR when reconnecting, when the IP or hostname changes, or when the
+SD card mounts late.
 
-New connection
---------------
+When Wi-Fi is connected and the real-time clock is running, the LED glows dull
+green. Proceed to :doc:`devConfig`.
 
-The IoTaWatt starts measuring without waiting for Wi-Fi. With no saved network, the
-setup hotspot stays open until you save a working network. With a saved network,
-it opens only in these cases:
+Setup hotspot
+-------------
 
-* One minute after power-on if the monitor has not connected. To change routers on
-  a unit without an administrator password, cycle the power. A software restart does
-  not open this window.
-* After 30 minutes offline if an administrator password is set.
+With no saved network credentials, the setup hotspot stays open until you save
+a working network.
 
-The red LED pulses while setup is available. On a configured unit an idle window lasts
-two minutes. A connected setup client or a network trial can extend it to 15 minutes.
-Using the setup page pauses automatic retries for one minute. A phone that simply
-rejoins the hotspot does not delay reconnection. When the saved network returns,
-the hotspot closes unless setup is still in use. LAN requests keep working during
-that overlap. A successful trial closes the hotspot.
+With saved credentials, the setup hotspot opens automatically only in two
+cases:
 
-A missing router does not reboot the monitor. If the radio cannot enter station
-mode for an hour, the monitor restarts. Consecutive radio restarts double that
-wait up to 24 hours.
+* One minute after a power-on boot if the unit has not connected. Software
+  restarts do not open this window. To change routers on a unit without an
+  admin password, power-cycle the unit.
+* After 30 minutes offline when an admin password is set.
 
-Connect to ``iota`` followed by a number. The password is the device name (case sensitive),
-or ``IotaWatt`` for a new unit or a name outside the 8 to 63 byte password range.
-If setup does not appear, open the hotspot's gateway address in a browser using HTTP.
-``Tools → Wi-Fi`` shows the address before you forget the network. The monitor picks
-an address outside the current or last known LAN subnet. Use the administrator
-login if one is set. The SD card must be available to check the login. Set an administrator
-password in normal use: the hotspot password alone is not private.
+While the setup hotspot is open, the red LED pulses over green and the device
+continues sampling. On a configured unit, an idle setup window lasts 2 minutes.
+An active setup client or network trial extends it up to a 15-minute hard cap.
+Using the setup page pauses automatic station retries for 1 minute; a phone
+that merely rejoins the hotspot does not delay reconnection. When the saved
+network returns, the hotspot closes unless setup is actively in use. Normal LAN
+polling continues during AP+STA overlap.
 
-Enter the name and password for a 2.4 GHz network. Leave the password empty only for an
-open network. The IoTaWatt tries for a minute and saves the new credentials only after it
-gets an IP address. Otherwise it returns to the saved settings.
+Connecting to the hotspot:
 
-When the LED glows dull green, proceed to the next step
-`Device Configuration  <devConfig.html>`__
+1. Join the Wi-Fi network named ``iota`` followed by a number. The WPA password
+   is the device name (case sensitive), or ``IotaWatt`` on a new unit or when
+   the device name is outside 8 to 63 bytes.
+2. If the setup page does not open automatically, browse over HTTP to the
+   hotspot gateway address. The firmware chooses a ``/24`` subnet that does not
+   overlap the current or last known LAN subnet (default ``192.168.4.1``,
+   fallback ``192.168.244.1`` or ``172.31.244.1``). **Tools -> Wi-Fi** shows
+   ``setupIP`` before you disconnect.
+3. Log in with the admin password if one is set. The SD card must be mounted to
+   verify credentials. Set an admin password in normal use because the hotspot
+   WPA password is not secret.
+4. Enter the SSID and password for a 2.4 GHz network (leave the password blank
+   only for an open network) and submit.
+
+The unit tests the new credentials in RAM for up to one minute and saves them
+to flash only after receiving an IP address. If the trial fails, it restores
+the previous network settings.
 
 Changing to another network
 ---------------------------
 
-A working IoTaWatt can move to another network without going back to setup mode. Go to
-``Tools → Wi-Fi`` and click ``Change network…``. ``Scan`` lists the networks in range (or type the
-name), enter the password and click ``Connect``.
+On a connected unit, open **Tools -> Wi-Fi** and select **Change network**.
+Click **Scan** to list networks in range (or enter the SSID manually), enter
+the password, and click **Connect**.
 
-If the IoTaWatt can't connect to the new network within about a minute (a wrong password, out of
-range), it goes back to the network it was on, so a mistake doesn't leave it unreachable. Once it
-connects, find it on the new network by its name (``http://<device name>.local``) or the address your
-router gives it.
+The firmware replies with HTTP 202 before disconnecting, tests the new network
+for about one minute, and rolls back to the previous network if the trial
+fails. After a successful move, reach the device at
+``http://<device-name>.local`` or its new DHCP address.
 
-Where one network has several access points, you can enable moves to a clearly stronger one; see the roaming setting in `Device Configuration <devConfig.html>`_.
+Multi-AP roaming is off by default; enable it in :doc:`devConfig` if needed.
 
-Forgetting the network (setup mode)
------------------------------------
+Forgetting the network
+----------------------
 
-To set the IoTaWatt up from scratch on a network you can't reach from here (for example before moving
-it to another building), use ``Tools → Wi-Fi``, ``Forget Wi-Fi (setup mode)``, ``Disconnect``. The
-IoTaWatt disconnects and keeps measuring. It offers the setup hotspot described in
-`New connection`_ above without a power cycle.
+To clear saved Wi-Fi credentials before moving the unit to another network,
+open **Tools -> Wi-Fi**, select **Forget Wi-Fi (setup mode)**, and confirm
+**Disconnect**. The unit erases the stored credentials, keeps measuring, and
+opens the setup hotspot without requiring a power cycle.

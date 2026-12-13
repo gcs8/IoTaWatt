@@ -1,86 +1,42 @@
-========================
-Uploading to Servers
-========================
+====================
+Uploading to servers
+====================
 
-Sending Data to a Web Service
------------------------------
+IoTaWatt logs all measurements locally on its SD card and can also push data to
+one or more external services at the same time. Multiple uploaders can run
+concurrently without affecting local logging or :doc:`api` clients such as
+:doc:`homeAssistant`.
 
-As a standalone unit, IoTaWatt is a very capable data logger
-with an integrated web server/API interface. It can provide
-real-time readings through Status and historical data through the Query API.
+Shared uploader behavior
+------------------------
 
-That said, there are limitations. While the web server 
-typically serves clients on the local network, remote
-access requires port forwarding and dynamic DNS to access from
-outside. 
+In this fork, all uploaders share these safeguards:
 
-There are cloud based services available that will store
-uploaded data logger information and present that data to
-client applications across the internet. Some of those
-databases can also be installed on a private server hosted
-by anything from a Raspberry Pi to a commercial hosting
-service. IoTaWatt has the capability to upload selected data 
-while still maintaining all of its own local logging 
-and reporting capabilities.
+* **Wait for valid time.** Uploaders do not query resume positions or send
+  points until the device clock is valid (see :doc:`devConfig`).
+* **Backlog recovery.** When the network or destination server is unavailable,
+  each uploader remembers its last acknowledged timestamp and catches up from
+  the SD log when service returns.
+* **Safe mode.** In safe mode tier 1 (Restricted) and tier 2 (Query trial),
+  uploads pause while stop and remove configuration commands still complete.
+  Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
+  (Normal).
+* **Log read errors.** If an SD log boundary is unreadable, uploaders retry
+  with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
+  prefix, and skip a bad range only when the log tail is proven healthy.
+  Values are never fabricated from stale accumulators.
 
-When one of these services becomes unavailable for any reason,
-IoTaWatt will upload the backlog when service is restored,
-whether that backlog is a minute or a month.
+To add, edit, or delete an uploader, open **Setup -> Data uploaders** and
+choose a service from the dropdown. For ``https://`` destinations, configure
+:doc:`HTTPSproxy`.
 
-IoTaWatt can support multiple upload services simultaneously,
-so it's not necessary to sacrifice uploading to an influxDB
-database in order to participate in the PVoutput project.
+Supported services
+------------------
 
-To initiate configuration of any web server uploader, hover over
-Setup and select Data uploaders.
-
-click the **Web Service:** dropdown and select a server you would 
-like to use from the dropdown list. Each service is designated as 
-
-    *   (add) - New service specification
-    *   (edit) - modify existing service configuration (including delete)
-
-When you select a server, the configuration menu for that particular server
-will appear. For details of configuring each unique server type, click on
-the heading of the corresponding section below.
-
-`PVoutput <PVoutput.html>`_ 
----------------------------
-
-PVOutput is a free online service for sharing and comparing photovoltaic 
-solar panel output data. It provides both manual and automatic data 
-uploading facilities.
-
-Output data can be graphed, analysed and compared with other PVoutput 
-contributors over various time periods. The ability to compare with 
-similar systems within close proximity allows both short and 
-longer term performance issues to be identified.
-
-While pvoutput is primarily focused on monitoring energy generation, 
-it also provides equally capabable facilities to upload and monitor 
-energy consumption data from various energy monitoring devices.
-
-Both solar generation and energy consumption data can be 
-combined to provide a live 'Net' view of energy being  
-generated and consumed.
-
-`influxDB <influxDB.html>`_
----------------------------
-
-influxDB is a free industrial strength, open-source, schema-less time series 
-database. It is fast, efficient and scalable. You can install on a 
-Raspberry Pi, a home server, or a commercial web host site.
-
-There are several excellent visualization packages that can be used 
-to visualize and report the data.
-
-`Emoncms <Emoncms.html>`_
--------------------------
-
-Emoncms is another open-source time series database that was specifically
-designed to handle energy monitoring data with robust set of
-visualization tools.
-
-Like influxDB, it can be local hosted on almost any machine, including 
-Raspberry Pi, but also is available as a  relatively inexpensive
-pay-as-you-go cloud service at emoncms.org.
+* :doc:`PVoutput`. Uploads solar generation, energy consumption, voltage, and
+  optional extended fields to ``pvoutput.org``.
+* :doc:`influxDB`. Pushes time-series measurements to self-hosted or cloud
+  InfluxDB 1.x and 2.x instances with bounded 768-byte streaming POSTs and
+  per-output error isolation.
+* :doc:`Emoncms`. Pushes input feeds to ``emoncms.org`` or a self-hosted
+  Emoncms server, with optional AES-128-CBC/HMAC encryption.
