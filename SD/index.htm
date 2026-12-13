@@ -561,7 +561,7 @@
         var serverConfig;
         var tables; // tables as Js Object
         var editing = false;
-        // Unsaved Setup changes: the menu opens Graph+ and Files in this tab, so leaving asks first.
+        // Unsaved Setup changes: the menu opens Files in this tab, so leaving asks first.
         window.addEventListener("beforeunload", function(e) { if (editing) { e.preventDefault(); e.returnValue = ""; } });
         var editingScript = false;
         var getStatus = false;
@@ -1034,6 +1034,19 @@
             if (uploadBusy) { e.preventDefault(); e.returnValue = ""; }
         });
 
+        // Delay restart probes and version retries without spending attempts
+        // while hidden. A response can arrive just as the tab goes away.
+        function pollVisible(callback, delay) {
+            setTimeout(function resume() {
+                if (document.visibilityState !== "visible") {
+                    document.addEventListener("visibilitychange", resume);
+                    return;
+                }
+                document.removeEventListener("visibilitychange", resume);
+                callback();
+            }, delay);
+        }
+
         async function uploadRelease() {
             var source = EbyId("imageSource").value, form = new URLSearchParams();
             trustBusy(true);
@@ -1102,16 +1115,16 @@
             // (the restart forgot the login sessions) and waits for the answer.
             function waitForRestart() {
                 var tries = 0;
-                setTimeout(function poll() {
-                    if (++tries > 60) {
+                pollVisible(function poll() {
+                    if (++tries > 34) {
                         done("The IoTaWatt hasn't come back after 3 minutes. Check it, and see the message log.", false);
                         return;
                     }
                     var ctl = window.AbortController ? new AbortController() : null;
                     var timer = setTimeout(function() { if (ctl) ctl.abort(); }, 3000);
                     fetch("/status?stats", { credentials: "omit", cache: "no-store", signal: ctl ? ctl.signal : undefined })
-                        .then(function(r) { clearTimeout(timer); readVersion(); })
-                        .catch(function() { clearTimeout(timer); setTimeout(poll, 3000); });
+                        .then(function(r) { clearTimeout(timer); pollVisible(readVersion, 5000); })
+                        .catch(function() { clearTimeout(timer); pollVisible(poll, 5000); });
                 }, 10000);                                          // it needs a few seconds before restarting
             }
             var expectedBuild = null;                              // the version the device confirmed installing
@@ -1134,11 +1147,11 @@
                     }
                 };
                 x.onerror = function() {
-                    if (++tries > 20) {                                  // B139: it used to retry for ever
+                    if (++tries > 12) {                                  // B139: it used to retry for ever
                         done("The IoTaWatt restarted but didn't answer for a minute. Check it, and see the message log.", false);
                         return;
                     }
-                    setTimeout(function() { readVersion(tries); }, 3000);
+                    pollVisible(function() { readVersion(tries); }, 5000);
                 };
                 x.open("GET", "/status?stats", true);
                 x.send();
@@ -3260,7 +3273,7 @@
             statusGet();
         }
 
-        // One status request at a time, then the next a second later, while Status is shown and the
+        // One status request at a time, then at least five seconds before the next, while Status is shown and the
         // tab is visible: a hidden tab doesn't poll the device, and reopening Status doesn't start a
         // second chain.
         var statusTimer = null, statusPending = false;
@@ -3268,17 +3281,15 @@
             clearTimeout(statusTimer);
             statusTimer = setTimeout(function() {
                 statusTimer = null;
-                if (getStatus && !document.hidden) statusGet();
-            }, ms);
+                if (getStatus) statusGet();
+            }, Math.max(5000, ms || 0));
         }
         document.addEventListener("visibilitychange", function() {
-            if (!document.hidden && getStatus && statusTimer === null) statusGet();
+            if (getStatus) statusGet();
         });
 
         function statusGet() {
-            if (statusPending) return;
-            clearTimeout(statusTimer);
-            statusTimer = null;
+            if (statusPending || statusTimer !== null || document.visibilityState !== "visible") return;
             statusPending = true;
             var xmlHttp = new XMLHttpRequest();
             xmlHttp.onreadystatechange = function() {
@@ -3289,13 +3300,13 @@
                     try { statusDisplay(xmlHttp.responseText); }
                     catch (e) {                            // B123: an unexpected status stopped the display for good
                         console.error("Status:", e);
-                        statusSchedule(2000);
+                        statusSchedule();
                     }
                     return;
                 }
                 // Busy (503 from the overload guard) or a dropped connection: try again, or the
                 // display would stop until the page is reopened.
-                statusSchedule(1000 * (parseInt(this.getResponseHeader("Retry-After")) || 2));
+                statusSchedule(1000 * parseInt(this.getResponseHeader("Retry-After"), 10));
             }
             xmlHttp.open("GET", "/status?state&inputs&outputs&stats&wifi&datalogs&uploaders&passwords", true);
             xmlHttp.send(null);
@@ -3431,7 +3442,7 @@
                 column3.appendChild(wattNode);
             }
 
-            statusSchedule(1000);
+            statusSchedule();
 
             function addRow() {
                 newRow = document.createElement("tr");

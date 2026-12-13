@@ -31,7 +31,6 @@ of the menu; the device's Help menu opens the documentation of the firmware it r
     CT Basics <CTbasics>
     Split-phase power <split-phase.rst>
     Data Visualization <dataVisualization>
-    Graph+ <graphPlus>
     File Manager and Editor <fileManager>
     Query API <query.rst>
     HTTP API for integrations <api>

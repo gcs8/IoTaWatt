@@ -45,7 +45,7 @@ another environment's entry.
 | `test_wifiroam` | Roaming decisions, hour-long outage, AP+STA setup, credential rollback, DHCP/gateway watchdog and discovery after IP or SD recovery |
 | `test_spiffs` | `spiffs.cpp` (the Files page's `/esp_spiffs/` layer) on a flat SPIFFS stand-in: write/append/read, remove takes only the name given (not every name with that prefix), missing file, pseudo-directory listing |
 | `test_xurl` | URL splitting for uploader URLs: parts, rejects, build round trip, setters, 20,000 fuzzed URLs |
-| `test_webserver` | Web handlers against a fake web server that records responses: `/status` sections (stats, wifi, inputs, outputs, uploaders, datalogs, passwords, device), `/vcal` and `/command` incl. out-of-range channels, password set/change/clear and bad JSON, feed list, graph save/list/delete incl. bad graph files, SD directory listing, `/query` streaming and its time-limit abort; embedded web UI: each file decompresses to its `SD/` source, served gzipped, SD override with fallback and `?ui=embedded` rescue, non-UI files untouched, boot cleanup of old SD copies |
+| `test_webserver` | Web handlers against a fake web server that records responses: `/status` sections (stats, wifi, inputs, outputs, uploaders, datalogs, passwords, device), `/vcal` and `/command` incl. out-of-range channels, password set/change/clear and bad JSON, feed list, SD directory listing, `/query` streaming and its time-limit abort; embedded web UI: each file decompresses to its `SD/` source, served gzipped, SD override with fallback and `?ui=embedded` rescue, non-UI files untouched, retired graph routes and stale SD assets covered by `test_websec` |
 
 ## Sampling
 

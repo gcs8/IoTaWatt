@@ -138,7 +138,7 @@ You must subtract the solar from the grid total:
   (three-phase)
     grid = main_1 + main_2 + main_3 - (solar max 0)
 
-Now plot the grid and solar output using graph+ for yesterday.
+Plot yesterday's grid and solar outputs in your external dashboard.
 Hopefully the sun was shining and your plot looks something like this
 where you can see the solar directly reduce the grid power.
 

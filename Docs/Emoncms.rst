@@ -8,8 +8,6 @@ Setup Emoncms
 Emoncms is an open-source system that stores time-series 
 data and has multiple reporting apps developed by the authors 
 as well as apps contributed by users in the open community. 
-The graph application used locally by IoTaWatt is a derivitive
-of that effort.
 
 For a nominal fee you can use the managed
 enterprise version of Emoncms at Emoncms.org or you can 
@@ -124,8 +122,7 @@ You can customize the data that is sent to Emoncms
 using the Emoncms Inputs list at the bottom of the 
 configuration screen. This list is very similar to the 
 Configure Outputs section, except rather than calculate 
-named values that can be viewed in the status screen 
-or displayed in the graph application, 
+named values for the Status display,
 you specify how to calculate the individual inputs 
 to Emoncms using the same calculator interface.
 

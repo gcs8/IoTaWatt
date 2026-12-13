@@ -3,7 +3,6 @@
 // before any check; the /iotawatt directory can't be deleted. S25: /esp_spiffs/ needs a login. S28: state
 // changes from another site (Sec-Fetch-Site) are refused; read-only requests (Home Assistant's) aren't.
 // S29: no GET /update. S30: uploads to the ESP filesystem need the same confirmation.
-// S31: /graph/delete deletes only graphs.
 #include <unity.h>
 #define IOTAWATT_HOST_WEB
 #include "host_web_deps.h"
@@ -21,7 +20,6 @@
 #include "CSVquery.cpp"
 #include "webGuard.cpp"
 #include "webServer.cpp"
-#include "graphSave.cpp"
 #include "webui.cpp"
 
         // auth() as auth.cpp decides it for these tests: logged in at the given level or not.
@@ -187,8 +185,6 @@ static void test_changes_need_confirmation(void){
   hostWifiSwitches.clear();
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_POST, "/wifi", {{"ssid", "Evil"}, {"psk", "longenough"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, (int)hostWifiSwitches.size());               // another site can't move it to its network
-  for(const char* g : {"/graph/create", "/graph/update", "/graph/delete"})
-    TEST_ASSERT_EQUAL_INT_MESSAGE(403, call(HTTP_POST, g, {{"data", "{}"}}, false).code, g);
 }
 
 // Unchanged: a script or curl (no Sec-Fetch-Site), a URL typed into the address bar ("none"), and a
@@ -219,19 +215,27 @@ static void test_upload_needs_confirmation(void){
   TEST_ASSERT_EQUAL_STRING("<html>", c.c_str());
 }
 
-// S31: /graph/delete takes a graph's id (its file name in /graphs), not a path: "../" ids are refused,
-// and the config, the auth file and the data log stay. A real id is still deleted.
-static void test_graph_delete_only_graphs(void){
-  SD.mkdir("graphs"); put("/graphs/AbC+12_x.txt", "{}");
-  for(const char* id : {"../config.txt", "../iotawatt/auth.txt", "..%2fconfig.txt", "../iotawatt/iotalog.log",
-                        "/config.txt", "a/b.txt", "", ".txt", "x.htm", "..", "AbC+12_x.txt/"}){
-    TEST_ASSERT_EQUAL_INT_MESSAGE(400, call(HTTP_POST, "/graph/delete", {{"id", id}}, true).code, id);
+// An upgrade leaves the old pages and graphs on SD. Even a deliberate SD override
+// must not revive the old UI, serve saved graphs, or permit writes via the old API.
+static void test_graph_routes_retired(void){
+  SD.mkdir("graphs"); put("/graphs/AbC+12_x.txt", "stale");
+  for(const char* path : {"/graph.htm", "/graph.js", "/graph2.htm", "/graph2.js", "/uplot.min.css", "/uplot.min.js"})
+    put(path, "stale");
+  for(bool overrideSD : {false, true}){
+    webuiFromSD = overrideSD;
+    for(const char* path : {"/graph", "/graph.htm", "/graph.js", "/graph2", "/graph2.htm", "/GRAPH2.HTM",
+                            "/graph2.js", "/graph2.js.src", "/uplot.min.js", "/uplot.min.css",
+                            "/graph/getall", "/graph/getallplus", "/graphs/AbC+12_x.txt"}){
+      TEST_ASSERT_EQUAL_INT_MESSAGE(404, call(HTTP_GET, path, {}, false).code, path);
+      TEST_ASSERT_FALSE(leaked("stale"));
+    }
+    for(const char* path : {"/graph/create", "/graph/update", "/graph/delete"})
+      TEST_ASSERT_EQUAL_INT_MESSAGE(404, call(HTTP_POST, path, {{"id", "AbC+12_x.txt"}}, true).code, path);
   }
-  TEST_ASSERT_TRUE(SD.exists("/config.txt"));
-  TEST_ASSERT_TRUE(SD.exists("/iotawatt/auth.txt"));
+  webuiFromSD = false;
+  TEST_ASSERT_TRUE(SD.exists("/graphs/AbC+12_x.txt"));
+  TEST_ASSERT_TRUE(SD.exists("/graph2.htm"));
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
-  TEST_ASSERT_EQUAL_INT(200, call(HTTP_POST, "/graph/delete", {{"id", "AbC+12_x.txt"}}, true).code);
-  TEST_ASSERT_FALSE(SD.exists("/graphs/AbC+12_x.txt"));
 }
 
 // S29: GET /update?release= installed a release from /download/ without the local-update checks (an
@@ -252,7 +256,6 @@ static void test_read_only_unchanged(void){
   TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/query", {{"show", "series"}}, false).code);
   TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/query", {{"select", "[time.iso,x.watts]"}, {"begin", "y"}, {"end", "s"}, {"group", "all"}}, false).code);
   TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/command", {{"sample", "0"}}, false).code);
-  TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/graph/getallplus", {}, false).code);
   TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/index.htm", {}, false).code);
 }
 
@@ -314,12 +317,12 @@ static void test_early_check(void){
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyContinue, check("GET", "/status", "Host: x\r\n\r\n"), "a GET is the router's");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyContinue, check("POST", "/edit", "Content-Length: 9000"), "headers not all here");
   hostUserOK = true;                                                     // a user login: reads only
-  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/graph/create", "Authorization: Digest x\r\nContent-Length: 40\r\n\r\n"),
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", "Authorization: Digest x\r\nContent-Length: 40\r\n\r\n"),
                                 "a user login posting to the control plane");
   hostAdminOK = true;
   TEST_ASSERT_EQUAL_STRING("Digest x", hostDecidedAuthorization.c_str());
-  TEST_ASSERT_EQUAL_INT(webEarlyContinue, check("POST", "/graph/create", "Authorization: Digest x\r\nContent-Length: 4000\r\n\r\n"));
-  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/graph/create", "Authorization: Digest x\r\nContent-Length: 900000\r\n\r\n"),
+  TEST_ASSERT_EQUAL_INT(webEarlyContinue, check("POST", "/auth", "Authorization: Digest x\r\nContent-Length: 4000\r\n\r\n"));
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/auth", "Authorization: Digest x\r\nContent-Length: 900000\r\n\r\n"),
                                 "a POST body the handler would hold in memory isn't bounded");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/auth", "Authorization: Digest x\r\nTransfer-Encoding: chunked\r\n\r\n"),
                                 "a chunked POST body has no length to bound");
@@ -332,7 +335,7 @@ static void test_early_check(void){
                                 "multipart to a user-level path: its fields are held in memory too");
   TEST_ASSERT_EQUAL_INT(webEarlyContinue, check("POST", "/index.htm", "Authorization: Digest u\r\nContent-Length: 500\r\n\r\n"));
   hostAdminOK = true;
-  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/graph/create", "Authorization: Digest x\r\nContent-Length: 900000\r\nContent-Type: multipart/form-data; boundary=b\r\n\r\n"),
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/auth", "Authorization: Digest x\r\nContent-Length: 900000\r\nContent-Type: multipart/form-data; boundary=b\r\n\r\n"),
                                 "multipart exempt only on the upload routes");
   const char* last = "Content-Length: 10\r\n\r\n";
   check("POST", "/auth", last);
@@ -340,18 +343,18 @@ static void test_early_check(void){
 }
 
 // S37: the level each request needs, from one table (routes) and one rule (files). Data plane = user;
-// everything else = admin; SD files: root, /user/, /graphs/ = user; /config*, other folders, the ESP's
+// everything else = admin; SD files: root, /user/ = user; /config*, other folders, the ESP's
 // files = admin, in any letter case (S3). Uploads are listed though their handlers are separate.
 static void test_route_levels(void){
   struct { const char* uri; HTTPMethod m; authLevel level; } cases[] = {
     {"/status", HTTP_GET, authUser}, {"/query", HTTP_GET, authUser}, {"/feed/data.json", HTTP_GET, authUser},
-    {"/feed/list.json", HTTP_GET, authUser}, {"/graph/getall", HTTP_GET, authUser}, {"/graph/getallplus", HTTP_GET, authUser},
+    {"/feed/list.json", HTTP_GET, authUser},
     {"/nullreq", HTTP_GET, authUser},
     {"/command", HTTP_GET, authAdmin}, {"/vcal", HTTP_GET, authAdmin}, {"/list", HTTP_GET, authAdmin},
     {"/edit", HTTP_POST, authAdmin}, {"/edit", HTTP_PUT, authAdmin}, {"/edit", HTTP_DELETE, authAdmin},
-    {"/auth", HTTP_POST, authAdmin}, {"/graph/create", HTTP_POST, authAdmin}, {"/graph/delete", HTTP_POST, authAdmin},
+    {"/auth", HTTP_POST, authAdmin},
     {"/wifi", HTTP_POST, authAdmin}, {"/wifi/scan", HTTP_GET, authAdmin}, {"/DSTtest", HTTP_GET, authAdmin},
-    {"/index.htm", HTTP_GET, authUser}, {"/user/app.htm", HTTP_GET, authUser}, {"/graphs/g1.txt", HTTP_GET, authUser},
+    {"/index.htm", HTTP_GET, authUser}, {"/user/app.htm", HTTP_GET, authUser}, {"/graphs/g1.txt", HTTP_GET, authAdmin},
     {"/config.txt", HTTP_GET, authAdmin}, {"/CONFIG.TXT", HTTP_GET, authAdmin}, {"/config-1.txt", HTTP_GET, authAdmin},
     {"/iotawatt/iotamsgs.txt", HTTP_GET, authAdmin}, {"/esp_spiffs/config.txt", HTTP_GET, authAdmin},
     {"/download/x.bin", HTTP_GET, authAdmin}, {"/status", HTTP_POST, authUser},     // not a route: a root file
@@ -366,7 +369,7 @@ static void test_route_levels(void){
 // change isn't even checked for its confirmation header, until the request is allowed.
 static void test_router_login_first(void){
   hostAdminOK = hostUserOK = false;
-  server._uri = "/graph/delete"; server._method = HTTP_POST; server.argv["id"] = "x";
+  server._uri = "/auth"; server._method = HTTP_POST; server.argv["newadmin"] = "x";
   server.reqHeaders["Sec-Fetch-Site"] = "cross-site";                      // would get S28's 403
   handleRequest();
   TEST_ASSERT_EQUAL_INT(1, (int)server.responses.size());
@@ -385,7 +388,7 @@ int main(int, char**){
   RUN_TEST(test_spiffs_needs_login);
   RUN_TEST(test_spiffs_upload_authenticated);
   RUN_TEST(test_spiffs_upload_needs_confirmation);
-  RUN_TEST(test_graph_delete_only_graphs);
+  RUN_TEST(test_graph_routes_retired);
   RUN_TEST(test_case_insensitive_checks);
   RUN_TEST(test_changes_need_confirmation);
   RUN_TEST(test_scripts_and_typed_urls_unchanged);

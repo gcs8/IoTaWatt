@@ -28,7 +28,7 @@ LOCK = os.path.join(PROJECT, "dependencies.lock")
 CACHE = os.path.join(env.subst("$PROJECT_WORKSPACE_DIR"), "lock-cache.json")
 SKIP_DIRS = {".git", "__pycache__", ".pio", ".github"}
 SKIP_FILES = {".piopm"}
-VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "uplot.min.css", "uplot.min.js", "prism.min.js"]
+VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "prism.min.js"]
 
 
 def walk(path):

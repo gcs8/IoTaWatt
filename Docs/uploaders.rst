@@ -7,8 +7,7 @@ Sending Data to a Web Service
 
 As a standalone unit, IoTaWatt is a very capable data logger
 with an integrated web server/API interface. It can provide
-real-time as well as historical data, using the provided 
-status-display and the powerful Graph+ application.
+real-time readings through Status and historical data through the Query API.
 
 That said, there are limitations. While the web server 
 typically serves clients on the local network, remote

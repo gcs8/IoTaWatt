@@ -12,7 +12,7 @@
  *  - free heap below WEB_GUARD_MIN_HEAP: every request is refused (static files included);
  *  - streamed polls need a contiguous block; stats, lists and uploads also need the heavy heap floor.
  *    Rate-limited handlers take a token from the caller's bucket, which holds WEB_GUARD_BURST
- *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (Graph+ loading, a dashboard refreshing)
+ *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (e.g. a dashboard refreshing)
  *    pass; a caller asking faster than that, sustained, is told to retry.
  *
  * Each caller (remote IP) has its own bucket, WEB_GUARD_CLIENTS of them, the least recently used one

@@ -21,7 +21,7 @@ User Authorization
 ------------------
 The optional *user* password is a read-only login for programs that read your data: Home Assistant,
 Node-RED, Telegraf, scripts. The username is **user**. It reaches the device's *data plane* only:
-measurements and status (``/status``, ``/query``, ``/feed/*``, the saved Graph+ graphs) and the files in
+measurements and status (``/status``, ``/query``, ``/feed/*``) and the files in
 a special ``/user/`` directory. It never reaches the configuration, the passwords, the file manager or
 commands: those are the *control plane*, for the **admin** login. The endpoints are listed in
 `HTTP API for integrations <api.html>`_. Give integrations the user login and keep the admin password

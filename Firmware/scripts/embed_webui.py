@@ -9,14 +9,10 @@ import gzip, hashlib, os
 FILES = [                                   # (SD file, content type)
     ("index.htm",    "text/html"),
     ("edit.htm",     "text/html"),
-    ("graph2.htm",   "text/html"),
-    ("graph2.js",    "application/javascript"),
     ("cnfstyle.css", "text/css"),
     ("iotanav.js",   "application/javascript"),     # shared menu bar
     ("bootstrap.min.css", "text/css"),              # built by scripts/webui-bootstrap
     ("bootstrap.min.js",  "application/javascript"),
-    ("uplot.min.css", "text/css"),                  # Graph+ charts (uPlot, MIT)
-    ("uplot.min.js",  "application/javascript"),
     ("prism.min.js",  "application/javascript"),    # file editor colours (Prism, MIT)
     ("codearea.js",   "application/javascript"),    # file editor
 ]

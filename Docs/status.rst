@@ -5,11 +5,9 @@ Device Status Display
 Overview
 --------
 
-The configuration app can provide a continuously 
-updating display of many aspects of IoTaWatt operation.  
-The output is organized into expandable tabs containing 
-various categories of information. 
-Simply click the Status button.
+Select Status to see current readings and device information in expandable tabs.
+The page waits five seconds between requests and pauses polling while the browser
+tab is hidden. If the device is busy it can ask the page to wait longer.
 
 The initial display will always have the Inputs/Outputs Status tab expanded.  
 Simply clicking on that tab, or any of the other tabs, 

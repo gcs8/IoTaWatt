@@ -6,7 +6,7 @@
 import contextlib, io, json, os, shutil, tempfile, unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lock_check.py")
-VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "uplot.min.css", "uplot.min.js", "prism.min.js"]
+VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "prism.min.js"]
 
 
 class FakePlatform:
