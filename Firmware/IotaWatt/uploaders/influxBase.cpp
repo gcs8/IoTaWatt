@@ -35,21 +35,20 @@ uint32_t influxBase::retryBuild(){
     return UTCtime() + backoff();
 }
 
-bool influxBase::rejected(unsigned field, int code){
-    for(auto& bad : _rejected){
-        if(!bad.field){
-            if(!code) return false;
-            bad = {field, UINT16_MAX, uint16_t(code)};
-        }
-        if(bad.field != field) continue;
-        uint32_t day = UTCtime() / 86400;
-        if(day != bad.day){
-            bad.day = day;
-            log("%s: skipping rejected field %u (HTTP %d)", _id, field, bad.code);
-        }
-        return true;
-    }
-    return false;
+influxBase::Rejected* influxBase::rejected(unsigned field){
+    for(auto& bad : _rejected) if(bad.field == field) return &bad;
+    return nullptr;
+}
+
+// Only probe before queuing any production rows. Rebuild the same interval
+// afterwards: a successful probe may be repeated (idempotent series + time),
+// but it cannot acknowledge its siblings or poison a normal batch.
+uint32_t influxBase::probe(Rejected& bad, const String& line){
+    if(reqData.write(line.c_str()) != line.length()) return retryBuild();
+    _probe = &bad;
+    freeRecords();
+    HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
+    return 1;
 }
 
 uint32_t influxBase::handle_write_s(){
@@ -65,8 +64,10 @@ uint32_t influxBase::handle_write_s(){
     // optional telemetry here: it must never poison a production point.
     bool isolate = _isolateThrough != 0;
     String heap;
-    if(_heap && !isolate){
+    bool heapDue = _heapReject.retry && !reqData.available() && UTCtime() >= _heapReject.retry;
+    if(_heap && (heapDue || (!isolate && !_heapReject.retry))){
         if(!point(heap, _outputs->first(), ESP.getFreeHeap(), UTCtime(), true)) return retryBuild();
+        if(heapDue) return probe(_heapReject, heap);
         if(heap.length() <= limit/2) limit -= heap.length();
         else heap = "";
     }
@@ -88,11 +89,13 @@ uint32_t influxBase::handle_write_s(){
         bool full = false;
         for(Script* script = _outputs->first(); script; script = script->next()){
             if(++index <= _skip && key == _skipKey) continue;
-            if(rejected(index)) continue;
+            auto* bad = rejected(index);
+            if(bad && (reqData.available() || UTCtime() < bad->retry)) continue;
             double value = script->run(oldRecord, newRecord);
             if(!isfinite(value)) continue;
             String line;
             if(!point(line, script, value, key, false) || line.length() > writeBytes) return retryBuild();
+            if(bad) return probe(*bad, line);
             if(line.length() > limit){ heap = ""; limit = writeBytes; }
             if(reqData.available() + row.length() + line.length() > limit || (isolate && row.length())){
                 full = true;
@@ -120,8 +123,8 @@ uint32_t influxBase::handle_write_s(){
         freeRecords();
         return UTCtime() + 1;
     }
-    if(heap.length() && reqData.available() + heap.length() <= writeBytes &&
-       reqData.write(heap.c_str()) != heap.length()){
+    _sentHeap = heap.length() && reqData.available() + heap.length() <= writeBytes;
+    if(_sentHeap && reqData.write(heap.c_str()) != heap.length()){
         return retryBuild();
     }
     freeRecords();
@@ -132,6 +135,7 @@ uint32_t influxBase::handle_write_s(){
 uint32_t influxBase::transportRetry(){
     // open() can retry the queued bytes, but a failed send() consumed them.
     if(!reqData.available()){
+        _probe = nullptr;
         _state = _POSTrequest->completionState == checkWrite_s ? write_s : query_s;
         delete _POSTrequest;
         _POSTrequest = nullptr;
@@ -163,13 +167,22 @@ uint32_t influxBase::handle_checkWrite_s(){
     _state = write_s;
     delete[] _statusMessage;
     _statusMessage = nullptr;
+    if(_probe){
+        if(code == 204) *_probe = {};
+        else {
+            _probe->retry = UTCtime() + (pointError ? 86400 : 300);
+            if(pointError) log("%s: isolated probe still rejected (HTTP %d)", _id, code);
+        }
+        _probe = nullptr;
+        return code == 204 || pointError ? 1 : UTCtime() + backoff(code == 429 ? 30 : 10);
+    }
     if(_isolateThrough && (_badKey != _postKey || _badField != _postField)) _bad = 0;
     _badKey = _postKey;
     _badField = _postField;
-    if(pointError && _heap){
+    if(pointError && _sentHeap){
         // Retry the production batch without optional telemetry before
         // blaming any of its measurements.
-        _heap = false;
+        _heapReject.retry = UTCtime() + 86400;
         pointError = false;
     }
     if(!pointError) _bad = 0;
@@ -183,7 +196,12 @@ uint32_t influxBase::handle_checkWrite_s(){
         _statusMessage = charstar(msg);
         return UTCtime() + backoff(code == 429 ? 30 : 10);
     }
-    if(code != 204) rejected(_postField, code);
+    if(code != 204){
+        if(auto* slot = rejected(0)){ // zero denotes a vacant slot
+            *slot = {_postField, UTCtime() + 86400};
+            log("%s: skipping rejected field %u (HTTP %d)", _id, _postField, code);
+        }
+    }
     _bad = _failures = 0;
     _lastSent = _lastPost;
     _skip = _postSkip;
@@ -262,12 +280,17 @@ bool influxBase::configLineProtocol(JsonObject& config){
     for(auto script = _outputs->first(); script; script = script->next()){
         unsigned bytes = 0;
         auto fits = [&](const char* p){
+            unsigned before = bytes;
             while(*p){
-                if(!strncmp(p, "$device", 7)){ bytes += strlen(deviceName); p += 7; }
+                if(!strncmp(p, "$device", 7)){ bytes += deviceName ? strlen(deviceName) : 0; p += 7; }
                 else if(!strncmp(p, "$name", 5)){ bytes += strlen(script->name()); p += 5; }
                 else if(!strncmp(p, "$units", 6)){ bytes += strlen(script->getUnits()); p += 6; }
                 else { ++bytes; ++p; }
                 if(bytes > 320) return false;
+            }
+            if(bytes == before){
+                log("%s: empty measurement, field or tag expansion", _id);
+                return false;
             }
             return true;
         };
@@ -288,6 +311,8 @@ bool influxBase::configLineProtocol(JsonObject& config){
     _state = initialize_s;
     _readRetry.reset();
     _lastSent = _resume = _isolateThrough = _skip = _bad = _failures = 0;
+    _probe = nullptr;
+    _heapReject = {};
     for(auto& bad : _rejected) bad = {};
     return true;
 }

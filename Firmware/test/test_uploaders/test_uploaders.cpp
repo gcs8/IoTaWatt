@@ -388,6 +388,18 @@ static void test_influx_heap_line_both_versions(void){
     runUntil(hostServices.back(), hostHttpLog.size()+1);
     TEST_ASSERT_TRUE(hostHttpLog.back().body.find("heap,") == std::string::npos);
     TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == L.front());
+    auto sb = hostServices.back();
+    sb->service(sb); sb->service(sb);
+    for(int code : {422,204}){
+      hostUTC += 86400;
+      hostHttpReplies.push_back({code,"field type conflict"});
+      runUntil(sb,hostHttpLog.size()+1);
+      TEST_ASSERT_EQUAL(1,lines(hostHttpLog.back().body).size());
+      TEST_ASSERT_TRUE(hostHttpLog.back().body.find("heap,") == 0);
+      runUntil(sb,hostHttpLog.size()+1);
+      TEST_ASSERT_EQUAL(code == 204,hostHttpLog.back().body.find("heap,") != std::string::npos);
+      sb->service(sb); sb->service(sb);
+    }
     delete u;
   }
 }
@@ -908,6 +920,22 @@ static void test_influx_isolate_bad_point(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[1] + "\n");
   TEST_ASSERT_EQUAL_UINT(10, send(500, "down"));
   TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == batch[3]);
+  for(int code : {422,204}){
+    hostUTC += 86400;
+    send(code,"field type conflict");
+    TEST_ASSERT_TRUE(hostHttpLog.back().body == batch[2] + "\n"); // probe alone, no cursor movement
+    send(500,"down");
+    TEST_ASSERT_TRUE(lines(hostHttpLog.back().body).front() == batch[code == 204 ? 2 : 3]);
+  }
+}
+
+static void test_influx_empty_expansion(){
+  influxDB_uploader u;
+  auto cfg = influxV1Config();
+  cfg.erase(cfg.find("\"name\":\"Main\","), strlen("\"name\":\"Main\","));
+  TEST_ASSERT_FALSE(u.config(cfg.c_str()));
+  TEST_ASSERT_TRUE(logged("empty"));
+  TEST_ASSERT_TRUE(hostServices.empty());
 }
 
 static void test_influx_point_oom(){
@@ -1053,6 +1081,7 @@ int main(int, char**){
   RUN_TEST(test_influx_isolate_bad_point);
   RUN_TEST(test_influx_wide_record_retry);
   RUN_TEST(test_influx_point_oom);
+  RUN_TEST(test_influx_empty_expansion);
   RUN_TEST(test_influx_bad_revision_stays_stopped);
   RUN_TEST(test_influx_422_backlog);
   RUN_TEST(test_influxdb_v1_query_and_write);

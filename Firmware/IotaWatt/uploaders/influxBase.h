@@ -60,8 +60,11 @@ class influxBase : public Uploader
         unsigned _badField = 0, _postField = 0;
         // A sorted output index identifies its expanded measurement, tags and field
         // for this configuration. Never evict a known reject to chase another.
-        struct Rejected { unsigned field; uint16_t day, code; } _rejected[8]{};
-        bool rejected(unsigned field, int code = 0);
+        struct Rejected { unsigned field; uint32_t retry; } _rejected[8]{}, _heapReject{};
+        Rejected* _probe = nullptr;
+        bool _sentHeap = false;
+        Rejected* rejected(unsigned field);
+        uint32_t probe(Rejected& bad, const String& line);
         void discardRequest();
         uint32_t retryBuild();
         uint32_t backoff(unsigned first = 10);
