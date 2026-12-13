@@ -109,7 +109,7 @@ To roll back to previous firmware, write `iotawatt-backup.bin` over USB the same
 
 After the first USB install, update through **Tools -> Firmware update** (browser upload or absolute SD `.bin` path). Both paths require an admin password and verify the staged image on inactive flash before eboot copies it. Full instructions and API endpoints are in [Docs/firmwareUpdate.rst](Docs/firmwareUpdate.rst).
 
-- **Signed (default).** Accepts only images signed by the built-in RSA-3072 release key at [`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). The maintainer holds the private key offline and never stores it in this repository or CI. Verify the embedded public key SHA-256 (DER) fingerprint against `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`:
+- **Signed (default).** Accepts only images signed by the built-in RSA-3072 release key at [`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). The maintainer keeps the private key in a secret store. It is never stored in this repository, in CI or on the device. Verify the embedded public key SHA-256 (DER) fingerprint against `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`:
 
   ```sh
   openssl pkey -pubin -in Firmware/keys/release-public.pem -outform DER | openssl dgst -sha256
