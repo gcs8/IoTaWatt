@@ -2,6 +2,15 @@
 // through the real service. S4: a row longer than the chunk buffer used to overflow the heap; the id
 // count is bounded. Rows are checked against the logs after de-chunking.
 #include <unity.h>
+#include <Arduino.h>
+// Inject a one-shot allocation failure only in ArduinoJson's default allocator.
+static int jsonAllocations, failAt;
+static void* jsonMalloc(size_t size){
+  return ++jsonAllocations == failAt ? nullptr : malloc(size);
+}
+#define malloc(size) jsonMalloc(size)
+#include <ArduinoJson.h>
+#undef malloc
 #define IOTAWATT_HOST_WEB
 #define IOTAWATT_HOST_FEED
 #include "host_web_deps.h"
@@ -43,6 +52,32 @@ static std::string feed(const std::string& ids, uint32_t start, uint32_t end, ui
   server.argv["end"] = std::to_string((uint64_t)end * 1000); server.argv["interval"] = std::to_string(interval);
   for(int i = 0; i < 1000 && getFeedData(); i++){}
   return dechunk(server._client.written);
+}
+
+static void test_feed_list_final_scalar_oom(void){
+  server.reset();
+  jsonAllocations = 0;
+  handleGetFeedList();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_TRUE(jsonAllocations > 0);
+
+  // Fail the last allocation so no subsequent object can catch the error.
+  server.reset();
+  failAt = jsonAllocations;
+  jsonAllocations = 0;
+  handleGetFeedList();
+  failAt = 0;
+  TEST_ASSERT_FALSE(server.client().finalChunk);
+  TEST_ASSERT_TRUE(server.client().stopped);
+}
+
+static void test_invalid_feed_lists(void){
+  for(auto ids : {"[", "[]", "[IPMain", "IPMain]", "[,IPMain]", "[IPMain,]", "IPMain,,IPSpare",
+                  "[ ]", "[[IPMain]]", "IP", "bad", "IXMain"}){
+    feed(ids, T0, T0, 5);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(400, server.responses.back().code, ids);
+    TEST_ASSERT_TRUE(serverAvailable);
+  }
 }
 
 void setUp(void){}
@@ -101,6 +136,8 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r);
     if(ts % 60 == 0) History_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_feed_list_final_scalar_oom);
+  RUN_TEST(test_invalid_feed_lists);
   RUN_TEST(test_too_many_ids);
   RUN_TEST(test_feed_work_budget);
   RUN_TEST(test_rows_longer_than_a_chunk);

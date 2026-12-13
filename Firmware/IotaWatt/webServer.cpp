@@ -1200,8 +1200,9 @@ public:
       separator(); scalar(p.key().c_str()); write(':'); serializeJson(p.value(), *this);
     }
     doc.clear();
-    return !failed || abort();
+    return check();
   }
+  bool check(){ return !failed || abort(); }
   template<class K> void array(K key){
     separator(); scalar(key); write(':'); write('['); first = true;
   }
@@ -1546,7 +1547,7 @@ void handleGetFeedList(){
     out.field(F("tag"), tag);
     out.field(F("name"), name);
     out.close('}');
-    return true;
+    return out.check();
   };
   for(int i=0; i<maxInputs; i++){
     auto* input = inputChannel[i];
