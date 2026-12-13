@@ -70,12 +70,16 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
         }
         else {
             trace(T_influx1,33);
-            sprintf_P(message, PSTR("Query failed, code %d, response: %.50s"), HTTPcode, _request->responseText().c_str());
+            char reason[51];
+            reason[_request->responseRead((uint8_t*)reason, sizeof reason - 1)] = 0;
+            snprintf_P(message, sizeof message, PSTR("Query failed, code %d, response: %.50s"), HTTPcode, reason);
         }
         trace(T_influx1,31);
         delete[] _statusMessage;                // B136: it was replaced without freeing the old one
         _statusMessage = charstar(message);
         _script = nullptr;
+        delete _request;
+        _request = nullptr;
         delay(backoff(5), query_s);
         return 15;
     }

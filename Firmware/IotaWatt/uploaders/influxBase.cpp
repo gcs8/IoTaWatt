@@ -131,8 +131,10 @@ uint32_t influxBase::handle_checkWrite_s(){
         pointError = strstr_P(reason, PSTR("field type conflict")) || strstr_P(reason, PSTR("unable to parse")) ||
                      strstr_P(reason, PSTR("bad point")) || strstr_P(reason, PSTR("bad line"));
     }
-    delete _request;
-    _request = nullptr;
+    if(code != 204){ // reuse a healthy keep-alive connection across small posts
+        delete _request;
+        _request = nullptr;
+    }
     _state = write_s;
     delete[] _statusMessage;
     _statusMessage = nullptr;
