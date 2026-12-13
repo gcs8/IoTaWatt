@@ -1,4 +1,5 @@
 #include <IotaWatt.h>
+#include "adcBus.h"
 
 /**********************************************************************************************
   * 
@@ -40,6 +41,7 @@
   *  Return codes are:
   *   0 - success
   *   1 - low quality sample (low sample rate, probably interrupted)
+  *   3 - SPI busy or timed out
   *   2 - failure (probably no voltage reference or voltage unplugged during sampling)
   *   
   ****************************************************************************************************/
@@ -87,9 +89,14 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
   bool Vreverse = inputChannel[Vchan]->_reverse;
   bool Ireverse = inputChannel[Ichan]->_reverse;
   
-  SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0));
- 
-  rawV = readADC(Vchan) - offsetV;                    // Prime the pump
+  uint32_t firstCrossUs = 0;
+  AdcBus bus;
+  int prime = bus ? bus.read(Vchannel->_addr) : -1;
+  if(prime < 0){
+    lastCrossUs = micros(); // leave the scheduler a service slice even on a stuck bus
+    return 3;
+  }
+  rawV = prime - offsetV;
   samples = 0;                                        // Start with nothing
 
           // Have at it.
@@ -120,8 +127,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
             samples++;                                    // Count samples
             if(samples >= MAX_SAMPLES){                   // If over the legal limit
               trace(T_SAMP,0);                            // shut down and return
-              GPOS = ADC_IselectMask;                     // (Chip select high) 
-              Serial.println(F("Max samples exceeded."));
               return 2;
             }
           }
@@ -138,8 +143,7 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {}                                         // Loop till SPI completes
-        GPOS = ADC_IselectMask;                                             // digitalWrite(ADC_IselectPin, HIGH); Deselect the ADC 
+        if(!bus.finish(ADC_IselectMask)){ lastCrossUs = micros(); return 3; }
 
               // extract the rawV from the SPI hardware buffer and adjust with offset. 
                                                                     
@@ -165,7 +169,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           if((uint32_t)(millis()-startMs)>timeoutMs){                   // Something is wrong
             trace(T_SAMP,2,Ichan);                                      // Leave a meaningful trace
             trace(T_SAMP,2,Vchan);
-            GPOS = ADC_VselectMask;                                     // ADC select pin high
             lastCrossUs = micros();                       
             return 2;                                                   // Return a failure
           }
@@ -176,7 +179,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
           else if(!crossGuard && !Vsensed){
             trace(T_SAMP,3,Ichan);                                      // Leave a meaningful trace
             trace(T_SAMP,3,Vchan);
-            GPOS = ADC_VselectMask;                                     // ADC select pin high
             lastCrossUs = micros();                       
             return 2;                                                   // Return a failure
           }
@@ -184,8 +186,7 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
                               
               // Now wait for SPI to complete
         
-        while(SPI1CMD & SPIBUSY) {}                                 
-        GPOS = ADC_VselectMask;                           // digitalWrite(ADC_VselectPin, HIGH);  Deselect the ADC                       
+        if(!bus.finish(ADC_VselectMask)){ lastCrossUs = micros(); return 3; }
 
               // extract the rawI from the SPI hardware buffer and adjust with offset.
  
@@ -247,7 +248,6 @@ int sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel, int cycl
     // reject the cycle.
   
   if(samples < MAX(320, (lastCrossUs - firstCrossUs) * 100 / 2604 - 10)){
-    Serial.printf_P(PSTR("Low sample count %d\r\n"), samples);
     return 1;
   }
 

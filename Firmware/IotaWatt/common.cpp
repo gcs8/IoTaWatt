@@ -161,7 +161,7 @@ traceUnion traceEntry;
        * We try to run everything else during the half-wave intervals between power sampling.  
        **************************************************************************************************/
        
-uint32_t firstCrossUs = 0;                // Time cycle at usec resolution for phase calculation
+uint32_t spiSkips = 0;
 uint32_t lastCrossUs = 0;
 uint32_t bingoTime = 0;                   // When just enough fuel to get to the next crossing      
 

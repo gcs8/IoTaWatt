@@ -1247,6 +1247,7 @@ void handleStatus(){
       stats[F("cyclerate")] = samplesPerCycle;
       trace(T_WEB,14);
       stats[F("chanrate")] = cycleSampleRate;
+      stats[F("spi_skips")] = spiSkips;
       trace(T_WEB,14);
       stats[F("starttime")] = programStartTime;
       trace(T_WEB,14);

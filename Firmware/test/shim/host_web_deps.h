@@ -137,6 +137,7 @@ inline bool webuiFromSD = false;
 inline TimePolicy::Status hostTime;
 inline const TimePolicy::Status& timeStatus(){ return hostTime; }
 inline IotaLogRecord statRecord;
+inline uint32_t  spiSkips = 0;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;
 inline uint32_t  programStartTime = 0, wifiConnectTime = 0;
 inline bool      RTCrunning = true;
