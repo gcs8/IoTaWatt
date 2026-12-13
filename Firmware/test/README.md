@@ -1,80 +1,73 @@
 # Host unit tests
 
-Run on a PC, no device needed:
+Run on a PC with no device needed:
 
-    cd Firmware
-    pio test -e native
+```sh
+cd Firmware
+pio test -e native
+```
 
-For the CI path, run `pio run -e core3` first, then `IOTA_CORE_TEST=1 pio test -e native`.
-This compiles the pinned core 3.1.2 `UpdaterClass::end()` unchanged with host flash reads and an
-eboot command recorder. It exercises the built image bare and signed by `scripts/sign_release.py`.
-Without this flag the standalone suite models `end()` and uses synthetic images only.
-Both use OpenSSL in place of device BearSSL. Neither writes hardware.
+For the CI path, build `core3` first and then run the native suite with `IOTA_CORE_TEST=1`:
 
-Each `test_*` folder is one test program (Unity). Device code is compiled directly from `../IotaWatt`
-(`test_build_src = no`); `test/shim/` stands in for the Arduino headers the code under test needs.
+```sh
+cd Firmware
+pio run -e core3
+IOTA_CORE_TEST=1 pio test -e native
+```
 
-The build scripts have their own tests (Python `unittest`, `scripts/test_*.py`; CI runs them too):
+With `IOTA_CORE_TEST=1`, the suite compiles the pinned ESP8266 Arduino core 3.1.2 `UpdaterClass::end()` unchanged with host flash reads and an eboot command recorder, exercising the built `core3` image both bare and signed by `scripts/sign_release.py` (437 passing cases across 28 suites). Without that flag, `test_otaweb` models `end()` on synthetic images only (435 cases across 28 suites). Both modes use OpenSSL in place of device BearSSL and do not touch hardware.
 
-    cd Firmware
-    python3 -B -m unittest discover -s scripts -p 'test_*.py'
+Each `test_*` directory is one Unity test program compiling production files directly from `../IotaWatt` (`test_build_src = no`) with AddressSanitizer, UndefinedBehaviorSanitizer, and float-cast-overflow sanitizer enabled. `test/shim/` provides host stand-ins for Arduino and ESP8266 headers.
 
-`test_lock_check.py` runs `lock_check.py` on a temporary project: a recorded state matches, a moved symlinked
-package directory and a vendored file missing from the lock are caught, and an update refuses to record
-another environment's entry.
+The build and signing scripts have separate Python `unittest` tests (`scripts/test_*.py`, 6 tests, also run by CI):
 
-| Test | Covers |
+```sh
+cd Firmware
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+```
+
+- `test_lock_check.py` verifies `lock_check.py` on a temporary project (matching locks, moved symlinked package directories, missing vendored files, cross-environment update refusal).
+- `test_release_key.py` verifies default embedded release key selection (`Firmware/keys/release-public.pem`, SHA-256 DER `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`), `IOTA_RELEASE_KEY_FILE` overrides, and invalid RSA key rejection.
+
+## Test suites (28 suites, 437 CI cases)
+
+| Suite | Covers |
 |---|---|
-| `test_sampling` | Real SPI acquisition on simulated MCP3208 FIFOs, fault recovery, wrap, power and 720-hour energy at 49–51 and 59–61 Hz. See below. |
-| `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions, checked against values generated from ArduinoJson 5.13.4 |
-| `test_splitstr` | `splitstr` parsing, trimming and edge cases (run under AddressSanitizer) |
-| `test_ntp` | `ntpReplyPlausible()`: NTP reply validation across 2028, the 2036 NTP rollover, up to 2106 |
-| `test_feedargs` | `/feed/data.json` request fields (`feedArgs.h`): unsigned times past 2038, the mode intervals, an unrecognized mode giving none |
-| `test_integrator` | The real integrator class on the uploader stand-ins: reconfiguration frees the old name and starts no second service |
-| `test_iotalog` | IotaLog against a model: keyed reads, holes, bounds, wrap, reopen/findWrap, write cache, damaged and truncated files, random workload, a synthesized 3.84 GB wrapped log (>2 GB math) |
-| `test_iotascript` | Script engine: every unit, left-to-right evaluation, parentheses, min/max/abs, divide by zero, integrations, per-unit precision, JSON ScriptSet + sort; bad scripts, 31+ constants, long integration names, random-script fuzz |
-| `test_timerules` | `UTC2Local`/`local2UTC`/`testRule` with the four web-UI DST presets vs the IANA tz database (13 zones, 21,736 samples, 2024-2045), round trip, leap-year February, bad-rule fuzz |
-| `test_jsonsplit` | `JsonSummary`/`JsonDetail` (config splitter): summary + condensed parts at depth 1 and 2 vs a reference, brackets and escapes inside strings; unbalanced, unterminated, empty, deep nesting, random fuzz |
-| `test_config` | `setConfig()` end to end with the real tables.txt: device, timezone, DST, inputs (turns/burden, double, reverse, signed), outputs, integrations, uploaders, PVOutput, simsolar, burden file, phase tables + lookup, channel change, comments, unquoted-value recovery, out-of-range values, wrong types, long table arrays, reload leak check, mutation fuzz |
-| `test_query` | `/query` on a real IotaLog with synthetic data: hourly/daily/raw/auto groups, every unit and decimals, JSON/CSV, ISO/relative/unix times, limit and the 60 s time budget (all 3 outcomes), missing=null/zero/skip, show=series, every validation error, zero-length groups, argument fuzz |
-| `test_otaweb` | Upload and SD handlers, image checks, downgrade protection, A/B pinning, unsigned expiry, admission, cached status and restart receipts. Requires the OpenSSL CLI for disposable RSA keys and real signatures. |
-| `test_uploaders` | influxDB v1/v2 and Emoncms through their real state machines with a recording fake HTTP client: query and write bodies, URLs, auth headers, line protocol and Emoncms bulk frames vs synthetic data, Emoncms AES-128-CBC/HMAC vs Python, failures and retries, config validation, status, no WiFi, lifecycle leak check, fuzzed server replies |
-| `test_datalog` | `dataLog()` through a simulated scheduler: the clock behind the log after a restart and while running (bounded polling, watchdog fed, logged, resumes after the last entry), large forward step |
-| `test_datalog_start` | `dataLog()` starting between two interval boundaries (its own program: dataLog's state is static): measures from the start, first entry at the next boundary holding the part measured, then full intervals |
-| `test_pvoutput` | PVoutput uploader through its real state machine: end before start / while running / while the server is unreachable (instance and global released), removed and re-added before stopping, bad configs |
-| `test_wifiroam` | Roaming decisions, hour-long outage, AP+STA setup, credential rollback, DHCP/gateway watchdog and discovery after IP or SD recovery |
-| `test_spiffs` | `spiffs.cpp` (the Files page's `/esp_spiffs/` layer) on a flat SPIFFS stand-in: write/append/read, remove takes only the name given (not every name with that prefix), missing file, pseudo-directory listing |
-| `test_xurl` | URL splitting for uploader URLs: parts, rejects, build round trip, setters, 20,000 fuzzed URLs |
-| `test_webserver` | Web handlers against a fake web server that records responses: `/status` sections (stats, wifi, inputs, outputs, uploaders, datalogs, passwords, device), `/vcal` and `/command` incl. out-of-range channels, password set/change/clear and bad JSON, feed list, SD directory listing, `/query` streaming and its time-limit abort; embedded web UI: each file decompresses to its `SD/` source, served gzipped, SD override with fallback and `?ui=embedded` rescue, non-UI files untouched, retired graph routes and stale SD assets covered by `test_websec` |
+| `test_auth` | HTTP Digest authentication (`auth.cpp`): `qop=auth`, path/realm checks, nonce reuse and `stale=true`, session eviction resistance, Home Assistant Digest compatibility, and damaged auth slot rejection. |
+| `test_authpolicy` | Credential storage policy (`authMarker.h`, `settings.h`): 16x16x5x2 exhaustive slot/marker/legacy decision table (2,560 cases), byte/word power cuts, marker compaction with calibration preservation, and USB `auth clear` console recovery. |
+| `test_config` | `setConfig()` end to end with `tables.txt`: device, timezone, DST, inputs, outputs, integrations, uploaders, PVOutput, simsolar, burden overrides, phase tables, comments, out-of-range checks, strict JSON validation, A/B slot saves, reload leak checks, and mutation fuzz. |
+| `test_datalog` | `dataLog()` through a simulated scheduler: clock behind log, bounded polling, SYS-safe watchdog renewal, failed-write retries without advancing cursors, and large forward steps. |
+| `test_datalog2038` | `dataLog()` starting on an empty log after January 2038 (UTC past `INT32_MAX`). |
+| `test_datalog_start` | `dataLog()` starting between two interval boundaries: partial first interval followed by full intervals. |
+| `test_feed` | `/feed/list.json` and `/feed/data.json` through the real handlers: streaming abort on JSON OOM, ID list validation, bounds (64 IDs, 2,001 rows, 8,192 values), and de-chunked log matching. |
+| `test_feedargs` | `/feed/data.json` argument parsing (`feedArgs.h`): unsigned timestamps past 2038, mode intervals, and unrecognized mode rejection. |
+| `test_integrator` | Real integrator class on stand-in logs: reconfiguration cleanup, valid-time gating, tail-sector error recovery, and carry-forward sums. |
+| `test_iotalog` | `IotaLog` against a reference model: keyed reads, holes, bounds, wrap, reopen, write cache, quarantine recovery, checkpoint seek index, cursor distrust after read errors, and a synthesized 3.84 GB wrapped log (>2 GB offsets). |
+| `test_iotascript` | Script engine: all units, left-to-right evaluation, parentheses, `min`/`max`/`abs`, divide by zero, integrations, per-unit precision, sorting, malformed scripts, and random-script fuzz. |
+| `test_jsonsplit` | `JsonSummary` and `JsonDetail` config splitter: depth 1 and 2 splitting vs reference, string escapes, whitespace/comment handling, malformed inputs, and fuzz. |
+| `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions checked against ArduinoJson 5.13.4 reference outputs. |
+| `test_ntp` | `ntpReplyPlausible()` and NTP reply validation across 2028, the 2036 NTP era rollover, and up to 2106. |
+| `test_otaweb` | `/update/upload`, `/update/sd`, and `/update/mode`: signature checks, `dio` flash mode preflight, downgrade protection, A/B pinned keys, unsigned window and persistence, admission, restart receipts, and (under `IOTA_CORE_TEST=1`) real core 3.1.2 `UpdaterClass::end()`. Requires OpenSSL CLI for disposable keys. |
+| `test_pvoutput` | PVOutput uploader state machine: shutdown during outages, valid-time gate, missing midnight boundary handling, lifecycle cleanup, and bad configs. |
+| `test_query` | `/query` on a real `IotaLog`: hourly/daily/raw/auto groups, units/decimals, JSON/CSV, ISO/relative/Unix times, 503 endpoint gating, mid-stream unreadable boundaries, limit and 60-second budget, `missing=null/zero/skip`, `show=series`, validation errors, and argument fuzz. |
+| `test_recovery` | Scheduler dispatch with zero inputs, RTC boot ledger slots, crash streak and safe-mode tier transitions/backoff, LED blink termination, and supervisor deadlines. |
+| `test_sampling` | Real SPI acquisition on simulated MCP3208 FIFOs, CS/BUSY guards, fault latching and recovery, `millis()` wrap aging, power accuracy, and 720-hour energy at 49 to 51 Hz and 59 to 61 Hz. See [Sampling notes](#sampling-notes). |
+| `test_spiffs` | `spiffs.cpp` (`/esp_spiffs/`): write, append, read, exact-name remove, rename backup, no auto-format on failed mount, and pseudo-directory listing. |
+| `test_splitstr` | `splitstr` parsing, trimming, and edge cases under AddressSanitizer. |
+| `test_time_policy` | Time policy v2.1 (`timePolicy.h`): calendar/era bounds, IP-keyed candidate table, single-source slewing, two-IP corroboration, 6-hour RTC veto, `rtc_low` handling, and piecewise-linear clock inversion. |
+| `test_timerules` | `UTC2Local`, `local2UTC`, and `testRule` with web UI DST presets vs IANA tzdata (13 zones, 21,736 samples, 2024 to 2045), leap-year February, and bad-rule fuzz. |
+| `test_uploaders` | InfluxDB v1/v2 and Emoncms state machines with a recording fake HTTP client: 768 B streaming POSTs, 400/422 point-error isolation and 24-hour re-probes, multi-output restart replay, Emoncms AES-128-CBC/HMAC vs Python, retries/backoff, lifecycle leak checks, and fuzzed replies. |
+| `test_websec` | Web security checks: path traversal and SdFat normalization refusal, `/iotawatt` delete protection, `/esp_spiffs/` auth, `Sec-Fetch-Site` cross-site write refusal, retired `/graph*` 404s even with stale SD files, and first-sector delete guard. |
+| `test_webserver` | Web handlers against a fake server: streamed `/status` sections, `/vcal`, `/command` (`rotatelogs`, `safemode`, `deletelog`), passwords, directory listing, streamed `/query` and stall timeouts, Home Assistant + InfluxDB heap replay (`test_ha_with_influx`), message log rotation and `.alt` fallback, and embedded web UI decompression and `?ui=embedded` rescue. |
+| `test_wifiroam` | Multi-AP roaming (off by default), hour-long outage without device resets, AP+STA setup hotspot windows and subnet isolation, credential rollback, two-phase ARP watchdog, stuck-radio backoff, and mDNS/LLMNR refresh after IP or SD recovery. |
+| `test_xurl` | Uploader URL splitting, rejects, round trips, and 20,000 fuzzed URLs. |
 
-## Sampling
+## Sampling notes
 
-`pio test -e native -f test_sampling` clocks the production crossing, interpolation and bucket code with
-synthetic ADC replies. The 42 load/frequency pairs compare W and Wh with the continuous sine product
-(0.02%, or 2 mW absolute for the three-count signal, scaled by elapsed hours). The near-zero case
-includes the existing one-count deadband. A biased or railed CT can be detected, but a disconnected CT
-sitting at midscale is electrically indistinguishable from no load. Never require a minimum current.
+`pio test -e native -f test_sampling` clocks the production zero-crossing, phase interpolation, and bucket code with synthetic ADC replies. The 42 load and frequency pairs compare W and Wh against the continuous sine product (0.02% tolerance, or 2 mW absolute for the three-count signal, scaled by elapsed hours). The near-zero case includes the one-count deadband. A biased or railed CT is detected, whereas a disconnected CT sitting at midscale is electrically indistinguishable from no load; no minimum current is required.
 
-`/status?inputs` omits `sample_fault` when clear. Code 2 means no voltage: show zero, including on
-`/vcal`, without counting an ADC fault. Codes 3 (SPI busy/timeout) and 4 (implausible bias) latch on
-the third such visit in any combination without a good reading. Interruptions do not erase that
-evidence. Bias requires a whole-cycle mean at least 960 counts off center;
-for current, the waveform must also stay outside the central ±256 counts. Code 5 means invalid
-reference (rail or inferred supply outside 2.8 to 3.6 V). Code 6 stops an otherwise unconfirmed hold
-after 128 missed visits, including interruptions. All retries in one scheduled voltage visit count once.
-A good sample or known zero clears the hold. Close the healthy interval at fault entry and resume
-accrual after recovery.
-Bucket aging ignores stale timestamps, caps one step at one hour and reports caps in the message log.
+`/status?inputs` omits `sample_fault` when clear. Code 2 (no voltage) displays zero, including on `/vcal`, without counting an ADC fault. Codes 3 (SPI busy/timeout) and 4 (implausible bias) latch on the third faulty visit in any combination without a good reading; interruptions do not clear pending evidence. Bias requires a whole-cycle mean at least 960 counts off center, and for current the waveform must also stay outside the central +/-256 counts. Code 5 marks an invalid reference (rail or inferred supply outside 2.8 to 3.6 V). Code 6 ends an unconfirmed hold after 128 missed visits, including interruptions. All retries in one scheduled voltage visit count once. A good sample or known zero clears the hold, closing the healthy interval at fault entry and resuming accrual after recovery. Bucket aging ignores stale timestamps, caps one step at one hour, and logs caps outside acquisition.
 
-`/status?stats` counts `sample_skips` for confirmed ADC faults and `spi_skips` for all bus refusals
-and timeouts including calibration. The message log combines affected inputs in a hexadecimal mask
-(bit 0 = input 0), at most once an hour when idle. The red-only error codes use one flash for missing
-config, two for SD initialization failure, three for halt, four for bad config and five for a log dump.
-Unlike upstream, the timer leaves GPIO0 alone because it selects ADC0.
+`/status?stats` counts `sample_skips` for confirmed ADC faults and `spi_skips` for all bus refusals and timeouts including calibration. The message log combines affected inputs in a hexadecimal mask (bit 0 = input 0), at most once an hour when idle. Red-only error codes use 1 flash for missing config, 2 for SD init failure, 3 for halt, 4 for bad config, and 5 for a log dump. Unlike upstream, the error timer leaves GPIO0 untouched because it selects ADC0.
 
-Fixed-point phase interpolation was measured, not worthwhile. On x86-64 (GCC 13.3, `-O2`, one CPU,
-median of nine runs of 10,000 `samplePower` calls, 641 pairs at 60 Hz, 35% third harmonic, 0.1 rad lag,
--1.35° correction), the full simulated cycle took 18.24 µs on 2875aaac, 12.41 µs with guards and reused
-sums, 11.91 µs with exact integer product sums, and 12.07 µs also rounding the fraction to Q16.
-Q16 changed 28 of 36,006 W/VA pairs sweeping -30° to +30° in 0.01° steps at the six frequencies
-(0.71 rad lag). Keep float interpolation. Host cost includes the FIFO model, not real SPI wait time.
+Fixed-point phase interpolation was measured and rejected. On x86-64 (GCC 13.3, `-O2`, pinned CPU, median of 9 x 10,000 `samplePower` calls, 641 pairs at 60 Hz, 35% third harmonic, 0.1 rad lag, -1.35 degree correction), the simulated cycle took 18.24 us before optimization (18.45 us in the round-2 rerun), 12.41 us with guards and reused sums, 11.91 us with exact integer product sums (12.57 us in the final round-2 build), and 12.07 us with Q16 fraction rounding. Q16 altered 28 of 36,006 W/VA pairs across a -30 to +30 degree sweep in 0.01 degree steps over six frequencies (0.71 rad lag), so float interpolation was kept. Host timings include the FIFO simulation, not physical SPI waits.

@@ -1,17 +1,12 @@
 # Third-party notices
 
-IoTaWatt Reimagined is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)). The firmware image
-also contains the components below, under their own licences. Their notices and licence texts follow, taken from
-the versions the build uses (`Firmware/platformio.ini`).
+This fork of IoTaWatt Reimagined (`gcs8/IoTaWatt`) is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), as are upstream IoTaWatt and IoTaWatt Reimagined. The firmware image also includes the third-party components below under their own licenses. Their notices and license texts follow, taken from the versions pinned in `Firmware/platformio.ini`.
 
-**Source code.** The complete corresponding source of a release is this repository at the release's tag, with the
-packages and libraries at the exact versions `Firmware/platformio.ini` pins and `Firmware/dependencies.lock` records
-with their SHA-256 (PlatformIO downloads them; the build checks them). [README.md](README.md#building)
-says how to build it, so the firmware can be rebuilt and relinked with modified versions of any of these components.
+**Source code.** The complete corresponding source of a release is this repository at the release tag, with packages and libraries at the exact versions pinned in `Firmware/platformio.ini` and verified by SHA-256 in `Firmware/dependencies.lock`. [README.md](README.md#building-and-testing) shows how to rebuild and relink the firmware with modified versions of any component.
 
-The web interface loads nothing from the internet: every file it uses is in the firmware.
+The web interface loads nothing from the internet; every asset is embedded in firmware flash.
 
-| Component | Used for | Licence |
+| Component | Used for | License |
 |---|---|---|
 | ESP8266 Arduino core 3.1.2 | Wi-Fi, web server, SD, file systems, the runtime | LGPL-2.1-or-later |
 | eboot (the core's boot loader) | starts the firmware | BSD-2-Clause |
@@ -27,7 +22,7 @@ The web interface loads nothing from the internet: every file it uses is in the 
 | asyncHTTPrequest (Bob Lemaire, d47d603) | HTTP requests for the uploaders | GPL-3.0 (library.json says LGPL-3.0) |
 | Bootstrap 5.3.9 (trimmed build) | web interface styles and menus | MIT |
 | Bootstrap Icons | web interface icons | MIT |
-| Prism 1.30.0 | file editor colours | MIT |
+| Prism 1.30.0 | file editor colors | MIT |
 
 ## ESP8266 Arduino core 3.1.2
 
