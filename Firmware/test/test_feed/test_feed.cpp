@@ -56,6 +56,18 @@ static void test_too_many_ids(void){
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
 }
 
+// A synchronous request can't combine the widest and longest legal ranges.
+static void test_feed_work_budget(void){
+  std::string ids = "[IPMain,IPMain,IPMain,IPMain,IPMain]";
+  feed(ids, T0, T0 + 2000 * 5, 5);
+  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  TEST_ASSERT_TRUE(serverAvailable);
+  // Advancing past the last interval must not wrap back into the requested range.
+  JsonDocument d;
+  TEST_ASSERT_FALSE(deserializeJson(d, feed("IPMain", UINT32_MAX - 5, UINT32_MAX, 5)));
+  TEST_ASSERT_EQUAL_INT(2, d.size());
+}
+
 // S4: 60 series with long values make every row longer than the 1600-byte chunk buffer; the rows
 // still come out whole (ASan catches the old overflow), one per interval, 60 values each (rows carry no time).
 static void test_rows_longer_than_a_chunk(void){
@@ -90,6 +102,7 @@ int main(int, char**){
     if(ts % 60 == 0) History_log.write(&r); }
   UNITY_BEGIN();
   RUN_TEST(test_too_many_ids);
+  RUN_TEST(test_feed_work_budget);
   RUN_TEST(test_rows_longer_than_a_chunk);
   return UNITY_END();
 }

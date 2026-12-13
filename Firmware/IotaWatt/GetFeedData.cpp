@@ -6,39 +6,8 @@ size_t sendChunk(char* buf, size_t bufPos);
 #endif
 #include "feedArgs.h"                      // the request fields: pure, so the host tests build it too
 
-/***************************************************************************************************
- *  GetFeedData SERVICE.
- *  
- *  The web server does a pretty good job of handling file downloads and uploads asynchronously, 
- *  but assumes that any callbacks to new handlers get the job completely done befor returning. 
- *  The GET /feed/data/ request takes a long time and generates a lot of data so it needs to 
- *  run as a SERVICE so that sampling can continue while it works on providing the data.  
- *  To accomplish that without modifying ESP8266WebServer, we schedule this SERVICE and
- *  block subsequent calls to server.handleClient() until the request is satisfied, at which time
- *  this SERVICE returns with code 0 to cause it's serviceBlock to be deleted.  When a new /feed/data
- *  request comes in, the web server handler will reshedule this SERVICE with NewService.
- * 
- *  The process time per dispatch is determined to try to balance sampling with response time.
- *  When a new request is soon after another, the process time is decreased to maintain
- *  sampling at the expense of response time.
- * 
- *  ********NOTE*******
- *  7/22/2018 Made this a direct call from webserver so entire transaction is handled without
- *  returning to allow sampling. This seems to eliminate memory leak problems with sending the
- *  response data after essentially ending the transaction by returning from the initial webserver call.
- *  Improves query response times, but stops sampling for about 1.3-1.5sec for a typical graph request.
- * 
- *  Stopping sampling doesn't mean power is not logged.  It only means that changes to power
- *  during that period will not be measured. 
- * 
- *  Other solutions that can be explored in the future might be:
- * 
- *  1) sample power directly from within the webserver handler (ugh).
- *  2) determine what is not being cleaned up and find a way to do so. Suspect it's 
- *     request headers as the problem is more severe when digest auth headers are collected.
- *  3) Try using asyncwebserver.
- *   
- **************************************************************************************************/
+// Called synchronously after heavy-request admission. Bound work before
+// allocating the per-series list and do not buffer the entire result.
 
         // Append text to the chunk buffer (data starts at offset 6, after the chunk-size header that
         // sendChunk() writes; sendChunk() adds \r\n), sending full chunks as needed.
@@ -59,7 +28,10 @@ static void appendChunked(char* buf, size_t& bufPos, size_t chunkSize, const Str
   }
 }
 
-#define FEED_MAX_IDS 64                 // more than any graph asks for; bounds the work per request
+#define FEED_MAX_IDS 64
+// The handler runs synchronously. Allow four full-length series, or a
+// shorter window for wider requests. Both endpoints are inclusive.
+#define FEED_MAX_VALUES 8192
 
 uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
   // trace T_GFD
@@ -85,10 +57,7 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
   static uint32_t endUnixTime;
   static uint32_t intervalSeconds;
   static uint32_t UnixTime;
-  static uint32_t lastReqTime = 0;
-  static uint32_t processInterval;
   static uint32_t startTime;
-  static bool     modeRequest;
   enum   states   {setup, process} static state = setup;
        
   switch (state) {
@@ -96,11 +65,6 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
     case setup: {
       trace(T_GFD,0);
       startTime = millis();
-      processInterval = 3000 / (uint32_t)(frequency + 0.1);
-      if((millis() - lastReqTime) > 10000){
-        processInterval = 6000 / (uint32_t)(frequency + 0.1);
-      }
-      lastReqTime = millis();
 
         // Validate the request parameters
       
@@ -109,10 +73,8 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
       intervalSeconds = 0;
       if(server.hasArg("interval")){
         intervalSeconds = feedUnixTime(server.arg("interval").c_str());
-        modeRequest = false;
       }
       else if(server.hasArg("mode")){
-        modeRequest = true;
         intervalSeconds = feedModeInterval(server.arg("mode").c_str());
       }
       if((startUnixTime % 5) ||
@@ -132,21 +94,26 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
       String idParm = server.arg("id");
       int idCount = 1;
       for(unsigned int c=0; c<idParm.length(); c++) if(idParm[c] == ',') idCount++;
-      if(idCount > FEED_MAX_IDS){
-        server.send(400, "text/plain", "Too many ids");
+      const uint32_t rows = 1 + (endUnixTime - startUnixTime) / intervalSeconds;
+      if(!idParm.length() || idParm.length() > 2048 || idCount > FEED_MAX_IDS || rows * idCount > FEED_MAX_VALUES){
+        server.send(400, "text/plain", "Invalid or oversized feed request");
         state = setup;
         serverAvailable = true;
         return 0;
       }
-      if( ! reqRoot) reqRoot = new req;
-      req* reqPtr = reqRoot;
       int i = 0;
       if(idParm.startsWith("[")){
         idParm[idParm.length()-1] = ',';
         i = 1;
       } else {
-        idParm += ",";
+        if(!idParm.concat(",")){
+          serverAvailable = true;
+          server.send(503, "text/plain", "Busy");
+          return 0;
+        }
       }
+      reqRoot = new req;
+      req* reqPtr = reqRoot;
       while(i < idParm.length()){
         reqPtr->next = new req;
         reqPtr = reqPtr->next;
@@ -164,7 +131,7 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
             }
           }
         }
-        else if(id.charAt(0) == 'O'){
+        else if(id.charAt(0) == 'O' && outputs){
           Script* script = outputs->first();
           while(script){
             if(name.equals(script->name())){
@@ -251,11 +218,6 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
         lastValid = !rtc;
         lastRecord = logRecord;
         logRecord = swapRecord;
-        UnixTime += intervalSeconds;
-
-            // If not enough room in buffer for this segment, 
-            // Write the buffer chunk.
-
             // Add this segment to buf (S4: a row can be longer than the buffer).
 
         trace(T_GFD,5);
@@ -263,22 +225,27 @@ uint32_t getFeedData(){ //(struct serviceBlock* _serviceBlock){
         replyData->remove(0);
         
         *replyData += ',';
+        // Check the distance before adding: UINT32_MAX is itself a valid end.
+        if(endUnixTime - UnixTime < intervalSeconds) break;
+        if(!server.client().connected() || millis() - startTime >= 60000UL){
+          server.client().stop(1);  // never present a partial range as complete
+          break;
+        }
+        UnixTime += intervalSeconds;
       }
       trace(T_GFD,7);
 
           // All entries generated, terminate Json and send.
       
-      replyData->setCharAt(replyData->length()-1,']');
-      appendChunked(buf, bufPos, chunkSize, *replyData);
-      sendChunk(buf, bufPos);
-
+      if(server.client().connected()){
+        replyData->setCharAt(replyData->length()-1,']');
+        appendChunked(buf, bufPos, chunkSize, *replyData);
+        sendChunk(buf, bufPos);
+        sendChunk(buf, 6);
+        server.client().stop();
+      }
       delete replyData;
       replyData = nullptr;
-      
-          // Send terminating zero chunk, clean up and exit.    
-      
-      sendChunk(buf, 6);
-      server.client().stop();
       trace(T_GFD,7);
       delete[] buf;
       buf = nullptr;

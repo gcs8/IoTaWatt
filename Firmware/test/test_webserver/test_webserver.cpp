@@ -408,6 +408,9 @@ static void test_passwords(void){
 static void test_feed_list(void){
   request({}); handleGetFeedList();
   JsonDocument d = lastJson();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_EQUAL_STRING("Voltage", d[0]["tag"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("Volts", d[0]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("IVVolts", d[0]["id"].as<const char*>());   // VT: one voltage feed
   TEST_ASSERT_EQUAL_STRING("IPMain", d[1]["id"].as<const char*>());    // CT: power and energy feeds
   TEST_ASSERT_EQUAL_STRING("IEMain", d[2]["id"].as<const char*>());

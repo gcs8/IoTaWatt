@@ -1531,69 +1531,45 @@ void handleCommand(){
   server.send(400, txtPlain_P, F("Unrecognized request"));
 }
 
-void handleGetFeedList(){ 
+// Serialize one feed at a time: holding the complete array and a second
+// copy of its JSON can exhaust the heap on a unit with many outputs.
+void handleGetFeedList(){
   trace(T_WEB,18);
-  String response;
-  {
-    JsonDocument jsonDoc;
-    JsonArray array = jsonDoc.to<JsonArray>();
-    for(int i=0; i<maxInputs; i++){
-      if(inputChannel[i]->isActive()){
-        if(inputChannel[i]->_type == channelTypeVoltage){
-          JsonObject voltage = array.add<JsonObject>();
-          voltage["id"] = String("IV") + String(inputChannel[i]->_name);
-          voltage["tag"] = F("Voltage");
-          voltage["name"] = inputChannel[i]->_name;
-        } 
-        else
-          if(inputChannel[i]->_type == channelTypePower){
-          JsonObject power = array.add<JsonObject>();
-          power["id"] = String("IP") + String(inputChannel[i]->_name);
-          power["tag"] = F("Power");
-          power["name"] = inputChannel[i]->_name;
-          JsonObject energy = array.add<JsonObject>();
-          energy["id"] = String("IE") + String(inputChannel[i]->_name);
-          energy["tag"] = F("Energy");
-          energy["name"] = inputChannel[i]->_name;
-        }
-      }
+  StatusStream out;
+  if(!out.begin(appJson_P)) return;
+  out.write('[');
+  auto feed = [&](const char* prefix, auto tag, const char* name){
+    if(!out.object()) return false;
+    String id(prefix);
+    if(!id.concat(name)) return out.abort();
+    out.field(F("id"), id);
+    out.field(F("tag"), tag);
+    out.field(F("name"), name);
+    out.close('}');
+    return true;
+  };
+  for(int i=0; i<maxInputs; i++){
+    auto* input = inputChannel[i];
+    if(!input->isActive()) continue;
+    if(input->_type == channelTypeVoltage){
+      if(!feed("IV", F("Voltage"), input->_name)) return;
+    } else if(input->_type == channelTypePower){
+      if(!feed("IP", F("Power"), input->_name) || !feed("IE", F("Energy"), input->_name)) return;
     }
-    trace(T_WEB,18);
-    if(outputs){
-      Script* script = outputs->first();
-      int outndx = 100;
-      while(script){
-        if(String(script->name()).indexOf(' ') == -1){
-          String units = script->getUnits();
-          if(units.equalsIgnoreCase("volts")){
-            JsonObject voltage = array.add<JsonObject>();
-            voltage["id"] = String("OV") + String(script->name());
-            voltage["tag"] = F("Voltage");
-            voltage["name"] = script->name();
-          } 
-          else if(units.equalsIgnoreCase("watts")) {
-            JsonObject power = array.add<JsonObject>();
-            power["id"] = String("OP") + String(script->name());
-            power["tag"] = F("Power");
-            power["name"] = script->name();
-            JsonObject energy = array.add<JsonObject>();
-            energy["id"] = String("OE") + String(script->name());
-            energy["tag"] = F("Energy");
-            energy["name"] = script->name();
-          }
-          else {
-            JsonObject other = array.add<JsonObject>();
-            other["id"] = String("OO") + String(script->name());
-            other["tag"] = F("Outputs");
-            other["name"] = script->name();
-          }
-        }
-        script = script->next();
-      }
-    }
-    serializeJson(array, response);
   }
-  server.send(200, appJson_P,response);
+  for(Script* script = outputs ? outputs->first() : nullptr; script; script = script->next()){
+    const char* name = script->name();
+    if(strchr(name, ' ')) continue;
+    String units = script->getUnits();
+    if(units.equalsIgnoreCase("volts")){
+      if(!feed("OV", F("Voltage"), name)) return;
+    } else if(units.equalsIgnoreCase("watts")){
+      if(!feed("OP", F("Power"), name) || !feed("OE", F("Energy"), name)) return;
+    } else if(!feed("OO", F("Outputs"), name)) return;
+  }
+  out.close(']');
+  out.flush();
+  out.finish();
 }
 
 void handleGetFeedData(){
