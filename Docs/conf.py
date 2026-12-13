@@ -21,13 +21,11 @@
 
 import os
 
-project = u'IoTaWatt Reimagined'
-copyright = u'2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors'
+project = u'IoTaWatt Steadfast'
+copyright = u'2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors'
 author = u'Bob Lemaire'
 
-# The short X.Y version
 version = os.environ.get('DOCS_VERSION', 'latest')   # set by CI: the release tag, or 'latest'
-# The full version, including alpha/beta/rc tags
 release = version
 
 
@@ -130,7 +128,7 @@ latex_elements = {
 # (source start file, target name, title,
 #  author, documentclass [howto, manual, or own class]).
 latex_documents = [
-    (master_doc, 'IoTaWatt.tex', u'IoTaWatt Documentation',
+    (master_doc, 'IoTaWatt.tex', project + ' Documentation',
      u'Bob Lemaire', 'manual'),
 ]
 
@@ -140,7 +138,7 @@ latex_documents = [
 # One entry per manual page. List of tuples
 # (source start file, name, description, authors, manual section).
 man_pages = [
-    (master_doc, 'iotawatt', u'IoTaWatt Documentation',
+    (master_doc, 'iotawatt', project + ' Documentation',
      [author], 1)
 ]
 
@@ -151,8 +149,8 @@ man_pages = [
 # (source start file, target name, title, author,
 #  dir menu entry, description, category)
 texinfo_documents = [
-    (master_doc, 'IoTaWatt', u'IoTaWatt Documentation',
-     author, 'IoTaWatt', 'One line description of project.',
+    (master_doc, 'IoTaWatt', project + ' Documentation',
+     author, project, 'Firmware for IoTaWatt energy monitors.',
      'Miscellaneous'),
 ]
 

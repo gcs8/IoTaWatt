@@ -39,7 +39,8 @@
         ["passwords", "Passwords", "setPasswords"],
         ["burden", "Burden resistors", "configBurden"]
     ];
-    var docsBase = "https://johnsoncarlp.github.io/IoTaWatt-Reimagined/";
+    var pageTitle = document.title;
+    var docsBase = "https://gcs8.github.io/IoTaWatt/";
     var docsVersion = "";                                   // set by setVersion once Status knows it
 
     var tools = [
@@ -107,7 +108,7 @@
         return li;
     }
 
-    // Help → Documentation: the docs of the firmware this device runs (a release tag, e.g. 03_00_r3),
+    // Help → Documentation: the docs of the firmware this device runs (e.g. 26_12_00),
     // otherwise the latest docs. The docs site's 404 page sends an unknown version to the same page
     // under latest/, so a local or unpublished build still lands somewhere useful.
     function docsUrl() { return docsBase + encodeURIComponent(docsVersion || "latest") + "/"; }
@@ -117,7 +118,7 @@
         var box = el("div", { "class": "container-fluid" });
         var brand = el("a", { "class": "navbar-brand", href: "index.htm" });
         brand.appendChild(el("span", { "class": "iotanav-logo" }, "IoTaWatt"));
-        brand.appendChild(el("span", { "class": "iotanav-edition" }, "Reimagined"));
+        brand.appendChild(el("span", { "class": "iotanav-edition" }, "Steadfast"));
         brand.appendChild(el("span", { id: "iotanavName", "class": "iotanav-name" }));
         box.appendChild(brand);
         var toggler = el("button", { "class": "navbar-toggler", type: "button", "data-bs-toggle": "collapse",
@@ -167,20 +168,19 @@
         setVersion: function (v) {
             if (!v || v == docsVersion) return;
             docsVersion = v;
-            var a = document.querySelector("#iotanav a[data-docs]");
-            if (a) a.href = docsUrl();
+            document.querySelectorAll("a[data-docs]").forEach(function (a) {
+                a.href = docsUrl() + a.getAttribute("data-docs");
+            });
         },
 
-        // A firmware version as people read it: "03_00_00" -> "3.0.0", "03_00_d7" -> "3.0-d7".
+        // Keep both digits of each field, just as in the release tag.
         version: function (v) {
-            var m = /^(\d\d)_(\d\d)_(\w\w)$/.exec(v || "");
-            if (!m) return v || "";
-            return +m[1] + "." + +m[2] + (/^\d\d$/.test(m[3]) ? "." + +m[3] : "-" + m[3]);
+            return /^\d{2}_\d{2}_\d{2}$/.test(v) ? v.replace(/_/g, ".") : v || "";
         },
         setName: function (name) {
             var n = document.getElementById("iotanavName");
             if (n) n.textContent = name || "";
-            if (name) document.title = name + (isMain() ? "" : " · " + document.title.replace(/^.*· /, ""));
+            document.title = name ? name + " · " + pageTitle : pageTitle;
         },
         configLoaded: function () {                     // called after every config load: route only the first
             if (configReady) return;

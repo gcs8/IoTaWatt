@@ -11,10 +11,7 @@
 #include "host_recovery.h"
 #include "uploaders/Uploader.h"
 
-#ifndef IOTAWATT_VERSION
-#define IOTAWATT_VERSION "02_08_04"
-#endif
-#define IOTAWATT_PRODUCT "IoTaWatt Reimagined"
+#include "firmwareIdentity.h"
 #define IOTA_SYSTEM_DIR       "/iotawatt/"            // as IotaWatt.h
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
 #define IOTA_MESSAGE_LOG_PATH "/iotawatt/iotamsgs.txt"

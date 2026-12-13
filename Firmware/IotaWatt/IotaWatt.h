@@ -18,11 +18,7 @@
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <https://www.gnu.org/licenses/>.   
 ***********************************************************************************/
-#ifndef IOTAWATT_VERSION                    // Overridable from the build (exactly 8 chars: release file format)
-#define IOTAWATT_VERSION "01_00_r1"                // IoTaWatt Reimagined 1.0.0, release candidate 1 (shown as 1.0-r1)
-#endif
-static_assert(sizeof(IOTAWATT_VERSION) == 9, "IOTAWATT_VERSION must be 8 characters, e.g. 01_00_00 (release file format)");
-#define IOTAWATT_PRODUCT "IoTaWatt Reimagined"   // this firmware: a fork of IoTaWatt (README.md), not an official release
+#include "firmwareIdentity.h"
 #define DEVICE_NAME "IotaWatt"
 
 #define PRINT(txt,val) Serial.print(txt); Serial.print(val);      // Quick debug aids

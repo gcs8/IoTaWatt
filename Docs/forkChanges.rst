@@ -2,7 +2,7 @@
 Changes in this fork
 ====================
 
-This firmware (`gcs8/IoTaWatt <https://github.com/gcs8/IoTaWatt>`__) is a fork of
+IoTaWatt Steadfast (`gcs8/IoTaWatt <https://github.com/gcs8/IoTaWatt>`__) is a fork of
 `IoTaWatt Reimagined <https://github.com/johnsoncarlp/IoTaWatt-Reimagined>`__
 (version 1.0-rc1, ``01_00_r1``, commit ``57e33067``) by johnsoncarlp, which itself
 forks the original `IoTaWatt <https://github.com/boblemaire/IoTaWatt>`__ firmware

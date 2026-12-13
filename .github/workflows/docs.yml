@@ -1,27 +1,24 @@
 name: docs
 
-# Builds Docs/ with Sphinx and publishes it on GitHub Pages, one folder per version:
-#   push to reimagined     -> <site>/latest/
-#   tag v1.0.0-rc1 etc.    -> <site>/v1.0.0-rc1/  (kept: each release's docs stay as they were)
-# The device's Help menu opens <site>/<the tag of its version>/; a version without docs (a local build,
-# or one not published yet) lands on 404.html, which sends it to the same page under latest/.
-# Published with git to the gh-pages branch: no third-party action.
-
+# main -> latest/; v26.12.00 -> v26.12.00/ and 26_12_00/ (device Help).
 on:
   push:
-    branches: [reimagined]
-    tags: ['v*']
+    branches: [main]
+    tags: ['v[0-9][0-9].[0-9][0-9].[0-9][0-9]']
   workflow_dispatch:
 
 permissions:
   contents: write
+  pages: write
 
+# Serialize writes without dropping a pending release when another push arrives.
 concurrency:
   group: docs-pages
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   docs:
+    if: github.event.deleted != true && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     runs-on: ubuntu-latest
     steps:
       # Actions by commit (a tag can be moved); the tag is in the comment.
@@ -29,34 +26,38 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7
         with:
           python-version: "3.12"
-      - name: Install Sphinx (exact versions)
-        run: pip install -r Docs/requirements.txt
-      - name: Build (warnings are errors)
+      - name: Select documentation folders
+        shell: bash
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            VERSION="$GITHUB_REF_NAME"                       # v1.0.0-rc1
-            # Also the firmware version it builds (01_00_r1): the device's Help menu links by that name.
-            VERSDIR=$(python3 -c "import re,sys; m=re.match(r'^v(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$', sys.argv[1]); print(('%02d_%02d_' % (int(m[1]), int(m[2]))) + (('r'+m[4]) if m[4] else '%02d' % int(m[3])) if m else '')" "$GITHUB_REF_NAME")
-          else
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
             VERSION=latest
             VERSDIR=""
+          elif [[ $GITHUB_REF =~ ^refs/tags/v([0-9]{2})\.(0[1-9]|1[0-2])\.([0-9]{2})$ ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+            VERSDIR=${BASH_REMATCH[1]}_${BASH_REMATCH[2]}_${BASH_REMATCH[3]}
+          else
+            echo 'Expected main or a vYY.MM.NN release tag.' >&2
+            exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "VERSDIR=$VERSDIR" >> "$GITHUB_ENV"
-          DOCS_VERSION="$VERSION" sphinx-build -W --keep-going -b html Docs "$RUNNER_TEMP/site"
+      - name: Install Sphinx (exact versions)
+        run: pip install -r Docs/requirements.txt
+      - name: Build (warnings are errors)
+        run: DOCS_VERSION="$VERSION" sphinx-build -W --keep-going -b html -d "$RUNNER_TEMP/doctrees" Docs "$RUNNER_TEMP/site"
       - name: Publish to gh-pages
         env:
           REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          set -e
           PAGES="$RUNNER_TEMP/pages"
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
-            git clone --quiet --branch gh-pages --depth 1 "https://x-access-token:${{ github.token }}@github.com/$REPO.git" "$PAGES"
+          if git ls-remote --exit-code --heads origin refs/heads/gh-pages >/dev/null; then
+            git fetch --depth 1 origin refs/heads/gh-pages
+            git worktree add -b gh-pages "$PAGES" FETCH_HEAD
+          elif [ "$?" = 2 ]; then
+            git worktree add --orphan -b gh-pages "$PAGES"
           else
-            git init --quiet -b gh-pages "$PAGES"
-            git -C "$PAGES" remote add origin "https://x-access-token:${{ github.token }}@github.com/$REPO.git"
+            exit 1
           fi
           rm -rf "$PAGES/$VERSION"
           cp -r "$RUNNER_TEMP/site" "$PAGES/$VERSION"
@@ -67,8 +68,8 @@ jobs:
           touch "$PAGES/.nojekyll"
           BASE="/${REPO#*/}"
           cat > "$PAGES/index.html" <<EOF
-          <!doctype html><meta charset="utf-8"><title>IoTaWatt Reimagined documentation</title>
-          <meta http-equiv="refresh" content="0; url=latest/"><a href="latest/">IoTaWatt Reimagined documentation</a>
+          <!doctype html><meta charset="utf-8"><title>IoTaWatt Steadfast documentation</title>
+          <meta http-equiv="refresh" content="0; url=latest/"><a href="latest/">IoTaWatt Steadfast documentation</a>
           EOF
           cat > "$PAGES/404.html" <<EOF
           <!doctype html><meta charset="utf-8"><title>Not found</title>
@@ -78,13 +79,27 @@ jobs:
             if (p.indexOf(base) == 0) {
               var rest = p.slice(base.length), slash = rest.indexOf("/");
               var version = slash < 0 ? rest : rest.slice(0, slash), page = slash < 0 ? "" : rest.slice(slash + 1);
-              if (version && version != "latest") location.replace(base + "latest/" + page);
+              if (version && version != "latest") location.replace(base + "latest/" + page + location.search + location.hash);
             }
           </script>
-          <p>Page not found. <a href="$BASE/latest/">IoTaWatt Reimagined documentation</a></p>
+          <p>Page not found. <a href="$BASE/latest/">IoTaWatt Steadfast documentation</a></p>
           EOF
           ls -d "$PAGES"/*/ | xargs -n1 basename | sort -V | python3 -c "import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))" > "$PAGES/versions.json"
           git -C "$PAGES" add -A
-          if git -C "$PAGES" diff --cached --quiet; then echo "No change."; exit 0; fi
-          git -C "$PAGES" commit --quiet -m "Docs $VERSION from ${GITHUB_SHA::7}"
-          git -C "$PAGES" push --quiet origin gh-pages
+          if ! git -C "$PAGES" diff --cached --quiet; then
+            git -C "$PAGES" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Docs $VERSION from ${GITHUB_SHA::7}"
+            git push --quiet origin refs/heads/gh-pages
+          fi
+      # Workflow pushes alone do not trigger a branch-based Pages build.
+      # On the first push the branch must exist before Pages can be enabled.
+      - name: Request a build if Pages is enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_pages)
+          if [ "$enabled" = true ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          else
+            echo 'Pages is not enabled. Select gh-pages at the root, then rerun this workflow.'
+          fi
