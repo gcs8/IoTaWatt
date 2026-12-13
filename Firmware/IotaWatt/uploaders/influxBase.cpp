@@ -18,6 +18,14 @@ bool influxBase::point(String& line, Script* script, double value, uint32_t key,
            line.concat(heap ? "value" : lpKey(varStr(_fieldKey, script).c_str()).c_str()) && line.concat(suffix);
 }
 
+// A reboot can lose the field cursor between POSTs. If this configuration
+// can span POSTs, replay the newest timestamp once on server discovery.
+// Identical series/field/timestamp writes are idempotent in InfluxDB.
+void influxBase::replayPartial(){
+    if(_wide && _lastSent > MAX(Current_log.firstKey(), _uploadStartDate) && _lastSent >= uint32_t(_interval))
+        _lastSent -= _interval;
+}
+
 uint32_t influxBase::handle_write_s(){
     if(_stop){ stop(); return 1; }
     if(!oldRecord){
@@ -206,6 +214,7 @@ bool influxBase::configLineProtocol(JsonObject& config){
     
     // Bound substitution BEFORE sorting or building either resume query. In
     // particular a repeated $name can amplify a small config many times.
+    size_t rowBound = _heap ? writeBytes/2 : 0;
     for(auto script = _outputs->first(); script; script = script->next()){
         unsigned bytes = 0;
         auto fits = [&](const char* p){
@@ -223,7 +232,9 @@ bool influxBase::configLineProtocol(JsonObject& config){
             bytes += strlen(tag->key) + 2;
             if(bytes > 320 || !fits(tag->value)) return false;
         }
+        rowBound += 2 * bytes + 64; // worst-case escaping, space and point() suffix
     }
+    _wide = rowBound > writeBytes;
     // sort the measurements by measurement name
 
     _outputs->sort([this](Script* a, Script* b)->int {

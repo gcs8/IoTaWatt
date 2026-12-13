@@ -152,6 +152,7 @@ uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
     if(_script) return 1;
     _failures = 0;
     if(_lastSent){
+        replayPartial();
         _lookbackHours = 0;
         _state = write_s;
         if(!_stop) log("%s: Resume posting %s", _id, localDateString(_lastSent + _interval).c_str());

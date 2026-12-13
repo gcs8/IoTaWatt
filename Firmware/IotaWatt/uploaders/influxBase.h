@@ -62,6 +62,8 @@ class influxBase : public Uploader
         bool point(String&, Script*, double, uint32_t, bool);
         uint32_t handle_checkWrite_s() override;
         bool _heap;
+        bool _wide = false;
+        void replayPartial();
         const uint8_t _traceModule;                         // T_influx1 or T_influx2
 
         uint32_t handle_write_s();                          // build the line protocol and post it

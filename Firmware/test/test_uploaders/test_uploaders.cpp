@@ -915,7 +915,8 @@ static void test_influx_wide_record_retry(){
   for(int i=0; i<40; ++i){
     if(i) cfg += ",";
     cfg += "{\"name\":\"meter-" + std::to_string(100+i) + "\",\"script\":\"@1\"}";
-    hostHttpReplies.push_back({200, influxSeries("meter", T0)});
+    // Boot after only the first chunk at +10 made it into Influx.
+    hostHttpReplies.push_back({200, influxSeries("meter", i < 10 ? T0+10 : T0)});
   }
   TEST_ASSERT_TRUE(u.config((cfg+"]}").c_str()));
   for(int code : {204,503,204}) hostHttpReplies.push_back({code,""});
