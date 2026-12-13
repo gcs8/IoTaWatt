@@ -1,59 +1,80 @@
-Passwords Configuration
 =======================
-The initial configuration has no access restrictions for reading or modifying device data or configurations.
-If the device is exposed to the internet, then it can be read and modified from the internet without additional protections.
-If untrusted actors can join your local network (WiFi LAN) then they can read and modify without additional protections.
+Passwords configuration
+=======================
 
-If your LAN isn't secure, or you intend to provide access from the internet via port-forwarding, you should 
-require authorization.  IoTaWatt supports two levels of authorization using the relatively secure 
-digest password authorization protocol. This isn't the most secure method of authorization, nor is it the least. 
-Given the limitations of an IoT device, you may find it is a reasonable balance between exposure and data value.
+A fresh unit has no login restrictions on reading data or changing settings.
+Set an **admin** password (and optionally a read-only **user** password) on any
+shared network.
 
-Administrative Authorization
-----------------------------
-To enable authorization, specify an *admin* password. 
-Once enabled, all configuration and access, except for User level access described below, will require the password. 
-The username is **admin**
-Be sure to carefully note the password that you set, as IoTaWatt does not store the actual value and it cannot be recovered. 
-There is a procedure to remove the Admin password, but it involves physically removing the SDcard.
+IoTaWatt uses HTTP Digest authentication (``qop=auth``) over plain HTTP. Digest
+protects the password from being sent in cleartext, but it does not encrypt
+traffic or authenticate request bodies. An on-path attacker on the LAN who can
+tamper with an active admin session can still alter requests. Keep the device
+on a trusted LAN and do not expose it directly to the internet.
 
-User Authorization
-------------------
-The optional *user* password is a read-only login for programs that read your data: Home Assistant,
-Node-RED, Telegraf, scripts. The username is **user**. It reaches the device's *data plane* only:
-measurements and status (``/status``, ``/query``, ``/feed/*``) and the files in
-a special ``/user/`` directory. It never reaches the configuration, the passwords, the file manager or
-commands: those are the *control plane*, for the **admin** login. The endpoints are listed in
-`HTTP API for integrations <api.html>`_. Give integrations the user login and keep the admin password
-out of them.
+Administrative login
+--------------------
+
+Setting an **admin** password protects all configuration, file manager,
+password, command, and firmware-update endpoints (the control plane). The
+username is ``admin``.
+
+Record the password securely. IoTaWatt stores only Digest hashes, not the
+plaintext password.
+
+User login
+----------
+
+The optional **user** password grants read-only access for external software
+such as Home Assistant, Node-RED, Telegraf, and scripts. The username is
+``user``. It can read the data plane (``/status``, ``/query``, ``/feed/*``) and
+files under ``/user/``. It cannot access configuration, passwords, the file
+manager, or admin commands. See :doc:`api`.
 
 Unrestricted LAN access
 -----------------------
-Checking this option lets devices on the IoTaWatt's own subnet (the network part of the requesting
-address matches the IoTaWatt's, by its subnet mask) **read** without a password: everything the
-**user** login reaches (the data plane, see above). Changing anything (the configuration, the
-passwords, files, commands, firmware updates) still needs the **admin** login. Requests from anywhere
-else, including another VLAN of the same LAN or port forwarding from the internet, still need a login.
-Anyone who can join that network can then read your data, so use it only on a network you trust.
 
-How a request is checked
-------------------------
-Every request is checked the same way, before the IoTaWatt does any work for it. If no admin password is
-set, everything is open. Otherwise a request needs a login for its level (user for the data plane,
-admin for the rest): one with no login, or a wrong one, is answered ``401`` at once. An upload or other
-request with a body is refused before the body is read, and its connection is closed. A request body
-the IoTaWatt would hold in memory (anything but a file upload) may be at most about 24 KB; a larger one
-is refused with ``413``.
+Enabling **Unrestricted LAN access** lets clients on the IoTaWatt's own IPv4
+subnet read the data plane without a password. Control-plane actions still
+require the **admin** login. Requests from other subnets, VLANs, or routed
+networks still require authentication.
+
+Fail-closed credential storage
+------------------------------
+
+Passwords are stored in two preallocated 1 KiB A/B slot files
+(``/iotawatt/auth.a`` and ``/iotawatt/auth.b``) with CRC32 checksums and
+STAGING/COMMITTED headers, paired with an append-only "auth configured" marker
+in ESP flash (bytes 2048 to 4095 of the EEPROM sector). Legacy
+``/iotawatt/auth.txt`` is imported once at boot and is not updated afterward.
+
+If a slot is damaged, if a valid slot sits next to a missing or unfinished
+peer, or if slots are missing while the flash marker is set, the unit boots
+locked and refuses every authenticated request rather than failing open. See
+:doc:`troubleshooting` for the physical SD and USB ``auth clear`` recovery
+procedure.
+
+Keep ``auth.a``, ``auth.b``, and any legacy ``auth.txt`` files private because
+they contain password hashes.
+
+Request enforcement
+-------------------
+
+When an admin password is set, requests without valid credentials receive HTTP
+401 before the body is read, and connections carrying unauthenticated bodies
+are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
+receive HTTP 413). Browser state-changing requests from another web site are
+rejected with HTTP 403 via ``Sec-Fetch-Site``.
 
 Setting and changing passwords
 ------------------------------
-Hover over Setup and select Passwords. Specify a new **admin** password and optionally a **user** password.
-Check the "Unrestricted LAN access" if so desired. Click Save. 
-Your changes will be saved. 
 
-Once an admin password is set, changing or removing the passwords asks for the current admin password
-first. Leaving the new admin password empty removes the passwords. While passwords are set, the
-device name can't be changed (it is part of the password hash): remove them, rename, and set them
-again.
+Open **Setup -> Passwords**, enter an **admin** password and optional **user**
+password, choose whether to enable **Unrestricted LAN access**, and click
+**Save**. Changes take effect immediately.
 
-The new password specifications will take effect immediately.
+Once an admin password is set, changing or clearing passwords requires the
+current admin password. Leaving the new admin password blank disables
+passwords. While passwords are set, the device name cannot be changed because
+it is part of the Digest realm hash. Remove passwords, rename the device, and
+set passwords again.
