@@ -30,7 +30,10 @@ inline bool append(const uint8_t* data, size_t length){
         SD.mkdir("/iotawatt");
         file = SD.open(path.c_str(), FILE_WRITE);
     }
-    if(!file || file.isDirectory() || !sdUnique(path)) return alternate(data,length);
+    if(!file || file.isDirectory() || !sdUnique(path)){
+        file.close();
+        return alternate(data,length);
+    }
     if(file.size() > limit - length){
         file.close();
         const String previous(F("/iotawatt/iotamsgs.old"));
@@ -40,6 +43,8 @@ inline bool append(const uint8_t* data, size_t length){
         file = SD.open(path.c_str(), FILE_WRITE);
         if(!file || file.size() || !sdUnique(path)) return false;
     }
-    return file.write(data, length) == length || alternate(data,length);
+    if(file.write(data, length) == length) return true;
+    file.close();
+    return alternate(data,length);
 }
 }

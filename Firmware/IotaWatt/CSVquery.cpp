@@ -46,9 +46,7 @@ CSVquery::~CSVquery(){
 #define QUERY_TIME_BUDGET_MS 60000UL
 #define QUERY_MAX_COLUMNS 64              // S33: far more than any graph or integration asks for
 
-bool CSVquery::setup(uint32_t streamBudget){
-    _startMs = millis();
-    _streamBudget = streamBudget;
+bool CSVquery::setup(){
     trace(T_CSVquery,10);
 
                 // query - show=series
@@ -57,6 +55,7 @@ bool CSVquery::setup(uint32_t streamBudget){
         if(server.arg(F("show")).equalsIgnoreCase("series")){
             _format = formatJson;
             _query = show;
+            _startMs = millis();
             _buffer.print(F("{\"series\":["));
             _output = outputs->first();
             return true;
@@ -99,6 +98,7 @@ bool CSVquery::setup(uint32_t streamBudget){
         _prefetched = true;
     }
     trace(T_CSVquery,20);
+    _startMs = millis(); // endpoint prefetch precedes the response budget
     _query = select;
     return true;
 }
@@ -485,8 +485,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
             int written = 0;
             while(true){
                 trace(T_CSVquery,41);
-                if((_streamBudget || _query == show) && uint32_t(millis() - _startMs) >=
-                   (_streamBudget ? _streamBudget : QUERY_TIME_BUDGET_MS)){
+                if(_query == show && uint32_t(millis() - _startMs) >= QUERY_TIME_BUDGET_MS){
                     _timedOut = true;
                     return written;
                 }

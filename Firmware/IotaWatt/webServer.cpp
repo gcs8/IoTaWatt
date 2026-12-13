@@ -602,6 +602,10 @@ bool loadFromSdCard(String path){
     return true;
   }
 
+  // The tail viewer should follow the writer after a torn log rename.
+  // Leave explicit file downloads alone for recovery.
+  if(lowerPath == F(IOTA_MESSAGE_LOG_PATH) && server.hasArg(F("textpos")) && SD.exists(F("/iotawatt/iotamsgs.alt")))
+    path = F("/iotawatt/iotamsgs.alt");
   File dataFile = SD.open(path.c_str());
   if(dataFile.isDirectory()){
     path += F("/index.htm");
@@ -1109,25 +1113,31 @@ static void bootStats(JsonObject stats, const Boot::Ledger& boot){
 // The core's sendContent() ignores short writes. Own framing through the
 // last byte so only a complete response can end with a zero chunk.
 class WebStream {
-  uint32_t start = millis();
+  unsigned long savedTimeout = server.client().getTimeout();
   bool chunked = false;
   bool part(const void* data, size_t len){
+    // Only time a pending write. Producing the next chunk (SD seeks etc.)
+    // isn't a stalled peer. Every completed write earns a fresh deadline.
+    uint32_t start = millis();
+    auto expired = [&]{ return uint32_t(millis() - start) >= budget; };
     auto& client = server.client();
     // WiFiClient's timeout restarts on progress. Wait for room for the
     // entire part first, then give write only the remaining budget.
     while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
     uint32_t elapsed = millis() - start;
-    if(!client.connected() || elapsed >= budget) return abort();
+    if(!client.connected() || elapsed >= budget) return abort(expired());
     client.setTimeout(budget - elapsed);
-    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort();
+    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort(expired());
     return true;
   }
 protected:
   bool failed = false;
 public:
   static constexpr uint32_t budget = 3000;
-  bool expired() const { return uint32_t(millis() - start) >= budget; }
-  bool abort(){
+  ~WebStream(){ server.client().setTimeout(savedTimeout); }
+  bool stalled = false;
+  bool abort(bool timeout = false){
+    stalled |= timeout;
     failed = true;
     server.client().stop(1); // no default multi-second ACK wait
     return false;
@@ -1145,14 +1155,16 @@ public:
     return part(prefix, n) && part(data, len) && part("\r\n", 2);
   }
   void finish(){
-    if(failed || expired()) abort();
-    else if(chunked) part("0\r\n\r\n", 5);
+    if(failed) return;
+    if(chunked) part("0\r\n\r\n", 5);
+    else server.client().stop(budget);
   }
 };
 
 // Serialize scalars with ArduinoJson (including its escaping and rounding),
 // but keep neither a tree of channels nor a copy of the response.
 class StatusStream : public WebStream {
+  uint32_t started = millis();
   uint8_t buf[256];
   size_t used = 0;
   bool first = true;
@@ -1204,7 +1216,7 @@ public:
     separator(); scalar(key); write(':'); write('['); first = true;
   }
   bool object(){
-    if(failed || expired()) return abort();
+    if(failed || uint32_t(millis() - started) >= 60000) return abort();
     separator(); write('{'); first = true; return true;
   }
   void close(char ch){ write(ch); first = false; }
@@ -1626,9 +1638,8 @@ void handleQuery(){
   if(!server.arg(F("show")).equalsIgnoreCase("series") &&
      (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
-  WebStream stream;
   CSVquery* query = new CSVquery();
-  if( ! query->setup(WebStream::budget)){
+  if( ! query->setup()){
     trace(T_WEB,51);
     if(query->unavailable()){
       delete query;
@@ -1642,13 +1653,14 @@ void handleQuery(){
     const char* type = server.hasArg(F("download")) ? PSTR("application/octet-stream") :
                        query->isJson() ? appJson_P : txtPlain_P;
     uint8_t buf[256];
+    WebStream stream;
     if(stream.begin(type)){
-      while(!stream.expired()){
+      while(true){
         size_t n = query->readResult(buf, sizeof buf);
         if(!n || !stream.chunk(buf, n)) break;
         yield();
       }
-      if(stream.expired() || query->timedOut() || query->unavailable()){
+      if(stream.stalled || query->timedOut() || query->unavailable()){
         stream.abort();
         log("query: %s, transfer aborted.", query->unavailable() ? "log read failed" : "time limit reached");
       } else stream.finish();

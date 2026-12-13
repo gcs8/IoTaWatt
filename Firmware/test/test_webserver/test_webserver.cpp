@@ -506,13 +506,14 @@ static void test_query_streaming_and_timeout_abort(void){
   JsonDocument d; TEST_ASSERT_FALSE_MESSAGE(deserializeJson(d, server.content), server.content.c_str());
   TEST_ASSERT_EQUAL_INT(2, d.size());
   TEST_ASSERT_FALSE(server.client().stopped);
-  // The peer makes progress, but the whole transfer still has one deadline.
+  // One successful 1.2 s chunk, then a stalled peer.
   request({{"select", "[time.utc.unix,Main.watts]"}, {"begin", std::to_string(T0)}, {"end", std::to_string(T0 + 3 * 3600)},
            {"group", "5s"}, {"format", "json"}, {"limit", "none"}});
   server.millisPerChunk = 1200;
+  server.client().stallAt = 6;
   auto start = millis();
   handleQuery();
-  TEST_ASSERT_EQUAL_UINT32(3000, millis()-start);
+  TEST_ASSERT_EQUAL_UINT32(4200, millis()-start);
   TEST_ASSERT_FALSE(server.client().finalChunk);
   TEST_ASSERT_TRUE(server.client().stopped);                            // transfer aborted: no final chunk
   JsonDocument partial; TEST_ASSERT_TRUE((bool)deserializeJson(partial, server.content));   // incomplete, not a valid array
@@ -862,6 +863,41 @@ static void test_query_stops_when_client_gone(void){
   TEST_ASSERT_TRUE_MESSAGE(partial < full, "nothing was cut short");
 }
 
+static void test_graph_progress_and_continuation(){
+  auto graph = [](unsigned ms, const char* format){
+    request({{"select","[time.unix,Main.watts,Spare.watts,Total.watts,Volts.volts]"},{"begin","s-3h"},{"end","s"},
+             {"group","10s"},{"header","yes"},{"format",format}});
+    server.millisPerChunk = ms;
+    handleQuery();
+  };
+  graph(0,"json");
+  auto expected = server.content;
+  auto start = millis();
+  graph(40,"json");
+  printf("Graph: %zu bytes in %u ms\n",server.content.size(),millis()-start);
+  TEST_ASSERT_TRUE(server.client().finalChunk && millis()-start > 3000 && server.content == expected);
+  graph(1200,"json");
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(server.client().finalChunk && d["timeout"] == true && d["limit"].as<uint32_t>() > T0);
+  graph(1200,"csv");
+  TEST_ASSERT_TRUE(server.client().finalChunk && server.content.find("(time limit)") != std::string::npos);
+}
+
+static void test_slow_query_setup(){
+  request({{"select","[Main.wh]"},{"begin","y"},{"end","s"},{"group","all"}});
+  hostReadMs = 4000;
+  handleQuery(); hostReadMs = 0;
+  TEST_ASSERT_TRUE(server.client().finalChunk && !server.client().stopped);
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+}
+
+static void test_stream_connection_scope(){
+  request({{"show","series"}});
+  server.client().setTimeout(7890);
+  handleQuery();
+  TEST_ASSERT_EQUAL(7890,server.client().getTimeout());
+}
+
 static void test_stream_deadline(){
   for(int kind=0; kind<3; ++kind){
     if(kind==0) request({{"stats","yes"},{"inputs","yes"}});
@@ -880,6 +916,7 @@ static void test_stream_short_write(){
     request({{"show","series"}});
     auto& c = server.client(); c.capture = true; c.http10 = http10;
     handleQuery();
+    TEST_ASSERT_EQUAL(http10,c.stopped);
     char size[16]; snprintf(size,sizeof size,"%zx\r\n",server.content.size());
     auto wire = c.written.substr(c.written.find("\r\n\r\n")+4);
     TEST_ASSERT_TRUE(wire == (http10 ? server.content : size + server.content + "\r\n0\r\n\r\n"));
@@ -1589,6 +1626,9 @@ static void test_torn_message_rename(){
   TEST_ASSERT_EQUAL(MessageFile::limit, full->size);
   TEST_ASSERT_TRUE(SD.data("/iotawatt/iotamsgs.old") == full);
   TEST_ASSERT_TRUE(SD.open("/iotawatt/iotamsgs.alt").readString() == "boot");
+  request({{"textpos","-10000"}});
+  TEST_ASSERT_TRUE(loadFromSdCard(IOTA_MESSAGE_LOG_PATH));
+  TEST_ASSERT_EQUAL(4,server.contentLength);
 }
 
 int main(int, char**){
@@ -1610,6 +1650,9 @@ int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
   RUN_TEST(test_ha_with_influx);
+  RUN_TEST(test_graph_progress_and_continuation);
+  RUN_TEST(test_slow_query_setup);
+  RUN_TEST(test_stream_connection_scope);
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);
   RUN_TEST(test_future_groups_complete);

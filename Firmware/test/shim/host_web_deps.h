@@ -45,11 +45,13 @@ struct HostClient {
   bool connected() { return ! stopped && ! gone; }
   void stop(unsigned = 0) { stopped = true; }
   unsigned timeout = 5000, writes = 0, shortAt = 0;
+  unsigned getTimeout() const { return timeout; }
   void setTimeout(unsigned ms){ timeout = ms; }
   int availableForWrite(){ return 2920; }
   bool finalChunk = false, capture = false, http10 = false;
   std::string* sink = nullptr;
   uint32_t stall = 0;
+  unsigned stallAt = 0;
   int disconnectAfter = -1;
   std::string received;                            // S37: unread request bytes (webCloseRefused drains them)
   int available() { return (int)received.size(); }
@@ -63,6 +65,7 @@ struct HostClient {
     size_t sent = writes == shortAt ? n-1 : n;
     if(sink && writes > 1){
       if(http10 || writes % 3 == 0){
+        if(writes == stallAt) stall = 10000;
         hostMillis += std::min(stall, timeout);
         if(stall >= timeout) sent = 0;
         sink->append(data, sent);
@@ -111,7 +114,7 @@ class HostWebServer {
     _client.sink = &content;
     _client.stall = millisPerChunk;
     _client.disconnectAfter = sendsBeforeGone;
-    header = _client.http10 ? "HTTP/1.0 200 OK\r\n\r\n" : "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    header = _client.http10 ? "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n" : "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     return !_client.http10;
   }
   HostClient& client() { return _client; }
@@ -211,5 +214,6 @@ class PVoutput_uploader {
   void getStatusJson(JsonObject& s) { s["id"] = "PVoutput"; s["status"] = "stopped"; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
-inline int logReadKey(IotaLogRecord* r) { return Current_log.readKey(r); }   // history log not open
+inline unsigned hostReadMs = 0;
+inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open
 inline uint32_t logFirstKey() { return Current_log.firstKey(); }

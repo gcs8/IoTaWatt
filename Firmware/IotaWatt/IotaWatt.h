@@ -84,7 +84,15 @@ class IotaWebServer : public ESP8266WebServer {
 public:
   using ESP8266WebServer::ESP8266WebServer;
   bool streamHeader(String& header, const char* type){
-    if(!_currentVersion) keepAlive(false);  // HTTP/1.0: close-delimited
+    if(!_currentVersion){ // close-delimited, without changing the server's keep-alive flag
+      header = F("HTTP/1.0 200 OK\r\nContent-Type: ");
+      header += FPSTR(type);
+      header += F("\r\nConnection: close\r\n");
+      header += _responseHeaders;
+      _responseHeaders = "";
+      header += F("\r\n");
+      return false;
+    }
     setContentLength(CONTENT_LENGTH_UNKNOWN);
     _prepareHeader(header, 200, type, 0);
     bool chunked = _chunked;
