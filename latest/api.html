@@ -1,0 +1,276 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTP API for integrations &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="HTTPS Proxy Server" href="HTTPSproxy.html" />
+    <link rel="prev" title="Query API" href="query.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">HTTP API for integrations</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#data-plane-and-control-plane">Data plane and control plane</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#data-plane-endpoints">Data plane endpoints</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#status"><code class="docutils literal notranslate"><span class="pre">/status</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#query"><code class="docutils literal notranslate"><span class="pre">/query</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#feed-list-json-and-feed-data-json"><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#errors-and-admission-limits">Errors and admission limits</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#compatibility">Compatibility</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">HTTP API for integrations</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/api.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="http-api-for-integrations">
+<h1>HTTP API for integrations<a class="headerlink" href="#http-api-for-integrations" title="Link to this heading"></a></h1>
+<p>This page documents the read-only HTTP endpoints used by Home Assistant,
+Node-RED, Telegraf, and custom scripts.</p>
+<section id="data-plane-and-control-plane">
+<h2>Data plane and control plane<a class="headerlink" href="#data-plane-and-control-plane" title="Link to this heading"></a></h2>
+<p>The HTTP server separates two endpoint groups:</p>
+<ul class="simple">
+<li><p><strong>Data plane.</strong> Read-only endpoints for measurements and device status
+(<code class="docutils literal notranslate"><span class="pre">/status</span></code>, <code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code>). These
+never return configuration secrets, passwords, API keys, or arbitrary files.</p></li>
+<li><p><strong>Control plane.</strong> Configuration, file manager, passwords, commands, and
+firmware update endpoints used by the web UI. Control-plane routes are not a
+stable integration API and reject cross-site browser requests via
+<code class="docutils literal notranslate"><span class="pre">Sec-Fetch-Site</span></code>.</p></li>
+</ul>
+<p>Authentication uses HTTP Digest (<code class="docutils literal notranslate"><span class="pre">qop=auth</span></code>) over plain HTTP:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">user</span></code> accesses the data plane only. Give integrations a <code class="docutils literal notranslate"><span class="pre">user</span></code> login.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">admin</span></code> accesses both planes.</p></li>
+</ul>
+<p>With no admin password set, both planes are open to the network. Set an admin
+password and a separate user password under <strong>Setup -&gt; Passwords</strong> (see
+<a class="reference internal" href="passConfig.html"><span class="doc">Passwords configuration</span></a>).</p>
+</section>
+<section id="data-plane-endpoints">
+<h2>Data plane endpoints<a class="headerlink" href="#data-plane-endpoints" title="Link to this heading"></a></h2>
+<p>All data-plane endpoints accept <code class="docutils literal notranslate"><span class="pre">GET</span></code> requests and return JSON unless noted.</p>
+<section id="status">
+<h3><code class="docutils literal notranslate"><span class="pre">/status</span></code><a class="headerlink" href="#status" title="Link to this heading"></a></h3>
+<p>Streamed in 256-byte chunks. Include one or more query parameters to request
+sections (for example <code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code> or
+<code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code>):</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">stats</span></code>. Firmware <code class="docutils literal notranslate"><span class="pre">version</span></code> (<code class="docutils literal notranslate"><span class="pre">26_12_00</span></code> for the first release), <code class="docutils literal notranslate"><span class="pre">build</span></code> (git
+commit hash), <code class="docutils literal notranslate"><span class="pre">product</span></code> (<code class="docutils literal notranslate"><span class="pre">IoTaWatt</span> <span class="pre">Steadfast</span></code>),
+<code class="docutils literal notranslate"><span class="pre">starttime</span></code>, <code class="docutils literal notranslate"><span class="pre">currenttime</span></code>, <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap bytes),
+<code class="docutils literal notranslate"><span class="pre">frequency</span></code>, <code class="docutils literal notranslate"><span class="pre">cyclerate</span></code>, <code class="docutils literal notranslate"><span class="pre">chanrate</span></code>, <code class="docutils literal notranslate"><span class="pre">spi_skips</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_skips</span></code>,
+<code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code>, <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>,
+<code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>, <code class="docutils literal notranslate"><span class="pre">time_source</span></code>, <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>, <code class="docutils literal notranslate"><span class="pre">time_step</span></code>,
+<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>, <code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">log_failed</span></code>, <code class="docutils literal notranslate"><span class="pre">log_pending</span></code>, <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>,
+<code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code>, <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">uptime_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">min_heap</span></code>,
+<code class="docutils literal notranslate"><span class="pre">min_block</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>, <code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>, <code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> (when a valid warm-boot snapshot exists). Requesting
+<code class="docutils literal notranslate"><span class="pre">stats</span></code>, <code class="docutils literal notranslate"><span class="pre">update</span></code>, or bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> also includes top-level update
+trust fields (<code class="docutils literal notranslate"><span class="pre">update_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">update_release_key</span></code>,
+<code class="docutils literal notranslate"><span class="pre">update_persistent_unsigned</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">update_warning</span></code>,
+<code class="docutils literal notranslate"><span class="pre">update_window</span></code>, <code class="docutils literal notranslate"><span class="pre">update_pin</span></code>, <code class="docutils literal notranslate"><span class="pre">update_also_release</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Array of active inputs in channel order. Includes <code class="docutils literal notranslate"><span class="pre">channel</span></code>
+plus voltage fields (<code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>) or power fields (<code class="docutils literal notranslate"><span class="pre">Watts</span></code>
+string, <code class="docutils literal notranslate"><span class="pre">Pf</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>, <code class="docutils literal notranslate"><span class="pre">lastphase</span></code>, optional <code class="docutils literal notranslate"><span class="pre">reversed</span></code>). Includes
+<code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (<code class="docutils literal notranslate"><span class="pre">2</span></code> to <code class="docutils literal notranslate"><span class="pre">6</span></code>) only while a fault is active; omitted on
+healthy channels.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">outputs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">units</span></code>, and <code class="docutils literal notranslate"><span class="pre">value</span></code> (<code class="docutils literal notranslate"><span class="pre">null</span></code> in safe
+mode tier 1).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">wifi</span></code>. <code class="docutils literal notranslate"><span class="pre">connecttime</span></code>, <code class="docutils literal notranslate"><span class="pre">SSID</span></code>, <code class="docutils literal notranslate"><span class="pre">IP</span></code>, <code class="docutils literal notranslate"><span class="pre">setupIP</span></code> (chosen non-LAN
+hotspot gateway IP), <code class="docutils literal notranslate"><span class="pre">channel</span></code>, <code class="docutils literal notranslate"><span class="pre">RSSI</span></code>, and <code class="docutils literal notranslate"><span class="pre">mac</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">datalogs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">id</span></code> (<code class="docutils literal notranslate"><span class="pre">Current</span></code>, <code class="docutils literal notranslate"><span class="pre">History</span></code>, integrators),
+<code class="docutils literal notranslate"><span class="pre">firstkey</span></code>, <code class="docutils literal notranslate"><span class="pre">lastkey</span></code>, <code class="docutils literal notranslate"><span class="pre">size</span></code>, and <code class="docutils literal notranslate"><span class="pre">interval</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">status</span></code> (<code class="docutils literal notranslate"><span class="pre">running</span></code> or <code class="docutils literal notranslate"><span class="pre">stopped</span></code>),
+<code class="docutils literal notranslate"><span class="pre">lastpost</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">message</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">device</span></code>. <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">timediff</span></code>, <code class="docutils literal notranslate"><span class="pre">allowdst</span></code>, and legacy <code class="docutils literal notranslate"><span class="pre">update</span></code>
+(always <code class="docutils literal notranslate"><span class="pre">NONE</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code>, and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>.</p></li>
+</ul>
+</section>
+<section id="query">
+<h3><code class="docutils literal notranslate"><span class="pre">/query</span></code><a class="headerlink" href="#query" title="Link to this heading"></a></h3>
+<p>Returns historical data in JSON or CSV. See <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for all parameters.
+Key limits and protections:</p>
+<ul class="simple">
+<li><p>Maximum 64 columns, 4,096-byte <code class="docutils literal notranslate"><span class="pre">select</span></code> argument, 128 bytes per selector.</p></li>
+<li><p>Minimum <code class="docutils literal notranslate"><span class="pre">group</span></code> is 5 seconds (<code class="docutils literal notranslate"><span class="pre">group=1s</span></code> to <code class="docutils literal notranslate"><span class="pre">4s</span></code> return <code class="docutils literal notranslate"><span class="pre">400</span></code>).</p></li>
+<li><p>Streamed with a 3-second per-chunk stall timeout and a 60-second soft budget.</p></li>
+<li><p>Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
+<code class="docutils literal notranslate"><span class="pre">503</span></code> with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>. Unreadable mid-stream boundaries emit <code class="docutils literal notranslate"><span class="pre">null</span></code>
+and abort without a final chunk after three consecutive bad groups.</p></li>
+</ul>
+</section>
+<section id="feed-list-json-and-feed-data-json">
+<h3><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code><a class="headerlink" href="#feed-list-json-and-feed-data-json" title="Link to this heading"></a></h3>
+<p>Emoncms-compatible feed endpoints kept for external clients (Graph+ was removed
+from the web UI, not these APIs):</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> streams the feed catalog (<code class="docutils literal notranslate"><span class="pre">id</span></code> with <code class="docutils literal notranslate"><span class="pre">IV</span></code>, <code class="docutils literal notranslate"><span class="pre">IP</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">IE</span></code> prefix, <code class="docutils literal notranslate"><span class="pre">tag</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code>) and aborts the connection without a final
+chunk if JSON allocation fails.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/feed/data.json?id=&lt;id&gt;[,&lt;id&gt;...]&amp;start=&lt;ms&gt;&amp;end=&lt;ms&gt;&amp;interval=&lt;s&gt;</span></code> (or
+<code class="docutils literal notranslate"><span class="pre">mode=daily|weekly|monthly|yearly</span></code>) validates bare and bracketed ID lists
+before allocating (empty entries, malformed brackets, and invalid prefixes
+return <code class="docutils literal notranslate"><span class="pre">400</span></code>; unknown names with valid prefixes yield <code class="docutils literal notranslate"><span class="pre">null</span></code>). Bounds:
+at most 64 IDs, 2,048 decoded ID bytes, 2,001 inclusive rows, and 8,192
+values (rows times IDs). Larger requests return <code class="docutils literal notranslate"><span class="pre">400</span></code>. Times are unsigned
+(past 2038 safe), out-of-range points return <code class="docutils literal notranslate"><span class="pre">null</span></code>, and missing
+<code class="docutils literal notranslate"><span class="pre">interval</span></code>/<code class="docutils literal notranslate"><span class="pre">mode</span></code> returns <code class="docutils literal notranslate"><span class="pre">400</span></code>.</p></li>
+</ul>
+<p>Both feed routes enforce heavy-request memory and per-IP rate admission.</p>
+</section>
+</section>
+<section id="errors-and-admission-limits">
+<h2>Errors and admission limits<a class="headerlink" href="#errors-and-admission-limits" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>. Bad request or exceeded query/feed parameter limits.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">401</span></code>. Login required (Digest challenge in <code class="docutils literal notranslate"><span class="pre">WWW-Authenticate</span></code>). Unauthenticated
+requests with bodies are rejected before reading the body and closed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">413</span></code>. Request body too large (over 1 KB on data-plane paths, over 16 KiB
+for config uploads, about 24 KB on other non-upload routes, or chunked body).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">503</span></code>. Busy or unavailable. Wait for <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> seconds and retry.</p>
+<ul>
+<li><p><strong>Light admission</strong> (<code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/status</span></code> without <code class="docutils literal notranslate"><span class="pre">stats</span></code>).
+Requires free heap above the 6,000 B floor and a largest free block of at
+least 2,048 B.</p></li>
+<li><p><strong>Heavy admission</strong> (<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>, directories,
+multipart uploads). Requires at least 10,000 B free heap and a 4,096 B
+largest block.</p></li>
+<li><p><strong>Recovery hold.</strong> Admission reopens after 3 seconds continuously above the
+active thresholds.</p></li>
+<li><p><strong>Per-IP rate limit.</strong> Each caller IP may send 10 heavy requests back to
+back, then 1 per 400 ms. <code class="docutils literal notranslate"><span class="pre">401</span></code> Digest challenges do not spend tokens.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="compatibility">
+<h2>Compatibility<a class="headerlink" href="#compatibility" title="Link to this heading"></a></h2>
+<p>The data plane preserves existing field names and shapes. Native host tests pin
+Home Assistant’s exact requests (<code class="docutils literal notranslate"><span class="pre">/status?wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code>, and its <code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code> shapes) and verify
+byte-identical response bodies.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="query.html" class="btn btn-neutral float-left" title="Query API" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="HTTPSproxy.html" class="btn btn-neutral float-right" title="HTTPS Proxy Server" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

@@ -1,0 +1,305 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Troubleshooting &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="iotawatt.local" href="dotlocal.html" />
+    <link rel="prev" title="Message log" href="messageLog.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Troubleshooting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#led-indicator">LED indicator</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#steady-and-setup-states">Steady and setup states</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#red-only-error-flash-codes">Red-only error flash codes</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#data-log-damage-and-recovery">Data log damage and recovery</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#clock-ahead-of-logs-log-ahead">Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#safe-mode-after-recurring-resets">Safe mode after recurring resets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#locked-credentials-recovery">Locked credentials recovery</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#web-pages-and-http-errors">Web pages and HTTP errors</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#broken-sd-web-ui-override">Broken SD web UI override</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#http-503-busy-try-again-shortly">HTTP 503 (“Busy, try again shortly”)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#firmware-upload-pauses-logging">Firmware upload pauses logging</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Troubleshooting</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/troubleshooting.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="troubleshooting">
+<h1>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading"></a></h1>
+<section id="led-indicator">
+<h2>LED indicator<a class="headerlink" href="#led-indicator" title="Link to this heading"></a></h2>
+<p>IoTaWatt has a bi-color external LED (red and green). In this fork, the green
+LED shares GPIO0 with the ADC0 chip-select line, so the error timer drives only
+the red LED. <strong>Diagnostic flash codes therefore differ from upstream
+IoTaWatt.</strong></p>
+<section id="steady-and-setup-states">
+<h3>Steady and setup states<a class="headerlink" href="#steady-and-setup-states" title="Link to this heading"></a></h3>
+<ul class="simple">
+<li><p><strong>Steady dull green.</strong> Normal operation with Wi-Fi connected and the
+real-time clock running.</p></li>
+<li><p><strong>Steady dull red.</strong> Normal sampling, but either Wi-Fi is disconnected or the
+real-time clock is not running. Check whether the web interface opens from
+the LAN. If it opens, check RTC status on <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a> (the CR1220 battery
+or NTP connectivity). If it does not open, see <a class="reference internal" href="connectWiFi.html"><span class="doc">Connecting to WiFi</span></a>.</p></li>
+<li><p><strong>Pulsing red over green.</strong> The setup hotspot is open while sampling
+continues. See <a class="reference internal" href="connectWiFi.html"><span class="doc">Connecting to WiFi</span></a> for when the hotspot opens and how to join
+it.</p></li>
+<li><p><strong>Not illuminated.</strong> Check the 5 V DC USB power supply and cable. Try another
+power supply before suspecting hardware failure.</p></li>
+</ul>
+</section>
+<section id="red-only-error-flash-codes">
+<h3>Red-only error flash codes<a class="headerlink" href="#red-only-error-flash-codes" title="Link to this heading"></a></h3>
+<p>Count the red flashes between pauses:</p>
+<ul class="simple">
+<li><p><strong>1 red flash.</strong> No configuration file found on the SD card. Check that the
+card is seated and has a valid configuration (<code class="docutils literal notranslate"><span class="pre">/iotawatt/config.a</span></code>/<code class="docutils literal notranslate"><span class="pre">.b</span></code>
+or legacy <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>).</p></li>
+<li><p><strong>2 red flashes.</strong> SD card initialization failed. Startup tries 25, 8, and
+4 MHz and retries once a minute without blocking the web server. While no
+card is mounted, the unit serves embedded UI pages and <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> but
+refuses maintenance writes. Power off, reseat the card, or test the card in a
+computer.</p></li>
+<li><p><strong>3 red flashes.</strong> Fatal halt. Inspect the message log or connect a 115200
+baud USB serial terminal for boot diagnostics.</p></li>
+<li><p><strong>4 red flashes.</strong> Configuration could not be parsed. An authenticated admin
+can download the stored bytes via <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/config.txt</span></code> and upload a repaired
+file (using the <code class="docutils literal notranslate"><span class="pre">X-configSHA256</span></code> header), or inspect the card on a
+computer.</p></li>
+<li><p><strong>5 red flashes.</strong> Diagnostic log dump (reserved).</p></li>
+</ul>
+<p>Unlike upstream firmware, this fork never shows a continuous alternating
+red-green auto-update sequence. If you see alternating red-green blinks, the
+unit is running upstream firmware.</p>
+</section>
+</section>
+<section id="data-log-damage-and-recovery">
+<h2>Data log damage and recovery<a class="headerlink" href="#data-log-damage-and-recovery" title="Link to this heading"></a></h2>
+<p>This fork never auto-deletes a damaged data log. If <code class="docutils literal notranslate"><span class="pre">Current</span></code> or <code class="docutils literal notranslate"><span class="pre">History</span></code>
+cannot establish valid bounds at boot or during recovery, the firmware
+quarantines the file by renaming it aside and starts a fresh log (or disables
+writes if the rename fails). You can inspect quarantined files on a computer.</p>
+</section>
+<section id="clock-ahead-of-logs-log-ahead">
+<h2>Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)<a class="headerlink" href="#clock-ahead-of-logs-log-ahead" title="Link to this heading"></a></h2>
+<p>If a log’s newest timestamp is more than 60 seconds ahead of device UTC time,
+<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> sets <code class="docutils literal notranslate"><span class="pre">log_ahead:</span> <span class="pre">true</span></code> and the logger pauses writes until
+time catches up. If <code class="docutils literal notranslate"><span class="pre">log_ahead</span></code> persists for seven days while corroborated
+NTP (<code class="docutils literal notranslate"><span class="pre">ntp2</span></code>) and a trusted RTC agree, the firmware automatically
+quarantine-rotates History, configured integration logs, and Current using a
+<code class="docutils literal notranslate"><span class="pre">.ahead-&lt;utc&gt;</span></code> suffix and restarts.</p>
+<p>An authenticated admin can rotate earlier with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?rotatelogs=yes</span></code>.
+No log files are deleted.</p>
+</section>
+<section id="safe-mode-after-recurring-resets">
+<h2>Safe mode after recurring resets<a class="headerlink" href="#safe-mode-after-recurring-resets" title="Link to this heading"></a></h2>
+<p>Watchdog and exception resets log the reset reason and trace and resume booting
+instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
+failed boots and recovery tiers:</p>
+<ul class="simple">
+<li><p><strong>Tier 0 (Normal).</strong> All services enabled. Ten minutes of continuous healthy
+progress clears the crash streak.</p></li>
+<li><p><strong>Tier 1 (Restricted).</strong> Entered after three consecutive failed boots.
+Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
+pages, and signed firmware updates stay available. Uploaders pause (still
+honoring stop/remove), <code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code> return HTTP 503 with
+<code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>, and <code class="docutils literal notranslate"><span class="pre">/status?outputs</span></code> retains output names and units with
+<code class="docutils literal notranslate"><span class="pre">null</span></code> values.</p></li>
+<li><p><strong>Tier 2 (Query trial).</strong> Entered automatically after 30 healthy minutes in
+Restricted mode. Re-enables queries for a 10-minute trial.</p></li>
+<li><p><strong>Tier 3 (Uploader trial).</strong> Entered after 10 healthy minutes in tier 2.
+Re-enables uploaders for a 10-minute trial before returning to tier 0.</p></li>
+</ul>
+<p>If a trial crashes, the unit returns to Restricted mode and backs off the next
+wait (30, 60, 120, 240, then 360 minutes). An authenticated admin can advance
+one trial immediately with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?safemode=exit</span></code>. Inspect
+<code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code>, <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>, <code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>,
+and <code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> in <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>.</p>
+</section>
+<section id="locked-credentials-recovery">
+<h2>Locked credentials recovery<a class="headerlink" href="#locked-credentials-recovery" title="Link to this heading"></a></h2>
+<p>Passwords live in preallocated A/B slots (<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and
+<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>) paired with an append-only “auth configured” marker in
+ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
+slot next to a missing or unfinished peer, or missing slots while the flash
+marker is set locks every authenticated route (including the password page) so
+SD damage never fails open.</p>
+<p>Recovery requires physical access:</p>
+<ol class="arabic simple">
+<li><p>Power off the unit and put the SD card in a computer. Image the card first
+if you need its data.</p></li>
+<li><p>Delete <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>. Also delete
+<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.txt</span></code> unless you want that legacy password imported.
+Reinsert the card.</p></li>
+<li><p>Connect USB, open a serial terminal at 115200 baud, and power up.</p></li>
+<li><p>Send the exact line <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> and press Enter (if nothing prints, press
+Enter once and type it again).</p></li>
+<li><p>The unit replies <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">cleared</span></code>, logs the event, and reloads
+credentials. With no auth files present it opens like a new unit. Set an
+admin password immediately.</p></li>
+</ol>
+<p><code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> refuses to clear the marker while a valid auth slot exists on
+the card (replying <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">kept</span></code>) and cannot unlock damaged slots.</p>
+</section>
+<section id="web-pages-and-http-errors">
+<h2>Web pages and HTTP errors<a class="headerlink" href="#web-pages-and-http-errors" title="Link to this heading"></a></h2>
+<section id="broken-sd-web-ui-override">
+<h3>Broken SD web UI override<a class="headerlink" href="#broken-sd-web-ui-override" title="Link to this heading"></a></h3>
+<p>The web pages are built into firmware flash. If <strong>Use web UI files from SD
+card</strong> is enabled under <strong>Setup -&gt; Device</strong> and a file on the card is broken or
+stale, open <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/?ui=embedded</span></code> to load the built-in pages, then
+turn the SD override off.</p>
+</section>
+<section id="http-503-busy-try-again-shortly">
+<h3>HTTP 503 (“Busy, try again shortly”)<a class="headerlink" href="#http-503-busy-try-again-shortly" title="Link to this heading"></a></h3>
+<p>The firmware answers HTTP 503 with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> instead of exhausting heap
+or returning corrupted data:</p>
+<ul class="simple">
+<li><p><strong>Memory admission.</strong> Above the 6,000 B absolute heap floor, light
+<code class="docutils literal notranslate"><span class="pre">/status</span></code> (without <code class="docutils literal notranslate"><span class="pre">stats</span></code>) and <code class="docutils literal notranslate"><span class="pre">/query</span></code> require at least a 2,048 B
+largest free block. Heavy routes (<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>, directory
+listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
+block. Admission reopens after 3 seconds above those thresholds.</p></li>
+<li><p><strong>Per-client rate limit.</strong> Each caller IP gets a burst of 10 heavy requests,
+refilling 1 per 400 ms (401 Digest challenges do not consume tokens).</p></li>
+<li><p><strong>Safe mode or unreadable log bounds.</strong> <code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code> return 503
+in safe mode tier 1, or when the clock, config, or requested log endpoint
+cannot be read.</p></li>
+</ul>
+<p>Clients that retry (including Home Assistant) recover automatically. For custom
+scripts, honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> and slow down polling. See <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>.</p>
+</section>
+<section id="firmware-upload-pauses-logging">
+<h3>Firmware upload pauses logging<a class="headerlink" href="#firmware-upload-pauses-logging" title="Link to this heading"></a></h3>
+<p>While a firmware image is uploaded and verified, sampling and logging pause. A
+short data gap during the update is normal. Transfers have a 10-minute datalog
+watchdog lease. If a transfer exceeds that limit, the unit restarts into the
+previous firmware with nothing half-installed; upload again over a better link.</p>
+</section>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="messageLog.html" class="btn btn-neutral float-left" title="Message log" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="dotlocal.html" class="btn btn-neutral float-right" title="iotawatt.local" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

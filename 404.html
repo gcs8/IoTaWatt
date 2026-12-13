@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Not found</title>
+<script>
+  // /<repo>/<version>/<page>: a version without its own docs gets the same page under latest/.
+  var base = "/IoTaWatt/", p = location.pathname;
+  if (p.indexOf(base) == 0) {
+    var rest = p.slice(base.length), slash = rest.indexOf("/");
+    var version = slash < 0 ? rest : rest.slice(0, slash), page = slash < 0 ? "" : rest.slice(slash + 1);
+    if (version && version != "latest") location.replace(base + "latest/" + page + location.search + location.hash);
+  }
+</script>
+<p>Page not found. <a href="/IoTaWatt/latest/">IoTaWatt Steadfast documentation</a></p>

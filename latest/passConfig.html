@@ -1,0 +1,210 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Passwords configuration &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Backup and restore" href="backupRestore.html" />
+    <link rel="prev" title="Home Assistant" href="homeAssistant.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Setting up Passwords</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#administrative-login">Administrative login</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#user-login">User login</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#unrestricted-lan-access">Unrestricted LAN access</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#fail-closed-credential-storage">Fail-closed credential storage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#request-enforcement">Request enforcement</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#setting-and-changing-passwords">Setting and changing passwords</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Passwords configuration</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/passConfig.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="passwords-configuration">
+<h1>Passwords configuration<a class="headerlink" href="#passwords-configuration" title="Link to this heading"></a></h1>
+<p>A fresh unit has no login restrictions on reading data or changing settings.
+Set an <strong>admin</strong> password (and optionally a read-only <strong>user</strong> password) on any
+shared network.</p>
+<p>IoTaWatt uses HTTP Digest authentication (<code class="docutils literal notranslate"><span class="pre">qop=auth</span></code>) over plain HTTP. Digest
+protects the password from being sent in cleartext, but it does not encrypt
+traffic or authenticate request bodies. An on-path attacker on the LAN who can
+tamper with an active admin session can still alter requests. Keep the device
+on a trusted LAN and do not expose it directly to the internet.</p>
+<section id="administrative-login">
+<h2>Administrative login<a class="headerlink" href="#administrative-login" title="Link to this heading"></a></h2>
+<p>Setting an <strong>admin</strong> password protects all configuration, file manager,
+password, command, and firmware-update endpoints (the control plane). The
+username is <code class="docutils literal notranslate"><span class="pre">admin</span></code>.</p>
+<p>Record the password securely. IoTaWatt stores only Digest hashes, not the
+plaintext password.</p>
+</section>
+<section id="user-login">
+<h2>User login<a class="headerlink" href="#user-login" title="Link to this heading"></a></h2>
+<p>The optional <strong>user</strong> password grants read-only access for external software
+such as Home Assistant, Node-RED, Telegraf, and scripts. The username is
+<code class="docutils literal notranslate"><span class="pre">user</span></code>. It can read the data plane (<code class="docutils literal notranslate"><span class="pre">/status</span></code>, <code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>) and
+files under <code class="docutils literal notranslate"><span class="pre">/user/</span></code>. It cannot access configuration, passwords, the file
+manager, or admin commands. See <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>.</p>
+</section>
+<section id="unrestricted-lan-access">
+<h2>Unrestricted LAN access<a class="headerlink" href="#unrestricted-lan-access" title="Link to this heading"></a></h2>
+<p>Enabling <strong>Unrestricted LAN access</strong> lets clients on the IoTaWatt’s own IPv4
+subnet read the data plane without a password. Control-plane actions still
+require the <strong>admin</strong> login. Requests from other subnets, VLANs, or routed
+networks still require authentication.</p>
+</section>
+<section id="fail-closed-credential-storage">
+<h2>Fail-closed credential storage<a class="headerlink" href="#fail-closed-credential-storage" title="Link to this heading"></a></h2>
+<p>Passwords are stored in two preallocated 1 KiB A/B slot files
+(<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>) with CRC32 checksums and
+STAGING/COMMITTED headers, paired with an append-only “auth configured” marker
+in ESP flash (bytes 2048 to 4095 of the EEPROM sector). Legacy
+<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.txt</span></code> is imported once at boot and is not updated afterward.</p>
+<p>If a slot is damaged, if a valid slot sits next to a missing or unfinished
+peer, or if slots are missing while the flash marker is set, the unit boots
+locked and refuses every authenticated request rather than failing open. See
+<a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a> for the physical SD and USB <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> recovery
+procedure.</p>
+<p>Keep <code class="docutils literal notranslate"><span class="pre">auth.a</span></code>, <code class="docutils literal notranslate"><span class="pre">auth.b</span></code>, and any legacy <code class="docutils literal notranslate"><span class="pre">auth.txt</span></code> files private because
+they contain password hashes.</p>
+</section>
+<section id="request-enforcement">
+<h2>Request enforcement<a class="headerlink" href="#request-enforcement" title="Link to this heading"></a></h2>
+<p>When an admin password is set, requests without valid credentials receive HTTP
+401 before the body is read, and connections carrying unauthenticated bodies
+are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
+receive HTTP 413). Browser state-changing requests from another web site are
+rejected with HTTP 403 via <code class="docutils literal notranslate"><span class="pre">Sec-Fetch-Site</span></code>.</p>
+</section>
+<section id="setting-and-changing-passwords">
+<h2>Setting and changing passwords<a class="headerlink" href="#setting-and-changing-passwords" title="Link to this heading"></a></h2>
+<p>Open <strong>Setup -&gt; Passwords</strong>, enter an <strong>admin</strong> password and optional <strong>user</strong>
+password, choose whether to enable <strong>Unrestricted LAN access</strong>, and click
+<strong>Save</strong>. Changes take effect immediately.</p>
+<p>Once an admin password is set, changing or clearing passwords requires the
+current admin password. Leaving the new admin password blank disables
+passwords. While passwords are set, the device name cannot be changed because
+it is part of the Digest realm hash. Remove passwords, rename the device, and
+set passwords again.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="homeAssistant.html" class="btn btn-neutral float-left" title="Home Assistant" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="backupRestore.html" class="btn btn-neutral float-right" title="Backup and restore" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

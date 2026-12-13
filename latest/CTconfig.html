@@ -1,0 +1,302 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Configuring Power Channels (CTs) &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Device status display" href="status.html" />
+    <link rel="prev" title="Voltage Transformer Configuration" href="VTconfig.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">CT Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#what-is-a-power-channel">What is a power channel?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#connecting-the-cts">Connecting the CTs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configuring-the-input-channels">Configuring the Input Channels</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#generic-ct">Generic CT</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#current-type-ct">Current Type CT</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#voltage-type-ct">Voltage Type CT</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#phase">Phase</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#enable-derived-three-phase">Enable derived three-phase</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Configuring Power Channels (CTs)</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/CTconfig.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="configuring-power-channels-cts">
+<h1>Configuring Power Channels (CTs)<a class="headerlink" href="#configuring-power-channels-cts" title="Link to this heading"></a></h1>
+<section id="what-is-a-power-channel">
+<h2>What is a power channel?<a class="headerlink" href="#what-is-a-power-channel" title="Link to this heading"></a></h2>
+<p>Power channels measure the current flow through a circuit and
+combine that with the reference voltage to determine power,
+expressed in watts, and to accumulate energy used, expressed in watt-hours.
+Current through a circuit is measured indirectly by installing a passive
+sensor, called a <em>current transformer</em> (CT), around one of the conductors
+in the circuit.
+CTs come in a various capacities, physical connection type, and electrical output.</p>
+<p>The good news is that IoTaWatt supports a wide variety of readily available
+CTs, and many can be configured simply by selecting the model from a list.
+CTs are connected with 3.5mm stereo jacks (headphone jacks).
+The CTs that are sold at the <a class="reference external" href="http://stuff.iotawatt.com">IoTaWatt stuff store</a>
+are manufactured with 3.5mm jacks.</p>
+</section>
+<section id="connecting-the-cts">
+<h2>Connecting the CTs<a class="headerlink" href="#connecting-the-cts" title="Link to this heading"></a></h2>
+<p>This tutorial does not cover physical installation of the CTs to your
+electrical circuits. That should be done by someone familiar with
+electrical wiring. Your qualified installer will know how to do this.
+The 3.5mm connectors plug into any of the 14 input channels on the IotaWatt.</p>
+<p>The only additional recommendation is that all of the CTs be oriented
+the same way with respect to current flow.
+Most CTs have an arrow or other marking to aid in consistent orientation.
+Not to worry, in the event some end up backward, IoTaWatt will still work,
+will tell you which ones appear to be backward, and provides a way to correct virtually.</p>
+<p>You can find more detailed information about physical installation of CTs
+in the <a class="reference external" href="CTbasics.html">CT Basics</a> section.</p>
+</section>
+<section id="configuring-the-input-channels">
+<h2>Configuring the Input Channels<a class="headerlink" href="#configuring-the-input-channels" title="Link to this heading"></a></h2>
+<p>At this point, you should have the IoTaWatt up and running with the voltage
+channel connected, configured, and calibrated if necessary.
+You are using the config app in a browser connected to your WiFi network.
+Hover over Setup and click inputs in the dropdown buttons.</p>
+<p>This screen should look familiar. We came here to configure the voltage
+transformer (VT). Now we will configure current transformers (CTs) to other
+inputs. To add or edit the CT specification for an input channel,
+click the channel’s number button. Let’s add a CT to channel Input 1.</p>
+<p>The app enters channel edit mode. Here you specify the model and other
+details about the CT connected to this particular channel.
+But first, it is helpful to name the channel by typing a name in the
+name box. You can just use the default “Input_1” or something more
+meaningful like “Kitchen” or “Living Room” or “Main”.
+We will configure one of our US 120/240V split-phase mains
+as <strong>main_1</strong>.</p>
+<p>The default type is <strong>CT</strong> and that’s correct.</p>
+<p>The next drop-down box is the model of the CT.
+Initially it will be <cite>generic</cite>,
+Click the drop-down list and select the <strong>ECS24200</strong> CT.</p>
+<p>Notice that after selecting a specific device from the table,
+the input fields for “turns” and “phase” disappear.
+That’s because those values are known for the listed CTs.
+If you have a CT that is not found in the list,
+you will need specify the “generic” entry and
+provide the turns-ratio and phase-lead for that CT.
+see <a class="reference internal" href="#generic-ct">generic CT</a> below.</p>
+<p>There are check-boxes to further configure the CT.
+Most of the time, these will not be used, but there are circumstances
+where you would check one or more of them. If you hover on the <strong>!</strong>
+next to each, a brief description will appear. They are explained below:</p>
+<dl class="simple">
+<dt><strong>Allow negative power value</strong></dt><dd><p>This is typically checked only for mains in an installation with
+grid-tied solar (net-metering).  Checking this box tells IoTaWatt
+that it is normal for current to flow backward through this circuit,
+as when a PV system creates more power than you are using locally
+and the balance is “exported” to the grid.  When you check this
+box you are affirming that the CT is installed correctly and that
+negative power should not be automatically “corrected” to positive.</p>
+</dd>
+<dt><strong>Double</strong></dt><dd><p>In North American split-phase power systems (120V/240V),
+all circuits are assumed to be 120V.  When this option is selected,
+power will be computed using double the value of the
+reference voltage, or nominally 240V.
+Use this for 240V circuits where one CT has been applied to one
+of the conductors and there is no neutral (white) wire used by the
+appliance. Typical circuits would be Water Heater, Water Pump,
+Mini-Split Heat-Pump. There are other ways to monitor
+240V circuits as well.</p>
+</dd>
+<dt><strong>Reverse</strong></dt><dd><p>Sometimes a CT is installed backwards with respect to normal
+current flow.
+IoTaWatt will sense this and correct automatically in single-phase
+power systems. It will correct the negative value automatically and
+indicate so in the status display with a little ↺ symbol. Selecting
+this option will virtually reverse the CT as if it were oriented
+correctly, obviating the need to physically reverse it.
+Doing so can be safer and/or easier, especially with solid core CTs.
+While merely convenient for single-phase systems, correct orientation
+is a necessity in three-phase installations because the IoTaWatt
+cannot automatically sense a reversed CT and correct for it.</p>
+</dd>
+</dl>
+<p>Press Save to finish.</p>
+<p>That’s it.  The screen returns to the complete list of inputs where you
+can add more channels or change the configuration of existing inputs.
+Each time you press save, the new configuration is sent to IoTaWatt
+and the changes take effect immediately. If the CTs are installed
+and connected, you will can see the power displayed in the
+Input Channel <a class="reference external" href="status.html">Status screen</a>.</p>
+<p>When you have configured all of the CTs connected to the IoTaWatt,
+basic configuration is complete.
+Click the Status button to see the IoTaWatt in action.</p>
+<p>The following additional information may provide guidance for more advanced installations.</p>
+</section>
+<section id="generic-ct">
+<h2>Generic CT<a class="headerlink" href="#generic-ct" title="Link to this heading"></a></h2>
+<p>We just configured a <em>Current Type</em> CT that was of a model known to
+IoTaWatt. If your particular CT is not one of the dropdown models,
+you will need to describe the <strong>generic</strong> parameters.
+You will recall that this is the initial model designation for a
+CT when a new channel is added. Its also a drop-down choice when
+editing a CT channel. With this model selected,
+you must specify additional information depending on the type of CT:</p>
+<section id="current-type-ct">
+<h3>Current Type CT<a class="headerlink" href="#current-type-ct" title="Link to this heading"></a></h3>
+<p>Current type CTs are the most common type of CT used with IoTaWatt and
+all of the CTs available in the IoTaWatt <em>Stuff</em> Store are of this type.
+They are typically described by the ratio of the maximum primary current
+that they can measure and the corresponding secondary current
+that will be produced, as in 200A:50mA. For these CTs,
+you will be asked to specify the “Turns:”.
+This is the ratio of primary current/secondary current.
+So that 100A:50mA described above would be 100/.050 = 2000 turns.</p>
+</section>
+<section id="voltage-type-ct">
+<h3>Voltage Type CT<a class="headerlink" href="#voltage-type-ct" title="Link to this heading"></a></h3>
+<p>Voltage type CTs are typically described with an output in volts (V) and
+have an internal burden resistor that causes them to produce an output
+voltage rather than current.  They are connected to a modified IoTaWatt
+input that has had the internal burden resistor removed and specified as zero
+in the device configuration burden menu.  IoTaWatt will ask for a <strong>Cal</strong>
+factor. This is the primary current in amps that corresponds to 1 volt
+of output from the CT. An example of this is the SCT013-050 from YHDC.
+It is marked 50A/1V, so the <strong>Cal</strong> is 50.  Simple enough.</p>
+</section>
+<section id="phase">
+<h3>Phase<a class="headerlink" href="#phase" title="Link to this heading"></a></h3>
+<p>Both of the generic CT types above will also provide a place to specify
+<strong>Phase</strong>. Representative samples of the CTs in the model list have been
+tested to determine a phase correction value to compensate for phase
+shift of the transformer. If you have a generic CT a rule of thumb
+would be to use 2.0 for a split core CT (one that snaps onto a wire),
+and 0.2 for solid core CTs (Basically a solid doughnut that you pass
+the conductor through).</p>
+</section>
+</section>
+<section id="enable-derived-three-phase">
+<h2>Enable derived three-phase<a class="headerlink" href="#enable-derived-three-phase" title="Link to this heading"></a></h2>
+<p>This checkbox enables advanced features used to configure inputs in a
+three-phase power system. Refer to the
+section <a class="reference external" href="threePhase.html">Three Phase Power</a> for more information.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="VTconfig.html" class="btn btn-neutral float-left" title="Voltage Transformer Configuration" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="status.html" class="btn btn-neutral float-right" title="Device status display" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

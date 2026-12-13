@@ -1,0 +1,215 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voltage Transformer Configuration &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Configuring Power Channels (CTs)" href="CTconfig.html" />
+    <link rel="prev" title="Device configuration" href="devConfig.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">VT Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#vt-model-selection">VT Model Selection</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#tdc-da-10-09-model-ambiguity">TDC DA-10-09 model ambiguity</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#voltage-calibration">Voltage Calibration</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Voltage Transformer Configuration</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/VTconfig.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="voltage-transformer-configuration">
+<h1>Voltage Transformer Configuration<a class="headerlink" href="#voltage-transformer-configuration" title="Link to this heading"></a></h1>
+<p>A prime component of electrical power is voltage.
+The AC line frequency is the heartbeat of the IoTaWatt.
+A reliable and accurate AC voltage reference is very important.
+You should have installed the device with a 9 Volt AC voltage reference
+transformer (VT) plugged into the channel zero power jack.
+If your initial configuration has this channel pre-configured,
+your LED will be glowing green because it’s rhythmically sampling that voltage.</p>
+<p>Various transformer models produce different voltages,
+and it’s important to ensure that the VT specified
+matches the model that you have installed.
+To do this, select the inputs button in the Setup dropdown menu.</p>
+<p>A list of all of the inputs will be displayed.
+The first entry will be input 0 and a default VT should be configured.
+Check to see if it’s the same as your VT model.
+It’s OK to unplug the VT to check the model number printed on it.</p>
+<p>If your VT model doesn’t match the model that is configured, you can easily change it.
+Click on the input channel 0 button on the left.</p>
+<p>As you can see, the display changes to reveal the details of the input_0 configuration.</p>
+<section id="vt-model-selection">
+<h2>VT Model Selection<a class="headerlink" href="#vt-model-selection" title="Link to this heading"></a></h2>
+<p>If your make and model is listed, select it from the list.
+At this point, you can just click Save and the standard
+calibration for your VT will be used.
+That calibration should be good for all but the most discerning users.
+If you have access to a good voltmeter or other reliable
+high accuracy voltage reference,
+you can fine tune with the calibration procedure below, but for average users,
+you should be good to go on to the next step Adding Power Channel CTs</p>
+<p>If your VT wasn’t listed in the dropdown above,
+the generic entry is a reasonable starting point
+that will get you in the ball park for your 9-12Vac adapter.
+If your country is 230V or 240V select “generic240V”.
+Now you must perform the <a class="reference internal" href="#voltage-calibration">Voltage Calibration</a>  procedure below.</p>
+<section id="tdc-da-10-09-model-ambiguity">
+<h3>TDC DA-10-09 model ambiguity<a class="headerlink" href="#tdc-da-10-09-model-ambiguity" title="Link to this heading"></a></h3>
+<p>There are two different voltage transformers available with the model designation TDC DA-10-09.
+These models are quite different and need to be properly configured.</p>
+</section>
+</section>
+<section id="voltage-calibration">
+<h2>Voltage Calibration<a class="headerlink" href="#voltage-calibration" title="Link to this heading"></a></h2>
+<p>Again, if you are using one of the standard voltage transformers from
+the tables, this step is optional.
+Repeated random tests on the standard US and
+Euro transformers yield excellent calibration right out of the box.</p>
+<p>You will need a halfway decent voltage reference for this step.
+If you don’t have a decent true RMS voltmeter and can’t borrow one,
+go out and get a Kill-a-Watt.
+They cost less than $20 (some libraries lend them out) and
+I’ve found their voltage readings are usually accurate.</p>
+<p>click Calibrate</p>
+<p>Follow the instructions on the page. Increase or decrease the “cal” factor
+until the voltage shown settles down and is a pretty
+good match with your reference meter.
+It’s not possible to match exactly. 0.2V in a
+120V installation is 0.2% variation.
+A good meter accuracy is 1% at best. Just try to get the
+two to dwell around the same set of fractional digits.</p>
+<p>As instructed on the page, click save to record the calibration factor.
+The new calibration factor will take effect immediately.
+Click the Status menu button to display the voltage:</p>
+<p>Wait a few seconds then check that the voltage
+displayed is still in the ball park.
+If not, repeat the calibration procedure.</p>
+<p>Once calibration is complete and verified,
+you will not need to do it again unless you change your VT transformer.
+The IoTaWatt has a very accurate internal calibration reference and will maintain
+its accuracy indefinitely. You should have no further need for the voltmeter.</p>
+<p>Now the device is ready for the next
+step <a class="reference external" href="CTconfig.html">Configuring Power Channel CTs</a></p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="devConfig.html" class="btn btn-neutral float-left" title="Device configuration" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="CTconfig.html" class="btn btn-neutral float-right" title="Configuring Power Channels (CTs)" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

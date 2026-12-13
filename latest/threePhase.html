@@ -1,0 +1,353 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Three-phase Power &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="CT Basics" href="CTbasics.html" />
+    <link rel="prev" title="Firmware update" href="firmwareUpdate.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Three-phase power</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#configuring-derived-reference">Configuring Derived Reference</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#install-and-configure-the-cts">Install and Configure the CTs</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#configure-the-vt">Configure the VT</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#identify-phase-a">Identify Phase A</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#identify-the-other-two-phases">Identify the Other Two Phases</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#configuring-direct-reference">Configuring Direct Reference</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#connecting-additional-vts">Connecting additional VTs</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#configuring-the-voltage-inputs">Configuring the voltage inputs</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#configuring-the-cts">Configuring the CTs</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#branch-circuits">Branch Circuits</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#reporting-power">Reporting Power</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Three-phase Power</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/threePhase.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="three-phase-power">
+<h1>Three-phase Power<a class="headerlink" href="#three-phase-power" title="Link to this heading"></a></h1>
+<p>IoTaWatt has the capability to measure power in polyphase systems.
+In the interest of keeping the user interface simple for the majority
+of users who have single phase power, the details are disguised and/or hidden
+until needed. There has been a lot of interest in using IoTaWatt
+for three-phase monitoring, particularly in three phase countries like
+Australia and Germany. For home energy monitoring, the <em>derived reference</em>
+method has been overwhelmingly popular.</p>
+<p>This chapter explains two methods for measuring a so calld “four wire”
+or “wye” system, by far the most common implementation of three-phase.
+IoTaWatt can also be used with “three wire” or “delta” systems using
+different methods.</p>
+<p>As explained in the introductory single phase section,
+a voltage reference is needed to measure real power.
+The challenge with three-phase power is to obtain
+three different voltage/phase reference signals.
+IoTaWatt can do this by two different methods:</p>
+<blockquote>
+<div><p><strong>Derived Reference</strong> uses a single voltage transformer
+and <em>derives</em> a reference voltage/phase for the other two
+phases by numerically shifting the phase of the single
+reference by 120° or 240°. The primary advantage is
+low cost and convenience of installation.
+The disadvantage is that large variations in voltage
+between phases may result in decreased accuracy.</p>
+<p><strong>Direct Reference</strong> uses three discrete voltage transformers
+or VTs, each one plugged into a circuit on a different phase.
+The primary advantage is voltage accuracy, while the
+disadvantages are that the extra VTs add cost, use
+two of the 14 inputs for the additional VTs, and require plugs on each phase
+in proximity to the IoTaWatt.</p>
+</div></blockquote>
+<section id="configuring-derived-reference">
+<h2>Configuring Derived Reference<a class="headerlink" href="#configuring-derived-reference" title="Link to this heading"></a></h2>
+<p>Derived reference uses a single voltage reference VT and <cite>derives</cite>
+the other two signals by phase-shifting.
+While not as exact as direct reference, it produces very good results
+and is the overwhelming choice of residential three-phase users.</p>
+<p>This chapter explains how to configure IoTaWatt to
+use “Derived Reference”. A word of caution:</p>
+<blockquote>
+<div><p><em>There are 36 different combinations of CT orientation
+and phase assignment.  Only one of them is correct.  This simple
+procedure, when followed methodically, will avoid the common pitfalls suffered
+by those who try to stumble on the solution.</em></p>
+</div></blockquote>
+<p>Start by getting the mains installed and configured correctly.  Everything will
+fall together from there.</p>
+<section id="install-and-configure-the-cts">
+<h3>Install and Configure the CTs<a class="headerlink" href="#install-and-configure-the-cts" title="Link to this heading"></a></h3>
+<p>Install the three mains CTs on the incoming three-phase
+lines. If the CTs have an arrow, install them so that the
+arrow points toward the mains breaker. This is very important:</p>
+<blockquote>
+<div><p><em>Be sure to orient all of the CTs the same way
+with respect to source and load. By doing so, you
+reduce the number of possible incorrect solutions to 5.</em></p>
+</div></blockquote>
+<p>Connect the CTs to the IoTaWatt and use the <cite>inputs</cite> setup to
+set the CT model. Check the <em>allow negative values</em> box for each.</p>
+</section>
+<section id="configure-the-vt">
+<h3>Configure the VT<a class="headerlink" href="#configure-the-vt" title="Link to this heading"></a></h3>
+<p>Set up your IoTaWatt with the voltage reference VT on whatever
+phase of the three-phase is convenient. We will call that phase
+A. This is important:</p>
+<blockquote>
+<div><p><em>However you identify your physical phases, IoTaWatt always
+identifies the phase that the VT is connected to as phase A.</em></p>
+</div></blockquote>
+<p>The other two <cite>derived</cite> phases will be phase B and phase C.
+It doesn’t matter which of the physical phases
+your VT is connected to. Your starting point is always A.</p>
+<p>There are color coding schemes for the phases, but they vary widely,
+so no attempt will be made to reconcile these instructions with
+colors or local alphanumerical designations.  If your system uses
+designations A, B and C for the phases, it would avoid confusion if
+the VT could be plugged into your phase A.
+The good news is that you really don’t have to know what
+any of the phases are to complete this setup.</p>
+</section>
+<section id="identify-phase-a">
+<h3>Identify Phase A<a class="headerlink" href="#identify-phase-a" title="Link to this heading"></a></h3>
+<p>For this step, you will need a significant plug-in load, such as
+a hair dryer, toaster, or possibly a high wattage incandescent light.
+As previously stated, Phase A is the phase that the VT is connected to.
+To identify that phase, connect the load to the same
+outlet as the VT.  You may need to temporarily employ a power strip.</p>
+<p>While watching the power draw of the three mains on the IoTaWatt status display,
+switch on the load.  One of the three mains should change.  To be sure,
+switch the load off, then back on several times. The status display is damped,
+so it takes several seconds to settle on the new value.
+This is phase A.</p>
+<p>Note by how much phase A changes when you switch on the load.  You will need
+to know that in the next step.  If phase A is negative and decreases when you
+switch on the load, you can either:</p>
+<blockquote>
+<div><blockquote>
+<div><ul class="simple">
+<li><p>Reverse the VT in it’s socket - or -</p></li>
+<li><p>Check the <cite>reverse</cite> box for <strong>all three</strong> of the mains CTs.</p></li>
+</ul>
+</div></blockquote>
+<p><em>There is now only one correct and one incorrect solution.</em></p>
+</div></blockquote>
+</section>
+<section id="identify-the-other-two-phases">
+<h3>Identify the Other Two Phases<a class="headerlink" href="#identify-the-other-two-phases" title="Link to this heading"></a></h3>
+<p>At the bottom of the input configuration menu,
+Check <cite>Enable derived three-phase</cite>.
+The configured input channels will now have “phase:A”
+appended to their descriptions.</p>
+<p>You know which of the three is the <cite>real</cite> phase A.
+Edit the other two and assign to phase B.</p>
+<p>Locate another outlet that you know or suspect is not on phase A.
+Connect the load and cycle as before.  Notice which main changes.
+If it’s A, try other outlets until one of the other two phases changes
+with the load.</p>
+<p>Note by how much the main changes when you cycled the load.  If it’s the
+same as it was on phase A, then this is phase B, change the remaining
+main to phase C.</p>
+<p>If it is significantly less, closer to half the change that you noted on phase A,
+then this is phase C. Change it to phase C leaving the remaining phase as B.</p>
+<p>Test the load again.  It should increase by the same amount as when it was
+on phase A.</p>
+<p>The derived configuration is now complete. Jump to
+<a class="reference internal" href="#branch-circuits">Branch Circuits</a> below.</p>
+</section>
+</section>
+<section id="configuring-direct-reference">
+<h2>Configuring Direct Reference<a class="headerlink" href="#configuring-direct-reference" title="Link to this heading"></a></h2>
+<section id="connecting-additional-vts">
+<h3>Connecting additional VTs<a class="headerlink" href="#connecting-additional-vts" title="Link to this heading"></a></h3>
+<p>To use Direct Reference three-phase power measurement,
+it’s necessary to install two additional
+VTs (total of three), and to plug each of them into a
+receptacle that is supplied by a unique phase.</p>
+<p>Version 5 of IoTaWatt has plugs to connect the additional VTs.
+This tutorial will assume you have the version 5
+IoTaWatt.</p>
+<p>The additional VTs will plug into two sockets at the rear
+of the unit.  They are labelled VT-13 and VT-14.
+When these are used, the standard channel 13 and 14
+jacks cannot not be used for CTs.</p>
+</section>
+<section id="configuring-the-voltage-inputs">
+<h3>Configuring the voltage inputs<a class="headerlink" href="#configuring-the-voltage-inputs" title="Link to this heading"></a></h3>
+<p>Now the additional VTs can be configured and calibrated.
+Do this in the same way that the first VT was configured.
+Click the channel number, click “VT” then specify the model.
+You can also calibrate the voltage if desired.
+It’s not necessary that the VTs be plugged into their
+eventual phase to calibrate.
+If you have two outlets on any of the phases,
+use those to plug in each VT in turn along with a voltage
+reference while you calibrate. Once calibrated,
+the VTs can be moved to the appropriate phase/socket.</p>
+<p>Name each of the phases to uniquely identify each reference.
+You can use phase_A, phase_B etc.,
+or maybe use the color coding of your system to be more descriptive -
+voltage_red, voltage_black, voltage_blue (US).</p>
+</section>
+<section id="configuring-the-cts">
+<h3>Configuring the CTs<a class="headerlink" href="#configuring-the-cts" title="Link to this heading"></a></h3>
+<p>Now add your mains CTs.
+The twist here is that because more than one VT is configured,
+an additional selection box is displayed to specify
+which VT is associated with the phase of that particular CT.</p>
+<p>Set associated Vref in each CT</p>
+</section>
+</section>
+<section id="branch-circuits">
+<h2>Branch Circuits<a class="headerlink" href="#branch-circuits" title="Link to this heading"></a></h2>
+<p>Like the mains, all of the branch circuit CT should be oriented the same way.
+In panels that observe a color convention for the different phases, it
+should be easy to determine the main, and thus the phase, associated with
+each branch circuit.</p>
+<p>Where the wires are not coded, it will be necessary to trace them back to the main,
+or if it’s a single-phase branch, cycle it and see which main responds.</p>
+<p>North American three-phase panels look very similar to split-phase panels except
+rather than alternate between two split-phases, each side alternates through
+the three phases.</p>
+<p>If using <cite>derived reference</cite>, simply set the corresponding mains phase in
+each branch CT configuration.  If using <cite>direct reference</cite> set the corresponding
+VT in each branch CT.</p>
+</section>
+<section id="reporting-power">
+<h2>Reporting Power<a class="headerlink" href="#reporting-power" title="Link to this heading"></a></h2>
+<p>When all of the VTs and CTs are configured,
+there are several ways to view the power used.
+For circuits and/or loads that use only one phase,
+the power value displayed for that channel should be correct as is.
+If there are devices that use two or three of the phases,
+you must add the power from each of those phases to get total power.
+For each such device, define an output channel and use the calculator
+to specify which channels to add.
+If you are reporting the data to a server,
+the data can be tailored with the calculator to send the single
+combined aggregate power for those devices.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="firmwareUpdate.html" class="btn btn-neutral float-left" title="Firmware update" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="CTbasics.html" class="btn btn-neutral float-right" title="CT Basics" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

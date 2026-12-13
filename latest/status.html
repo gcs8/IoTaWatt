@@ -1,0 +1,222 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Device status display &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Outputs" href="outputs.html" />
+    <link rel="prev" title="Configuring Power Channels (CTs)" href="CTconfig.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Status Display</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#overview">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#inputs-and-outputs">Inputs and outputs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#statistics">Statistics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#uploaders">Uploaders</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#data-logs">Data logs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Device status display</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/status.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="device-status-display">
+<h1>Device status display<a class="headerlink" href="#device-status-display" title="Link to this heading"></a></h1>
+<section id="overview">
+<h2>Overview<a class="headerlink" href="#overview" title="Link to this heading"></a></h2>
+<p>Select <strong>Status</strong> to inspect current readings and device diagnostics in
+expandable sections. The page polls every five seconds while the browser tab is
+visible, pauses polling when the tab is hidden, restarts immediately when you
+reopen Status, and honors server <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> delays.</p>
+<p>The <strong>Inputs/Outputs</strong> section expands by default. Click any section header to
+expand or collapse it.</p>
+</section>
+<section id="inputs-and-outputs">
+<h2>Inputs and outputs<a class="headerlink" href="#inputs-and-outputs" title="Link to this heading"></a></h2>
+<p>This section lists active input channels on the left and configured outputs on
+the right.</p>
+<ul class="simple">
+<li><p>Voltage inputs report <code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, and phase angle.</p></li>
+<li><p>Power inputs report damped <code class="docutils literal notranslate"><span class="pre">Watts</span></code> and power factor (<code class="docutils literal notranslate"><span class="pre">Pf</span></code>) when power is
+sufficient.</p></li>
+<li><p>Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
+Hz, PF). In safe mode tier 1 (Restricted), output names and units remain
+present with <code class="docutils literal notranslate"><span class="pre">null</span></code> values so integrations keep their entity definitions.</p></li>
+</ul>
+<p>If an input has an active sampling fault, <code class="docutils literal notranslate"><span class="pre">/status?inputs</span></code> includes
+<code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (omitted when healthy):</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">2</span></code> (No voltage). Displays zero without counting an ADC fault.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">3</span></code> (SPI busy or timeout). Latched on the third faulty visit without a good
+reading.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">4</span></code> (Implausible bias). Latched on the third faulty visit without a good
+reading.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">5</span></code> (Invalid voltage reference). Rail or inferred supply outside 2.8 to
+3.6 V.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">6</span></code> (No valid cycle). Latched after 128 missed visits without a good sample
+or known zero.</p></li>
+</ul>
+</section>
+<section id="statistics">
+<h2>Statistics<a class="headerlink" href="#statistics" title="Link to this heading"></a></h2>
+<p>The Statistics section and <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> report operating and recovery
+telemetry:</p>
+<ul class="simple">
+<li><p><strong>Firmware and build.</strong> <code class="docutils literal notranslate"><span class="pre">version</span></code> (for example, <code class="docutils literal notranslate"><span class="pre">26_12_00</span></code>), <code class="docutils literal notranslate"><span class="pre">build</span></code>
+(8-character git commit hash, plus <code class="docutils literal notranslate"><span class="pre">+</span></code> if built dirty), and <code class="docutils literal notranslate"><span class="pre">product</span></code>
+(<code class="docutils literal notranslate"><span class="pre">IoTaWatt</span> <span class="pre">Steadfast</span></code>). The web interface shows <code class="docutils literal notranslate"><span class="pre">26.12.00</span></code>.</p></li>
+<li><p><strong>Runtime and memory.</strong> <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap in bytes),
+<code class="docutils literal notranslate"><span class="pre">uptime_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">min_heap</span></code>, and <code class="docutils literal notranslate"><span class="pre">min_block</span></code>.</p></li>
+<li><p><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">cyclerate</span></code> (samples per AC cycle), <code class="docutils literal notranslate"><span class="pre">chanrate</span></code> (AC cycles
+sampled per second), <code class="docutils literal notranslate"><span class="pre">frequency</span></code> (Hz), <code class="docutils literal notranslate"><span class="pre">spi_skips</span></code> (SPI bus refusals and
+timeouts), and <code class="docutils literal notranslate"><span class="pre">sample_skips</span></code> (confirmed ADC faults).</p></li>
+<li><p><strong>Clock and RTC.</strong> <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>, <code class="docutils literal notranslate"><span class="pre">time_source</span></code> (<code class="docutils literal notranslate"><span class="pre">rtc</span></code>,
+<code class="docutils literal notranslate"><span class="pre">rtc_low</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp1</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp2</span></code>, or <code class="docutils literal notranslate"><span class="pre">none</span></code>), <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>,
+<code class="docutils literal notranslate"><span class="pre">time_step</span></code> (recorded for 7 days after any step over 15 minutes),
+<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, and <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code> (also <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>).</p></li>
+<li><p><strong>Storage and logging.</strong> <code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">log_failed</span></code>, <code class="docutils literal notranslate"><span class="pre">log_pending</span></code> (a write
+awaiting retry), and <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code> (seconds since last successful log write).</p></li>
+<li><p><strong>Network.</strong> <code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code> (radio restart attempts since boot).</p></li>
+<li><p><strong>Reset recovery.</strong> <code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code> (0 Normal, 1 Restricted, 2 Query
+trial, 3 Uploader trial), <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>,
+<code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>, <code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>, and <code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> (present after a
+valid warm boot).</p></li>
+<li><p><strong>Update trust.</strong> <code class="docutils literal notranslate"><span class="pre">update_mode</span></code> (<code class="docutils literal notranslate"><span class="pre">signed</span></code>, <code class="docutils literal notranslate"><span class="pre">pinned</span></code>, <code class="docutils literal notranslate"><span class="pre">unsigned</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">locked</span></code>) and warnings when signature checks are disabled or locked.</p></li>
+</ul>
+</section>
+<section id="uploaders">
+<h2>Uploaders<a class="headerlink" href="#uploaders" title="Link to this heading"></a></h2>
+<p>Configured data uploaders (PVOutput, Emoncms, InfluxDB v1/v2; see
+<a class="reference internal" href="uploaders.html"><span class="doc">Uploading to servers</span></a>) appear in this section with their state (<code class="docutils literal notranslate"><span class="pre">running</span></code> or
+<code class="docutils literal notranslate"><span class="pre">stopped</span></code>), last posted timestamp, status messages, and a <strong>Start/Stop</strong>
+button. Start/Stop runs asynchronously; wait for the state to update before
+clicking again.</p>
+</section>
+<section id="data-logs">
+<h2>Data logs<a class="headerlink" href="#data-logs" title="Link to this heading"></a></h2>
+<p>Displays the first entry, last entry, file size, and interval for the Current
+Log (5-second resolution, wrapping ring up to roughly one year), the History
+Log (60-second resolution), and any configured integration logs. Damaged logs
+are quarantined by rename rather than deleted; see <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="CTconfig.html" class="btn btn-neutral float-left" title="Configuring Power Channels (CTs)" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="outputs.html" class="btn btn-neutral float-right" title="Outputs" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

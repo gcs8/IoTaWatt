@@ -1,0 +1,325 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InfluxDB &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Home Assistant" href="homeAssistant.html" />
+    <link rel="prev" title="Emoncms" href="Emoncms.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Configure influxDB</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#influxdb-1-x-and-2-x-differences">InfluxDB 1.x and 2.x differences</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#fork-reliability-and-memory-behavior">Fork reliability and memory behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configure-the-influxdb-uploader">Configure the InfluxDB uploader</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#common-settings">Common settings</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#influxdb-1-x-settings">InfluxDB 1.x settings</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#influxdb-2-x-settings">InfluxDB 2.x settings</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#tag-set-and-field-key">Tag-set and field-key</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#measurements">Measurements</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#variables">Variables</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">InfluxDB</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/influxDB.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="influxdb">
+<h1>InfluxDB<a class="headerlink" href="#influxdb" title="Link to this heading"></a></h1>
+<p>IoTaWatt uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
+the InfluxDB HTTP line protocol at intervals from 5 seconds to 1 hour. Local SD
+logging continues regardless of network or server outages, and the uploader
+catches up from the local log once the server returns.</p>
+<section id="influxdb-1-x-and-2-x-differences">
+<h2>InfluxDB 1.x and 2.x differences<a class="headerlink" href="#influxdb-1-x-and-2-x-differences" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Authentication.</strong> InfluxDB 1.x uses optional HTTP Basic username and
+password. InfluxDB 2.x uses an API token.</p></li>
+<li><p><strong>Storage target.</strong> InfluxDB 1.x writes to a <code class="docutils literal notranslate"><span class="pre">database</span></code> (and optional
+retention policy). InfluxDB 2.x writes to a <code class="docutils literal notranslate"><span class="pre">bucket</span></code> under an
+<code class="docutils literal notranslate"><span class="pre">organization</span> <span class="pre">ID</span></code>.</p></li>
+<li><p><strong>Resume query.</strong> InfluxDB 1.x queries last posted time with InfluxQL.
+InfluxDB 2.x uses Flux.</p></li>
+</ul>
+</section>
+<section id="fork-reliability-and-memory-behavior">
+<h2>Fork reliability and memory behavior<a class="headerlink" href="#fork-reliability-and-memory-behavior" title="Link to this heading"></a></h2>
+<p>This fork adds several protections to both InfluxDB v1 and v2 uploaders:</p>
+<ul class="simple">
+<li><p><strong>Valid-time gate.</strong> Uploaders wait until device time is valid before
+querying resume positions or posting points.</p></li>
+<li><p><strong>Bounded streaming backlogs.</strong> Backlogs stream as independently acknowledged
+HTTP POSTs of at most 768 bytes (not HTTP chunked transfer encoding). Wide
+timestamps split across field boundaries; InfluxDB merges fields sharing the
+same series and timestamp.</p></li>
+<li><p><strong>Bounded substitution and filters.</strong> Expanded measurement, tag, and field
+strings are capped at 320 bytes with up to 16 tags. Long Flux filters are
+split. Empty expansions fail configuration validation with a diagnostic, and
+rejected config revisions stop the service rather than running partially
+applied settings.</p></li>
+<li><p><strong>Failure backoff and HTTP 400/422 isolation.</strong> Exponential failure delays
+cap at 300 seconds. Generic HTTP 400 or 422 errors retain the backlog.
+Point-specific errors shed optional heap telemetry first, isolate failing
+outputs after repeated mixed rejects, remember up to 8 bad output keys by
+stable config index, and re-probe each isolated output every 24 hours. A 204
+response restores the output immediately.</p></li>
+<li><p><strong>Log read errors and non-finite values.</strong> Unreadable SD log boundaries are
+retried with 1 to 32 second backoff and skipped only when the log tail is
+proven healthy. Non-finite script results are omitted instead of sending
+invalid line protocol.</p></li>
+<li><p><strong>Multi-output restart replay.</strong> Multi-output configurations replay the
+newest discovered timestamp on startup so sibling fields are not dropped
+after an interrupted split POST or isolated probe.</p></li>
+</ul>
+</section>
+<section id="configure-the-influxdb-uploader">
+<h2>Configure the InfluxDB uploader<a class="headerlink" href="#configure-the-influxdb-uploader" title="Link to this heading"></a></h2>
+<p>Open <strong>Setup -&gt; Data uploaders</strong> and choose <strong>InfluxDB</strong> (v1) or
+<strong>InfluxDB2</strong> (v2).</p>
+<section id="common-settings">
+<h3>Common settings<a class="headerlink" href="#common-settings" title="Link to this heading"></a></h3>
+<ul>
+<li><p><strong>Post interval.</strong> Seconds per data point, from 5 to 3600 in 5-second steps.
+Choose a factor or multiple of 60 (5, 10, 15, 20, 30, 60, 120).</p></li>
+<li><p><strong>Bulk send.</strong> Number of intervals combined before sending. Larger values
+reduce HTTP overhead while increasing dashboard lag. Local SD logs are
+unaffected.</p></li>
+<li><p><strong>Server URL.</strong> Hostname or IP with optional port (defaults to 8086 for v1).
+<code class="docutils literal notranslate"><span class="pre">https://</span></code> URLs require configuring <a class="reference internal" href="HTTPSproxy.html"><span class="doc">HTTPS Proxy Server</span></a>.</p></li>
+<li><p><strong>Upload history from.</strong> Starting date for a new measurement set. On startup,
+IoTaWatt queries the server for the last timestamp matching the first
+tag-set:</p>
+<table class="docutils align-default" id="id1">
+<caption><span class="caption-text">Resume behavior</span><a class="headerlink" href="#id1" title="Link to this table"></a></caption>
+<thead>
+<tr class="row-odd"><th class="head"><p>Condition</p></th>
+<th class="head"><p>Begin date specified</p></th>
+<th class="head"><p>Begin date not specified</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>New measurement set</p></td>
+<td><p>Begin date 00:00</p></td>
+<td><p>Current date/time</p></td>
+</tr>
+<tr class="row-odd"><td><p>Existing measurement set</p></td>
+<td><p>Greater of last entry or begin date</p></td>
+<td><p>Last entry date/time</p></td>
+</tr>
+</tbody>
+</table>
+</li>
+<li><p><strong>Measurement.</strong> Static string or variable expression (defaults to
+<code class="docutils literal notranslate"><span class="pre">$name</span></code>).</p></li>
+</ul>
+</section>
+<section id="influxdb-1-x-settings">
+<h3>InfluxDB 1.x settings<a class="headerlink" href="#influxdb-1-x-settings" title="Link to this heading"></a></h3>
+<ul class="simple">
+<li><p><strong>Database.</strong> Target database name (must exist in InfluxDB).</p></li>
+<li><p><strong>Retention policy.</strong> Optional retention policy name (must exist in
+InfluxDB).</p></li>
+<li><p><strong>Username / password.</strong> Optional Basic auth credentials.</p></li>
+</ul>
+</section>
+<section id="influxdb-2-x-settings">
+<h3>InfluxDB 2.x settings<a class="headerlink" href="#influxdb-2-x-settings" title="Link to this heading"></a></h3>
+<ul class="simple">
+<li><p><strong>Bucket.</strong> Target bucket name.</p></li>
+<li><p><strong>Organization ID.</strong> 16-hex-digit organization identifier from the InfluxDB
+UI (<strong>About</strong>).</p></li>
+<li><p><strong>Authorization token.</strong> Read/write API token for the target bucket.</p></li>
+</ul>
+</section>
+</section>
+<section id="tag-set-and-field-key">
+<h2>Tag-set and field-key<a class="headerlink" href="#tag-set-and-field-key" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Tag-set.</strong> Optional <code class="docutils literal notranslate"><span class="pre">key=value</span></code> pairs indexed by InfluxDB. The first tag
+identifies this device’s series during resume queries; include a unique
+device tag if multiple IoTaWatt units write to the same database or bucket.</p></li>
+<li><p><strong>Field-key.</strong> Name of the numeric field in each line (defaults to
+<code class="docutils literal notranslate"><span class="pre">value</span></code>). Supports static text and variables.</p></li>
+</ul>
+</section>
+<section id="measurements">
+<h2>Measurements<a class="headerlink" href="#measurements" title="Link to this heading"></a></h2>
+<p>Define output scripts using the calculator editor. Each entry produces line
+protocol:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="o">&lt;</span><span class="n">measurement</span><span class="o">&gt;</span><span class="p">[,</span><span class="n">tag1</span><span class="o">=</span><span class="n">val1</span><span class="p">[,</span><span class="n">tag2</span><span class="o">=</span><span class="n">val2</span><span class="o">...</span><span class="p">]]</span> <span class="o">&lt;</span><span class="n">field</span><span class="o">-</span><span class="n">key</span><span class="o">&gt;=&lt;</span><span class="n">value</span><span class="o">&gt;</span> <span class="o">&lt;</span><span class="n">unix</span><span class="o">-</span><span class="n">time</span><span class="o">&gt;</span>
+</pre></div>
+</div>
+<p>Supported units: <code class="docutils literal notranslate"><span class="pre">watts</span></code> (default), <code class="docutils literal notranslate"><span class="pre">volts</span></code>, <code class="docutils literal notranslate"><span class="pre">VA</span></code>, <code class="docutils literal notranslate"><span class="pre">pf</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>,
+<code class="docutils literal notranslate"><span class="pre">kW</span></code>, <code class="docutils literal notranslate"><span class="pre">Wh</span></code>, <code class="docutils literal notranslate"><span class="pre">kWh</span></code>.</p>
+</section>
+<section id="variables">
+<h2>Variables<a class="headerlink" href="#variables" title="Link to this heading"></a></h2>
+<p>Three variables expand left to right in measurement, tag-value, and field-key
+strings:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">$device</span></code>. Device name from <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">$name</span></code>. Name of the current measurement entry.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">$units</span></code>. Configured unit of the current measurement entry.</p></li>
+</ul>
+<p>Examples for device <code class="docutils literal notranslate"><span class="pre">IotaHome</span></code> and input <code class="docutils literal notranslate"><span class="pre">solar</span></code> at <code class="docutils literal notranslate"><span class="pre">2944.6</span></code>:</p>
+<table class="docutils align-default" id="id2">
+<caption><span class="caption-text">Variable expansion examples</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
+<thead>
+<tr class="row-odd"><th class="head"><p>Measurement</p></th>
+<th class="head"><p>Tag-value</p></th>
+<th class="head"><p>Field-key</p></th>
+<th class="head"><p>Line sent to InfluxDB</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">$name</span></code></p></td>
+<td></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">value</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">solar</span> <span class="pre">value=2944.6</span> <span class="pre">1767901185</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">$units</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$device</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">kWh,tag1=IotaHome</span> <span class="pre">solar=2944.6</span> <span class="pre">1767901185</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">$device</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$units</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">IotaHome,tag1=solar</span> <span class="pre">kWh=2944.6</span> <span class="pre">1767901185</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">$name.$units</span></code></p></td>
+<td></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">value</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">solar.kWh</span> <span class="pre">value=2944.6</span> <span class="pre">1767901185</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">power</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$device.01</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">$name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">power,tag1=IotaHome.01</span> <span class="pre">solar=2944.6</span> <span class="pre">1767901185</span></code></p></td>
+</tr>
+</tbody>
+</table>
+<p>Monitor state and start/stop uploaders in <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a>.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="Emoncms.html" class="btn btn-neutral float-left" title="Emoncms" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="homeAssistant.html" class="btn btn-neutral float-right" title="Home Assistant" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

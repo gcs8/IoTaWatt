@@ -1,0 +1,164 @@
+===============
+Troubleshooting
+===============
+
+LED indicator
+-------------
+
+IoTaWatt has a bi-color external LED (red and green). In this fork, the green
+LED shares GPIO0 with the ADC0 chip-select line, so the error timer drives only
+the red LED. **Diagnostic flash codes therefore differ from upstream
+IoTaWatt.**
+
+Steady and setup states
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Steady dull green.** Normal operation with Wi-Fi connected and the
+  real-time clock running.
+* **Steady dull red.** Normal sampling, but either Wi-Fi is disconnected or the
+  real-time clock is not running. Check whether the web interface opens from
+  the LAN. If it opens, check RTC status on :doc:`status` (the CR1220 battery
+  or NTP connectivity). If it does not open, see :doc:`connectWiFi`.
+* **Pulsing red over green.** The setup hotspot is open while sampling
+  continues. See :doc:`connectWiFi` for when the hotspot opens and how to join
+  it.
+* **Not illuminated.** Check the 5 V DC USB power supply and cable. Try another
+  power supply before suspecting hardware failure.
+
+Red-only error flash codes
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Count the red flashes between pauses:
+
+* **1 red flash.** No configuration file found on the SD card. Check that the
+  card is seated and has a valid configuration (``/iotawatt/config.a``/``.b``
+  or legacy ``config.txt``).
+* **2 red flashes.** SD card initialization failed. Startup tries 25, 8, and
+  4 MHz and retries once a minute without blocking the web server. While no
+  card is mounted, the unit serves embedded UI pages and ``/status?stats`` but
+  refuses maintenance writes. Power off, reseat the card, or test the card in a
+  computer.
+* **3 red flashes.** Fatal halt. Inspect the message log or connect a 115200
+  baud USB serial terminal for boot diagnostics.
+* **4 red flashes.** Configuration could not be parsed. An authenticated admin
+  can download the stored bytes via ``GET /config.txt`` and upload a repaired
+  file (using the ``X-configSHA256`` header), or inspect the card on a
+  computer.
+* **5 red flashes.** Diagnostic log dump (reserved).
+
+Unlike upstream firmware, this fork never shows a continuous alternating
+red-green auto-update sequence. If you see alternating red-green blinks, the
+unit is running upstream firmware.
+
+Data log damage and recovery
+----------------------------
+
+This fork never auto-deletes a damaged data log. If ``Current`` or ``History``
+cannot establish valid bounds at boot or during recovery, the firmware
+quarantines the file by renaming it aside and starts a fresh log (or disables
+writes if the rename fails). You can inspect quarantined files on a computer.
+
+Clock ahead of logs (``log_ahead``)
+-----------------------------------
+
+If a log's newest timestamp is more than 60 seconds ahead of device UTC time,
+``/status?stats`` sets ``log_ahead: true`` and the logger pauses writes until
+time catches up. If ``log_ahead`` persists for seven days while corroborated
+NTP (``ntp2``) and a trusted RTC agree, the firmware automatically
+quarantine-rotates History, configured integration logs, and Current using a
+``.ahead-<utc>`` suffix and restarts.
+
+An authenticated admin can rotate earlier with ``GET /command?rotatelogs=yes``.
+No log files are deleted.
+
+Safe mode after recurring resets
+--------------------------------
+
+Watchdog and exception resets log the reset reason and trace and resume booting
+instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
+failed boots and recovery tiers:
+
+* **Tier 0 (Normal).** All services enabled. Ten minutes of continuous healthy
+  progress clears the crash streak.
+* **Tier 1 (Restricted).** Entered after three consecutive failed boots.
+  Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
+  pages, and signed firmware updates stay available. Uploaders pause (still
+  honoring stop/remove), ``/query`` and ``/feed/*`` return HTTP 503 with
+  ``Retry-After``, and ``/status?outputs`` retains output names and units with
+  ``null`` values.
+* **Tier 2 (Query trial).** Entered automatically after 30 healthy minutes in
+  Restricted mode. Re-enables queries for a 10-minute trial.
+* **Tier 3 (Uploader trial).** Entered after 10 healthy minutes in tier 2.
+  Re-enables uploaders for a 10-minute trial before returning to tier 0.
+
+If a trial crashes, the unit returns to Restricted mode and backs off the next
+wait (30, 60, 120, 240, then 360 minutes). An authenticated admin can advance
+one trial immediately with ``GET /command?safemode=exit``. Inspect
+``safe_mode``, ``tier``, ``crash_streak``, ``reset_reason``, ``restart_tag``,
+and ``previous_boot`` in ``/status?stats``.
+
+Locked credentials recovery
+---------------------------
+
+Passwords live in preallocated A/B slots (``/iotawatt/auth.a`` and
+``/iotawatt/auth.b``) paired with an append-only "auth configured" marker in
+ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
+slot next to a missing or unfinished peer, or missing slots while the flash
+marker is set locks every authenticated route (including the password page) so
+SD damage never fails open.
+
+Recovery requires physical access:
+
+1. Power off the unit and put the SD card in a computer. Image the card first
+   if you need its data.
+2. Delete ``/iotawatt/auth.a`` and ``/iotawatt/auth.b``. Also delete
+   ``/iotawatt/auth.txt`` unless you want that legacy password imported.
+   Reinsert the card.
+3. Connect USB, open a serial terminal at 115200 baud, and power up.
+4. Send the exact line ``auth clear`` and press Enter (if nothing prints, press
+   Enter once and type it again).
+5. The unit replies ``auth marker cleared``, logs the event, and reloads
+   credentials. With no auth files present it opens like a new unit. Set an
+   admin password immediately.
+
+``auth clear`` refuses to clear the marker while a valid auth slot exists on
+the card (replying ``auth marker kept``) and cannot unlock damaged slots.
+
+Web pages and HTTP errors
+-------------------------
+
+Broken SD web UI override
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The web pages are built into firmware flash. If **Use web UI files from SD
+card** is enabled under **Setup -> Device** and a file on the card is broken or
+stale, open ``http://<device>/?ui=embedded`` to load the built-in pages, then
+turn the SD override off.
+
+HTTP 503 ("Busy, try again shortly")
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The firmware answers HTTP 503 with ``Retry-After`` instead of exhausting heap
+or returning corrupted data:
+
+* **Memory admission.** Above the 6,000 B absolute heap floor, light
+  ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
+  largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
+  listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
+  block. Admission reopens after 3 seconds above those thresholds.
+* **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
+  refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
+* **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503
+  in safe mode tier 1, or when the clock, config, or requested log endpoint
+  cannot be read.
+
+Clients that retry (including Home Assistant) recover automatically. For custom
+scripts, honor ``Retry-After`` and slow down polling. See :doc:`api`.
+
+Firmware upload pauses logging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+While a firmware image is uploaded and verified, sampling and logging pause. A
+short data gap during the update is normal. Transfers have a 10-minute datalog
+watchdog lease. If a transfer exceeds that limit, the unit restarts into the
+previous firmware with nothing half-installed; upload again over a better link.

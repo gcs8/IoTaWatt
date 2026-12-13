@@ -1,0 +1,196 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTPS Proxy Server &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Message log" href="messageLog.html" />
+    <link rel="prev" title="HTTP API for integrations" href="api.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">HTTPS Proxy Server</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#setup-up-nginx-on-a-rpi">Setup up NGINX on a RPi</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#add-the-httpsproxy-location">Add the HTTPSproxy location</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configure-the-proxy-in-iotawatt">Configure the proxy in IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#using-the-https-proxy">Using the HTTPS proxy</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">HTTPS Proxy Server</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/HTTPSproxy.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="https-proxy-server">
+<h1>HTTPS Proxy Server<a class="headerlink" href="#https-proxy-server" title="Link to this heading"></a></h1>
+<p>Like many IoT devices, IoTaWatt does not have the resources to communicate
+over the internet using secure TLS. While the local LAN can be relatively secure,
+data uploaded to internet based servers is transmitted in plaintext and
+vulnerable.  One exception is the Emoncms web service where a protocol
+to authenticate and encrypt communications is available.</p>
+<p>Some external services, such as influxCloud, require TLS (HTTPS) be used
+in all communications.  IoTaWatt can use a simple proxy server on the local
+LAN to overcome this limitation and forward internet communications using HTTPS.</p>
+<p>NGINX (engine-x) is an open-source web-server that can be hosted on a variety
+of inexpensive processors.  The ubiquitous RaspberryPi being a simple and
+inexpensive favorite.  Once setup, you only need to set the URL of the
+proxy server into IoTaWatt, and it will be used to communicate with any
+uploader where the URL of the service is specified as <a class="reference external" href="HTTPS://">HTTPS://</a> method.</p>
+<section id="setup-up-nginx-on-a-rpi">
+<h2>Setup up NGINX on a RPi<a class="headerlink" href="#setup-up-nginx-on-a-rpi" title="Link to this heading"></a></h2>
+<p>Rather than reinvent the wheel, this section will lean heavily on existing webtutorials to
+setup a RPi based NGINX proxy.  Many will already have an RPi or other Linux based
+resource on their LAN and can host NGINX there.</p>
+<p>An RPi 3 Model B or better is recommended. With a case, SDcard and power supply the cost
+is usually less than $50 US. There are many tutorials for setting up the Basic RPi
+with the latest software release.  Rather than post a link that may get stale,
+I’ll leave it to the reader to search the internet for one that suits their
+capabilities.</p>
+<p>Once the basic system is up and running, it’s easy to add NGINX.  Simply follow this <a class="reference external" href="https://www.raspberrypi.org/documentation/remote-access/web-server/nginx.md">tutorial</a>
+from the RaspberryPi folks.</p>
+</section>
+<section id="add-the-httpsproxy-location">
+<h2>Add the HTTPSproxy location<a class="headerlink" href="#add-the-httpsproxy-location" title="Link to this heading"></a></h2>
+<p>Whether you decided to setup a RPi with NGINX or you installed NGINX on another platform,
+all that is left is to add the Location configuration for the HTTPS proxy.</p>
+<p>Download the HTTPSproxy location from the IoTaWatt
+server to the NGINX configuration using the command:</p>
+<blockquote>
+<div><p><code class="docutils literal notranslate"><span class="pre">sudo</span> <span class="pre">wget</span> <span class="pre">-P</span> <span class="pre">/etc/nginx/sites-enabled</span> <span class="pre">https://iotawatt.com/download/HTTPSproxy</span></code></p>
+</div></blockquote>
+<p>Then reload the NGINX configuration using the command:</p>
+<blockquote>
+<div><p><code class="docutils literal notranslate"><span class="pre">sudo</span> <span class="pre">nginx</span> <span class="pre">-s</span> <span class="pre">reload</span></code></p>
+</div></blockquote>
+</section>
+<section id="configure-the-proxy-in-iotawatt">
+<h2>Configure the proxy in IoTaWatt<a class="headerlink" href="#configure-the-proxy-in-iotawatt" title="Link to this heading"></a></h2>
+<p>Using a fixed IP address for the NGINX host, setup it’s address in IoTaWatt.
+Select Setup then HTTPS proxy server from the dropdown.
+Add the URL with port :9000 and press Save.</p>
+</section>
+<section id="using-the-https-proxy">
+<h2>Using the HTTPS proxy<a class="headerlink" href="#using-the-https-proxy" title="Link to this heading"></a></h2>
+<p>Once the HTTPS proxy address is specified, using it is easy.
+PVoutput will automatically start to use HTTPS.
+For influx or Emoncms uploaders, simply change the server
+URL method to <a class="reference external" href="HTTPS://">HTTPS://</a>.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="api.html" class="btn btn-neutral float-left" title="HTTP API for integrations" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="messageLog.html" class="btn btn-neutral float-right" title="Message log" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

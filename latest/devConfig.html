@@ -1,0 +1,224 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Device configuration &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Voltage Transformer Configuration" href="VTconfig.html" />
+    <link rel="prev" title="Connecting to WiFi" href="connectWiFi.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Device Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#device-name">Device name</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#time-zone">Time zone</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#time-servers-and-time-policy">Time servers and time policy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#wi-fi-access-points">Wi-Fi access points</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#web-interface-from-the-sd-card">Web interface from the SD card</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#firmware-updates">Firmware updates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#save">Save</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Device configuration</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/devConfig.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="device-configuration">
+<h1>Device configuration<a class="headerlink" href="#device-configuration" title="Link to this heading"></a></h1>
+<p>A steady dull green LED indicates normal operation with Wi-Fi connected and the
+real-time clock running. If the LED is off or blinking, see
+<a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>.</p>
+<p>Open <code class="docutils literal notranslate"><span class="pre">http://iotawatt.local</span></code> (or <code class="docutils literal notranslate"><span class="pre">http://&lt;device-name&gt;.local</span></code> if renamed,
+or the unit’s IP address) in a browser, then select <strong>Setup -&gt; Device</strong>.</p>
+<section id="device-name">
+<h2>Device name<a class="headerlink" href="#device-name" title="Link to this heading"></a></h2>
+<p>Change <strong>Device name</strong> to an 8-character name to give each IoTaWatt on your
+network a unique hostname. Saving a new name restarts the unit. Access the
+device afterward at <code class="docutils literal notranslate"><span class="pre">http://&lt;newname&gt;.local</span></code>. The device name also serves as
+the setup hotspot WPA password when it is 8 to 63 bytes long.</p>
+<p>While passwords are set, the device name cannot be changed because it is part
+of the Digest authentication realm hash. Remove passwords first, rename the
+device, and set passwords again.</p>
+</section>
+<section id="time-zone">
+<h2>Time zone<a class="headerlink" href="#time-zone" title="Link to this heading"></a></h2>
+<p>Pick your time zone from the list; its daylight saving rules are included. The
+list marks the browser’s zone and previews the resulting local time before you
+save. The default zone is UTC.</p>
+<p>If your zone is not listed, choose <code class="docutils literal notranslate"><span class="pre">Other:</span> <span class="pre">enter</span> <span class="pre">the</span> <span class="pre">UTC</span> <span class="pre">offset</span></code>, enter the
+offset in hours (-12 to 13, half-hour steps allowed), and enable <strong>Allow
+Daylight Time</strong> if your region uses one of the built-in DST rules (most of
+North America, Europe, Australia, and New Zealand).</p>
+<p>All measurements are stored in UTC. The time zone affects only local-time
+display in <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a> and local-time queries.</p>
+</section>
+<section id="time-servers-and-time-policy">
+<h2>Time servers and time policy<a class="headerlink" href="#time-servers-and-time-policy" title="Link to this heading"></a></h2>
+<p>IoTaWatt syncs time over NTP asynchronously with 3-second DNS and UDP
+deadlines. <strong>Time server(s)</strong> accepts up to three comma-separated hostnames or
+IP addresses. Left blank (“automatic”), the firmware uses servers announced via
+DHCP option 42, or falls back to <code class="docutils literal notranslate"><span class="pre">time1.google.com</span></code> through
+<code class="docutils literal notranslate"><span class="pre">time4.google.com</span></code>.</p>
+<p><strong>Time sync interval</strong> sets the check interval in minutes (5 to 1440; default
+60). Between checks, the firmware holds time with the onboard PCF8523 or M41T81
+RTC and a 64-bit monotonic millisecond clock.</p>
+<p>Time acceptance follows <code class="docutils literal notranslate"><span class="pre">Firmware/TIME_POLICY.md</span></code> (Time policy v2.1):</p>
+<ul class="simple">
+<li><p>Single-source NTP corrections only slew system time (at most 1% rate) and
+never step the clock backward.</p></li>
+<li><p>Large steps require two distinct agreeing IP addresses. Disputes over 15
+minutes against a trusted RTC raise <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code> and require six
+corroborated confirmations spanning at least six hours before stepping.</p></li>
+<li><p>Missing or damaged data logs never affect time acceptance. If logs stay more
+than 60 seconds ahead of corroborated time and a trusted RTC for seven days,
+the firmware quarantine-rotates the logs automatically (or an admin can run
+<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?rotatelogs=yes</span></code>).</p></li>
+</ul>
+</section>
+<section id="wi-fi-access-points">
+<h2>Wi-Fi access points<a class="headerlink" href="#wi-fi-access-points" title="Link to this heading"></a></h2>
+<p><strong>Move to the strongest Wi-Fi access point</strong> (roaming) is off by default. When
+enabled on a multi-AP network sharing one SSID, the unit moves to a clearly
+stronger AP (at least 8 dB better) when signal is weak, at most once every 10
+minutes. To switch to a different network, see <a class="reference internal" href="connectWiFi.html"><span class="doc">Connecting to WiFi</span></a>.</p>
+</section>
+<section id="web-interface-from-the-sd-card">
+<h2>Web interface from the SD card<a class="headerlink" href="#web-interface-from-the-sd-card" title="Link to this heading"></a></h2>
+<p>The web pages are embedded in firmware flash so they stay matched to the
+running build. <strong>Use web UI files from SD card</strong> is off by default. Enable it
+only to test custom UI files on the card. If an SD UI file breaks the page,
+open <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/?ui=embedded</span></code> to load the built-in pages and turn the
+override off.</p>
+</section>
+<section id="firmware-updates">
+<h2>Firmware updates<a class="headerlink" href="#firmware-updates" title="Link to this heading"></a></h2>
+<p>Automatic updates from <code class="docutils literal notranslate"><span class="pre">iotawatt.com</span></code> are removed, and legacy <code class="docutils literal notranslate"><span class="pre">update</span></code>
+class entries in <code class="docutils literal notranslate"><span class="pre">config.txt</span></code> are ignored. Install updates manually under
+<strong>Tools -&gt; Firmware update</strong> (see <a class="reference internal" href="firmwareUpdate.html"><span class="doc">Firmware update</span></a>) or over USB.</p>
+</section>
+<section id="save">
+<h2>Save<a class="headerlink" href="#save" title="Link to this heading"></a></h2>
+<p>Click <strong>Save</strong> to store changes into the preallocated configuration slots
+(<code class="docutils literal notranslate"><span class="pre">/iotawatt/config.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/config.b</span></code>). If you changed the device
+name, the unit restarts and listens at <code class="docutils literal notranslate"><span class="pre">http://&lt;newname&gt;.local</span></code>.</p>
+<p>Next step: <a class="reference internal" href="VTconfig.html"><span class="doc">Voltage Transformer Configuration</span></a>.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="connectWiFi.html" class="btn btn-neutral float-left" title="Connecting to WiFi" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="VTconfig.html" class="btn btn-neutral float-right" title="Voltage Transformer Configuration" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

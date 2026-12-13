@@ -1,0 +1,179 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Uploading to servers &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="PVoutput" href="PVoutput.html" />
+    <link rel="prev" title="Integrators" href="integrators.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Uploaders</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#shared-uploader-behavior">Shared uploader behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#supported-services">Supported services</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Uploading to servers</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/uploaders.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="uploading-to-servers">
+<h1>Uploading to servers<a class="headerlink" href="#uploading-to-servers" title="Link to this heading"></a></h1>
+<p>IoTaWatt logs all measurements locally on its SD card and can also push data to
+one or more external services at the same time. Multiple uploaders can run
+concurrently without affecting local logging or <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a> clients such as
+<a class="reference internal" href="homeAssistant.html"><span class="doc">Home Assistant</span></a>.</p>
+<section id="shared-uploader-behavior">
+<h2>Shared uploader behavior<a class="headerlink" href="#shared-uploader-behavior" title="Link to this heading"></a></h2>
+<p>In this fork, all uploaders share these safeguards:</p>
+<ul class="simple">
+<li><p><strong>Wait for valid time.</strong> Uploaders do not query resume positions or send
+points until the device clock is valid (see <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>).</p></li>
+<li><p><strong>Backlog recovery.</strong> When the network or destination server is unavailable,
+each uploader remembers its last acknowledged timestamp and catches up from
+the SD log when service returns.</p></li>
+<li><p><strong>Safe mode.</strong> In safe mode tier 1 (Restricted) and tier 2 (Query trial),
+uploads pause while stop and remove configuration commands still complete.
+Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
+(Normal).</p></li>
+<li><p><strong>Log read errors.</strong> If an SD log boundary is unreadable, uploaders retry
+with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
+prefix, and skip a bad range only when the log tail is proven healthy.
+Values are never fabricated from stale accumulators.</p></li>
+</ul>
+<p>To add, edit, or delete an uploader, open <strong>Setup -&gt; Data uploaders</strong> and
+choose a service from the dropdown. For <code class="docutils literal notranslate"><span class="pre">https://</span></code> destinations, configure
+<a class="reference internal" href="HTTPSproxy.html"><span class="doc">HTTPS Proxy Server</span></a>.</p>
+</section>
+<section id="supported-services">
+<h2>Supported services<a class="headerlink" href="#supported-services" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><a class="reference internal" href="PVoutput.html"><span class="doc">PVoutput</span></a>. Uploads solar generation, energy consumption, voltage, and
+optional extended fields to <code class="docutils literal notranslate"><span class="pre">pvoutput.org</span></code>.</p></li>
+<li><p><a class="reference internal" href="influxDB.html"><span class="doc">InfluxDB</span></a>. Pushes time-series measurements to self-hosted or cloud
+InfluxDB 1.x and 2.x instances with bounded 768-byte streaming POSTs and
+per-output error isolation.</p></li>
+<li><p><a class="reference internal" href="Emoncms.html"><span class="doc">Emoncms</span></a>. Pushes input feeds to <code class="docutils literal notranslate"><span class="pre">emoncms.org</span></code> or a self-hosted
+Emoncms server, with optional AES-128-CBC/HMAC encryption.</p></li>
+</ul>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="integrators.html" class="btn btn-neutral float-left" title="Integrators" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="PVoutput.html" class="btn btn-neutral float-right" title="PVoutput" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

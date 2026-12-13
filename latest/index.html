@@ -1,0 +1,357 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IoTaWatt Steadfast documentation &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Changes in this fork" href="forkChanges.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="#" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="#">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="#" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">IoTaWatt Steadfast documentation</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/index.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="iotawatt-steadfast-documentation">
+<h1>IoTaWatt Steadfast documentation<a class="headerlink" href="#iotawatt-steadfast-documentation" title="Link to this heading"></a></h1>
+<p>User documentation for the <a class="reference external" href="https://github.com/gcs8/IoTaWatt">gcs8/IoTaWatt</a>
+firmware fork for IoTaWatt ESP8266 energy monitors. This is not an official
+IoTaWatt release. See the <a class="reference external" href="https://gcs8.github.io/IoTaWatt/latest/">latest manual</a>
+for changes on the main branch.</p>
+<p>This firmware forks <a class="reference external" href="https://github.com/johnsoncarlp/IoTaWatt-Reimagined">IoTaWatt Reimagined</a>
+(commit <code class="docutils literal notranslate"><span class="pre">57e33067</span></code>), which builds on Bob Lemaire’s original
+<a class="reference external" href="https://github.com/boblemaire/IoTaWatt">IoTaWatt</a> hardware and firmware.
+Most hardware and setup pages come from Bob Lemaire’s original documentation
+and IoTaWatt Reimagined, updated where this fork behaves differently. See
+<a class="reference internal" href="forkChanges.html"><span class="doc">Changes in this fork</span></a> for what changed in this fork and current verification status.</p>
+<div class="toctree-wrapper compound">
+<p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#goal-and-verification-status">Goal and verification status</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#per-pr-summary">Per-PR summary</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#measured-results">Measured results</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#accepted-residuals">Accepted residuals</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#hardware-and-firmware">Hardware and firmware</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#first-install-over-usb">First install over USB</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#hardware-components">Hardware components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#voltage-and-frequency">Voltage and frequency</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#physical-connections">Physical connections</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="connectWiFi.html#startup-behavior">Startup behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="connectWiFi.html#setup-hotspot">Setup hotspot</a></li>
+<li class="toctree-l2"><a class="reference internal" href="connectWiFi.html#changing-to-another-network">Changing to another network</a></li>
+<li class="toctree-l2"><a class="reference internal" href="connectWiFi.html#forgetting-the-network">Forgetting the network</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#device-name">Device name</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#time-zone">Time zone</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#time-servers-and-time-policy">Time servers and time policy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#wi-fi-access-points">Wi-Fi access points</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#web-interface-from-the-sd-card">Web interface from the SD card</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#firmware-updates">Firmware updates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="devConfig.html#save">Save</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="VTconfig.html#vt-model-selection">VT Model Selection</a></li>
+<li class="toctree-l2"><a class="reference internal" href="VTconfig.html#voltage-calibration">Voltage Calibration</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CTconfig.html#what-is-a-power-channel">What is a power channel?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTconfig.html#connecting-the-cts">Connecting the CTs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTconfig.html#configuring-the-input-channels">Configuring the Input Channels</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTconfig.html#generic-ct">Generic CT</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTconfig.html#enable-derived-three-phase">Enable derived three-phase</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="status.html#overview">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="status.html#inputs-and-outputs">Inputs and outputs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="status.html#statistics">Statistics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="status.html#uploaders">Uploaders</a></li>
+<li class="toctree-l2"><a class="reference internal" href="status.html#data-logs">Data logs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="outputs.html#adding-a-new-output">Adding a new Output</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#what-are-integrators">What are integrators?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#how-they-work">How they work</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#creating-an-integrator">Creating an Integrator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#using-the-data">Using the data</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#tracking-grid-import-export-with-solar">Tracking Grid import/export with solar</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#home-assistant-energy">Home Assistant Energy</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="uploaders.html#shared-uploader-behavior">Shared uploader behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="uploaders.html#supported-services">Supported services</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#create-a-pvoutput-account">Create a PVoutput Account</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#add-your-system">Add Your System</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#configure-iotawatt">Configure IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#reload-history">Reload History</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#setup-emoncms">Setup Emoncms</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#configure-iotawatt">Configure IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#customizing-input-data">Customizing Input data</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#influxdb-1-x-and-2-x-differences">InfluxDB 1.x and 2.x differences</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#fork-reliability-and-memory-behavior">Fork reliability and memory behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#configure-the-influxdb-uploader">Configure the InfluxDB uploader</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#tag-set-and-field-key">Tag-set and field-key</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#measurements">Measurements</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#variables">Variables</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#setting-it-up">Setting it up</a></li>
+<li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#verified-compatibility">Verified compatibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#if-sensors-become-unavailable">If sensors become unavailable</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#administrative-login">Administrative login</a></li>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#user-login">User login</a></li>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#unrestricted-lan-access">Unrestricted LAN access</a></li>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#fail-closed-credential-storage">Fail-closed credential storage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#request-enforcement">Request enforcement</a></li>
+<li class="toctree-l2"><a class="reference internal" href="passConfig.html#setting-and-changing-passwords">Setting and changing passwords</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="backupRestore.html#what-is-included">What is included</a></li>
+<li class="toctree-l2"><a class="reference internal" href="backupRestore.html#saving-a-backup">Saving a backup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="backupRestore.html#restoring-a-backup">Restoring a backup</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#trust-modes">Trust modes</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#security-boundaries">Security boundaries</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#build-and-sign">Build and sign</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#install">Install</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#recovering-from-locked-trust-state">Recovering from locked trust state</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="threePhase.html#configuring-derived-reference">Configuring Derived Reference</a></li>
+<li class="toctree-l2"><a class="reference internal" href="threePhase.html#configuring-direct-reference">Configuring Direct Reference</a></li>
+<li class="toctree-l2"><a class="reference internal" href="threePhase.html#branch-circuits">Branch Circuits</a></li>
+<li class="toctree-l2"><a class="reference internal" href="threePhase.html#reporting-power">Reporting Power</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#what-is-a-current-transformer">What is a Current Transformer?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#types-of-cts">Types of CTs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#installation">Installation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#polarity">Polarity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#single-and-three-phase-systems">Single and three-phase systems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#split-phase-systems">Split-phase systems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CTbasics.html#v-split-phase-circuits">240V Split-phase circuits</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#what-is-split-phase">What is split-phase?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#split-phase-load-centers">Split-phase load centers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#monitoring-split-phase">Monitoring split phase</a></li>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#voltage-reference">Voltage Reference</a></li>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#mains-ct-orientation">Mains CT orientation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="split-phase.html#load-ct-orientation">Load CT orientation</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="dataVisualization.html#upgrading-from-graph">Upgrading from Graph+</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#file-systems">File systems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#file-manager">File manager</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#uploading-and-creating-files">Uploading and creating files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#protected-files">Protected files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#built-in-editor">Built-in editor</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="query.html#overview">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="query.html#query-types">Query types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="query.html#query-show-series"><code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="query.html#query-select"><code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="query.html#time-specifiers">Time specifiers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="query.html#responses">Responses</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api.html#data-plane-and-control-plane">Data plane and control plane</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#data-plane-endpoints">Data plane endpoints</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#errors-and-admission-limits">Errors and admission limits</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#compatibility">Compatibility</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="HTTPSproxy.html#setup-up-nginx-on-a-rpi">Setup up NGINX on a RPi</a></li>
+<li class="toctree-l2"><a class="reference internal" href="HTTPSproxy.html#add-the-httpsproxy-location">Add the HTTPSproxy location</a></li>
+<li class="toctree-l2"><a class="reference internal" href="HTTPSproxy.html#configure-the-proxy-in-iotawatt">Configure the proxy in IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="HTTPSproxy.html#using-the-https-proxy">Using the HTTPS proxy</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="messageLog.html#log-rotation-and-fallback">Log rotation and fallback</a></li>
+<li class="toctree-l2"><a class="reference internal" href="messageLog.html#example-startup-log">Example startup log</a></li>
+<li class="toctree-l2"><a class="reference internal" href="messageLog.html#what-to-check">What to check</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#led-indicator">LED indicator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#data-log-damage-and-recovery">Data log damage and recovery</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#clock-ahead-of-logs-log-ahead">Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#safe-mode-after-recurring-resets">Safe mode after recurring resets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#locked-credentials-recovery">Locked credentials recovery</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#web-pages-and-http-errors">Web pages and HTTP errors</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="dotlocal.html#how-does-it-work">How does it work?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="dotlocal.html#how-does-that-not-work">How does that <em>not</em> work?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="dotlocal.html#how-to-make-it-work-better">How to make it work better.</a></li>
+<li class="toctree-l2"><a class="reference internal" href="dotlocal.html#what-else">What else?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="dotlocal.html#the-last-word">The last word</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="forkChanges.html" class="btn btn-neutral float-right" title="Changes in this fork" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

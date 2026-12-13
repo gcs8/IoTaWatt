@@ -1,0 +1,215 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connecting to WiFi &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Device configuration" href="devConfig.html" />
+    <link rel="prev" title="Installation" href="installation.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Connecting to WiFi</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#startup-behavior">Startup behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#setup-hotspot">Setup hotspot</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#changing-to-another-network">Changing to another network</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#forgetting-the-network">Forgetting the network</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Connecting to WiFi</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/connectWiFi.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="connecting-to-wifi">
+<h1>Connecting to WiFi<a class="headerlink" href="#connecting-to-wifi" title="Link to this heading"></a></h1>
+<section id="startup-behavior">
+<h2>Startup behavior<a class="headerlink" href="#startup-behavior" title="Link to this heading"></a></h2>
+<p>IoTaWatt starts sampling power immediately at boot without waiting for Wi-Fi.
+When saved Wi-Fi credentials exist, the firmware reconnects in the background
+with staged backoff from 5 seconds to 290 seconds. A missing router or DHCP
+outage cycles only the radio, not the device. If the radio cannot enter station
+mode for one hour, the unit performs a planned Wi-Fi restart; consecutive radio
+restarts double that wait up to 24 hours.</p>
+<p>Once connected, the firmware checks the gateway ARP entry every 30 seconds and
+reassociates at most once per hour after three unanswered probes. It refreshes
+mDNS and LLMNR when reconnecting, when the IP or hostname changes, or when the
+SD card mounts late.</p>
+<p>When Wi-Fi is connected and the real-time clock is running, the LED glows dull
+green. Proceed to <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>.</p>
+</section>
+<section id="setup-hotspot">
+<h2>Setup hotspot<a class="headerlink" href="#setup-hotspot" title="Link to this heading"></a></h2>
+<p>With no saved network credentials, the setup hotspot stays open until you save
+a working network.</p>
+<p>With saved credentials, the setup hotspot opens automatically only in two
+cases:</p>
+<ul class="simple">
+<li><p>One minute after a power-on boot if the unit has not connected. Software
+restarts do not open this window. To change routers on a unit without an
+admin password, power-cycle the unit.</p></li>
+<li><p>After 30 minutes offline when an admin password is set.</p></li>
+</ul>
+<p>While the setup hotspot is open, the red LED pulses over green and the device
+continues sampling. On a configured unit, an idle setup window lasts 2 minutes.
+An active setup client or network trial extends it up to a 15-minute hard cap.
+Using the setup page pauses automatic station retries for 1 minute; a phone
+that merely rejoins the hotspot does not delay reconnection. When the saved
+network returns, the hotspot closes unless setup is actively in use. Normal LAN
+polling continues during AP+STA overlap.</p>
+<p>Connecting to the hotspot:</p>
+<ol class="arabic simple">
+<li><p>Join the Wi-Fi network named <code class="docutils literal notranslate"><span class="pre">iota</span></code> followed by a number. The WPA password
+is the device name (case sensitive), or <code class="docutils literal notranslate"><span class="pre">IotaWatt</span></code> on a new unit or when
+the device name is outside 8 to 63 bytes.</p></li>
+<li><p>If the setup page does not open automatically, browse over HTTP to the
+hotspot gateway address. The firmware chooses a <code class="docutils literal notranslate"><span class="pre">/24</span></code> subnet that does not
+overlap the current or last known LAN subnet (default <code class="docutils literal notranslate"><span class="pre">192.168.4.1</span></code>,
+fallback <code class="docutils literal notranslate"><span class="pre">192.168.244.1</span></code> or <code class="docutils literal notranslate"><span class="pre">172.31.244.1</span></code>). <strong>Tools -&gt; Wi-Fi</strong> shows
+<code class="docutils literal notranslate"><span class="pre">setupIP</span></code> before you disconnect.</p></li>
+<li><p>Log in with the admin password if one is set. The SD card must be mounted to
+verify credentials. Set an admin password in normal use because the hotspot
+WPA password is not secret.</p></li>
+<li><p>Enter the SSID and password for a 2.4 GHz network (leave the password blank
+only for an open network) and submit.</p></li>
+</ol>
+<p>The unit tests the new credentials in RAM for up to one minute and saves them
+to flash only after receiving an IP address. If the trial fails, it restores
+the previous network settings.</p>
+</section>
+<section id="changing-to-another-network">
+<h2>Changing to another network<a class="headerlink" href="#changing-to-another-network" title="Link to this heading"></a></h2>
+<p>On a connected unit, open <strong>Tools -&gt; Wi-Fi</strong> and select <strong>Change network</strong>.
+Click <strong>Scan</strong> to list networks in range (or enter the SSID manually), enter
+the password, and click <strong>Connect</strong>.</p>
+<p>The firmware replies with HTTP 202 before disconnecting, tests the new network
+for about one minute, and rolls back to the previous network if the trial
+fails. After a successful move, reach the device at
+<code class="docutils literal notranslate"><span class="pre">http://&lt;device-name&gt;.local</span></code> or its new DHCP address.</p>
+<p>Multi-AP roaming is off by default; enable it in <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a> if needed.</p>
+</section>
+<section id="forgetting-the-network">
+<h2>Forgetting the network<a class="headerlink" href="#forgetting-the-network" title="Link to this heading"></a></h2>
+<p>To clear saved Wi-Fi credentials before moving the unit to another network,
+open <strong>Tools -&gt; Wi-Fi</strong>, select <strong>Forget Wi-Fi (setup mode)</strong>, and confirm
+<strong>Disconnect</strong>. The unit erases the stored credentials, keeps measuring, and
+opens the setup hotspot without requiring a power cycle.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="installation.html" class="btn btn-neutral float-left" title="Installation" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="devConfig.html" class="btn btn-neutral float-right" title="Device configuration" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

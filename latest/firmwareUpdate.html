@@ -1,0 +1,258 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Firmware update &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Three-phase Power" href="threePhase.html" />
+    <link rel="prev" title="Backup and restore" href="backupRestore.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Firmware update</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#trust-modes">Trust modes</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#security-boundaries">Security boundaries</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#build-and-sign">Build and sign</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#install">Install</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#recovering-from-locked-trust-state">Recovering from locked trust state</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Firmware update</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/firmwareUpdate.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="firmware-update">
+<h1>Firmware update<a class="headerlink" href="#firmware-update" title="Link to this heading"></a></h1>
+<p><strong>Tools -&gt; Firmware update</strong> requires a configured admin password and an admin
+login. Back up the SD card and keep a known-good USB flash backup before
+updating. Sampling and logging pause during transfer and verification. Do not
+disconnect power during installation or restart.</p>
+<p>Official IoTaWatt (<code class="docutils literal notranslate"><span class="pre">02_08_xx</span></code>) and IoTaWatt Reimagined release files are
+refused by signature in default <code class="docutils literal notranslate"><span class="pre">signed</span></code> mode. Automatic updates from
+<code class="docutils literal notranslate"><span class="pre">iotawatt.com</span></code> and legacy HMAC <code class="docutils literal notranslate"><span class="pre">localupdates</span></code> are removed. HTTPS URL pull
+is deferred because it would add about 71 KB of flash, block the loop, and hit
+4 KiB TLS buffer limits. Supported update sources are browser upload and an
+image stored on the SD card. Both paths verify staged inactive flash before
+eboot is told to copy anything; a failed check leaves the running image
+untouched.</p>
+<section id="trust-modes">
+<h2>Trust modes<a class="headerlink" href="#trust-modes" title="Link to this heading"></a></h2>
+<ul>
+<li><p><strong>Signed (default).</strong> Accepts only images signed by the built-in release key.
+Default builds embed the project’s RSA-3072 public key at
+<code class="docutils literal notranslate"><span class="pre">Firmware/keys/release-public.pem</span></code>. Verify its SHA-256 (DER) fingerprint
+against <code class="docutils literal notranslate"><span class="pre">a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e</span></code>:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">openssl</span> <span class="n">pkey</span> <span class="o">-</span><span class="n">pubin</span> <span class="o">-</span><span class="ow">in</span> <span class="n">Firmware</span><span class="o">/</span><span class="n">keys</span><span class="o">/</span><span class="n">release</span><span class="o">-</span><span class="n">public</span><span class="o">.</span><span class="n">pem</span> <span class="o">-</span><span class="n">outform</span> <span class="n">DER</span> <span class="o">|</span> <span class="n">openssl</span> <span class="n">dgst</span> <span class="o">-</span><span class="n">sha256</span>
+</pre></div>
+</div>
+<p>Downstream forks can set <code class="docutils literal notranslate"><span class="pre">IOTA_RELEASE_KEY_FILE</span></code> at build time to their own
+public PEM path, or to <code class="docutils literal notranslate"><span class="pre">none</span></code> to reject all images in signed mode.</p>
+</li>
+<li><p><strong>Pinned.</strong> Uses an owner-supplied RSA public PEM uploaded in the UI and
+stored in <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.b</span></code>. Compare the
+displayed SHA-256 fingerprint with:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">openssl</span> <span class="n">pkey</span> <span class="o">-</span><span class="n">pubin</span> <span class="o">-</span><span class="ow">in</span> <span class="n">owner</span><span class="o">.</span><span class="n">pem</span> <span class="o">-</span><span class="n">outform</span> <span class="n">DER</span> <span class="o">|</span> <span class="n">openssl</span> <span class="n">dgst</span> <span class="o">-</span><span class="n">sha256</span>
+</pre></div>
+</div>
+<p>Enable <strong>Also trust the release key</strong> only if both signers should be
+accepted. Saving another policy replaces the pin.</p>
+</li>
+<li><p><strong>Unsigned.</strong> Disables signature checks so any valid image can install. A
+temporary window lasts 15 minutes or until restart, then reverts to the saved
+policy. To persist unsigned mode across restarts, arm the window first, then
+select <strong>Keep unsigned mode after restart</strong> and confirm. Status and
+<code class="docutils literal notranslate"><span class="pre">/status</span></code> warn whenever checks are disabled. Apply <strong>Signed</strong> or <strong>Pinned</strong>
+to re-enable verification.</p></li>
+</ul>
+</section>
+<section id="security-boundaries">
+<h2>Security boundaries<a class="headerlink" href="#security-boundaries" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Plain HTTP admin channel.</strong> The device serves plain HTTP. HTTP Digest
+<code class="docutils literal notranslate"><span class="pre">qop=auth</span></code> does not authenticate request bodies, so an on-path LAN attacker
+who can tamper with an admin session could change the trust mode or replace a
+pinned key. Firmware signatures verify image origin, not the admin channel.
+Protect the LAN and admin path.</p></li>
+<li><p><strong>Physical SD card access.</strong> <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.b</span></code>
+have CRC32 checksums, not physical tamper protection.</p></li>
+<li><p><strong>Power loss during eboot copy.</strong> After verification passes and the unit
+restarts, eboot copies the staged image to address <code class="docutils literal notranslate"><span class="pre">0x0</span></code> in place over a
+few seconds. Power loss during that copy can require USB recovery.</p></li>
+</ul>
+</section>
+<section id="build-and-sign">
+<h2>Build and sign<a class="headerlink" href="#build-and-sign" title="Link to this heading"></a></h2>
+<p>Use a <code class="docutils literal notranslate"><span class="pre">BEGIN</span> <span class="pre">PUBLIC</span> <span class="pre">KEY</span></code> PEM with the <code class="docutils literal notranslate"><span class="pre">rsaEncryption</span></code> algorithm (not
+RSA-PSS), exponent 65537, and a byte-aligned 2048 to 4096 bit modulus. Build
+for <code class="docutils literal notranslate"><span class="pre">esp12e</span></code> in <code class="docutils literal notranslate"><span class="pre">dio</span></code> flash mode. The device refuses non-<code class="docutils literal notranslate"><span class="pre">dio</span></code> images
+before writing flash because the core would otherwise rewrite a signed header
+byte.</p>
+<p>From <code class="docutils literal notranslate"><span class="pre">Firmware</span></code> with the locked toolchain installed and the private key
+available on an offline signing machine:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+IOTA_RELEASE_KEY_FILE=/offline/release.pem pio run -e core3
+python3 scripts/sign_release.py --key /offline/release.key
+</pre></div>
+</div>
+<p>The script runs the core 3.1.2 signer, verifies the signature before writing,
+prints the SHA-256 fingerprint, and outputs
+<code class="docutils literal notranslate"><span class="pre">.pio/build/core3/firmware.signed.bin</span></code>. It refuses to overwrite an existing
+signed output file.</p>
+<p>The signature covers the raw image, including its UTC build timestamp and
+commit ID. Installing an image with an earlier build timestamp requires
+checking <strong>Allow downgrade</strong>. Set <code class="docutils literal notranslate"><span class="pre">SOURCE_DATE_EPOCH</span></code> consistently for
+reproducible builds. An unstamped core image requires unsigned mode and
+downgrade permission, and records a SHA-256 prefix as its build ID.</p>
+</section>
+<section id="install">
+<h2>Install<a class="headerlink" href="#install" title="Link to this heading"></a></h2>
+<p>Choose a <code class="docutils literal notranslate"><span class="pre">.bin</span></code> file in the browser or enter its absolute SD path (ending in
+<code class="docutils literal notranslate"><span class="pre">.bin</span></code>, case-insensitive). Install and restart, then check the running build
+on <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a> or in <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a>. The message log and RTC planned
+restart receipt record source, policy, signer fingerprint (or <code class="docutils literal notranslate"><span class="pre">unsigned</span></code>),
+and build ID. An SD image file is kept after installation.</p>
+<p>For scripted automation, all three endpoints require admin Digest
+authentication and the header <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Update:</span> <span class="pre">1</span></code>:</p>
+<ul class="simple">
+<li><p>Multipart <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update/upload</span></code> for browser-style binary upload.</p></li>
+<li><p>Form-encoded <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update/sd</span></code> with <code class="docutils literal notranslate"><span class="pre">path=&lt;absolute</span> <span class="pre">.bin</span> <span class="pre">path&gt;</span></code>.</p></li>
+<li><p>Form-encoded <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update/mode</span></code> with <code class="docutils literal notranslate"><span class="pre">mode=signed</span></code>, <code class="docutils literal notranslate"><span class="pre">mode=pinned</span></code>
+(with <code class="docutils literal notranslate"><span class="pre">pem</span></code> and optional <code class="docutils literal notranslate"><span class="pre">also_release=yes</span></code>), or <code class="docutils literal notranslate"><span class="pre">mode=unsigned</span></code>.
+Persistence requires a second request with
+<code class="docutils literal notranslate"><span class="pre">mode=unsigned&amp;persistent=yes&amp;confirm=unsigned</span></code> while armed.</p></li>
+</ul>
+<p>Append <code class="docutils literal notranslate"><span class="pre">?older=yes</span></code> only for an intentional downgrade. Query
+<code class="docutils literal notranslate"><span class="pre">/status?stats&amp;update</span></code> to confirm the active policy.</p>
+</section>
+<section id="recovering-from-locked-trust-state">
+<h2>Recovering from locked trust state<a class="headerlink" href="#recovering-from-locked-trust-state" title="Link to this heading"></a></h2>
+<p>If <code class="docutils literal notranslate"><span class="pre">/status</span></code> reports <code class="docutils literal notranslate"><span class="pre">update_mode:</span> <span class="pre">locked</span></code>, the trust slot files on the SD
+card are damaged or unreadable:</p>
+<ol class="arabic simple">
+<li><p>Power off the unit and back up the SD card on a computer.</p></li>
+<li><p>Restore <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/trust.b</span></code> together from a
+trusted backup, or delete both files to reset to <code class="docutils literal notranslate"><span class="pre">signed</span></code> mode (not the
+previous pin). Leave auth and config slots untouched.</p></li>
+<li><p>Reinsert the card, power up, verify <code class="docutils literal notranslate"><span class="pre">/status?update</span></code>, and reapply any
+intended pin.</p></li>
+</ol>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="backupRestore.html" class="btn btn-neutral float-left" title="Backup and restore" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="threePhase.html" class="btn btn-neutral float-right" title="Three-phase Power" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

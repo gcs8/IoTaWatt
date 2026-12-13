@@ -1,0 +1,356 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Query API &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="HTTP API for integrations" href="api.html" />
+    <link rel="prev" title="File manager and editor" href="fileManager.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Query API</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#overview">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#query-types">Query types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#query-show-series"><code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="#query-select"><code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code></a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#select-series1-series2"><code class="docutils literal notranslate"><span class="pre">select=[&lt;series1&gt;[,&lt;series2&gt;...]]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#begin-time-specifier-and-end-time-specifier"><code class="docutils literal notranslate"><span class="pre">begin=&lt;time</span> <span class="pre">specifier&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">end=&lt;time</span> <span class="pre">specifier&gt;</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#group-auto-all-n-s-m-h-d-w-m-y"><code class="docutils literal notranslate"><span class="pre">group={auto|all|&lt;n&gt;{s|m|h|d|w|M|y}}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#format-json-csv"><code class="docutils literal notranslate"><span class="pre">format={json|csv}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#header-no-yes"><code class="docutils literal notranslate"><span class="pre">header={no|yes}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#missing-null-skip-zero"><code class="docutils literal notranslate"><span class="pre">missing={null|skip|zero}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#resolution-low-high"><code class="docutils literal notranslate"><span class="pre">resolution={low|high}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#limit-n-none"><code class="docutils literal notranslate"><span class="pre">limit={&lt;n&gt;|none}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#streaming-deadlines-and-60-second-budget">Streaming deadlines and 60-second budget</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#time-specifiers">Time specifiers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#responses">Responses</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Query API</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/query.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="query-api">
+<h1>Query API<a class="headerlink" href="#query-api" title="Link to this heading"></a></h1>
+<section id="overview">
+<h2>Overview<a class="headerlink" href="#overview" title="Link to this heading"></a></h2>
+<p>The Query API returns historical data from the SD card data logs over HTTP in
+JSON or CSV format. Table columns can include timestamps, input channels, and
+configured outputs. Rows group measurements by fixed intervals or calendar
+periods (days, weeks, months, years) honoring daylight saving rules, month
+lengths, and leap years.</p>
+<p>In this fork, <code class="docutils literal notranslate"><span class="pre">/query</span></code> streams responses cell by cell to bound heap use,
+uses an in-memory FAT checkpoint table to bound backward seeks on large logs,
+and validates every log read instead of returning stale or fabricated values.</p>
+</section>
+<section id="query-types">
+<h2>Query types<a class="headerlink" href="#query-types" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">show</span></code>. Lists all inputs and outputs available to <code class="docutils literal notranslate"><span class="pre">select</span></code>. Once
+configuration is loaded, <code class="docutils literal notranslate"><span class="pre">show=series</span></code> works even without valid time or an
+open log.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">select</span></code>. Returns a table of values for a selected time range and grouping.</p></li>
+</ul>
+</section>
+<section id="query-show-series">
+<h2><code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code><a class="headerlink" href="#query-show-series" title="Link to this heading"></a></h2>
+<p>Example request:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>http://iotawatt.local/query?show=series
+</pre></div>
+</div>
+<p>Always returns JSON listing each input and output name with its primary unit:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="p">{</span><span class="s2">"series"</span><span class="p">:[{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"voltage"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Volts"</span><span class="p">},{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"mains1"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">},</span>
+<span class="p">{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"mains2"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">},{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"solar"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">},</span>
+<span class="p">{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"heat_pump"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">},{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"mains"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">},</span>
+<span class="p">{</span><span class="s2">"name"</span><span class="p">:</span><span class="s2">"used"</span><span class="p">,</span><span class="s2">"unit"</span><span class="p">:</span><span class="s2">"Watts"</span><span class="p">}]}</span>
+</pre></div>
+</div>
+</section>
+<section id="query-select">
+<h2><code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code><a class="headerlink" href="#query-select" title="Link to this heading"></a></h2>
+<section id="select-series1-series2">
+<h3><code class="docutils literal notranslate"><span class="pre">select=[&lt;series1&gt;[,&lt;series2&gt;...]]</span></code><a class="headerlink" href="#select-series1-series2" title="Link to this heading"></a></h3>
+<p>Required. Selects up to 64 columns (including <code class="docutils literal notranslate"><span class="pre">time</span></code>). The <code class="docutils literal notranslate"><span class="pre">select</span></code>
+argument is limited to 4,096 bytes total and 128 bytes per element. Three
+series types are supported:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">time[.local|.utc][.iso|.unix]</span></code>. Start timestamp of each group. Defaults
+are <code class="docutils literal notranslate"><span class="pre">.local</span></code> and <code class="docutils literal notranslate"><span class="pre">.iso</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&lt;voltage</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.volts|.hz][.d&lt;n&gt;]</span></code>. Defaults to <code class="docutils literal notranslate"><span class="pre">.volts</span></code>.
+<code class="docutils literal notranslate"><span class="pre">.d&lt;n&gt;</span></code> overrides decimal places.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&lt;power</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.watts|.amps|.wh|.va|.var|.varh|.pf][.d&lt;n&gt;]</span></code>.
+Defaults to <code class="docutils literal notranslate"><span class="pre">.watts</span></code>. <code class="docutils literal notranslate"><span class="pre">.d&lt;n&gt;</span></code> overrides decimal places.</p></li>
+</ul>
+<p>Example:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">select</span><span class="o">=</span><span class="p">[</span><span class="n">time</span><span class="o">.</span><span class="n">local</span><span class="o">.</span><span class="n">unix</span><span class="p">,</span><span class="n">mains</span><span class="o">.</span><span class="n">watts</span><span class="o">.</span><span class="n">d0</span><span class="p">,</span><span class="n">solar</span><span class="o">.</span><span class="n">wh</span><span class="o">.</span><span class="n">d1</span><span class="p">]</span>
+</pre></div>
+</div>
+</section>
+<section id="begin-time-specifier-and-end-time-specifier">
+<h3><code class="docutils literal notranslate"><span class="pre">begin=&lt;time</span> <span class="pre">specifier&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">end=&lt;time</span> <span class="pre">specifier&gt;</span></code><a class="headerlink" href="#begin-time-specifier-and-end-time-specifier" title="Link to this heading"></a></h3>
+<p>Required. <code class="docutils literal notranslate"><span class="pre">end</span></code> must be greater than <code class="docutils literal notranslate"><span class="pre">begin</span></code>. See <a class="reference internal" href="#time-specifiers">Time specifiers</a>.</p>
+</section>
+<section id="group-auto-all-n-s-m-h-d-w-m-y">
+<h3><code class="docutils literal notranslate"><span class="pre">group={auto|all|&lt;n&gt;{s|m|h|d|w|M|y}}</span></code><a class="headerlink" href="#group-auto-all-n-s-m-h-d-w-m-y" title="Link to this heading"></a></h3>
+<p>Optional. Controls how log records (5-second Current Log, 60-second History
+Log) are grouped into rows:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">auto</span></code> (default). Chooses a fixed interval yielding roughly 360 rows
+(<code class="docutils literal notranslate"><span class="pre">resolution=low</span></code>) or 720 rows (<code class="docutils literal notranslate"><span class="pre">resolution=high</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">all</span></code>. Treats the whole range as one group (average for instantaneous
+units, total for <code class="docutils literal notranslate"><span class="pre">wh</span></code> and <code class="docutils literal notranslate"><span class="pre">varh</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&lt;n&gt;{s|m|h|d|w|M|y}</span></code>. Explicit interval such as <code class="docutils literal notranslate"><span class="pre">10s</span></code>, <code class="docutils literal notranslate"><span class="pre">5m</span></code>, <code class="docutils literal notranslate"><span class="pre">1h</span></code>,
+or <code class="docutils literal notranslate"><span class="pre">1M</span></code> (<code class="docutils literal notranslate"><span class="pre">m</span></code> is minutes, <code class="docutils literal notranslate"><span class="pre">M</span></code> is months). The smallest valid group is
+5 seconds; <code class="docutils literal notranslate"><span class="pre">group=1s</span></code> through <code class="docutils literal notranslate"><span class="pre">group=4s</span></code> return HTTP 400.</p></li>
+</ul>
+</section>
+<section id="format-json-csv">
+<h3><code class="docutils literal notranslate"><span class="pre">format={json|csv}</span></code><a class="headerlink" href="#format-json-csv" title="Link to this heading"></a></h3>
+<p>Optional. Default is <code class="docutils literal notranslate"><span class="pre">json</span></code>. With <code class="docutils literal notranslate"><span class="pre">header=no</span></code>, JSON returns a bare array of
+rows; with <code class="docutils literal notranslate"><span class="pre">header=yes</span></code>, JSON returns an object containing <code class="docutils literal notranslate"><span class="pre">range</span></code>,
+<code class="docutils literal notranslate"><span class="pre">labels</span></code>, and <code class="docutils literal notranslate"><span class="pre">data</span></code>.</p>
+</section>
+<section id="header-no-yes">
+<h3><code class="docutils literal notranslate"><span class="pre">header={no|yes}</span></code><a class="headerlink" href="#header-no-yes" title="Link to this heading"></a></h3>
+<p>Optional. Default is <code class="docutils literal notranslate"><span class="pre">no</span></code>. Adds a column header row for CSV, or <code class="docutils literal notranslate"><span class="pre">labels</span></code>
+and <code class="docutils literal notranslate"><span class="pre">range</span></code> (10-digit Unix timestamps) for JSON.</p>
+</section>
+<section id="missing-null-skip-zero">
+<h3><code class="docutils literal notranslate"><span class="pre">missing={null|skip|zero}</span></code><a class="headerlink" href="#missing-null-skip-zero" title="Link to this heading"></a></h3>
+<p>Optional. Controls how empty groups (periods with no recorded data, including
+future ranges) are represented: <code class="docutils literal notranslate"><span class="pre">null</span></code> (default), <code class="docutils literal notranslate"><span class="pre">zero</span></code>, or <code class="docutils literal notranslate"><span class="pre">skip</span></code>
+(omits the row).</p>
+<p>Unreadable SD sectors never produce fabricated zeros, even with
+<code class="docutils literal notranslate"><span class="pre">missing=zero</span></code>. A failed log boundary invalidates both adjacent groups and
+emits <code class="docutils literal notranslate"><span class="pre">null</span></code>. Three consecutive bad groups abort the stream without a final
+HTTP chunk so clients reject truncated output. Non-finite script results also
+emit <code class="docutils literal notranslate"><span class="pre">null</span></code>.</p>
+</section>
+<section id="resolution-low-high">
+<h3><code class="docutils literal notranslate"><span class="pre">resolution={low|high}</span></code><a class="headerlink" href="#resolution-low-high" title="Link to this heading"></a></h3>
+<p>Optional. Selects target row count when <code class="docutils literal notranslate"><span class="pre">group=auto</span></code> (default <code class="docutils literal notranslate"><span class="pre">low</span></code>).</p>
+</section>
+<section id="limit-n-none">
+<h3><code class="docutils literal notranslate"><span class="pre">limit={&lt;n&gt;|none}</span></code><a class="headerlink" href="#limit-n-none" title="Link to this heading"></a></h3>
+<p>Optional. Caps output rows (default 1,000). Queries block sampling while
+running, so start with short ranges.</p>
+<p>If the row limit is reached, output stops cleanly on a row boundary and appends
+<code class="docutils literal notranslate"><span class="pre">&quot;limit&quot;:&lt;UTCtime&gt;</span></code> (JSON with <code class="docutils literal notranslate"><span class="pre">header=yes</span></code>) or
+<code class="docutils literal notranslate"><span class="pre">Limit</span> <span class="pre">exceeded</span> <span class="pre">at</span> <span class="pre">&lt;UTCtime&gt;</span></code> (CSV).</p>
+</section>
+<section id="streaming-deadlines-and-60-second-budget">
+<h3>Streaming deadlines and 60-second budget<a class="headerlink" href="#streaming-deadlines-and-60-second-budget" title="Link to this heading"></a></h3>
+<p>Regardless of <code class="docutils literal notranslate"><span class="pre">limit</span></code> (including <code class="docutils literal notranslate"><span class="pre">limit=none</span></code>), queries have a 60-second
+soft budget so a query cannot starve sampling. When reached, JSON with
+<code class="docutils literal notranslate"><span class="pre">header=yes</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;limit&quot;:&lt;UTCtime&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;timeout&quot;:true</span></code>, and CSV
+appends <code class="docutils literal notranslate"><span class="pre">Limit</span> <span class="pre">exceeded</span> <span class="pre">at</span> <span class="pre">&lt;UTCtime&gt;</span> <span class="pre">(time</span> <span class="pre">limit)</span></code>. Headerless JSON has no
+continuation field and aborts incomplete; use <code class="docutils literal notranslate"><span class="pre">header=yes</span></code> or CSV for long
+queries.</p>
+<p>Streaming writes also enforce a 3-second per-chunk stall timeout (reset on
+every completed write, not a 3-second total query timeout). If a peer stops
+reading or a short write occurs, the connection closes without a final chunk.</p>
+</section>
+</section>
+<section id="time-specifiers">
+<h2>Time specifiers<a class="headerlink" href="#time-specifiers" title="Link to this heading"></a></h2>
+<p>Three formats are accepted:</p>
+<ul class="simple">
+<li><p><strong>Unix time.</strong> 10-digit seconds or 13-digit milliseconds since 1970-01-01
+UTC, rounded to a multiple of 5 seconds.</p></li>
+<li><p><strong>ISO time.</strong> <code class="docutils literal notranslate"><span class="pre">YYYY[-MM[-DD[Thh[:mm[:ss[Z]]]]]]</span></code> (4-digit year required;
+trailing <code class="docutils literal notranslate"><span class="pre">Z</span></code> selects UTC instead of local time). Examples: <code class="docutils literal notranslate"><span class="pre">2026-01-01</span></code>
+and <code class="docutils literal notranslate"><span class="pre">2026-04-15T11:42:15</span></code>.</p></li>
+<li><p><strong>Relative time.</strong> Base plus optional <code class="docutils literal notranslate"><span class="pre">{+|-}[n]{y|M|w|d|h|m|s}</span></code> offsets.
+Date bases start at <code class="docutils literal notranslate"><span class="pre">00:00:00</span></code> local time (<code class="docutils literal notranslate"><span class="pre">y</span></code> Jan 1, <code class="docutils literal notranslate"><span class="pre">M</span></code> first of
+month, <code class="docutils literal notranslate"><span class="pre">w</span></code> Sunday of current week, <code class="docutils literal notranslate"><span class="pre">d</span></code> current day). Time bases are
+<code class="docutils literal notranslate"><span class="pre">h</span></code> (start of hour), <code class="docutils literal notranslate"><span class="pre">m</span></code> (start of minute), and <code class="docutils literal notranslate"><span class="pre">s</span></code> (current 5-second
+boundary).</p></li>
+</ul>
+<p>Common relative ranges:</p>
+<table class="docutils align-default" id="id1">
+<caption><span class="caption-text">Relative range examples</span><a class="headerlink" href="#id1" title="Link to this table"></a></caption>
+<thead>
+<tr class="row-odd"><th class="head"><p><code class="docutils literal notranslate"><span class="pre">begin</span></code></p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">end</span></code></p></th>
+<th class="head"><p>Period</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">d-1d</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">d</span></code></p></td>
+<td><p>Yesterday</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">M-1M</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">M</span></code></p></td>
+<td><p>Last month</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">d</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">s</span></code></p></td>
+<td><p>Today to date</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">s-12h</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">s</span></code></p></td>
+<td><p>Last 12 hours</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">w-1w+2d</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">w-1w+3d</span></code></p></td>
+<td><p>Tuesday of last week</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">y</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">s</span></code></p></td>
+<td><p>Year to date</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="responses">
+<h2>Responses<a class="headerlink" href="#responses" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>200 OK.</strong> Query succeeded and streamed in JSON or CSV.</p></li>
+<li><p><strong>400 Bad Request.</strong> Invalid parameter or syntax; body is
+<code class="docutils literal notranslate"><span class="pre">{&quot;error&quot;:&quot;...&quot;}</span></code>.</p></li>
+<li><p><strong>503 Service Unavailable.</strong> Returned with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> when free heap or
+largest free block is below the admission limit, per-IP rate limits trigger,
+the unit is in safe mode tier 1, or configuration, clock, log, or requested
+endpoints cannot be read (including a stalled log).</p></li>
+</ul>
+<p>Example CSV query and response:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>/query?select=[time.iso,Heat_Pump,misc]&amp;begin=d-1d&amp;end=d&amp;group=h&amp;format=csv&amp;header=yes
+
+Time, Heat_Pump, misc
+2026-10-16T00:00:00, 333, 125.5
+2026-10-16T01:00:00, 332.2, 121.4
+</pre></div>
+</div>
+<p>Example JSON query and response:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>/query?select=[time.iso,Heat_Pump,misc]&amp;begin=d-1d&amp;end=d&amp;group=h&amp;format=json&amp;header=yes
+
+{"range":[1792123200,1792209600],
+"labels":["Time","Heat_Pump","misc"],
+"data":[["2026-10-16T00:00:00",333,125.5],
+["2026-10-16T01:00:00",332.2,121.4]]}
+</pre></div>
+</div>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="fileManager.html" class="btn btn-neutral float-left" title="File manager and editor" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="api.html" class="btn btn-neutral float-right" title="HTTP API for integrations" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

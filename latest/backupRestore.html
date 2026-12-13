@@ -1,0 +1,181 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Backup and restore &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Firmware update" href="firmwareUpdate.html" />
+    <link rel="prev" title="Passwords configuration" href="passConfig.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Backup and restore</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#what-is-included">What is included</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#saving-a-backup">Saving a backup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#restoring-a-backup">Restoring a backup</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Backup and restore</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/backupRestore.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="backup-and-restore">
+<h1>Backup and restore<a class="headerlink" href="#backup-and-restore" title="Link to this heading"></a></h1>
+<p>IoTaWatt stores its active configuration (device settings, inputs, outputs,
+integrators, uploaders) in preallocated A/B slot files (<code class="docutils literal notranslate"><span class="pre">/iotawatt/config.a</span></code>
+and <code class="docutils literal notranslate"><span class="pre">/iotawatt/config.b</span></code>, 16 KiB payload limit) with CRC32 verification and a
+read-only SPIFFS flash mirror. Legacy <code class="docutils literal notranslate"><span class="pre">config.txt</span></code> on the SD card is imported
+at boot and is not updated afterward.</p>
+<p>Use <strong>Tools -&gt; Backup and restore</strong> (or <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/config.txt</span></code>) to export the
+live configuration.</p>
+<section id="what-is-included">
+<h2>What is included<a class="headerlink" href="#what-is-included" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Included.</strong> All settings configured under Setup, including uploader API
+keys, tokens, and passwords. Keep the backup file private.</p></li>
+<li><p><strong>Not included.</strong> Measurement data logs and IoTaWatt login passwords. Back up
+the <code class="docutils literal notranslate"><span class="pre">iotawatt/</span></code> folder from the SD card (with the unit powered off) to
+preserve logs.</p></li>
+</ul>
+</section>
+<section id="saving-a-backup">
+<h2>Saving a backup<a class="headerlink" href="#saving-a-backup" title="Link to this heading"></a></h2>
+<p>Click <strong>Download the configuration</strong>. The browser saves
+<code class="docutils literal notranslate"><span class="pre">iotawatt-config-&lt;device-name&gt;-&lt;date&gt;.json</span></code> containing the live JSON
+configuration.</p>
+</section>
+<section id="restoring-a-backup">
+<h2>Restoring a backup<a class="headerlink" href="#restoring-a-backup" title="Link to this heading"></a></h2>
+<ol class="arabic simple">
+<li><p>Select the backup file and click <strong>Restore</strong>.</p></li>
+<li><p>The page validates the JSON and displays the device name, counts of inputs,
+outputs, and integrators, and configured uploaders for confirmation.</p></li>
+<li><p>On confirmation, the firmware streams the upload into the inactive config
+slot (uploads over 16 KiB return HTTP 413), validates all JSON sections,
+keeps the previous slot intact until verified, and applies the new settings.</p></li>
+</ol>
+<p>Restoring another unit’s backup without passwords renames this device to the
+backup’s device name. With passwords set, the device name is bound to the
+Digest hash, so a backup naming a different device returns HTTP 409 and leaves
+settings unchanged. To move a configuration across different device names,
+remove passwords first, restore, and set passwords again.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="passConfig.html" class="btn btn-neutral float-left" title="Passwords configuration" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="firmwareUpdate.html" class="btn btn-neutral float-right" title="Firmware update" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

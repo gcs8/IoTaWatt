@@ -1,0 +1,326 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Changes in this fork &mdash; IoTaWatt Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Quickstart" href="quickstart.html" />
+    <link rel="prev" title="IoTaWatt Steadfast documentation" href="index.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            IoTaWatt Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Changes in this fork</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#goal-and-verification-status">Goal and verification status</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#per-pr-summary">Per-PR summary</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#measured-results">Measured results</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#accepted-residuals">Accepted residuals</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">IoTaWatt Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Changes in this fork</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/forkChanges.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="changes-in-this-fork">
+<h1>Changes in this fork<a class="headerlink" href="#changes-in-this-fork" title="Link to this heading"></a></h1>
+<p>IoTaWatt Steadfast (<a class="reference external" href="https://github.com/gcs8/IoTaWatt">gcs8/IoTaWatt</a>) is a fork of
+<a class="reference external" href="https://github.com/johnsoncarlp/IoTaWatt-Reimagined">IoTaWatt Reimagined</a>
+(version 1.0-rc1, <code class="docutils literal notranslate"><span class="pre">01_00_r1</span></code>, commit <code class="docutils literal notranslate"><span class="pre">57e33067</span></code>) by johnsoncarlp, which itself
+forks the original <a class="reference external" href="https://github.com/boblemaire/IoTaWatt">IoTaWatt</a> firmware
+by Bob Lemaire and IoTaWatt, Inc.</p>
+<section id="goal-and-verification-status">
+<h2>Goal and verification status<a class="headerlink" href="#goal-and-verification-status" title="Link to this heading"></a></h2>
+<p>This fork aims for long-term unattended operation on the ESP8266. Every change
+targets bounded resource use, non-destructive storage recovery, fail-closed
+authentication and updates, and automatic recovery from transient faults.</p>
+<p>All changes below have been verified on host models, native unit tests under
+AddressSanitizer and UndefinedBehaviorSanitizer, fault-injection probes,
+headless browser checks, and CI. The firmware has not yet run on a real
+IoTaWatt unit. Bench hardware testing and a canary run of at least two weeks
+are pending (tracked in <a class="reference external" href="https://github.com/gcs8/IoTaWatt/issues/18">issue #18</a>).</p>
+</section>
+<section id="per-pr-summary">
+<h2>Per-PR summary<a class="headerlink" href="#per-pr-summary" title="Link to this heading"></a></h2>
+<table class="docutils align-default" id="id1">
+<caption><span class="caption-text">Merged pull requests on top of IoTaWatt Reimagined <code class="docutils literal notranslate"><span class="pre">57e33067</span></code></span><a class="headerlink" href="#id1" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 10.0%" />
+<col style="width: 12.0%" />
+<col style="width: 18.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>PR</p></th>
+<th class="head"><p>Commit</p></th>
+<th class="head"><p>Area</p></th>
+<th class="head"><p>Summary</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/1">#1</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">c83a736c</span></code></p></td>
+<td><p>Build and boot</p></td>
+<td><p>Make <code class="docutils literal notranslate"><span class="pre">core3</span></code> (ESP8266 Arduino core 3.1.2) the only device build, drop core 2.6, and log then resume after watchdog or exception resets instead of halting forever.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/2">#2</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">6ffa3da7</span></code></p></td>
+<td><p>Data logs</p></td>
+<td><p>Replace destructive log deletion with quarantine renames, enforce the positional ring invariant, zero-initialize records, and advance datalog cursors only after SD sync.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/3">#3</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">e56cc363</span></code></p></td>
+<td><p>Reset recovery</p></td>
+<td><p>Add dual CRC-protected RTC boot-ledger slots, automatic safe mode after 3 consecutive failed boots (restricted, query trial, uploader trial), bounded SD init (25/8/4 MHz), SYS-safe datalog WDT, and zero-input scheduler dispatch.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/9">#9</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">3b0b612d</span></code></p></td>
+<td><p>Log seeks</p></td>
+<td><p>Add an in-memory FAT checkpoint seek table to bound backward seeks without card rewrites or SdFat forks, distrust the file cursor after read errors, and drop the hot record ring.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/10">#10</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">6b0fb5e9</span></code></p></td>
+<td><p>Log consumers</p></td>
+<td><p>Require valid reads in <code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed</span></code>, uploaders, and integrators; return HTTP 503 on unreadable endpoints instead of stale values; emit <code class="docutils literal notranslate"><span class="pre">null</span></code> instead of <code class="docutils literal notranslate"><span class="pre">NaN</span></code>/<code class="docutils literal notranslate"><span class="pre">Inf</span></code>; retry failed boundaries before skipping confirmed local holes.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/13">#13</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">9076f82b</span></code></p></td>
+<td><p>Time policy</p></td>
+<td><p>Implement Time policy v2.1 (<code class="docutils literal notranslate"><span class="pre">Firmware/TIME_POLICY.md</span></code>) with async DNS/UDP NTP, single-source slewing only, two-IP step corroboration with 6-hour RTC veto, PCF8523/M41T81 validation, 64-bit monotonic scheduler, 7-day corroborated <code class="docutils literal notranslate"><span class="pre">log_ahead</span></code> quarantine rotation, and first-sector delete guard.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/14">#14</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">82d0dd37</span></code></p></td>
+<td><p>Config and auth</p></td>
+<td><p>Store config and passwords in preallocated CRC32 A/B slots (<code class="docutils literal notranslate"><span class="pre">config.a</span></code>/<code class="docutils literal notranslate"><span class="pre">.b</span></code>, <code class="docutils literal notranslate"><span class="pre">auth.a</span></code>/<code class="docutils literal notranslate"><span class="pre">.b</span></code>) overwritten in place, keep SPIFFS read-only mirror without auto-format, enforce strict JSON validation, add an EEPROM flash auth marker, and add USB <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> recovery.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/16">#16</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">d517d750</span></code></p></td>
+<td><p>Auth marker</p></td>
+<td><p>Always attempt to restore factory calibration bytes after EEPROM sector erase during marker compaction even if the marker record write fails.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/17">#17</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">9e10a89f</span></code></p></td>
+<td><p>Wi-Fi</p></td>
+<td><p>Remove WiFiManager, start sampling without waiting for Wi-Fi, add non-blocking staged reconnect and two-phase ARP watchdog, add stuck-radio restarts with 1 to 24 h backoff, implement the setup-hotspot policy, default roaming off, and refresh mDNS/LLMNR on IP change and late SD mount.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/19">#19</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">a4a60ddb</span></code></p></td>
+<td><p>Firmware updates</p></td>
+<td><p>Verify staged flash before eboot copy for browser uploads and SD images, remove legacy HMAC <code class="docutils literal notranslate"><span class="pre">localupdates</span></code> and the auto-updater, defer HTTPS URL pull, add <code class="docutils literal notranslate"><span class="pre">signed</span></code>/<code class="docutils literal notranslate"><span class="pre">pinned</span></code>/<code class="docutils literal notranslate"><span class="pre">unsigned</span></code> modes, check <code class="docutils literal notranslate"><span class="pre">dio</span></code> flash mode, and enforce build-timestamp downgrade checks.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/20">#20</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2875aaac</span></code></p></td>
+<td><p>Memory and load</p></td>
+<td><p>Stream <code class="docutils literal notranslate"><span class="pre">/status</span></code> and <code class="docutils literal notranslate"><span class="pre">/query</span></code> in small chunks, add two-tier heap/largest-block admission and 3-second stall deadlines, stream InfluxDB v1/v2 backlogs in 768 B POSTs with HTTP 400/422 point-error isolation and 24-hour re-probes, and rotate message logs at 256 KiB with <code class="docutils literal notranslate"><span class="pre">iotamsgs.alt</span></code> fallback.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/21">#21</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">7bc9afc6</span></code></p></td>
+<td><p>Sampling</p></td>
+<td><p>Guard SPI/ADC transfers against CS/BUSY contention, keep the error timer off GPIO0 (red-only LED codes), latch per-input <code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> without backfilling Wh, fix the 49.7-day <code class="docutils literal notranslate"><span class="pre">millis()</span></code> wrap bug in bucket aging, and use exact integer product sums.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/22">#22</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">61c5d372</span></code></p></td>
+<td><p>Release key</p></td>
+<td><p>Embed the project’s RSA-3072 public key (<code class="docutils literal notranslate"><span class="pre">Firmware/keys/release-public.pem</span></code>) in default builds while keeping <code class="docutils literal notranslate"><span class="pre">IOTA_RELEASE_KEY_FILE</span></code> override support.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/23">#23</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">99c41566</span></code></p></td>
+<td><p>Web UI and feeds</p></td>
+<td><p>Remove Graph+, uPlot, and saved-graph routes (saving 50.2 KB flash), stream <code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code>, bound <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code>, and poll Status every 5 seconds while visible while pausing in hidden tabs.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/gcs8/IoTaWatt/pull/25">#25</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4f56c100</span></code></p></td>
+<td><p>Web and feed fixes</p></td>
+<td><p>Abort <code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> streams cleanly on allocation failure, validate <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code> ID lists before allocating, and restart Status polling cleanly when reopening the view.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="measured-results">
+<h2>Measured results<a class="headerlink" href="#measured-results" title="Link to this heading"></a></h2>
+<p>Paired <code class="docutils literal notranslate"><span class="pre">core3</span></code> builds on the locked PlatformIO ESP8266 Arduino core 3.1.2 toolchain:</p>
+<table class="docutils align-default" id="id2">
+<caption><span class="caption-text">Firmware size comparison (ESP-12E, 4 MB flash)</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Reimagined <code class="docutils literal notranslate"><span class="pre">57e33067</span></code></p></th>
+<th class="head"><p>This fork <code class="docutils literal notranslate"><span class="pre">4f56c100</span></code></p></th>
+<th class="head"><p>Delta</p></th>
+<th class="head"><p>CI gate</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Program flash (of 1,044,464 B)</p></td>
+<td><p>782,037 B (74.9%)</p></td>
+<td><p>759,653 B (72.7%)</p></td>
+<td><p>-22,384 B</p></td>
+<td><p>85% (887,794 B)</p></td>
+</tr>
+<tr class="row-odd"><td><p>Static RAM (of 81,920 B)</p></td>
+<td><p>42,952 B (52.4%)</p></td>
+<td><p>42,464 B (51.8%)</p></td>
+<td><p>-488 B</p></td>
+<td><p>55% (45,056 B)</p></td>
+</tr>
+<tr class="row-even"><td><p>Built <code class="docutils literal notranslate"><span class="pre">firmware.bin</span></code></p></td>
+<td><p>786,192 B</p></td>
+<td><p>763,808 B</p></td>
+<td><p>-22,384 B</p></td>
+<td><p>n/a</p></td>
+</tr>
+<tr class="row-odd"><td><p>Embedded web UI (gzip)</p></td>
+<td><p>12 files, 129,044 B</p></td>
+<td><p>8 files, 89,487 B</p></td>
+<td><p>-4 files, -39,557 B</p></td>
+<td><p>n/a</p></td>
+</tr>
+</tbody>
+</table>
+<p>Host-model and synthetic measurements (not live ESP8266 hardware):</p>
+<ul class="simple">
+<li><p><strong>Combined Home Assistant and InfluxDB replay heap peak (PR #20).</strong> Fell
+from 15,749 B to 4,839 B requested heap bytes across three overlapping
+polling clients and an active InfluxDB upload. <code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code>
+fell from 4,510 B to 65 B.</p></li>
+<li><p><strong>FAT cluster-chain walks on 32 KiB clusters (PR #9).</strong> Current <code class="docutils literal notranslate"><span class="pre">s-30s</span></code>
+fell from 49,273 to 379 links, History midnight from 32,268 to 138 links,
+and History Jan 1 from 28,387 to 52 links.</p></li>
+<li><p><strong>Sampling host cycle cost (PR #21).</strong> Fell from 18.45 us (44,277 TSC ticks)
+to 12.57 us (30,157 TSC ticks) per 60 Hz cycle on x86-64 GCC 13.3 <code class="docutils literal notranslate"><span class="pre">-O2</span></code>,
+with healthy-input outputs bit-identical across 42 waveform cases and 36,006
+phase-sweep pairs.</p></li>
+<li><p><strong>Home Assistant compatibility (PRs #10, #20, #23, #25).</strong> <code class="docutils literal notranslate"><span class="pre">/status</span></code> and
+<code class="docutils literal notranslate"><span class="pre">/query</span></code> response bodies matched byte for byte in host replays.</p></li>
+<li><p><strong>Host tests (PR #25).</strong> 437 passing native Unity cases across 28 suites
+under <code class="docutils literal notranslate"><span class="pre">IOTA_CORE_TEST=1</span></code> with ASan and UBSan, plus 6 Python build-script
+tests (up from 282 native cases across 26 suites on <code class="docutils literal notranslate"><span class="pre">57e33067</span></code>).</p></li>
+</ul>
+</section>
+<section id="accepted-residuals">
+<h2>Accepted residuals<a class="headerlink" href="#accepted-residuals" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p>Plain HTTP admin requests use Digest <code class="docutils literal notranslate"><span class="pre">qop=auth</span></code>, which does not authenticate request bodies. Protect the LAN and admin path.</p></li>
+<li><p>Physical access to the SD card can replace or remove trust records and data logs.</p></li>
+<li><p>Power loss during eboot’s in-place flash copy (a few seconds during reboot after an OTA install) can require USB recovery.</p></li>
+<li><p>The 42-day routine restart (<code class="docutils literal notranslate"><span class="pre">Boot::Calendar</span></code>) stays enabled until a hardware soak verifies all remaining wrap paths.</p></li>
+<li><p>Compacting a full 256-record auth marker log erases and rewrites the EEPROM sector, briefly exposing the factory calibration bytes during power loss (same window as calibration saves).</p></li>
+<li><p>Diagnostic LED flash codes blink only red because green shares GPIO0 with ADC0 chip select.</p></li>
+</ul>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="index.html" class="btn btn-neutral float-left" title="IoTaWatt Steadfast documentation" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="quickstart.html" class="btn btn-neutral float-right" title="Quickstart" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
