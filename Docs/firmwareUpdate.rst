@@ -10,10 +10,9 @@ Choose what to trust
 --------------------
 
 * **Signed** is the default. The firmware accepts only the built-in release key.
-  The repository ships an empty placeholder, so this mode rejects all images until
-  the owner builds with ``IOTA_RELEASE_KEY_FILE`` set to the public PEM path and
-  provisions that build over USB. Keep the private key in the owner's secret
-  store, never in the repository or on the device.
+  Builds embed ``Firmware/keys/release-public.pem`` unless you set
+  ``IOTA_RELEASE_KEY_FILE`` to a different public PEM path or to ``none``
+  to reject all images in this mode.
 * **Pinned** uses the RSA public PEM you select and apply. Compare the displayed
   SHA-256 fingerprint with ``openssl pkey -pubin -in owner.pem -outform DER | openssl dgst -sha256``.
   Only select **Also trust the release key** if both signers should be accepted.

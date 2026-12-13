@@ -7,6 +7,7 @@
 Import("env")
 import json, os, runpy, subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 project = env.subst("$PROJECT_DIR")
 
@@ -37,15 +38,14 @@ except ValueError:  # February 29
     until = now.replace(year=now.year + 30, day=28)
 header += f"#define IOTAWATT_BUILD_UTC {int(now.timestamp())}UL\n"
 header += f"#define IOTAWATT_BUILD_UNTIL {int(until.timestamp())}UL\n"
-path = os.path.join(out_dir, "buildId.h")
-if not os.path.exists(path) or open(path).read() != header:
-    open(path, "w").write(header)
+path = Path(out_dir) / "buildId.h"
+if not path.exists() or path.read_text() != header:
+    path.write_text(header)
 print("build_id: %s" % build)
 
-# A missing override explicitly selects the empty placeholder, even after
-# rebuilding in a workspace which used to contain an owner's key.
-key_path = os.environ.get("IOTA_RELEASE_KEY_FILE")
-if key_path is not None:
+# public_key validates the selected PEM and logs its SHA-256 fingerprint.
+key_path = os.environ.get("IOTA_RELEASE_KEY_FILE", Path(project) / "keys/release-public.pem")
+if key_path != "none":
     public_key = runpy.run_path(os.path.join(project, "scripts", "sign_release.py"))["public_key"]
     try:
         pem = public_key(key_path).decode("ascii")
@@ -56,9 +56,8 @@ if key_path is not None:
 else:
     print("WARNING: release key not provisioned: signed mode trusts no signer")
     key_header = '#include "release_key_placeholder.h"\n'
-key_dest = os.path.join(out_dir, "releasePublicKey.h")
-if not os.path.exists(key_dest) or open(key_dest).read() != key_header:
-    with open(key_dest, "w") as fh:
-        fh.write(key_header)
+key_dest = Path(out_dir) / "releasePublicKey.h"
+if not key_dest.exists() or key_dest.read_text() != key_header:
+    key_dest.write_text(key_header)
 
 env.Append(CPPPATH=[out_dir])
