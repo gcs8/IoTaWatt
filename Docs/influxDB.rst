@@ -1,248 +1,163 @@
 ========
-influxDB
+InfluxDB
 ========
 
-influxDB is a fast open-source time-series database package. 
-It can run on a variety of platforms and is also available 
-as a managed, fully hosted service, from several vendors. 
-As part of their "TICK" stack, InfluxData provides tools to 
-facilitate collecting data from a variety of sources, 
-as well as tools for infrastructure monitoring, 
-alert management, data visualization, and database management. 
-The popular grafana visualization tools also work well with influxDB.
+IoTaWatt uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
+the InfluxDB HTTP line protocol at intervals from 5 seconds to 1 hour. Local SD
+logging continues regardless of network or server outages, and the uploader
+catches up from the local log once the server returns.
 
-IoTaWatt fully supports the influxDB HTTP API for uploading data 
-to influxDB at a specific interval of 5 seconds to one hour. 
-Like other similar IoTaWatt services, continuity of updates is 
-maintained despite outages that may interrupt the communications.
+InfluxDB 1.x and 2.x differences
+--------------------------------
 
-This tutorial assumes you have established your own instance of influxDB 
-or subscribed to a hosted service. It does not attempt to explain 
-how to install or use influx or any of the related visualization tools. 
-There's a whole universe of enthusiastic users at the influxData forum,
-where you can get help with anything and everything.
+* **Authentication.** InfluxDB 1.x uses optional HTTP Basic username and
+  password. InfluxDB 2.x uses an API token.
+* **Storage target.** InfluxDB 1.x writes to a ``database`` (and optional
+  retention policy). InfluxDB 2.x writes to a ``bucket`` under an
+  ``organization ID``.
+* **Resume query.** InfluxDB 1.x queries last posted time with InfluxQL.
+  InfluxDB 2.x uses Flux.
 
-influxDB versions 1.x and 2.x
------------------------------
+Fork reliability and memory behavior
+------------------------------------
 
-With the introduction of  InfluxDB 2.0
-the basic measurement scheme remains the same, but there are significant changes:
+This fork adds several protections to both InfluxDB v1 and v2 uploaders:
 
-- Authentication is changed from the basic userID/password of 1.x to 
-  use of an 88 character base64 token.
-- Where version 1.x organizes into a `database`, version 2
-  introduces the concept of `buckets`.
-- The native query in version 2 uses a new `flux` language as
-  opposed to the `influxQuery` language in version 1.x.
+* **Valid-time gate.** Uploaders wait until device time is valid before
+  querying resume positions or posting points.
+* **Bounded streaming backlogs.** Backlogs stream as independently acknowledged
+  HTTP POSTs of at most 768 bytes (not HTTP chunked transfer encoding). Wide
+  timestamps split across field boundaries; InfluxDB merges fields sharing the
+  same series and timestamp.
+* **Bounded substitution and filters.** Expanded measurement, tag, and field
+  strings are capped at 320 bytes with up to 16 tags. Long Flux filters are
+  split. Empty expansions fail configuration validation with a diagnostic, and
+  rejected config revisions stop the service rather than running partially
+  applied settings.
+* **Failure backoff and HTTP 400/422 isolation.** Exponential failure delays
+  cap at 300 seconds. Generic HTTP 400 or 422 errors retain the backlog.
+  Point-specific errors shed optional heap telemetry first, isolate failing
+  outputs after repeated mixed rejects, remember up to 8 bad output keys by
+  stable config index, and re-probe each isolated output every 24 hours. A 204
+  response restores the output immediately.
+* **Log read errors and non-finite values.** Unreadable SD log boundaries are
+  retried with 1 to 32 second backoff and skipped only when the log tail is
+  proven healthy. Non-finite script results are omitted instead of sending
+  invalid line protocol.
+* **Multi-output restart replay.** Multi-output configurations replay the
+  newest discovered timestamp on startup so sibling fields are not dropped
+  after an interrupted split POST or isolated probe.
 
-There are various compatibility options available for transition fromversion 1.x
-to version 2, depending on the implementation (cloud or OSS), but IoTaWatt
-now supports both versions natively.
+Configure the InfluxDB uploader
+-------------------------------
 
-The two are similar enough that they will be covered together here with 
-breakouts where needed to address the differences.
+Open **Setup -> Data uploaders** and choose **InfluxDB** (v1) or
+**InfluxDB2** (v2).
 
-Configure influxDB uploader
----------------------------
+Common settings
+^^^^^^^^^^^^^^^
 
-To configure the influxDB upload service in IoTaWatt, 
-Hover over Setup and click 
-Data uploaders from the dropdown menu.
+* **Post interval.** Seconds per data point, from 5 to 3600 in 5-second steps.
+  Choose a factor or multiple of 60 (5, 10, 15, 20, 30, 60, 120).
+* **Bulk send.** Number of intervals combined before sending. Larger values
+  reduce HTTP overhead while increasing dashboard lag. Local SD logs are
+  unaffected.
+* **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
+  ``https://`` URLs require configuring :doc:`HTTPSproxy`.
+* **Upload history from.** Starting date for a new measurement set. On startup,
+  IoTaWatt queries the server for the last timestamp matching the first
+  tag-set:
 
-Choose the appropriate version of influxDB...
+  .. list-table:: Resume behavior
+     :header-rows: 1
 
-Depending on the version that you selected, you will get one of two
-similar setup menus.
+     * - Condition
+       - Begin date specified
+       - Begin date not specified
+     * - New measurement set
+       - Begin date 00:00
+       - Current date/time
+     * - Existing measurement set
+       - Greater of last entry or begin date
+       - Last entry date/time
 
-**post interval**
-    Number of seconds that each data point will represent. 
-    The trade-off is between higher resolution (small interval) and 
-    minimizing the storage requirement of the data over time (larger interval). 
-    IoTaWatt accepts any value from 5 seconds to 3600 seconds (1 hour), 
-    in 5 second increments. Although not a strict requirement, 
-    it's best to use a number that is an even factor or 
-    multiple of one minute: 5, 10, 15, 20, 30, 60, 120, etc.
+* **Measurement.** Static string or variable expression (defaults to
+  ``$name``).
 
-**bulk send**
-    Number of interval postings to aggregate into a single HTTP request. 
-    Specifying 1 will send a data packet to influxDB at each interval. 
-    If your interval is 5 or 10, it will send a packet every 5 or 10 seconds. 
-    That's fairly inefficient and can be problematic when there are internet 
-    connectivity issues. By specifying a larger bulk send, 
-    IoTaWatt will aggregate the posting data for the specified number 
-    of intervals and send the data in one packet. 
-    For instance if your interval is 10 seconds, 
-    specifying bulk send = 6 will cause data to be sent every 60 seconds. 
-    Large bulk send values will cause any real-time dashboards to update 
-    less frequently, so you should strike a balance. 
-    IoTaWatt keeps all of the data in the SD data log, 
-    so there is no risk of losing data by using this feature. 
-    Should there be any failure to deliver, 
-    IoTaWatt will pick up with the last successful posting when the problem is resolved.
+InfluxDB 1.x settings
+^^^^^^^^^^^^^^^^^^^^^
 
-**server URL**
-    URL of the influxDB server. If the URL begins with HTTPS:// you must have
-    specified a HTTPSproxy_ server.
-    The url may contain a domain name or an IP address. 
-    The *:port number* is optional and defaults to the influxDB port 8086 for version 1.
+* **Database.** Target database name (must exist in InfluxDB).
+* **Retention policy.** Optional retention policy name (must exist in
+  InfluxDB).
+* **Username / password.** Optional Basic auth credentials.
 
-    .. _HTTPSproxy: HTTPSproxy.html
-    
-**upload history from**
-    Specify the starting date that IoTaWatt will use to upload history 
-    to a new set of measurements. When the influxDBService starts, 
-    a query is made to determine the date/time of the last data written, 
-    qualified by the first tag-set. Data upload is initiated as follows:
+InfluxDB 2.x settings
+^^^^^^^^^^^^^^^^^^^^^
 
-    ============================ ============================================== ========================
-    Condition                    begin date specified                           begin date not specified
-    ============================ ============================================== ========================
-    new measurement set          begin date 00:00                               current date/time
-    existing measurement set     greater of last entry date/time or begin date  last entry date/time
-    ============================ ============================================== ========================
+* **Bucket.** Target bucket name.
+* **Organization ID.** 16-hex-digit organization identifier from the InfluxDB
+  UI (**About**).
+* **Authorization token.** Read/write API token for the target bucket.
 
-**measurement**
-    Name that you assign to the measurements that IoTaWatt will be posting. 
-    The specification can be a constant string, or can include variables 
-    as explained below under variables. Note that if not specified, 
-    the variable $name will be used.
+Tag-set and field-key
+---------------------
 
-Unique Version 1 Parameters
----------------------------
+* **Tag-set.** Optional ``key=value`` pairs indexed by InfluxDB. The first tag
+  identifies this device's series during resume queries; include a unique
+  device tag if multiple IoTaWatt units write to the same database or bucket.
+* **Field-key.** Name of the numeric field in each line (defaults to
+  ``value``). Supports static text and variables.
 
-**database**
-    Name of the influxDB database that you 
-    have created to be the repository for the IoTaWatt data.
-
-**retention policy**
-    Optional name of the influxDB retention policy that you want to associate 
-    with the measurements that are written to influxDB.
-    If not specified influx will use the default policy. 
-    If you specify a retention policy, it must be defined to influxDB before data can be written.
-
-**username/password** 
-    Optional security credentials. If specified, IoTaWatt will 
-    use standard authorization headers with these credentials.
-
-Unique Version 2 Parameters
----------------------------
-
-**bucket**
-    The name of the influxDB `bucket` to contain the measurements.
-    Roughly the equivalent of the `database` in v1.
-
-**organization ID**
-    The 16 hex-digit organization identifier specific to the server instance.
-    Organization Id is found from the InfluxDB Web GUI by clicking your user
-    icon on the left navigation bar, then `About` and copy the 16 hex-digit value.
-
-**Authorization token**
-    Authorization token produced by influx. (Data->Tokens->Generate Token-> Read/Write Token for IotaWatt bucket)
-    This is an 88 character base64 string that should be
-    copied and pasted to avoid transcription errors.  The token is the shared secret that
-    authorizes access to the bucket.
-
-tag-set
--------
-
-**tag-set** 
-    A collection of optional user specified tag-key/tag-value pairs 
-    that will be included as part of each measurement. 
-    The influx documentation somewhat explains them here. 
-    Basically, these tags each produce a table index that can be helpful 
-    in increasing the performance of data retrieval. 
-    The first tag-set is a special case for IoTaWatt, and if specified, 
-    is used to uniquely identify the measurement subset from this device 
-    so that upload can resume seamlessly. If this is not the only device 
-    that will be posting to the database, 
-    a unique identifier for this device should be included as the 
-    first entry in a tag-set. tag-values can be a constant string 
-    or can include variables as explained below under variables
-
-    edit an existing tag by clicking on it's associated edit button,
-    or add a new one with the add button. add tag-set
-
-**field-key** 
-    Each measurement contains a field key and field value. 
-    The field value is always the value specified in the "calculator" function. 
-    The field key to be used is specified here. 
-    It can be a constant string or can include variables as 
-    explained below under variables. If not specified, 
-    the default field key in each measurement is the string 'value'.
-
-measurements
+Measurements
 ------------
 
-**measurements** 
-    The set of *measurement*\ s that will be sent at each interval. 
-    The editor uses the "calculator" interface to
-    create scripts to generate data using the various IoTaWatt inputs. 
-    Each entry will generate a measurement using the influx line protocol::
+Define output scripts using the calculator editor. Each entry produces line
+protocol::
 
-    <measurement>[,tag-key1=tag-value1[,tag-key2=tag-value2...]] field-key=field-value time
+    <measurement>[,tag1=val1[,tag2=val2...]] <field-key>=<value> <unix-time>
 
-Note that **measurement**, **tag-value**, and **field-key** are specified 
-above and can be fixed strings or can be or contain variables. 
-Some examples of the various ways this can be used to create different 
-types of measurement specifications are given below.
-
-As each measurement is written the *$name* and *$units* variables are 
-assigned the value specified in the individual measurement specification.
-
-The units of the field set defaults to watts. 
-While Watts is the typical unit reported, the following additional units are available.
-
-    *   watts
-    *   volts
-    *   VA
-    *   pf
-    *   Hz
-    *   kW
-    *   wH
-    *   kWh
-
-Once configured, a new influx service will be created. 
-The current state of the service and the date/time of last update 
-will be displayed under the influxDB tab in the status display.
-
-influx status bar
-
-The service can be started and stopped using the start/stop button. 
-When a running influx service is changed, the service is automatically stopped and restarted.
+Supported units: ``watts`` (default), ``volts``, ``VA``, ``pf``, ``Hz``,
+``kW``, ``Wh``, ``kWh``.
 
 Variables
 ---------
 
-Variables provide a way to further customize the way data 
-is organized in your influxDB database. This tutorial will not get 
-into the implications of different conventions, except to say that future 
-generic visualization templates may be based on using the default 
-specifications for measurement and field key.
+Three variables expand left to right in measurement, tag-value, and field-key
+strings:
 
-There are three variables defined: 
+* ``$device``. Device name from :doc:`devConfig`.
+* ``$name``. Name of the current measurement entry.
+* ``$units``. Configured unit of the current measurement entry.
 
-    *   **$device** - The name assigned to this IoTaWatt device 
-        in the device configuration section. 
-    *   **$name** - The name specified for the current measurement 
-    *   **$units** - The units specified for the current measurement
+Examples for device ``IotaHome`` and input ``solar`` at ``2944.6``:
 
-When these variables appear as all or part of the string specified 
-for measurement field key or a tag value, 
-the instance of the variable name is replaced by it's value. 
-Evaluation proceeds left to right in a string.
+.. list-table:: Variable expansion examples
+   :header-rows: 1
 
-So as an example, when generating a measurement configured as:
+   * - Measurement
+     - Tag-value
+     - Field-key
+     - Line sent to InfluxDB
+   * - ``$name``
+     -
+     - ``value``
+     - ``solar value=2944.6 1767901185``
+   * - ``$units``
+     - ``$device``
+     - ``$name``
+     - ``kWh,tag1=IotaHome solar=2944.6 1767901185``
+   * - ``$device``
+     - ``$name``
+     - ``$units``
+     - ``IotaHome,tag1=solar kWh=2944.6 1767901185``
+   * - ``$name.$units``
+     -
+     - ``value``
+     - ``solar.kWh value=2944.6 1767901185``
+   * - ``power``
+     - ``$device.01``
+     - ``$name``
+     - ``power,tag1=IotaHome.01 solar=2944.6 1767901185``
 
-with a device name of IotaHome and the current value of the input 
-solar of 2944.6, 
-the following different measurements could be generated:
-
-==============  ==========  ==========  ===================================================
-measurement     tag-value   field-key   measurement sent to influxDB
-==============  ==========  ==========  ===================================================
-$name                       value       solar value=2944.6 1523810195 (This is the default)
-$units          $device     $name       kWh,tag1=IotaHome solar=2944.6 1523810195
-$device         $name       $units      IotaHome,tag1=solar kWh=2944.6 1523810195
-$name.$units                value       solar.kWh value=2944.6 1523810195
-power           $device.01  $name       power,tag1=IotaHome.01 solar=2944.6 1523810195
-==============  ==========  ==========  ===================================================
+Monitor state and start/stop uploaders in :doc:`status`.

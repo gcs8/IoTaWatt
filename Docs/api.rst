@@ -2,127 +2,132 @@
 HTTP API for integrations
 =========================
 
-This page is for people connecting other software to IoTaWatt Reimagined: Home Assistant, Node-RED,
-Telegraf, scripts. It describes what the firmware promises to keep stable.
+This page documents the read-only HTTP endpoints used by Home Assistant,
+Node-RED, Telegraf, and custom scripts.
 
------------------------------
 Data plane and control plane
------------------------------
+----------------------------
 
-The device's HTTP server has two kinds of endpoints:
+The HTTP server separates two endpoint groups:
 
-**Data plane**: read-only access to the measurements and to the device's status. This is the API for
-integrations, and the endpoints below are the complete list. They never return the configuration,
-passwords, API keys or files.
+* **Data plane.** Read-only endpoints for measurements and device status
+  (``/status``, ``/query``, ``/feed/list.json``, ``/feed/data.json``). These
+  never return configuration secrets, passwords, API keys, or arbitrary files.
+* **Control plane.** Configuration, file manager, passwords, commands, and
+  firmware update endpoints used by the web UI. Control-plane routes are not a
+  stable integration API and reject cross-site browser requests via
+  ``Sec-Fetch-Site``.
 
-**Control plane**: everything the web interface uses to configure and manage the device (the
-configuration file, the file manager, passwords, commands, firmware updates). These endpoints are not
-an integration API: they can change without notice. Use the web interface.
+Authentication uses HTTP Digest (``qop=auth``) over plain HTTP:
 
-The two planes follow the device's two logins:
+* ``user`` accesses the data plane only. Give integrations a ``user`` login.
+* ``admin`` accesses both planes.
 
-* **user**: the data plane. Give integrations a user login.
-* **admin**: both planes.
+With no admin password set, both planes are open to the network. Set an admin
+password and a separate user password under **Setup -> Passwords** (see
+:doc:`passConfig`).
 
-Logins use HTTP Digest authentication (``qop=auth``). With no admin password set, there is no login
-at all and both planes are open to anyone on the network; setting an admin password (Setup,
-Passwords) is strongly recommended, and a separate user password for integrations keeps the admin
-password out of them.
-
-----------------------
 Data plane endpoints
-----------------------
+--------------------
 
-All are ``GET`` requests. Responses are JSON unless stated otherwise.
+All data-plane endpoints accept ``GET`` requests and return JSON unless noted.
 
-/status
-.......
+``/status``
+^^^^^^^^^^^
 
-Current state. Each section is included when its parameter is present (any value, e.g.
-``/status?inputs&outputs`` or ``/status?wifi=yes``):
+Streamed in 256-byte chunks. Include one or more query parameters to request
+sections (for example ``/status?inputs=yes&outputs=yes`` or
+``/status?wifi=yes``):
 
-``stats``
-    ``version`` (firmware, e.g. ``01_00_00``), ``product`` (``IoTaWatt Reimagined``), ``starttime``,
-    ``currenttime``, ``runseconds``, ``stack`` (free memory, bytes), ``frequency`` (Hz),
-    ``cyclerate``, ``chanrate``, ``lowbat`` (RTC battery low), ``wifi_restarts`` (radio restart attempts since boot).
-``inputs``
-    An array of the active inputs: per input ``channel``; for a voltage input ``Vrms``, ``Hz`` and
-    ``phase``; for a power input ``Watts`` (a string, whole watts), ``Pf``, ``phase``, ``lastphase``,
-    and ``reversed`` when its CT is reversed.
-``outputs``
-    An array: per output ``name``, ``units``, ``value``.
-``wifi``
-    ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (hotspot address for this LAN), ``channel``, ``RSSI``, ``mac``.
-``datalogs``
-    An array: per log (``Current``, ``History``, integrators) ``id``, ``firstkey``, ``lastkey``
-    (UNIX times), ``size`` (bytes), ``interval`` (seconds).
-``uploaders``
-    An array: per uploader ``id``, ``status`` (``running`` or ``stopped``), ``lastpost`` (UNIX time),
-    and ``message`` when there is one.
-``device``
-    ``name``, ``timediff`` (minutes from UTC), ``allowdst``, ``update``.
-``passwords``
-    Whether ``admin`` and ``user`` passwords are set, and ``localAccess``: flags only.
+* ``stats``. Firmware ``version`` (currently ``01_00_r1``), ``build`` (git
+  commit hash), ``product`` (currently ``IoTaWatt Reimagined`` in wire output),
+  ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
+  ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``,
+  ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
+  ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
+  ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
+  ``safe_mode``, ``tier``, ``crash_streak``, ``uptime_ms``, ``min_heap``,
+  ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and
+  ``previous_boot`` (when a valid warm-boot snapshot exists). Requesting
+  ``stats``, ``update``, or bare ``/status`` also includes top-level update
+  trust fields (``update_mode``, ``update_release_key``,
+  ``update_persistent_unsigned``, and optional ``update_warning``,
+  ``update_window``, ``update_pin``, ``update_also_release``).
+* ``inputs``. Array of active inputs in channel order. Includes ``channel``
+  plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
+  string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
+  ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
+  healthy channels.
+* ``outputs``. Array of ``name``, ``units``, and ``value`` (``null`` in safe
+  mode tier 1).
+* ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
+  hotspot gateway IP), ``channel``, ``RSSI``, and ``mac``.
+* ``datalogs``. Array of ``id`` (``Current``, ``History``, integrators),
+  ``firstkey``, ``lastkey``, ``size``, and ``interval``.
+* ``uploaders``. Array of ``id``, ``status`` (``running`` or ``stopped``),
+  ``lastpost``, and optional ``message``.
+* ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
+  (always ``NONE``).
+* ``passwords``. Boolean flags ``admin``, ``user``, and ``localAccess``.
 
-/query
-......
+``/query``
+^^^^^^^^^^
 
-Historical data from the data logs, as a table in JSON or CSV. The parameters are described in
-:doc:`query` (``show=series`` lists what can be selected; ``select`` returns values). In this firmware
-a query is ended after 60 seconds, so it can't stall the device: the response then ends early with
-``"limit":<time>`` and ``"timeout":true`` (JSON with ``header=yes``) or with
-``Limit exceeded at <time> (time limit)`` (CSV), and the client continues from that time. A JSON
-query without a header can't carry that marker, so it is cut off instead (the client sees an error).
-A query selects at most 64 series (``select``, time included); more are refused with ``400``
-(``Too many columns selected``). ``group`` is at least 5 seconds (``10s``, ``1m``, ...): ``group=1s`` … ``group=4s`` are refused with
-``400``, as ``group=3`` always was. They used to answer ``200`` with one row and an unterminated
-array.
+Returns historical data in JSON or CSV. See :doc:`query` for all parameters.
+Key limits and protections:
 
-/feed/list.json and /feed/data.json
-...................................
+* Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
+* Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
+* Streamed with a 3-second per-chunk stall timeout and a 60-second soft budget.
+* Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
+  ``503`` with ``Retry-After``. Unreadable mid-stream boundaries emit ``null``
+  and abort without a final chunk after three consecutive bad groups.
 
-The Emoncms-compatible interface (used by Emoncms-style graph apps). ``list.json`` returns the feeds:
-per input or output ``id`` (``IV``, ``IP`` or ``IE`` plus the name: voltage, power, energy), ``tag``,
-``name``. ``data.json?id=<id>[,<id>...]&start=<ms>&end=<ms>&interval=<s>`` (or ``mode=daily|weekly|monthly|yearly``) returns one array per interval, from ``start``, with a value per id in the order
-asked (at most 64 ids; the rows carry no time). Times outside the
-data log (before its start, or past its last entry, such as the last point of a range ending now) give
-``null``: the original firmware repeated the last value there. A request with neither ``interval`` nor a
-recognised ``mode`` is refused (400): the original firmware reused the previous request's interval.
-``start`` and ``end`` are read as unsigned, so times after 2038 work.
+``/feed/list.json`` and ``/feed/data.json``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Both endpoints use the heavy request limit. The feed list streams as a JSON array.
-For data, request at most 64 ids (2048 bytes in the decoded ``id`` argument), 2001 rows
-including the start, and 8192 values (rows times ids). Split larger requests into smaller
-windows or select fewer ids. Oversized requests return ``400``. If the device cuts off a
-long response, discard the partial result and retry a shorter range.
+Emoncms-compatible feed endpoints kept for external clients (Graph+ was removed
+from the web UI, not these APIs):
 
------------------
-Errors and limits
------------------
+* ``/feed/list.json`` streams the feed catalog (``id`` with ``IV``, ``IP``, or
+  ``IE`` prefix, ``tag``, ``name``) and aborts the connection without a final
+  chunk if JSON allocation fails.
+* ``/feed/data.json?id=<id>[,<id>...]&start=<ms>&end=<ms>&interval=<s>`` (or
+  ``mode=daily|weekly|monthly|yearly``) validates bare and bracketed ID lists
+  before allocating (empty entries, malformed brackets, and invalid prefixes
+  return ``400``; unknown names with valid prefixes yield ``null``). Bounds:
+  at most 64 IDs, 2,048 decoded ID bytes, 2,001 inclusive rows, and 8,192
+  values (rows times IDs). Larger requests return ``400``. Times are unsigned
+  (past 2038 safe), out-of-range points return ``null``, and missing
+  ``interval``/``mode`` returns ``400``.
 
-``400``
-    A bad request; ``/query`` answers ``{"error":"..."}``.
-``401``
-    A login is needed (Digest challenge in ``WWW-Authenticate``). The login is normally checked as
-    soon as the request's headers arrive, before its body is read: a request that carries a body and has
-    no valid login gets its ``401`` at once, and the connection is closed. (If a client's headers arrive
-    in more than one packet, the check happens after the body, as in the original firmware.)
-``413``
-    A request body too large to hold in memory (file uploads aside): over 1 KB on data plane paths
-    (none of them takes a body) or about 24 KB on the others, or sent with
-    ``Transfer-Encoding: chunked``. Refused before the body is read, and the connection is closed.
-``503``
-    Busy: the device is low on memory, or this caller sent data requests faster than it can serve
-    them. Wait for the ``Retry-After`` seconds and repeat. Each caller (IP address) may send 10 heavy
-    requests (``/status``, ``/query``, ``/feed/*``) back to back, then one more every
-    0.4 seconds; other callers aren't affected. Only a request whose login succeeded counts: a Digest
-    challenge (``401``) is free.
+Both feed routes enforce heavy-request memory and per-IP rate admission.
 
--------------
+Errors and admission limits
+---------------------------
+
+* ``400``. Bad request or exceeded query/feed parameter limits.
+* ``401``. Login required (Digest challenge in ``WWW-Authenticate``). Unauthenticated
+  requests with bodies are rejected before reading the body and closed.
+* ``413``. Request body too large (over 1 KB on data-plane paths, over 16 KiB
+  for config uploads, about 24 KB on other non-upload routes, or chunked body).
+* ``503``. Busy or unavailable. Wait for ``Retry-After`` seconds and retry.
+
+  * **Light admission** (``/query`` and ``/status`` without ``stats``).
+    Requires free heap above the 6,000 B floor and a largest free block of at
+    least 2,048 B.
+  * **Heavy admission** (``/status?stats``, ``/feed/*``, directories,
+    multipart uploads). Requires at least 10,000 B free heap and a 4,096 B
+    largest block.
+  * **Recovery hold.** Admission reopens after 3 seconds continuously above the
+    active thresholds.
+  * **Per-IP rate limit.** Each caller IP may send 10 heavy requests back to
+    back, then 1 per 400 ms. ``401`` Digest challenges do not spend tokens.
+
 Compatibility
 -------------
 
-The data plane stays compatible: fields are added, never renamed or removed, and these endpoints keep
-their parameters. The firmware's host tests pin the requests Home Assistant makes (``/status?wifi``,
-``/status?inputs&outputs``, and its ``/query`` forms). If an integration of yours depends on something
-not listed here, open an issue so it can be added and kept.
+The data plane preserves existing field names and shapes. Native host tests pin
+Home Assistant's exact requests (``/status?wifi``, ``/status?inputs&outputs``,
+``/query?show=series``, and its ``/query?select=...`` shapes) and verify
+byte-identical response bodies.
