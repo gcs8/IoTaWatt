@@ -55,7 +55,6 @@ inline uint8_t traceStart(const volatile uint32_t* ring){
 #define T_WEB 10           // (30)Web server handlers
 #define T_CONFIG 11        //  Get Config
 #define T_encryptEncode 12 //  base64encode and encryptData in EmonService
-#define T_uploadGraph 13 
 #define T_history 14
 #define T_base64 15        // base 64 encode
 #define T_stats 18         // Stat service 

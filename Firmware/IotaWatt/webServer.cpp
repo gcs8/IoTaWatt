@@ -128,8 +128,7 @@ static bool webGuardRefuse(const String& uri, bool charge = true){
 
 bool requestChangesState(const String& uri){
   if(server.method() == HTTP_POST){
-    return uri == F("/graph/create") || uri == F("/graph/update") || uri == F("/graph/delete") ||
-           uri == F("/auth") || uri == F("/edit") || uri == F("/wifi");
+    return uri == F("/auth") || uri == F("/edit") || uri == F("/wifi");
   }
   if(server.method() == HTTP_GET){
     if(uri == F("/command")){
@@ -165,11 +164,6 @@ static const char rList[]     PROGMEM = "/list";
 static const char rEdit[]     PROGMEM = "/edit";
 static const char rFeedList[] PROGMEM = "/feed/list.json";
 static const char rFeedData[] PROGMEM = "/feed/data.json";
-static const char rGCreate[]  PROGMEM = "/graph/create";
-static const char rGUpdate[]  PROGMEM = "/graph/update";
-static const char rGDelete[]  PROGMEM = "/graph/delete";
-static const char rGGetall[]  PROGMEM = "/graph/getall";
-static const char rGGetplus[] PROGMEM = "/graph/getallplus";
 static const char rAuth[]     PROGMEM = "/auth";
 static const char rNullreq[]  PROGMEM = "/nullreq";
 static const char rQuery[]    PROGMEM = "/query";
@@ -190,11 +184,6 @@ static const webRoute webRoutes[] PROGMEM = {
   {rEdit,     HTTP_POST,   authAdmin, nullptr},               // SD upload: server.on() (Setup.cpp)
   {rFeedList, HTTP_GET,    authUser,  handleGetFeedList},
   {rFeedData, HTTP_GET,    authUser,  handleGetFeedData},
-  {rGCreate,  HTTP_POST,   authAdmin, handleGraphCreate},
-  {rGUpdate,  HTTP_POST,   authAdmin, handleGraphCreate},
-  {rGDelete,  HTTP_POST,   authAdmin, handleGraphDelete},
-  {rGGetall,  HTTP_GET,    authUser,  handleGraphGetall},
-  {rGGetplus, HTTP_GET,    authUser,  handleGraphGetallplus},
   {rAuth,     HTTP_POST,   authAdmin, handlePasswords},
   {rNullreq,  HTTP_GET,    authUser,  returnOK},
   {rQuery,    HTTP_GET,    authUser,  handleQuery},
@@ -219,7 +208,7 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
 }
 
         // The level an SD (or ESP) file needs, from its path. The SD card (FAT) ignores case, so do the
-        // checks (S3). Root files, /user/ and /graphs/ are for the user login; /config* and every other
+        // checks (S3). Root files and /user/ are for the user login; /config* and every other
         // folder need the admin login, as do the ESP's files (/esp_spiffs/: settings, S25). A folder
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
@@ -228,7 +217,7 @@ authLevel sdLevel(const String& path){
   lower.toLowerCase();
   if( ! lower.startsWith("/")) lower = '/' + lower;
   if(lower.startsWith(F("/esp_spiffs/")) || lower.startsWith(F("/config"))) return authAdmin;
-  if(lower.startsWith(F("/user/")) || lower.startsWith(F("/graphs/"))) return authUser;
+  if(lower.startsWith(F("/user/"))) return authUser;
   return lower.substring(1).indexOf('/') == -1 ? authUser : authAdmin;
 }
 
@@ -377,11 +366,10 @@ void handleRequest(){
  * which answers it in the usual way (the connection stays open for the client's retry). If the headers
  * aren't all there yet, nothing is decided and the router decides as before.
  *
- * A body the handlers will read whole (anything but an upload) is bounded: the largest one the pages
- * send is a saved graph (at most GRAPH_FILE_MAX of JSON, URL-encoded: up to three times that).
+ * Preserve the existing body limits for non-streamed POSTs.
  ****************************************************************************************************/
 
-#define WEB_MAX_POST_BODY (3UL * 8192UL + 64UL)   // admin: a saved graph (GRAPH_FILE_MAX), URL-encoded
+#define WEB_MAX_POST_BODY (3UL * 8192UL + 64UL)   // admin, including URL encoding
 #define WEB_MAX_USER_BODY 1024UL                   // user level: no page posts there at all
 
         // The header block the hook can see: the bytes after the request line, in the first packet. A
@@ -538,7 +526,7 @@ bool loadFromSdCard(String path){
   if( ! path.startsWith("/")) path = '/' + path;
   String dataType = FPSTR(txtPlain_P);
   if(path.endsWith("/")) path += F("index.htm");
-  if(path.equals(F("/edit")) || path.equals(F("/graph")) || path.equals(F("/graph2"))){
+  if(path.equals(F("/edit"))){
     path += F(".htm");
   }
   
@@ -563,6 +551,13 @@ bool loadFromSdCard(String path){
 
   String lowerPath = path;              // S3: the SD card (FAT) ignores case, so must these checks
   lowerPath.toLowerCase();
+  // Upgrades leave old files on FAT. Reserve both graph namespaces and the
+  // shipped assets before opening anything, even with sdwebui or .src.
+  if(lowerPath == F("/graph") || lowerPath.startsWith(F("/graph/")) ||
+     lowerPath == F("/graphs") || lowerPath.startsWith(F("/graphs/")) ||
+     lowerPath == F("/graph.htm") || lowerPath == F("/graph.js") ||
+     lowerPath == F("/graph2") || lowerPath == F("/graph2.htm") || lowerPath == F("/graph2.js") ||
+     lowerPath == F("/uplot.min.js") || lowerPath == F("/uplot.min.css")) return false;
   if(protectedSettings(lowerPath)){
     returnFail(F("Protected"), 403);
     return true;                          // B107: answered (false made the caller add a 404)
@@ -617,12 +612,6 @@ bool loadFromSdCard(String path){
   if( ! authenticate(sdLevel(path))) return true;  // S37: the same rule as the router's (a folder: its index.htm)
 
 #ifdef IOTAWATT_EMBED_WEBUI
-  const char* movedTo = webuiRedirect(path.c_str(), (bool)dataFile && ! dataFile.isDirectory());
-  if(movedTo){
-    server.sendHeader(F("Location"), movedTo);
-    server.send(302, F("text/plain"), "");   // 302: not cached, so the SD override still works later
-    return true;
-  }
   {
           // The embedded copy is gzipped. A client that doesn't accept gzip (curl without --compressed,
           // scripts) gets the SD copy if there is one (B75); ?download=true is a download either way.

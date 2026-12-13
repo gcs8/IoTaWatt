@@ -1,5 +1,5 @@
-// Web server handlers (webServer.cpp, graphSave.cpp) against a fake ESP8266WebServer that records every
-// response: /status, /vcal, /command, passwords, feed list, graphs, directory listing and /query.
+// Web server handlers (webServer.cpp) against a fake ESP8266WebServer that records every
+// response: /status, /vcal, /command, passwords, feed list, directory listing and /query.
 #include <unity.h>
 #define CORE_3_0                             // exercise the real request hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
@@ -19,7 +19,6 @@
 #include "webGuard.cpp"
 #include "webServer.cpp"
 #include "messageFile.h"
-#include "graphSave.cpp"
 #include "webui.cpp"
 #include <zlib.h>
 #include <fstream>
@@ -416,62 +415,6 @@ static void test_feed_list(void){
   TEST_ASSERT_TRUE(total);
 }
 
-static void test_graphs(void){
-  SD.reset(); SD.mkdir("graphs");
-  // Graph+ saves graphs without "start" (listed by getallplus); the original Graph page with it (getall).
-  request({{"data", "{\"name\":\"Daily\",\"units\":\"Watts\"}"}}); handleGraphCreate();
-  JsonDocument d = lastJson();
-  TEST_ASSERT_TRUE(d["success"].as<bool>());
-  std::string id = String(d["message"].as<const char*>()).substring(15).str();      // "graph saved id:XXXX"
-  request({{"data", "{\"name\":\"Classic\",\"start\":\"d\"}"}}); handleGraphCreate();
-  request({}); handleGraphGetallplus();
-  JsonDocument plus = lastJson();
-  TEST_ASSERT_EQUAL_INT(1, plus.size());
-  TEST_ASSERT_EQUAL_STRING("Daily", plus[0]["name"].as<const char*>());
-  TEST_ASSERT_EQUAL_STRING((id + ".txt").c_str(), plus[0]["id"].as<const char*>());
-  request({}); handleGraphGetall();
-  JsonDocument all = lastJson();
-  TEST_ASSERT_EQUAL_INT(1, all.size());
-  TEST_ASSERT_EQUAL_STRING("Classic", all[0]["name"].as<const char*>());
-  request({{"data", "{not json"}}); handleGraphCreate();
-  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);            // B11
-  request({{"data", "{\"units\":\"Watts\"}"}}); handleGraphCreate();
-  TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);            // B11: no name
-  request({{"id", id + ".txt"}}); handleGraphDelete();             // the UI sends back the listed id
-  request({}); handleGraphGetallplus();
-  TEST_ASSERT_EQUAL_INT(0, lastJson().size());
-}
-
-// S32: the lists are streamed, not built in one String, and a graph file too big to be a real graph
-// (one put there with /edit) is left out, not read whole into the heap. A name with a quote is escaped.
-static void test_graph_lists_bounded(void){
-  SD.reset(); SD.mkdir("graphs");
-  request({{"data", "{\"name\":\"Say \\\"hi\\\"\",\"units\":\"Watts\"}"}}); handleGraphCreate();
-  request({{"data", "{\"name\":\"Classic\",\"start\":\"d\"}"}}); handleGraphCreate();
-  std::string big = "{\"name\":\"Big\",\"start\":\"d\",\"pad\":\"" + std::string(40000, 'x') + "\"}";
-  auto f = SD.create("/graphs/big.txt"); f->writeAt(0, (const uint8_t*)big.data(), big.size()); f->size = big.size();
-  request({}); handleGraphGetallplus();
-  JsonDocument plus = lastJson();
-  TEST_ASSERT_EQUAL_INT(1, plus.size());
-  TEST_ASSERT_EQUAL_STRING("Say \"hi\"", plus[0]["name"].as<const char*>());
-  request({}); handleGraphGetall();
-  JsonDocument all = lastJson();
-  TEST_ASSERT_EQUAL_INT_MESSAGE(1, all.size(), "the oversized graph file was listed");
-  TEST_ASSERT_EQUAL_STRING("Classic", all[0]["name"].as<const char*>());
-  TEST_ASSERT_TRUE_MESSAGE(server.responses.back().body.empty(), "the list was built in one String, not streamed");
-
-  hostReadFail = true;                                           // a card read error: an empty list, no
-  request({}); handleGraphGetallplus();                          // write before the buffer (ASan)
-  request({}); handleGraphGetall();
-  hostReadFail = false;
-  TEST_ASSERT_EQUAL_INT(0, lastJson().size());
-
-  std::string huge = "{\"name\":\"Huge\",\"pad\":\"" + std::string(9000, 'x') + "\"}";
-  request({{"data", huge}}); handleGraphCreate();
-  TEST_ASSERT_EQUAL_INT_MESSAGE(413, server.responses.back().code, "a graph too big to be listed was saved");
-}
-
-// B53: bad files in /graphs (empty, a few bytes, not JSON) must not crash either list.
 // B140: deleting an ESP (SPIFFS) file that isn't there said OK; it answers BAD PATH, as for the SD card.
 static void test_spiffs_delete_answer(void){
   hostSpiffs["/a.txt"] = "x";
@@ -480,17 +423,6 @@ static void test_spiffs_delete_answer(void){
   TEST_ASSERT_EQUAL_INT(0, hostSpiffs.count("/a.txt"));
   request({{"path", "/esp_spiffs/a.txt"}}); handleDelete();
   TEST_ASSERT_EQUAL_INT_MESSAGE(400, server.responses.back().code, "a missing ESP file was reported deleted");
-}
-
-static void test_graph_lists_survive_bad_files(void){
-  SD.reset(); SD.mkdir("graphs");
-  SD.create("/graphs/empty.txt");
-  auto d = SD.create("/graphs/short.txt"); d->writeAt(0, (const uint8_t*)"{}", 2); d->size = 2;
-  auto e = SD.create("/graphs/junk.txt"); e->writeAt(0, (const uint8_t*)"not json at all, \"start\"", 24); e->size = 24;
-  request({}); handleGraphGetall();
-  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
-  request({}); handleGraphGetallplus();
-  TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
 }
 
 static void test_directory_listing(void){
@@ -751,7 +683,7 @@ static void test_guard_cost(void){
   TEST_ASSERT_EQUAL_INT(webPoll, webRequestCost("/status"));
   TEST_ASSERT_EQUAL_INT(webPoll, webRequestCost("/query"));
   TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/feed/data.json"));
-  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/graph/getallplus"));
+  TEST_ASSERT_EQUAL_INT(webHeavy, webRequestCost("/feed/list.json"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/index.htm"));
   TEST_ASSERT_EQUAL_INT(webLight, webRequestCost("/statusx"));
@@ -964,6 +896,7 @@ static void test_guard_recovery(){
   hostMillis += 26750;
   TEST_ASSERT_EQUAL(200,get("/query",7000,4500));
   TEST_ASSERT_EQUAL(503,get("/feed/list.json",7000,4500));
+  TEST_ASSERT_EQUAL(503,get("/feed/data.json",7000,4500));
   request({}); server._uri = "/edit"; server._method = HTTP_POST;
   server.upload().status = UPLOAD_FILE_START;
   ESP.freeHeap = 9000; handleFileUpload(); ESP.freeHeap = 40000;
@@ -1070,7 +1003,7 @@ static std::string readRepoFile(const char* name){
 
 // Every embedded file decompresses to exactly the SD/ source it was built from.
 static void test_webui_embedded_matches_sources(void){
-  TEST_ASSERT_EQUAL_INT(12, WEBUI_COUNT);
+  TEST_ASSERT_EQUAL_INT(8, WEBUI_COUNT);
   for(int i = 0; i < WEBUI_COUNT; i++){
     const webuiFile& f = webuiFiles[i];
     std::string src = readRepoFile(f.name);
@@ -1083,17 +1016,16 @@ static void test_webui_embedded_matches_sources(void){
 static void test_webui_find(void){
   TEST_ASSERT_NOT_NULL(webuiFind("/index.htm"));
   TEST_ASSERT_NOT_NULL(webuiFind("/INDEX.HTM"));                       // FAT names are case-insensitive
-  TEST_ASSERT_NOT_NULL(webuiFind("graph2.js"));
+  TEST_ASSERT_NOT_NULL(webuiFind("iotanav.js"));
   TEST_ASSERT_EQUAL_STRING("text/css", webuiFind("/CnfStyle.css")->type);
   TEST_ASSERT_EQUAL_STRING("text/css", webuiFind("/bootstrap.min.css")->type);
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/bootstrap.min.js")->type);
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/iotanav.js")->type);
-  TEST_ASSERT_EQUAL_STRING("text/css", webuiFind("/uplot.min.css")->type);          // Graph+ charts
-  TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/uplot.min.js")->type);
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/prism.min.js")->type);  // file editor
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/codearea.js")->type);
   const char* not_embedded[] = {"/config.txt", "/tables.txt", "/favicon.ico", "/", "", "/index.htm/", "/index.html",
-                                "/iotawatt/index.htm", "/index.htm.src", "/index", "/graph.htm", "/graph.js", nullptr};
+                                "/iotawatt/index.htm", "/index.htm.src", "/index", "/graph.htm", "/graph.js",
+                                "/graph2.htm", "/graph2.js", "/uplot.min.js", "/uplot.min.css", nullptr};
   for(int i = 0; not_embedded[i]; i++) TEST_ASSERT_NULL_MESSAGE(webuiFind(not_embedded[i]), not_embedded[i]);
   TEST_ASSERT_NULL(webuiFind(nullptr));
 }
@@ -1111,10 +1043,10 @@ static void test_webui_served_embedded(void){
   TEST_ASSERT_EQUAL_INT(200, r.code); TEST_ASSERT_EQUAL_STRING("text/html", r.type.c_str());
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
   TEST_ASSERT_TRUE(gunzip((const uint8_t*)r.body.data(), r.body.size()) == readRepoFile("index.htm"));
-  auto f = SD.create("/graph2.js"); f->writeAt(0, (const uint8_t*)"stale", 5); f->size = 5;
-  const HostResponse& g = getPath("/graph2.js");
+  auto f = SD.create("/iotanav.js"); f->writeAt(0, (const uint8_t*)"stale", 5); f->size = 5;
+  const HostResponse& g = getPath("/iotanav.js");
   TEST_ASSERT_EQUAL_STRING("application/javascript", g.type.c_str());
-  TEST_ASSERT_TRUE(gunzip((const uint8_t*)g.body.data(), g.body.size()) == readRepoFile("graph2.js"));
+  TEST_ASSERT_TRUE(gunzip((const uint8_t*)g.body.data(), g.body.size()) == readRepoFile("iotanav.js"));
   TEST_ASSERT_TRUE(getPath("/edit").body.size() > 0);                  // /edit -> edit.htm, embedded
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
 }
@@ -1123,8 +1055,8 @@ static void test_webui_served_embedded(void){
 // ?download=true downloads the embedded copy.
 static void test_webui_without_gzip(void){
   SD.reset(); webuiFromSD = false;
-  auto f = SD.create("/graph2.js"); f->writeAt(0, (const uint8_t*)"plain js", 8); f->size = 8;
-  request({}); server._uri = "/graph2.js"; TEST_ASSERT_TRUE(loadFromSdCard(String("/graph2.js")));
+  auto f = SD.create("/iotanav.js"); f->writeAt(0, (const uint8_t*)"plain js", 8); f->size = 8;
+  request({}); server._uri = "/iotanav.js"; TEST_ASSERT_TRUE(loadFromSdCard(String("/iotanav.js")));
   TEST_ASSERT_EQUAL_STRING("plain js", server._client.written.c_str());
   TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Content-Encoding"));
   request({}); server._uri = "/index.htm"; TEST_ASSERT_TRUE(loadFromSdCard(String("/index.htm")));   // no SD copy
@@ -1156,29 +1088,6 @@ static void test_webui_leaves_other_files_alone(void){
   TEST_ASSERT_EQUAL_STRING("{}", server._client.written.c_str());
   request({}); server._uri = "/favicon.ico";
   TEST_ASSERT_FALSE(loadFromSdCard(String("/favicon.ico")));          // not on SD, not embedded: 404 path
-}
-
-// The original Graph page is retired: links to it go to Graph+, unless the SD override is on and
-// the card still has a copy (kept on purpose). graph.js, used only by that page, is just gone.
-static void test_webui_retired_graph_redirects(void){
-  SD.reset(); webuiFromSD = false;
-  const HostResponse& r = getPath("/graph.htm");
-  TEST_ASSERT_EQUAL_INT(302, r.code);
-  TEST_ASSERT_EQUAL_STRING("/graph2.htm", server.sentHeaders["Location"].c_str());
-  getPath("/GRAPH.HTM");
-  TEST_ASSERT_EQUAL_INT(302, server.responses.back().code);
-  auto f = SD.create("/graph.htm"); f->writeAt(0, (const uint8_t*)"<html>old</html>", 16); f->size = 16;
-  TEST_ASSERT_EQUAL_INT(302, getPath("/graph.htm").code);             // default: even with a stale SD copy
-  webuiFromSD = true;
-  server.sentHeaders.clear();
-  getPath("/graph.htm");
-  TEST_ASSERT_EQUAL_STRING("<html>old</html>", server._client.written.c_str());   // override: SD copy served
-  TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Location"));
-  webuiFromSD = false;
-  request({}); server._uri = "/graph.js";
-  TEST_ASSERT_FALSE(loadFromSdCard(String("/graph.js")));              // not on SD, not embedded: 404 path
-  TEST_ASSERT_NULL(webuiRedirect(nullptr, false));
-  TEST_ASSERT_NULL(webuiRedirect("/graph2.htm", false));
 }
 
 // B106: an /edit upload gets exactly one answer: 200 when the file was written, the refusal (403) or
@@ -1693,15 +1602,12 @@ int main(int, char**){
   RUN_TEST(test_command);
   RUN_TEST(test_passwords);
   RUN_TEST(test_feed_list);
-  RUN_TEST(test_graphs);
   RUN_TEST(test_spiffs_delete_answer);
-  RUN_TEST(test_graph_lists_survive_bad_files);
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
   RUN_TEST(test_config_upload_needs_the_hash);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
-  RUN_TEST(test_graph_lists_bounded);
   RUN_TEST(test_upload_answers);
   RUN_TEST(test_protected_file_one_answer);
   RUN_TEST(test_password_not_string);
@@ -1736,7 +1642,6 @@ int main(int, char**){
   RUN_TEST(test_webui_without_gzip);
   RUN_TEST(test_webui_sd_override);
   RUN_TEST(test_webui_leaves_other_files_alone);
-  RUN_TEST(test_webui_retired_graph_redirects);
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
   RUN_TEST(test_message_tail);

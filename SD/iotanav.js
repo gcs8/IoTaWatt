@@ -4,7 +4,7 @@
  * A page includes bootstrap.min.css, bootstrap.min.js and this file, and puts <nav id="iotanav"></nav>
  * where the bar goes. On the main page (index.htm) the Setup, Status and Tools entries call its own
  * functions; on the other pages they go to the main page, which opens the section named after the
- * '#' (e.g. "/#inputs"). Graph+ and Files open in the same tab; only the message log (a text file, read
+ * '#' (e.g. "/#inputs"). Files opens in the same tab; only the message log (a text file, read
  * beside the page it explains) opens a tab of its own.
  *
  * The theme follows the system's light/dark setting (Bootstrap's data-bs-theme on <html>).
@@ -113,7 +113,7 @@
     function docsUrl() { return docsBase + encodeURIComponent(docsVersion || "latest") + "/"; }
 
     function build(nav) {
-        nav.classList.add("navbar", "navbar-expand-md");   // add: a page may have its own (Graph+'s "embed")
+        nav.classList.add("navbar", "navbar-expand-md");
         var box = el("div", { "class": "container-fluid" });
         var brand = el("a", { "class": "navbar-brand", href: "index.htm" });
         brand.appendChild(el("span", { "class": "iotanav-logo" }, "IoTaWatt"));
@@ -129,7 +129,6 @@
         var ul = el("ul", { "class": "navbar-nav" });
         ul.appendChild(navItem(["status", "Status", "statusBegin"]));
         ul.appendChild(dropdown("Setup", setup));
-        ul.appendChild(navItem(["graph", "Graph+", null, "graph2.htm"]));
         ul.appendChild(dropdown("Tools", tools));
         var help = [ ["docs", "Documentation", null, docsUrl()] ];
         ul.appendChild(dropdown("Help", help));

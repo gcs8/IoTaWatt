@@ -62,20 +62,6 @@ char* charstar(const char str){
 }
 
 /**************************************************************************************************
- * Hash the input string to an eight character base64 String 
- * ************************************************************************************************/
-String hashName(const char* name){
-  trace(T_utility,10);  
-  SHA256 sha256;
-  uint8_t hash[6];
-  sha256.reset();
-  sha256.update(name, strlen(name));
-  sha256.finalize(hash, 6);
-  trace (T_utility,11);
-  return base64encode(hash, 6);
-}
-
-/**************************************************************************************************
  * Convert the input to a String of hex digits.
  * ************************************************************************************************/
 

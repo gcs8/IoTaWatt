@@ -1,4 +1,4 @@
-// Host test stand-ins for the web server (webServer.cpp, graphSave.cpp): a fake ESP8266WebServer that
+// Host test stand-ins for the web server (webServer.cpp): a fake ESP8266WebServer that
 // records responses, IPAddress, sampling and update hooks, auth storage, and the status globals.
 // Builds on the uploader stand-ins so /status can report real uploader objects.
 #pragma once

@@ -1,6 +1,6 @@
 # Bootstrap for the web UI
 
-The web UI pages (`SD/index.htm`, `graph2.htm`, `edit.htm`) share one look, built on
+The web UI pages (`SD/index.htm` and `SD/edit.htm`) share one look, built on
 [Bootstrap](https://getbootstrap.com) 5.3. Only the parts the pages use are included, with the IoTaWatt theme, so
 the two files cost about 29 KB of flash (gzipped) in the embedded web UI:
 

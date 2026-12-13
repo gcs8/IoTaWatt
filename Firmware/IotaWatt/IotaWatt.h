@@ -163,13 +163,6 @@ struct EEprom {
       uint32_t    mfgLot;                 // Manufacturing lot
       };
 
-      // Identifiers used to construct id numbers for graph API
-
-#define QUERY_VOLTAGE  1
-#define QUERY_POWER  2
-#define QUERY_ENERGY 3
-#define QUERY_OTHER 4
-
       // LED codes
 
 #define LED_CONNECT_WIFI            "R.G.G..."              // Connecting to WiFi, AP active
