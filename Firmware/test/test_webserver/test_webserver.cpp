@@ -855,7 +855,7 @@ static void test_query_stops_when_client_gone(void){
   size_t full = run(-1);
   TEST_ASSERT_TRUE_MESSAGE(full > 3000, "the fixture must give several chunks");
   size_t partial = run(3);
-  TEST_ASSERT_TRUE_MESSAGE(partial <= 3 * 1440, "the query kept streaming to a client that had gone");
+  TEST_ASSERT_TRUE_MESSAGE(partial <= 3 * 256, "the query kept streaming to a client that had gone");
   TEST_ASSERT_TRUE_MESSAGE(partial < full, "nothing was cut short");
 }
 
@@ -872,6 +872,9 @@ static void test_fragmented_heap_sheds_queries_first(){
   };
   TEST_ASSERT_EQUAL(503, get(false, 3500));
   TEST_ASSERT_EQUAL(200, get(true, 3500));
+  request({{"download","yes"},{"show","series"}}); server._uri = "/data.csv";
+  ESP.maxBlock = 3500; handleRequest(); ESP.maxBlock = UINT32_MAX;
+  TEST_ASSERT_EQUAL(503, server.responses.back().code);
   TEST_ASSERT_EQUAL(503, get(false, 4300));
   TEST_ASSERT_EQUAL(200, get(false, 5200));
   TEST_ASSERT_EQUAL(200, get(false, 4300));

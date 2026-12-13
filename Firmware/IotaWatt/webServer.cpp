@@ -627,7 +627,7 @@ bool loadFromSdCard(String path){
   if (server.hasArg(F("download"))){
     if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");  
     else if(server.arg(F("download")) == "yes"){
-      handleQuery();
+      if(!webGuardRefuse(F("/query"))) handleQuery();
       return true;
     }
   } 
