@@ -33,13 +33,28 @@ static Region inspectSpiffs(){
 
     // Inspect BEFORE begin(): spiffs_obj_lu_scan repairs (erases) a
     // single bad block even with automatic formatting disabled.
+    const unsigned blocks = FS_PHYS_SIZE / FS_PHYS_BLOCK;
     unsigned marked = 0;
+    uint32_t unmarked = 0;
     for(uint32_t off = 0; off < FS_PHYS_SIZE; off += FS_PHYS_BLOCK){
         uint32_t word;
         if(!ESP.flashRead(FS_PHYS_ADDR + off + 252, &word, sizeof word)) return Region::Preserve;
         if(uint16_t(word) == 0x0429) ++marked;
+        else unmarked = off;
     }
-    if(marked) return marked == FS_PHYS_SIZE / FS_PHYS_BLOCK ? Region::Existing : Region::Preserve;
+    if(marked == blocks) return Region::Existing;
+    if(marked){
+        // Let SPIFFS finish an interrupted GC erase only when the entire
+        // missing block is blank. Bad magic alone can hide live pages.
+        if(marked != blocks - 1) return Region::Preserve;
+        uint32_t page[64];
+        for(uint32_t off = 0; off < FS_PHYS_BLOCK; off += sizeof page){
+            if(!ESP.flashRead(FS_PHYS_ADDR + unmarked + off, page, sizeof page)) return Region::Preserve;
+            for(auto word : page) if(word != 0xffffffffu) return Region::Preserve;
+            yield();
+        }
+        return Region::Existing;
+    }
 
     // No magic alone is insufficient. Require erased flash throughout,
     // or a complete foreign ESP8266 ROM image (single IRAM segment,

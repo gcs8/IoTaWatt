@@ -140,8 +140,21 @@ static void test_preserve_incomplete_evidence(){
   TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
 }
 
-static void test_one_missing_block_is_not_repaired(){
-  memset(ESP.bytes, 0xff, 8192);
+static void test_single_erased_block_mounts_without_format(){
+  memset(ESP.bytes + FS_PHYS_BLOCK, 0xff, FS_PHYS_BLOCK);
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+}
+
+static void test_unmarked_block_with_data_is_preserved(){
+  memset(ESP.bytes + FS_PHYS_BLOCK, 0xff, FS_PHYS_BLOCK);
+  ESP.bytes[2 * FS_PHYS_BLOCK - 1] = 0xfe;
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+}
+
+static void test_two_erased_blocks_are_preserved(){
+  memset(ESP.bytes, 0xff, 2 * FS_PHYS_BLOCK);
   TEST_ASSERT_FALSE(spiffsBegin());
   TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
 }
@@ -151,7 +164,9 @@ int main(int, char**){
   RUN_TEST(test_blank_formats_once);
   RUN_TEST(test_factory_image_requires_checksum_and_erased_tail);
   RUN_TEST(test_preserve_incomplete_evidence);
-  RUN_TEST(test_one_missing_block_is_not_repaired);
+  RUN_TEST(test_single_erased_block_mounts_without_format);
+  RUN_TEST(test_unmarked_block_with_data_is_preserved);
+  RUN_TEST(test_two_erased_blocks_are_preserved);
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);
