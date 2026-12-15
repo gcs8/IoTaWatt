@@ -1,4 +1,7 @@
 #pragma once
+#ifndef I2C_BUFFER_LENGTH
+#define I2C_BUFFER_LENGTH 32
+#endif
 // PCF8523 register window, including the model probe and short transfers.
 struct TwoWire {
   uint8_t reg[32] = {}, addr, pos;
