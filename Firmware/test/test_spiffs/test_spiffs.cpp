@@ -2,9 +2,35 @@
 // remove, pseudo-directory listing), on a flat in-memory SPIFFS stand-in (test/shim/FS.h).
 #include <unity.h>
 #include "Arduino.h"
+// esp12e, eagle.flash.4m1m.ld. Model flash separately from mount success:
+// core 3.1.2 silently repairs a single missing block on begin().
+constexpr uint32_t FS_PHYS_ADDR = 0x300000, FS_PHYS_SIZE = 0xfa000;
+constexpr uint32_t FS_PHYS_BLOCK = 8192, FS_PHYS_PAGE = 256;
+struct Flash {
+  uint8_t bytes[FS_PHYS_SIZE];
+  uint32_t failAt;
+  uint32_t getFlashChipRealSize() { return 0x400000; }
+  bool flashRead(uint32_t addr, uint32_t* dst, size_t len){
+    if(addr < FS_PHYS_ADDR || addr + len > 0x3fa000 || addr + len > failAt) return false;
+    memcpy(dst, bytes + (addr - FS_PHYS_ADDR), len);
+    return true;
+  }
+} ESP;
+#include <ArduinoJson.h>
+#define log(...) ((void)0)
 #include "spiffs.cpp"
+#undef log
 
-void setUp(void){ mountState = 0; SPIFFS.autoFormat = true; SPIFFS.files.clear(); }
+void setUp(void){
+  mountState = 0;
+  SPIFFS = HostSpiffs{};
+  ESP.failAt = 0x3fa000;
+  memset(ESP.bytes, 0xff, sizeof ESP.bytes);
+  for(size_t i = 252; i < sizeof ESP.bytes; i += 8192){
+    ESP.bytes[i] = 0x29;
+    ESP.bytes[i+1] = 0x04;
+  }
+}
 void tearDown(void){}
 
 static void test_write_read_append(void){
@@ -69,8 +95,63 @@ static void test_mount_failure_preserves_calibration(){
   TEST_ASSERT_EQUAL_UINT(0, wrote);
 }
 
+static void test_blank_formats_once(){
+  memset(ESP.bytes, 0xff, sizeof ESP.bytes);
+  SPIFFS.damaged = true;
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(1, SPIFFS.formats);
+}
+
+static void test_factory_image_requires_checksum_and_erased_tail(){
+  // Synthetic ESP8266 E9 boot image, not a dump of a particular board.
+  const uint8_t image[32] = {0xe9,1,2,0x40, 0,0,0x10,0x40, 0,0,0x10,0x40, 4,0,0,0,
+                             1,2,3,4, 0,0,0,0, 0,0,0,0, 0,0,0,0xeb};
+  memset(ESP.bytes, 0xff, sizeof ESP.bytes);
+  memcpy(ESP.bytes, image, sizeof image);
+  ESP.bytes[31] ^= 1;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  ESP.bytes[31] ^= 1;
+  ESP.bytes[sizeof ESP.bytes - 1] = 0;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  ESP.bytes[sizeof ESP.bytes - 1] = 0xff;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Fresh);
+
+  // Extend the segment to 256 bytes, including a live data page header.
+  ESP.bytes[12] = 0;
+  ESP.bytes[13] = 1;
+  memset(ESP.bytes + 20, 0, 267);
+  ESP.bytes[256] = 1;
+  ESP.bytes[260] = 0xfc;
+  ESP.bytes[287] = 0xeb ^ 1 ^ 0xfc;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+}
+
+static void test_preserve_incomplete_evidence(){
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Existing);
+  memset(ESP.bytes, 0xff, sizeof ESP.bytes - 8192);
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve); // last block still marked
+  memset(ESP.bytes, 0xff, sizeof ESP.bytes);
+  ESP.bytes[256] = 1; // no magic, residual page data
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  ESP.bytes[256] = 0xff;
+  ESP.failAt -= 4;
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+}
+
+static void test_one_missing_block_is_not_repaired(){
+  memset(ESP.bytes, 0xff, 8192);
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_blank_formats_once);
+  RUN_TEST(test_factory_image_requires_checksum_and_erased_tail);
+  RUN_TEST(test_preserve_incomplete_evidence);
+  RUN_TEST(test_one_missing_block_is_not_repaired);
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);

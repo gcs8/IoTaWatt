@@ -2,6 +2,10 @@
 #include "FS.h"
 #include "spiffs.h"
 #include <ArduinoJson.h>
+#ifdef ESP8266
+#include <flash_hal.h>
+#include "messageLog.h"
+#endif
 
 /********************************************************************************************************************
  * 
@@ -16,10 +20,71 @@
 
 static int8_t mountState = 0;
 
+// Core 3.1.2 spiffs_nucleus.h: one lookup page per 8 KiB block,
+// 16-bit object IDs, MAGIC enabled without MAGIC_LENGTH. The penultimate
+// ID is (0x20140529 ^ page size); the last is the erase count.
+enum class Region { Existing, Fresh, Preserve };
+
+static Region inspectSpiffs(){
+    // Only qualify the pinned esp12e eagle.flash.4m1m.ld layout.
+    if(FS_PHYS_ADDR != 0x300000 || FS_PHYS_SIZE != 0xfa000 ||
+       FS_PHYS_PAGE != 256 || FS_PHYS_BLOCK != 8192 ||
+       ESP.getFlashChipRealSize() < 0x400000) return Region::Preserve;
+
+    // Inspect BEFORE begin(): spiffs_obj_lu_scan repairs (erases) a
+    // single bad block even with automatic formatting disabled.
+    unsigned marked = 0;
+    for(uint32_t off = 0; off < FS_PHYS_SIZE; off += FS_PHYS_BLOCK){
+        uint32_t word;
+        if(!ESP.flashRead(FS_PHYS_ADDR + off + 252, &word, sizeof word)) return Region::Preserve;
+        if(uint16_t(word) == 0x0429) ++marked;
+    }
+    if(marked) return marked == FS_PHYS_SIZE / FS_PHYS_BLOCK ? Region::Existing : Region::Preserve;
+
+    // No magic alone is insufficient. Require erased flash throughout,
+    // or a complete foreign ESP8266 ROM image (single IRAM segment,
+    // entry in segment, zero padding, XOR checksum) and erased tail.
+    uint32_t end = 0;
+    uint8_t checksum = 0xef;
+    for(uint32_t off = 0; off < FS_PHYS_SIZE; off += 256){
+        uint32_t page[64];
+        if(!ESP.flashRead(FS_PHYS_ADDR + off, page, sizeof page)) return Region::Preserve;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(page);
+        if(!off && bytes[0] == 0xe9 && bytes[1] == 1){
+            uint32_t entry = page[1], load = page[2], size = page[3];
+            if(load < 0x40100000 || load >= 0x40108000 || size > 0x40108000 - load ||
+               size % 4 || entry < load || entry >= load + size) return Region::Preserve;
+            end = 16 + size;
+        }
+        // Even inside a foreign image, veto plausible live SPIFFS pages.
+        // spiffs_page_header: u16 object ID, u16 span, then flags
+        // (USED and FINAL cleared, DELET still set).
+        if(off % FS_PHYS_BLOCK && (bytes[4] & 0x83) == 0x80 &&
+           (page[0] >> 16) < FS_PHYS_SIZE / FS_PHYS_PAGE) return Region::Preserve;
+        for(unsigned i = 0; i < sizeof page; ++i){
+            uint32_t pos = off + i;
+            if(pos < end){
+                if(pos >= 16) checksum ^= bytes[i];
+            } else if(end && pos <= (end | 15u)){
+                if(bytes[i] != (pos == (end | 15u) ? checksum : 0)) return Region::Preserve;
+            } else if(bytes[i] != 0xff) return Region::Preserve;
+        }
+        if(off % FS_PHYS_BLOCK == 0) yield();
+    }
+    return Region::Fresh;
+}
+
 bool spiffsBegin(){
-    // begin() normally formats a damaged filesystem. Latch failure for this
-    // boot so later reads and writes cannot retry with the core defaults.
-    if(!mountState) mountState = SPIFFS.setConfig(SPIFFSConfig{false}) && SPIFFS.begin() ? 1 : -1;
+    if(mountState) return mountState > 0;
+    mountState = -1; // latch failures and prevent reentry while yielding
+    if(!SPIFFS.setConfig(SPIFFSConfig{false})) return false;
+    Region region = inspectSpiffs();
+    if(region == Region::Preserve) return false;
+    if(region == Region::Fresh){
+        if(!SPIFFS.format()) return false;
+        log("Formatted fresh SPIFFS region.");
+    }
+    if(SPIFFS.begin()) mountState = 1;
     return mountState > 0;
 }
 
