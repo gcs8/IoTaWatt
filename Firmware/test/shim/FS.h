@@ -41,7 +41,8 @@ struct HostSpiffs {
     if(!files.count(from)) return false;
     files[to] = files[from]; files.erase(from); return true;
   }
-  bool format() { files.clear(); return true; }
+  unsigned formats = 0;
+  bool format() { ++formats; damaged = false; files.clear(); return true; }
   File open(const char* p, const char* mode) {
     auto it = files.find(p);
     if(it == files.end()){ if(mode[0] == 'r') return File(); it = files.emplace(p, "").first; }
