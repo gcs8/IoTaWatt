@@ -79,6 +79,9 @@ extern WiFiClient WifiClient;
 class IotaWebServer : public ESP8266WebServer {
 public:
   using ESP8266WebServer::ESP8266WebServer;
+#ifdef IOTAWATT_BENCH
+  void benchArgs(const String& args){ _currentVersion = 1; _parseArguments(args); }
+#endif
   bool streamHeader(String& header, const char* type){
     if(!_currentVersion){ // close-delimited, without changing the server's keep-alive flag
       header = F("HTTP/1.0 200 OK\r\nContent-Type: ");

@@ -1,0 +1,233 @@
+// Not part of the default source tree. No network or serial benchmark commands.
+#ifndef IOTAWATT_BENCH
+#error This source is for core3_bench only
+#endif
+#include <IotaWatt.h>
+#include "adc.h"
+#include "uploaders/influxDB_uploader.h"
+#include "updateImage.h"
+#include <memory>
+
+namespace {
+struct Memory {
+  uint32_t heap = UINT32_MAX, block = UINT32_MAX;
+  uint8_t frag = 0;
+  void sample(){
+    uint32_t h, b;
+    uint8_t f;
+    ESP.getHeapStats(&h, &b, &f);
+    heap = min(heap, h);
+    block = min(block, b);
+    frag = max(frag, f);
+  }
+};
+Memory* observing;
+unsigned failures, rows;
+volatile uint32_t consumed;
+
+// One instrumented warmup, then repeated calls without heap walks or UART
+// inside the timed interval. Keep interrupts and production yields enabled.
+struct NoSetup { void operator()() const {} };
+template<class Operation, class Prepare = NoSetup>
+void measure(const char* name, unsigned count, Operation op, Prepare prepare = {}){
+  Serial.flush();
+  yield();
+  Memory memory;
+  observing = &memory;
+  memory.sample();
+  prepare();
+  bool ok = op();
+  memory.sample();
+  observing = nullptr;
+  ESP.resetFreeContStack();
+  uint32_t total = 0;
+  for(unsigned i = 0; i < count; ++i){
+    prepare();
+    uint32_t start = ESP.getCycleCount();
+    bool result = op();
+    total += ESP.getCycleCount() - start;
+    ok &= result;
+    memory.sample();
+    yield();
+  }
+  unsigned stack = ESP.getFreeContStack();
+  ++rows;
+  if(!ok) ++failures;
+  Serial.printf_P(PSTR("BENCH,%s,%u,%u,%u,%u,%u,%u,%u\n"), name, count,
+      total, memory.heap, memory.block, unsigned(memory.frag), stack, unsigned(ok));
+}
+
+void channels(){
+  BenchAdc::init();
+  inputChannel = new IotaInputChannel*[MAXINPUTS];
+  for(unsigned i = 0; i < MAXINPUTS; ++i){
+    auto ch = inputChannel[i] = new IotaInputChannel(i);
+    ch->_name = charstar(String('C') + i);
+    ch->_type = i ? channelTypePower : channelTypeVoltage;
+    ch->_calibration = i ? 45 : 16;
+    ch->_vmult = 1;
+    ch->_phase = i ? 1.7 : 0;
+    ch->_lastPhase = 0;
+    ch->active(true);
+    statRecord.accum1[i] = i ? 360 + 10*i : 120;
+    statRecord.accum2[i] = i ? 400 + 10*i : 60;
+  }
+  maxInputs = MAXINPUTS;
+}
+
+void samplingBench(){
+  measure("sampleCycle", 32, []{
+    return sampleCycle(inputChannel[0], inputChannel[1]) == SampleOK && samples == 640;
+  });
+  for(int channel : {0, 1}){
+    measure(channel ? "samplePower" : "sampleVoltage", 32, [channel]{
+      auto ch = inputChannel[channel];
+      ch->dataBucket.value1 = 0;
+      samplePower(channel, 0);
+      return ch->_sampleFault == SampleOK && ch->dataBucket.value1 > 0 && samples == 640;
+    });
+  }
+  Serial.printf_P(PSTR("SIGNAL,pairs=%d,V=%.2f,W=%.2f,Hz=%.3f\n"), samples,
+      inputChannel[0]->getVoltage(), inputChannel[1]->getPower(), inputChannel[0]->getHz());
+}
+
+// The server is listening but the cooperative request loop hasn't run yet.
+bool discard, finished;
+size_t bytes;
+void statusBench(){
+  server.benchArgs(F("device=1&stats=1&inputs=1"));
+  discard = true;
+  measure("status.inputs", 8, []{
+    bytes = 0;
+    finished = false;
+    handleStatus();
+    return finished && bytes > 1024;
+  });
+  discard = false;
+  Serial.printf_P(PSTR("OUTPUT,status=%u\n"), unsigned(bytes));
+}
+
+bool query(){
+  std::unique_ptr<CSVquery> q(new CSVquery);
+  if(!q->setup() || !q->isJson()) return false;
+  uint8_t buf[256];
+  bytes = 0;
+  char last = 0;
+  while(size_t n = q->readResult(buf, sizeof buf)){
+    if(observing) observing->sample();
+    bytes += n;
+    last = buf[n-1];
+    yield();
+  }
+  return !q->timedOut() && !q->unavailable() && bytes > 128 && (last == ']' || last == '}');
+}
+
+void logBench(){
+  static_assert(sizeof(IotaLogRecord) == 256);
+  constexpr unsigned records = 17; // one instrumented append, then 16 timed
+  constexpr uint32_t first = 1700000000;
+  std::unique_ptr<uint8_t[]> storage(new uint8_t[records * sizeof(IotaLogRecord)]);
+  Current_log.benchFile(storage.get(), records * sizeof(IotaLogRecord));
+  IotaLogRecord record;
+  record.UNIXtime = first - 5;
+  record.logHours = 1;
+  measure("log.write", records-1, [&]{
+    return Current_log.write(&record) == IotaLog::OK;
+  }, [&]{
+    record.UNIXtime += 5;
+    record.logHours += 5.0/3600;
+    for(unsigned i = 0; i < MAXINPUTS; ++i){
+      record.accum1[i] += statRecord.accum1[i] * (5.0/3600);
+      record.accum2[i] += statRecord.accum2[i] * (5.0/3600);
+    }
+  });
+  unsigned index = 0;
+  measure("log.readSerial", 128, [&]{
+    index = (index+7)%records;
+    return Current_log.readSerial(&record, index) == IotaLog::OK && record.UNIXtime == first+5*index;
+  });
+  measure("log.readKey", 128, [&]{
+    index = (index+7)%records;
+    record.UNIXtime = first+5*index;
+    return Current_log.readKey(&record) == IotaLog::OK && record.serial == int(index);
+  });
+  server.benchArgs(F("select=[time.unix,C0.volts,C1.watts,C2.watts]&begin=1700000000&end=1700000080&group=5s&format=json&header=no"));
+  measure("query.16x4", 8, query);
+  Serial.printf_P(PSTR("OUTPUT,query=%u\n"), unsigned(bytes));
+  server.benchArgs(F("show=series"));
+  measure("query.series", 8, query);
+  Serial.printf_P(PSTR("OUTPUT,series=%u\n"), unsigned(bytes));
+  server.benchArgs("");
+  Current_log.end();
+}
+
+class Points : public influxDB_uploader {
+public:
+  Points(){
+    _measurement = charstar("panel power");
+    _fieldKey = charstar("$units");
+    _tagSet = new influxTag;
+    _tagSet->key = charstar("channel");
+    _tagSet->value = charstar("$name");
+  }
+  using influxBase::point;
+};
+
+void lineBench(){
+  Points uploader;
+  Script script("Line 1", "Watts", "@1");
+  measure("influx.point", 64, [&]{
+    String line;
+    bool ok = uploader.point(line, &script, 628.75, 1700000000, false);
+    if(observing) observing->sample();
+    return ok && line.endsWith(" 1700000000\n");
+  });
+}
+
+void digestBench(){
+  // Hash four blocks of actual captured samples. No signing, storage or OTA.
+  const auto data = reinterpret_cast<const uint8_t*>(Vsample);
+  uint8_t expected[32], output[32];
+  SHA256 reference;
+  reference.update(data, 1024);
+  reference.finalize(expected, sizeof expected);
+  measure("slots.crc32.1k", 32, [&]{
+    consumed = Settings::crc32(~0u, data, 1024);
+    return consumed != 0;
+  });
+  measure("config.sha256.1k", 32, [&]{
+    SHA256 sha;
+    for(int i=0; i<1024; i+=256) sha.update(data+i, 256);
+    sha.finalize(output, sizeof output);
+    return memcmp(expected, output, sizeof output) == 0;
+  });
+  measure("ota.imageHash.1k", 32, [&]{
+    OTA::ImageHash hash;
+    hash.begin();
+    for(int i=0; i<1024; i+=256) hash.add(data+i, 256);
+    hash.end();
+    consumed = hash.complete(false); // a waveform is not an installable image
+    return !consumed && memcmp(expected, hash.hash(), sizeof expected) == 0;
+  });
+}
+} // namespace
+
+bool benchSink(const void* data, size_t len){
+  if(!discard) return false;
+  if(observing) observing->sample();
+  bytes += len;
+  finished = len == 5 && !memcmp(data, "0\r\n\r\n", 5);
+  return true;
+}
+
+void runBench(){
+  Serial.printf_P(PSTR("\nBENCH_BEGIN,1,%s,%u\n"), IOTAWATT_BUILD, unsigned(ESP.getCpuFreqMHz()));
+  channels();
+  samplingBench();
+  statusBench();
+  logBench();
+  lineBench();
+  digestBench();
+  Serial.printf_P(PSTR("BENCH_END,%u,%u\n"), rows, failures);
+  // Leave synthetic channels active for the normal loop and statService.
+}

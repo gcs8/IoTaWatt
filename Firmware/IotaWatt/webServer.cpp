@@ -1106,6 +1106,10 @@ class WebStream {
   unsigned long savedTimeout = server.client().getTimeout();
   bool chunked = false;
   bool part(const void* data, size_t len){
+#ifdef IOTAWATT_BENCH
+    extern bool benchSink(const void*, size_t);
+    if(benchSink(data, len)) return true;
+#endif
     // Only time a pending write. Producing the next chunk (SD seeks etc.)
     // isn't a stalled peer. Every completed write earns a fresh deadline.
     uint32_t start = millis();

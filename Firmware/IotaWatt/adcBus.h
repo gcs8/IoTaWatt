@@ -41,6 +41,9 @@ public:
 
   // Same 24 bits as transferBytes, without its unbounded waits.
   int read(uint8_t addr) const {
+#ifdef IOTAWATT_BENCH
+    if(addr == 8) return 3103; // 2.5 V reference at 3.3 V full scale
+#endif
     unsigned cs = 1u << ADC_selectPin[addr >> 3];
     GPOC = cs;
     SPI1U1 = (SPI1U1 & ~((SPIMMOSI << SPILMOSI) | (SPIMMISO << SPILMISO)))

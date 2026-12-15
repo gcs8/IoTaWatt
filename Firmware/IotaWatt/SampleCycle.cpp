@@ -1,5 +1,8 @@
 #include <IotaWatt.h>
 #include "adcBus.h"
+#ifdef IOTAWATT_BENCH
+#include "../bench/adc.h"
+#endif
 
 /**********************************************************************************************
   * 
@@ -90,7 +93,11 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
   bool Ireverse = inputChannel[Ichan]->_reverse;
   
   uint32_t firstCrossUs = 0;
+#ifdef IOTAWATT_BENCH
+  BenchAdc bus;
+#else
   AdcBus bus;
+#endif
   int prime = bus ? bus.read(Vchannel->_addr) : -1;
   if(prime < 0){
     lastCrossUs = micros(); // leave the scheduler a service slice even on a stuck bus
@@ -108,13 +115,15 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
                        * Sample the Current (I) channel   *
                        ************************************/
                                                
+#ifndef IOTAWATT_BENCH
         GPOC = ADC_IselectMask;                            // digitalWrite(ADC_IselectPin, LOW); Select the ADC
 
               // hardware send 5 bit start + sgl/diff + port_addr
                                             
         SPI1U1 = (SPI1U1 & mask) | dataMask;               // Set number of bits 
         SPI1W0 = (0x18 | Iport) << 3;                      // Data left aligned in low byte 
-        SPI1CMD |= SPIBUSY;                                // Start the SPI clock  
+        SPI1CMD |= SPIBUSY;                                // Start the SPI clock
+#endif
 
               // Do some loop housekeeping asynchronously while SPI runs.
 
@@ -144,6 +153,9 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
           
               // Now wait for SPI to complete
         
+#ifdef IOTAWATT_BENCH
+        rawI = bus.current(Ichan == Vchan) - offsetI;
+#else
         if(!bus.finish(ADC_IselectMask)){ lastCrossUs = micros(); return SpiBusy; }
 
               // extract the rawV from the SPI hardware buffer and adjust with offset. 
@@ -161,7 +173,8 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
         SPI1U1 = (SPI1U1 & mask) | dataMask;
         SPI1W0 = (0x18 | Vport) << 3;
         SPI1CMD |= SPIBUSY;
-        
+#endif
+
               // Do some housekeeping asynchronously while SPI runs.
               
               // Check for timeout.  The clock gets reset at each crossing, so the
@@ -191,12 +204,16 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
                               
               // Now wait for SPI to complete
         
+#ifdef IOTAWATT_BENCH
+        rawV = bus.voltage() - offsetV;
+#else
         if(!bus.finish(ADC_VselectMask)){ lastCrossUs = micros(); return SpiBusy; }
 
               // extract the rawI from the SPI hardware buffer and adjust with offset.
  
         rawV = (word(*fifoPtr8 & 0x01, *(fifoPtr8+1)) << 3) + (*(fifoPtr8+2) >> 5) - offsetV;
-               
+#endif
+
         // Finish up loop cycle by checking for zero crossing.
         // Crossing is defined by voltage changing signs  (Xor) and crossGuard negative.
 
@@ -211,6 +228,11 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
           else if(crossCount == crossLimit) {
             trace(T_SAMP,6);
             lastCrossUs = micros();                       // To compute frequency
+#ifdef IOTAWATT_BENCH
+            // Playback skips SPI waits. Keep real scheduler time, but
+            // derive signal frequency from the synthetic ADC clock.
+            firstCrossUs = lastCrossUs - 16667u * cycles;
+#endif
             *VsamplePtr = (lastV + rawV) >> 1;                                       
             *IsamplePtr = rawI;                           // For main loop dispatcher to estimate when next crossing is imminent
             lastCrossSamples = samples;
