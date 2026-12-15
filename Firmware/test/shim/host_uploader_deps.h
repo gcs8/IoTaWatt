@@ -73,9 +73,13 @@ inline serviceBlock* NewService(Service s, const uint8_t taskID = 0, void* parm 
   auto* b = new serviceBlock(); b->service = s; b->taskID = taskID; b->serviceParm = parm; hostServices.push_back(b); return b;
 }
 
-// ---- deterministic random() (Emoncms IVs) ----
+// ---- deterministic random() and ESP.random() fill hook (Emoncms IVs) ----
 inline uint32_t hostRandomSeed = 1;
 inline long random(long howbig) { hostRandomSeed = hostRandomSeed * 1103515245u + 12345u; return (hostRandomSeed >> 16) % howbig; }
+inline uint8_t* hostFillRandom(uint8_t* buf, size_t len) {
+  for (size_t i = 0; i < len; ++i) buf[i] = uint8_t(random(256));
+  return buf;
+}
 
 // ---- fake HTTP ----
 struct HostHttpRequest { std::string method, url, body; std::map<std::string, std::string> headers; };

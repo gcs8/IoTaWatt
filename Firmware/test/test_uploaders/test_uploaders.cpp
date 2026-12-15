@@ -47,6 +47,7 @@ void setUp(void){
   Boot::ledger.tier = Boot::Normal;
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
+  ESP.randomCalls = 0; ESP.randomFill = hostFillRandom;
 }
 void tearDown(void){}
 
@@ -498,6 +499,7 @@ static void test_emoncms_encrypted(void){
   hostHttpReplies.push_back({200, EMONCMS_REPLY});
   runUntil(hostServices.back(), 1);
   TEST_ASSERT_EQUAL_INT(1, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, ESP.randomCalls, "Emoncms IV must be filled via ESP.random()");
   const HostHttpRequest& w = hostHttpLog[0];
   TEST_ASSERT_EQUAL_STRING("http://emoncms.lan/input/bulk", w.url.c_str());
   TEST_ASSERT_EQUAL_STRING("aes128cbc", w.headers.at("content-type").c_str());
