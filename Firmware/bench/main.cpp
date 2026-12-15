@@ -367,7 +367,7 @@ bool benchSink(const void* data, size_t len){
   if(!discard) return false;
   if(observing) observing->sample();
   bytes += len;
-  finished = len == 5 && !memcmp(data, "0\r\n\r\n", 5);
+  finished = len >= 5 && !memcmp((const char*)data + len - 5, "0\r\n\r\n", 5);
   return true;
 }
 

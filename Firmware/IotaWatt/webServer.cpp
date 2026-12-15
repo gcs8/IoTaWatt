@@ -14,6 +14,7 @@
 #include "configFile.h"
 #include "sdDelete.h"
 #include "updateImage.h"
+#include "webStream.h"
 
 
 /*
@@ -1131,87 +1132,13 @@ static void bootStats(JsonObject stats, const Boot::Ledger& boot){
   stats[F("prior_trace")] = boot.priorTrace;
 }
 
-// The core's sendContent() ignores short writes. Own framing through the
-// last byte so only a complete response can end with a zero chunk.
-class WebStream {
-  unsigned long savedTimeout = server.client().getTimeout();
-  bool chunked = false;
-  bool part(const void* data, size_t len){
-#ifdef IOTAWATT_BENCH
-    extern bool benchSink(const void*, size_t);
-    if(benchSink(data, len)) return true;
-#endif
-    // Only time a pending write. Producing the next chunk (SD seeks etc.)
-    // isn't a stalled peer. Every completed write earns a fresh deadline.
-    uint32_t start = millis();
-    auto expired = [&]{ return uint32_t(millis() - start) >= budget; };
-    auto& client = server.client();
-    // WiFiClient's timeout restarts on progress. Wait for room for the
-    // entire part first, then give write only the remaining budget.
-    while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
-    uint32_t elapsed = millis() - start;
-    if(!client.connected() || elapsed >= budget) return abort(expired());
-    client.setTimeout(budget - elapsed);
-    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort(expired());
-    return true;
-  }
-protected:
-  bool failed = false;
-public:
-  static constexpr uint32_t budget = 3000;
-  ~WebStream(){ server.client().setTimeout(savedTimeout); }
-  bool stalled = false;
-  bool abort(bool timeout = false){
-    stalled |= timeout;
-    failed = true;
-    server.client().stop(1); // no default multi-second ACK wait
-    return false;
-  }
-  bool begin(const char* type){
-    String header;
-    chunked = server.streamHeader(header, type);
-    if(!header.endsWith(F("\r\n\r\n"))) return abort();
-    return part(header.c_str(), header.length());
-  }
-  bool chunk(const uint8_t* data, size_t len){
-    if(!chunked) return part(data, len);
-    char prefix[12];
-    int n = snprintf_P(prefix, sizeof prefix, PSTR("%x\r\n"), unsigned(len));
-    return part(prefix, n) && part(data, len) && part("\r\n", 2);
-  }
-  void finish(){
-    if(failed) return;
-    if(chunked) part("0\r\n\r\n", 5);
-    else server.client().stop(budget);
-  }
-};
-
 // Serialize scalars with ArduinoJson (including its escaping and rounding),
 // but keep neither a tree of channels nor a copy of the response.
 class StatusStream : public WebStream {
   uint32_t started = millis();
-  uint8_t buf[256];
-  size_t used = 0;
   bool first = true;
 public:
-  void flush(){
-    if(!failed && used){
-      chunk(buf, used);
-      yield();
-      used = 0;
-    }
-  }
-  size_t write(uint8_t ch){
-    if(failed) return 0;
-    buf[used++] = ch;
-    if(used == sizeof buf) flush();
-    return 1;
-  }
-  size_t write(const uint8_t* data, size_t n){
-    size_t i = 0;
-    while(i<n && write(data[i])) ++i;
-    return i;
-  }
+  using WebStream::write;
   void separator(){ if(!first) write(','); first = false; }
   // Avoid a full variant pool for a double. Mirror ArduinoJson 7.4.3's
   // VariantData::setFloat narrowing before using its own wire formatter.
@@ -1444,7 +1371,6 @@ void handleStatus(){
     if(!out.members(jsonDoc)) return;
   }
   out.close('}');
-  out.flush();
   out.finish();
 }
 
@@ -1604,7 +1530,6 @@ void handleGetFeedList(){
     } else if(!feed("OO", F("Outputs"), name)) return;
   }
   out.close(']');
-  out.flush();
   out.finish();
 }
 
@@ -1661,18 +1586,28 @@ void handleQuery(){
     trace(T_WEB,52);
     const char* type = server.hasArg(F("download")) ? PSTR("application/octet-stream") :
                        query->isJson() ? appJson_P : txtPlain_P;
-    uint8_t buf[256];
     WebStream stream;
     if(stream.begin(type)){
+      bool finalized = false;
       while(true){
-        size_t n = query->readResult(buf, sizeof buf);
-        if(!n || !stream.chunk(buf, n)) break;
+        size_t cap = stream.payloadCap();
+        size_t n = query->readResult(stream.payloadBuf(), int(cap));
+        if(!n) break;
+        bool eof = n < cap && !query->timedOut() && !query->unavailable();
+        if(!stream.sendPayload(n, eof)){
+          finalized = true;
+          break;
+        }
+        if(eof){
+          finalized = true;
+          break;
+        }
         yield();
       }
       if(stream.stalled || query->timedOut() || query->unavailable()){
         stream.abort();
         log("query: %s, transfer aborted.", query->unavailable() ? "log read failed" : "time limit reached");
-      } else stream.finish();
+      } else if(!finalized) stream.finish();
     }
   }
   delete query;
