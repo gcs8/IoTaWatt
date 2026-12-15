@@ -79,7 +79,6 @@ Script::Script(JsonObject JsonScript)
       if( ! _tokens){                           // no "script" (or not an object): evaluates to 0
         encodeScript("");
       }
-      print();
     }
 
 Script::Script(const char* name, const char* unit, const char* script)
@@ -124,42 +123,6 @@ int           Script::precision() {return unitsPrecision[_units];}
 size_t        ScriptSet::count() {return _count;}
 
 Script*       ScriptSet::first() {return _listHead;}  
-
-void    Script::print() {
-        uint8_t* token = _tokens;
-        String string = "Script:";
-        string += _name;
-        string += ",units:";
-        string += _units;
-        string += ' ';
-        while(*token){
-          uint8_t tokenType = *token & TOKEN_TYPE_MASK;
-          uint8_t tokenDetail = *token & ~TOKEN_TYPE_MASK;
-          if(tokenType == tokenOperator){
-            string += String(opChars[tokenDetail]);
-          }
-          else if(tokenType == tokenInput) {
-            string += SCRIPT_CHAR_INPUT + String(tokenDetail);
-          }
-          else if(tokenType == tokenConstant){
-            string += String(_constants[tokenDetail - 1],4);
-            while(string.endsWith("0")) string.remove(string.length()-1);
-            if(string.endsWith(".")) string += '0';
-          }
-          else if(tokenType == tokenVirtual){
-            string += SCRIPT_CHAR_VIRTUAL;
-          }
-          else if(tokenType == tokenIntegration){
-            int index = tokenDetail;
-            string += SCRIPT_CHAR_INTEGRATION + String(tokenDetail);
-            string += char(*(++token));
-          }
-          else {
-            string += "token(" + String(*token) + String(tokenType) + ")";
-          }
-          token++;
-        }
-}
 
 bool    Script::encodeScript(const char* script){
   trace(T_Script, 5);
