@@ -22,6 +22,7 @@ class  CSVquery {
         bool    timedOut(){return _timedOut;}   // caller must abort the transfer (output is incomplete)
         bool    unavailable(){return _unavailable;}
         String  failReason();
+        static void formatISO8601(uint32_t epoch, char out[20]);
 
     private:
 

@@ -277,6 +277,82 @@ static void test_hole_and_bad_measurements(){
   TEST_ASSERT_EQUAL_STRING("[[1],[null],[100],[100]]", backwards.c_str());
 }
 
+static void test_iso8601_exhaustive_and_boundaries(void){
+  auto checkEpoch = [](uint32_t epoch){
+    char got[20], want[32];
+    CSVquery::formatISO8601(epoch, got);
+    time_t t = static_cast<time_t>(epoch);
+    struct tm* g = gmtime(&t);
+    TEST_ASSERT_NOT_NULL(g);
+    strftime(want, sizeof want, "%FT%T", g);
+    TEST_ASSERT_EQUAL_STRING(want, got);
+  };
+  // Exhaustive day-by-day parity across the entire uint32_t epoch span:
+  // 1970-01-01T00:00:00 through 2106-02-07T06:28:15 (49,711 days).
+  for(uint32_t day = 0; day < 49710u; ++day){
+    uint32_t base = day * 86400u;
+    checkEpoch(base);                  // 00:00:00
+    checkEpoch(base + 45296u);         // 12:34:56
+    checkEpoch(base + 86399u);         // 23:59:59
+  }
+  // Exact 2038, 2100 (non-leap century), 2104 (leap), and 2106 uint32_t max edges.
+  const uint32_t edges[] = {
+    0u, 1u, 86399u, 86400u,
+    951696000u, 951782399u, 951782400u,             // 2000-02-28 .. 2000-02-29 .. 2000-03-01 (400-yr leap)
+    0x7FFFFFFEu, 0x7FFFFFFFu, 0x80000000u, 0x80000001u, // 2038-01-19T03:14:06..09
+    4107455999u, 4107456000u, 4107542399u, 4107542400u, // 2100-02-27..28 -> 2100-03-01 (non-leap century)
+    4233686400u, 4233772800u,                       // 2104-02-29 -> 2104-03-01 (leap)
+    0xFFFFFFFEu, 0xFFFFFFFFu                        // 2106-02-07T06:28:14..15
+  };
+  for(uint32_t e : edges) checkEpoch(e);
+
+  // End-to-end CSVquery ISO output across US spring-forward and fall-back DST boundaries and leap day.
+  tzRule usEast{};
+  usEast.begPeriod.month = 3; usEast.begPeriod.weekday = 1; usEast.begPeriod.instance = 2; usEast.begPeriod.time = 120;
+  usEast.endPeriod.month = 11; usEast.endPeriod.weekday = 1; usEast.endPeriod.instance = 1; usEast.endPeriod.time = 120;
+  usEast.adjMinutes = 60;
+  localTimeDiff = -300;                // UTC-5 (EST)
+  timezoneRule = &usEast;
+
+  auto checkIsoQuery = [&](uint32_t utcStart, const char* wantLocalJson, const char* wantUtcCsv){
+    SD.reset();
+    Current_log.~IotaLog(); new (&Current_log) IotaLog(256, 5, 365, 24);
+    Current_log.begin("/iotawatt/iotalog.log");
+    IotaLogRecord r{};
+    for(int i = 0; i <= 2; ++i){
+      r.UNIXtime = utcStart + uint32_t(i) * 3600u;
+      r.logHours = i;
+      r.accum1[0] = 120.0 * i;
+      r.accum1[1] = 100.0 * i;
+      r.accum2[1] = 100.0 * i;
+      Current_log.write(&r);
+    }
+    hostUTC = utcStart + 7200u;
+    std::string lj = query({{"select", "[time.iso,Main.watts]"}, {"begin", U(utcStart)},
+                            {"end", U(utcStart + 7200u)}, {"group", "1h"}, {"format", "json"}});
+    TEST_ASSERT_EQUAL_STRING(wantLocalJson, lj.c_str());
+    std::string uc = query({{"select", "[time.utc.iso,Main.watts]"}, {"begin", U(utcStart)},
+                            {"end", U(utcStart + 7200u)}, {"group", "1h"}, {"format", "csv"}});
+    TEST_ASSERT_EQUAL_STRING(wantUtcCsv, uc.c_str());
+  };
+
+  // Spring forward: 2024-03-10 06:00Z (01:00 EST) -> 07:00Z (03:00 EDT)
+  checkIsoQuery(1710050400u,
+      "[[\"2024-03-10T01:00:00\",100],[\"2024-03-10T03:00:00\",100]]",
+      "2024-03-10T06:00:00, 100\r\n2024-03-10T07:00:00, 100");
+  // Fall back: 2024-11-03 05:00Z (01:00 EDT) -> 06:00Z (01:00 EST)
+  checkIsoQuery(1730610000u,
+      "[[\"2024-11-03T01:00:00\",100],[\"2024-11-03T01:00:00\",100]]",
+      "2024-11-03T05:00:00, 100\r\n2024-11-03T06:00:00, 100");
+  // Leap day boundary: 2024-02-29T23:00:00Z -> 2024-03-01T00:00:00Z
+  localTimeDiff = 0; timezoneRule = nullptr;
+  checkIsoQuery(1709247600u,
+      "[[\"2024-02-29T23:00:00\",100],[\"2024-03-01T00:00:00\",100]]",
+      "2024-02-29T23:00:00, 100\r\n2024-03-01T00:00:00, 100");
+
+  buildLog();
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();                        // mktime() as on the device (no TZ: UTC)
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -303,6 +379,7 @@ int main(int, char**){
   RUN_TEST(test_show_series);
   RUN_TEST(test_invalid_requests);
   RUN_TEST(test_groups_always_advance);
+  RUN_TEST(test_iso8601_exhaustive_and_boundaries);
   RUN_TEST(test_fuzz_random_arguments);
   return UNITY_END();
 }

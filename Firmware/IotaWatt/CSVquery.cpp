@@ -383,6 +383,48 @@ String  CSVquery::failReason(){
     return _failReason.length() ? _failReason : "unspecified";
 }
 
+void CSVquery::formatISO8601(uint32_t epoch, char out[20]){
+    uint32_t rem = epoch;
+    uint32_t days = rem / 86400u;
+    rem -= days * 86400u;
+    uint32_t hh = rem / 3600u;
+    rem -= hh * 3600u;
+    uint32_t mm = rem / 60u;
+    uint32_t ss = rem - mm * 60u;
+
+    // Howard Hinnant's civil_from_days: exact for all uint32_t epochs (1970-01-01..2106-02-07).
+    uint32_t z = days + 719468u;
+    uint32_t era = z / 146097u;
+    uint32_t doe = z - era * 146097u;
+    uint32_t yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    uint32_t y = yoe + era * 400u;
+    uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    uint32_t mp = (5u * doy + 2u) / 153u;
+    uint32_t d = doy - (153u * mp + 2u) / 5u + 1u;
+    uint32_t m = mp < 10u ? mp + 3u : mp - 9u;
+    y += (m <= 2u);
+
+    auto put2 = [](char* p, uint32_t v){
+        uint32_t q = v / 10u;
+        p[0] = char('0' + q);
+        p[1] = char('0' + (v - q * 10u));
+    };
+    uint32_t yHi = y / 100u;
+    put2(out + 0, yHi);
+    put2(out + 2, y - yHi * 100u);
+    out[4] = '-';
+    put2(out + 5, m);
+    out[7] = '-';
+    put2(out + 8, d);
+    out[10] = 'T';
+    put2(out + 11, hh);
+    out[13] = ':';
+    put2(out + 14, mm);
+    out[16] = ':';
+    put2(out + 17, ss);
+    out[19] = '\0';
+}
+
 //*****************************************************************************************
 //                  Stream one label or result cell before moving to the next
 //*****************************************************************************************
@@ -406,19 +448,21 @@ void CSVquery::buildField(){
     bool valid = _rowValid;
     double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
     if(col->source == 'T'){
-        time_t Time = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
+        uint32_t epoch = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
         if(col->timeFormat == unix){
-            _buffer.print(Time);
+            _buffer.print(epoch);
         }
         else {
             trace(T_CSVquery,62);
-            _tm = gmtime(&Time);
-            char out[80];
-            strftime(out, 80, "%FT%T", _tm);
+            char out[22];
             if(_format == formatJson){
-                _buffer.printf("\"%s\"", out);
+                out[0] = '"';
+                formatISO8601(epoch, out + 1);
+                out[20] = '"';
+                _buffer.write(reinterpret_cast<const uint8_t*>(out), 21);
             } else {
-                _buffer.print(out);
+                formatISO8601(epoch, out);
+                _buffer.write(reinterpret_cast<const uint8_t*>(out), 19);
             }
         }
     }

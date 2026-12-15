@@ -284,8 +284,121 @@ double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec){
 
 double Script::runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
   if(input >= maxInputs) return NAN;
-  uint8_t code[] = {uint8_t(tokenInput + input), opEq};
-  return Script().evaluate(code, oldRec, newRec, Units);
+  double elapsedHours = 1.0;
+  if(oldRec){
+    elapsedHours = newRec->logHours - oldRec->logHours;
+    if(!isfinite(elapsedHours) || elapsedHours <= 0) return NAN;
+  }
+
+  auto dAccum1 = [&]() -> double {
+    return newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0);
+  };
+  auto dAccum2 = [&]() -> double {
+    return newRec->accum2[input] - (oldRec ? oldRec->accum2[input] : 0);
+  };
+  auto dVolts = [&]() -> double {
+    int vchannel = inputChannel[input]->_vchannel;
+    return (newRec->accum1[vchannel] - (oldRec ? oldRec->accum1[vchannel] : 0)) * inputChannel[input]->_vmult;
+  };
+  auto dHz = [&]() -> double {
+    int vchannel = inputChannel[input]->_vchannel;
+    return newRec->accum2[vchannel] - (oldRec ? oldRec->accum2[vchannel] : 0);
+  };
+
+  double result;
+  switch (Units)
+  {
+    case Watts:
+      result = 0.0 + (dAccum1() / elapsedHours);
+      break;
+
+    case Volts:
+      result = 0.0 + (dVolts() / elapsedHours);
+      break;
+
+    case Amps: {
+      double v = dVolts() / elapsedHours;
+      if (v != 0.0) {
+        double va = dAccum2() / elapsedHours;
+        result = 0.0 + (va / v);
+      } else {
+        result = 0.0 + v;
+      }
+      break;
+    }
+
+    case Hz:
+      result = 0.0 + (dHz() / elapsedHours);
+      break;
+
+    case Wh:
+      result = 0.0 + dAccum1();
+      break;
+
+    case kWh: {
+      double wh = 0.0 + dAccum1();
+      if(!isfinite(wh)) return NAN;
+      result = wh / 1000.0;
+      break;
+    }
+
+    case VAR: {
+      double va = dAccum2() / elapsedHours;
+      double watts = dAccum1() / elapsedHours;
+      double squared = va * va - watts * watts;
+      if(!isfinite(squared)) return NAN;
+      result = 0.0 + (squared < 0 ? 0 : sqrt(squared));
+      break;
+    }
+
+    case VARh: {
+      double vah = dAccum2();
+      double wh = dAccum1();
+      double squared = vah * vah - wh * wh;
+      if(!isfinite(squared)) return NAN;
+      result = 0.0 + (squared < 0 ? 0 : sqrt(squared));
+      break;
+    }
+
+    case VA: {
+      double va = dAccum2() / elapsedHours;
+      double watts = dAccum1() / elapsedHours;
+      double squared = va * va - watts * watts;
+      if(!isfinite(squared)) return NAN;
+      double var = 0.0 + (squared < 0 ? 0 : sqrt(squared));
+      double w = 0.0 + watts;
+      if(!isfinite(var) || !isfinite(w)) return NAN;
+      result = sqrt(var * var + w * w);
+      break;
+    }
+
+    case VAh: {
+      double vah = dAccum2();
+      double wh = dAccum1();
+      double squared = vah * vah - wh * wh;
+      if(!isfinite(squared)) return NAN;
+      double varh = 0.0 + (squared < 0 ? 0 : sqrt(squared));
+      double w = 0.0 + wh;
+      if(!isfinite(varh) || !isfinite(w)) return NAN;
+      result = sqrt(varh * varh + w * w);
+      break;
+    }
+
+    case PF: {
+      double watts = 0.0 + (dAccum1() / elapsedHours);
+      if(!isfinite(watts)) watts = NAN;
+      double va = 0.0 + (dAccum2() / elapsedHours);
+      if(!isfinite(va)) va = NAN;
+      result = va == 0 && isfinite(watts) ? 0 : watts / va;
+      break;
+    }
+
+    default:
+      result = 0.0;
+      break;
+  }
+
+  return isfinite(result) ? result : NAN;
 }
 
 double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
@@ -412,28 +525,32 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
       case tokenInput:
       {
         int input = *token & ~TOKEN_TYPE_MASK;
-        double accum1 = newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0);
-        double accum2 = newRec->accum2[input] - (oldRec ? oldRec->accum2[input] : 0);
-        ;
-        vchannel = inputChannel[input]->_vchannel;
-        double volts = (newRec->accum1[vchannel] - (oldRec ? oldRec->accum1[vchannel] : 0)) * inputChannel[input]->_vmult;
-        double hz = newRec->accum2[vchannel] - (oldRec ? oldRec->accum2[vchannel] : 0);
+        auto dAccum1 = [&]() -> double {
+          return newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0);
+        };
+        auto dAccum2 = [&]() -> double {
+          return newRec->accum2[input] - (oldRec ? oldRec->accum2[input] : 0);
+        };
+        auto dVolts = [&]() -> double {
+          vchannel = inputChannel[input]->_vchannel;
+          return (newRec->accum1[vchannel] - (oldRec ? oldRec->accum1[vchannel] : 0)) * inputChannel[input]->_vmult;
+        };
 
         switch (Units)
         {
 
           case Watts:
-            operand = accum1 / elapsedHours;
+            operand = dAccum1() / elapsedHours;
             break;
 
           case Volts:
-            operand = volts / elapsedHours;
+            operand = dVolts() / elapsedHours;
             break;
 
           case Amps:
           {
-            double va = accum2 / elapsedHours;
-            operand = volts / elapsedHours;
+            double va = dAccum2() / elapsedHours;
+            operand = dVolts() / elapsedHours;
             if (operand != 0.0)
             {
               operand = va / operand;
@@ -442,25 +559,26 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
           }
 
           case VA:
-            operand = accum2 / elapsedHours;
+            operand = dAccum2() / elapsedHours;
             break;
 
           case VAh:
-            operand = accum2;
+            operand = dAccum2();
             break;
 
           case Hz:
-            operand = hz / elapsedHours;
+            vchannel = inputChannel[input]->_vchannel;
+            operand = (newRec->accum2[vchannel] - (oldRec ? oldRec->accum2[vchannel] : 0)) / elapsedHours;
             break;
 
           case Wh:
-            operand = accum1;
+            operand = dAccum1();
             break;
 
           case VAR:
           {
-            double va = accum2 / elapsedHours;
-            double watts = accum1 / elapsedHours;
+            double va = dAccum2() / elapsedHours;
+            double watts = dAccum1() / elapsedHours;
             double squared = va * va - watts * watts;
             if(!isfinite(squared)) return NAN;
             operand = squared < 0 ? 0 : sqrt(squared); // measurement noise near unity PF
@@ -469,8 +587,8 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
 
           case VARh:
           {
-            double vah = accum2;
-            double wh = accum1;
+            double vah = dAccum2();
+            double wh = dAccum1();
             double squared = vah * vah - wh * wh;
             if(!isfinite(squared)) return NAN;
             operand = squared < 0 ? 0 : sqrt(squared);
