@@ -88,6 +88,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("IoTaWatt Steadfast", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
   TEST_ASSERT_TRUE(d["stats"]["wifi_restarts"] == 3);
+  TEST_ASSERT_TRUE(d["stats"]["cpu_mhz"] == F_CPU / 1000000);
   TEST_ASSERT_TRUE(d["stats"]["spi_skips"] == 13 && d["stats"]["sample_skips"] == 17);
   TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
   TEST_ASSERT_TRUE(d["stats"]["time_conflict"] == false);

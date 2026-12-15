@@ -74,6 +74,9 @@ struct HostESP {
   bool flashWrite(uint32_t a, const uint32_t* d, size_t n);
   bool flashEraseSector(uint32_t sector);
   void wdtFeed() {}
+  uint8_t getCpuFreqMHz() const { return F_CPU / 1000000; }
+  uint32_t cycles = 0;
+  uint32_t getCycleCount() { return cycles += F_CPU / 1000000; }
   uint32_t maxBlock = UINT32_MAX;
   uint32_t getMaxFreeBlockSize() { return std::min(maxBlock, freeHeap); }
   int restarts = 0;
