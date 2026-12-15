@@ -412,16 +412,21 @@ uint32_t WiFiService(struct serviceBlock*) {
 uint32_t HTTPreserve(uint16_t id, bool lock){
   trace(T_WiFi,100,id);
   if(HTTPrequestFree == 0 || HTTPlock) return 0;
-  HTTPrequestFree--;
   for(int i=0; i<HTTPrequestMax; i++){
     trace(T_WiFi,101,i);
     if(HTTPrequestStart[i] == 0){
-      HTTPrequestStart[i] = millis();
+      HTTPrequestFree--;
+      // Token 0 means "busy/unreserved"; use UINT32_MAX at millis()==0 so
+      // (millis() - token) is 1 ms (never wraps backward to 0xFFFFFFFF and
+      // trips the 15-min timeout in WiFiService).
+      uint32_t token = millis();
+      if(token == 0) token = UINT32_MAX;
+      HTTPrequestStart[i] = token;
       HTTPrequestId[i] = id;
       if(lock){
-        HTTPlock = HTTPrequestStart[i];
+        HTTPlock = token;
       }
-      return HTTPrequestStart[i];
+      return token;
     }
   }
   return 0;
@@ -429,6 +434,7 @@ uint32_t HTTPreserve(uint16_t id, bool lock){
 
 void HTTPrelease(uint32_t HTTPtoken){
   trace(T_WiFi,110);
+  if(HTTPtoken == 0) return;
   for(int i=0; i<HTTPrequestMax; i++){
     trace(T_WiFi,110,i);
     if(HTTPrequestStart[i] == HTTPtoken){

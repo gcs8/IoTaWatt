@@ -311,6 +311,41 @@ static void test_discovery_follows_ip_and_late_sd(){
   TEST_ASSERT_EQUAL(1, MDNS.services);
 }
 
+static void test_http_reserve_never_returns_zero_at_millis_rollover(){
+  HTTPrequestFree = HTTPrequestMax;
+  HTTPrequestStart[0] = 0;
+  HTTPlock = 0;
+  hostMillis = 0;
+  uint32_t tok = HTTPreserve(42, false);
+  TEST_ASSERT_NOT_EQUAL_UINT32(0, tok);
+  TEST_ASSERT_EQUAL_INT(0, HTTPrequestFree);
+  TEST_ASSERT_EQUAL_UINT32(0, HTTPreserve(43, false));
+  WiFiService(nullptr);
+  TEST_ASSERT_EQUAL_INT(0, Boot::resets); // must not falsely expire at millis()==0
+  HTTPrelease(0);                         // releasing invalid token 0 must be a no-op
+  TEST_ASSERT_EQUAL_INT(0, HTTPrequestFree);
+  HTTPrelease(tok);
+  TEST_ASSERT_EQUAL_INT(HTTPrequestMax, HTTPrequestFree);
+  TEST_ASSERT_EQUAL_UINT32(0, HTTPrequestStart[0]);
+
+  // Locked reservation at millis()==0 must also produce a non-zero token and lock.
+  tok = HTTPreserve(44, true);
+  TEST_ASSERT_NOT_EQUAL_UINT32(0, tok);
+  TEST_ASSERT_EQUAL_UINT32(tok, HTTPlock);
+  HTTPrelease(tok);
+  TEST_ASSERT_EQUAL_UINT32(0, HTTPlock);
+  TEST_ASSERT_EQUAL_INT(HTTPrequestMax, HTTPrequestFree);
+
+  // A genuinely hung request acquired at millis()==0 still expires after 15 minutes.
+  tok = HTTPreserve(45, false);
+  TEST_ASSERT_NOT_EQUAL_UINT32(0, tok);
+  hostMillis = 900001u;
+  WiFiService(nullptr);
+  TEST_ASSERT_EQUAL_INT(1, Boot::resets);
+  TEST_ASSERT_EQUAL_INT(Boot::Http, Boot::ledger.intent);
+  HTTPrelease(tok);
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_choose_needs_clear_gain);
@@ -335,5 +370,6 @@ int main(int, char**){
   RUN_TEST(test_passwordless_hotspot_needs_power_cycle);
   RUN_TEST(test_late_trial_keeps_window_but_online_consumes_boot_offer);
   RUN_TEST(test_discovery_follows_ip_and_late_sd);
+  RUN_TEST(test_http_reserve_never_returns_zero_at_millis_rollover);
   return UNITY_END();
 }
