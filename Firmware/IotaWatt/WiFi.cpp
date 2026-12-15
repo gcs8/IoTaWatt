@@ -443,6 +443,7 @@ void HTTPrelease(uint32_t HTTPtoken){
       if(HTTPtoken == HTTPlock){
         HTTPlock = 0;
       }
+      break;
     }
   }
 }

@@ -346,6 +346,35 @@ static void test_http_reserve_never_returns_zero_at_millis_rollover(){
   HTTPrelease(tok);
 }
 
+static void test_http_release_same_ms_token_frees_only_one_slot(){
+  HTTPrequestMax = 2;
+  HTTPrequestFree = 2;
+  HTTPrequestStart[0] = HTTPrequestStart[1] = 0;
+  HTTPrequestId[0] = HTTPrequestId[1] = 0;
+  HTTPlock = 0;
+  hostMillis = 12345u;
+
+  uint32_t tok1 = HTTPreserve(10, false);
+  uint32_t tok2 = HTTPreserve(20, false);
+  TEST_ASSERT_EQUAL_UINT32(12345u, tok1);
+  TEST_ASSERT_EQUAL_UINT32(12345u, tok2);
+  TEST_ASSERT_EQUAL_INT(0, HTTPrequestFree);
+
+  // Releasing one reservation must free only one matching slot, not both.
+  HTTPrelease(tok1);
+  TEST_ASSERT_EQUAL_INT(1, HTTPrequestFree);
+  TEST_ASSERT_EQUAL_UINT32(0, HTTPrequestStart[0]);
+  TEST_ASSERT_EQUAL_UINT32(12345u, HTTPrequestStart[1]);
+
+  HTTPrelease(tok2);
+  TEST_ASSERT_EQUAL_INT(2, HTTPrequestFree);
+  TEST_ASSERT_EQUAL_UINT32(0, HTTPrequestStart[1]);
+
+  // Restore default 1-slot capacity for any subsequent tests.
+  HTTPrequestMax = 1;
+  HTTPrequestFree = 1;
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_choose_needs_clear_gain);
@@ -371,5 +400,6 @@ int main(int, char**){
   RUN_TEST(test_late_trial_keeps_window_but_online_consumes_boot_offer);
   RUN_TEST(test_discovery_follows_ip_and_late_sd);
   RUN_TEST(test_http_reserve_never_returns_zero_at_millis_rollover);
+  RUN_TEST(test_http_release_same_ms_token_frees_only_one_slot);
   return UNITY_END();
 }
