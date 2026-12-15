@@ -60,24 +60,77 @@ static const char* authMethodName(HTTPMethod method){       // as the hash has a
         // a known user with a password (S1), the password, then the nonce and nc (B105: a right password
         // with an old nonce is "stale", so the browser retries without asking).
 
+struct AuthSpan {
+  const char* ptr = nullptr;
+  size_t len = 0;
+  bool empty() const { return len == 0; }
+  bool equals(const char* s, size_t n) const { return len == n && memcmp(ptr, s, n) == 0; }
+  bool equals(const char* s) const { return s && equals(s, strlen(s)); }
+};
+
+static void md5AddBytes(MD5Builder& md5, const char* data, size_t len){
+  while(len){
+    uint16_t chunk = len > 0xFFFF ? 0xFFFF : uint16_t(len);
+    md5.add(reinterpret_cast<const uint8_t*>(data), chunk);
+    data += chunk;
+    len -= chunk;
+  }
+}
+
 void authDecide(const char* method, const String& path, const String& authorization, uint32_t remoteIP){
   authRequestReset();
   authRequest.decided = true;
   authRequest.localRead = localAccess && ((subnetMask & localIP) == (subnetMask & remoteIP));
   if( ! adminH1 || ! authorization.length()) return;       // no passwords (auth() allows), or no login
   if(authDebug) Serial.printf_P(PSTR("Auth: header %s\n"), authorization.c_str());
-  if( ! authorization.startsWith(F("Digest "))) return;
+  const char* authPtr = authorization.c_str();
+  const size_t authLen = authorization.length();
+  if(authLen < 7 || memcmp(authPtr, "Digest ", 7) != 0) return;
 
-  String authReq = authorization.substring(7);
-  String _username = extractParam(authReq, F("username="));
-  String _realm    = extractParam(authReq, F("realm="));
-  String _nonce    = extractParam(authReq, F("nonce="));
-  String _uri      = extractParam(authReq, F("uri="));
-  String _response = extractParam(authReq, F("response="));
-  String _nc       = extractParam(authReq, F("nc="));
-  String _cnonce   = extractParam(authReq, F("cnonce="));
-  String _qop      = extractParam(authReq, F("qop="));
-  if((!_realm.length()) || (!_nonce.length()) || (!_uri.length()) || (!_response.length()) || (!_cnonce.length())) {
+  AuthSpan _username, _realm, _nonce, _uri, _response, _nc, _cnonce, _qop;
+  const char* req = authPtr + 7;
+  const size_t reqLen = authLen - 7;
+  size_t pos = 0;
+  while(pos < reqLen){
+    while(pos < reqLen && (req[pos] == ' ' || req[pos] == '\t' || req[pos] == ',')) ++pos;
+    if(pos >= reqLen) break;
+    size_t keyStart = pos;
+    while(pos < reqLen && req[pos] != '=' && req[pos] != ',') ++pos;
+    if(pos >= reqLen || req[pos] != '='){
+      if(pos < reqLen) ++pos;
+      continue;
+    }
+    size_t keyEnd = pos;
+    while(keyEnd > keyStart && (req[keyEnd - 1] == ' ' || req[keyEnd - 1] == '\t')) --keyEnd;
+    size_t keyLen = keyEnd - keyStart;
+    ++pos;                                                   // skip '='
+    while(pos < reqLen && (req[pos] == ' ' || req[pos] == '\t')) ++pos;
+    AuthSpan val;
+    if(pos < reqLen && req[pos] == '"'){
+      ++pos;
+      size_t valStart = pos;
+      while(pos < reqLen && req[pos] != '"') ++pos;
+      if(pos >= reqLen) return;                              // malformed: unclosed quote
+      val = {req + valStart, pos - valStart};
+      ++pos;                                                 // skip closing '"'
+    } else {
+      size_t valStart = pos;
+      while(pos < reqLen && req[pos] != ',') ++pos;
+      size_t valEnd = pos;
+      while(valEnd > valStart && (req[valEnd - 1] == ' ' || req[valEnd - 1] == '\t')) --valEnd;
+      val = {req + valStart, valEnd - valStart};
+    }
+    const char* key = req + keyStart;
+    if(keyLen == 8 && memcmp(key, "username", 8) == 0 && _username.empty()) _username = val;
+    else if(keyLen == 5 && memcmp(key, "realm", 5) == 0 && _realm.empty()) _realm = val;
+    else if(keyLen == 5 && memcmp(key, "nonce", 5) == 0 && _nonce.empty()) _nonce = val;
+    else if(keyLen == 3 && memcmp(key, "uri", 3) == 0 && _uri.empty()) _uri = val;
+    else if(keyLen == 8 && memcmp(key, "response", 8) == 0 && _response.empty()) _response = val;
+    else if(keyLen == 2 && memcmp(key, "nc", 2) == 0 && _nc.empty()) _nc = val;
+    else if(keyLen == 6 && memcmp(key, "cnonce", 6) == 0 && _cnonce.empty()) _cnonce = val;
+    else if(keyLen == 3 && memcmp(key, "qop", 3) == 0 && _qop.empty()) _qop = val;
+  }
+  if(_realm.empty() || _nonce.empty() || _uri.empty() || _response.empty() || _cnonce.empty()) {
     if(authDebug) Serial.printf_P(PSTR("Auth: required parameters missing.\n"));
     return;
   }
@@ -86,20 +139,20 @@ void authDecide(const char* method, const String& path, const String& authorizat
         // and a captured response can't be replayed with new nc values. The response must be for this
         // request's path (the uri's part before '?') and this device's realm.
 
-  if( ! _qop.equals("auth")) return;
-  String _path = _uri;
-  int query = _path.indexOf('?');
-  if(query >= 0) _path = _path.substring(0, query);
-  if( ! _path.equals(path) || ! _realm.equals(deviceName)) return;
+  if(!_qop.equals("auth", 4)) return;
+  const char* qmark = static_cast<const char*>(memchr(_uri.ptr, '?', _uri.len));
+  const size_t uriPathLen = qmark ? size_t(qmark - _uri.ptr) : _uri.len;
+  if(uriPathLen != path.length() || memcmp(_uri.ptr, path.c_str(), uriPathLen) != 0) return;
+  if(!_realm.equals(deviceName)) return;
 
-  String _H1;
+  char h1Hex[33];
   authWho who;
-  if(_username.equals("admin")){
-    _H1 = bin2hex(adminH1, 16);
+  if(_username.equals("admin", 5)){
+    bin2hex(adminH1, 16, h1Hex);
     who = authWhoAdmin;
   }
-  else if(_username.equals("user") && userH1){
-    _H1 = bin2hex(userH1, 16);
+  else if(_username.equals("user", 4) && userH1){
+    bin2hex(userH1, 16, h1Hex);
     who = authWhoUser;
   }
   else {
@@ -107,18 +160,48 @@ void authDecide(const char* method, const String& path, const String& authorizat
   }
 
   MD5Builder md5;
+  uint8_t digest[16];
+  char h2Hex[33];
+  char expectedHex[33];
   md5.begin();
-  md5.add(String(method) + ':' + _uri);
+  md5AddBytes(md5, method, strlen(method));
+  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, _uri.ptr, _uri.len);
   md5.calculate();
-  String _H2 = md5.toString();
+  md5.getBytes(digest);
+  bin2hex(digest, 16, h2Hex);
+
   md5.begin();
-  md5.add(_H1 + ':' + _nonce + ':' + _nc + ':' + _cnonce + F(":auth:") + _H2);
+  md5AddBytes(md5, h1Hex, 32);
+  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, _nonce.ptr, _nonce.len);
+  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, _nc.ptr, _nc.len);
+  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, _cnonce.ptr, _cnonce.len);
+  md5AddBytes(md5, ":auth:", 6);
+  md5AddBytes(md5, h2Hex, 32);
   md5.calculate();
-  if(_response != md5.toString()){
+  md5.getBytes(digest);
+  bin2hex(digest, 16, expectedHex);
+
+  if(_response.len != 32) return;
+  uint8_t diff = 0;
+  for(size_t i = 0; i < 32; ++i) diff |= uint8_t(_response.ptr[i] ^ expectedHex[i]);
+  if(diff){
     return;                             // wrong password: a plain 401, and the browser asks
   }
 
-  authSession* session = getAuthSession(_nonce.c_str(), _nc.c_str());
+  authSession* session = nullptr;
+  if(_nonce.len == 32 && _nc.len > 0 && _nc.len <= 16){
+    char nonceBuf[33];
+    char ncBuf[17];
+    memcpy(nonceBuf, _nonce.ptr, 32);
+    nonceBuf[32] = '\0';
+    memcpy(ncBuf, _nc.ptr, _nc.len);
+    ncBuf[_nc.len] = '\0';
+    session = getAuthSession(nonceBuf, ncBuf);
+  }
   if(! session){
     if(authDebug) Serial.printf_P(PSTR("Auth: no active auth session (stale).\n"));
     authRequest.stale = true;
@@ -155,9 +238,11 @@ bool auth(authLevel level){
 
 String authChallenge(){
   char authHeader[128];
+  char nonceHex[33];
   authSession* session = newAuthSession();
+  bin2hex(session->nonce, 16, nonceHex);
   snprintf_P(authHeader, sizeof(authHeader), PSTR("Digest realm=\"%s\",qop=\"auth\",nonce=\"%s\"%s"), deviceName,
-             bin2hex(session->nonce,16).c_str(), authRequest.stale ? ",stale=true" : "");
+             nonceHex, authRequest.stale ? ",stale=true" : "");
   if(authDebug) Serial.printf_P(PSTR("Auth: challenge %s\n"), authHeader);
   return String(authHeader);
 }

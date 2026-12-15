@@ -375,12 +375,24 @@ void handleRequest(){
         // The header block the hook can see: the bytes after the request line, in the first packet. A
         // request with no headers starts with the blank line itself. Only the values used are copied.
 
-static String webHeaderValue(const char* block, size_t v, size_t vEnd){
+static void webTrimRange(const char* block, size_t& v, size_t& vEnd){
   while(v < vEnd && (block[v] == ' ' || block[v] == '\t')) v++;
   while(vEnd > v && (block[vEnd-1] == ' ' || block[vEnd-1] == '\t')) vEnd--;
+}
+
+static String webHeaderValue(const char* block, size_t v, size_t vEnd){
+  webTrimRange(block, v, vEnd);
   String value;
   value.concat(block + v, vEnd - v);                     // one copy, no per-byte growth
   return value;
+}
+
+static bool webSpanContains(const char* data, size_t len, const char* needle, size_t nLen){
+  if(nLen > len) return false;
+  for(size_t i = 0; i + nLen <= len; ++i){
+    if(memcmp(data + i, needle, nLen) == 0) return true;
+  }
+  return false;
 }
 
 webHeaders webPeekHeaders(const char* block, size_t len){
@@ -408,9 +420,26 @@ webHeaders webPeekHeaders(const char* block, size_t len){
       size_t nameLen = colon - line;
       const char* name = block + line;
       if(nameLen == 13 && strncasecmp(name, "Authorization", 13) == 0) h.authorization = webHeaderValue(block, colon + 1, eol);
-      else if(nameLen == 14 && strncasecmp(name, "Content-Length", 14) == 0) h.contentLength = strtoul(webHeaderValue(block, colon + 1, eol).c_str(), nullptr, 10);
-      else if(nameLen == 12 && strncasecmp(name, "Content-Type", 12) == 0) h.multipart = webHeaderValue(block, colon + 1, eol).startsWith(F("multipart/"));
-      else if(nameLen == 17 && strncasecmp(name, "Transfer-Encoding", 17) == 0) h.chunked = webHeaderValue(block, colon + 1, eol).indexOf(F("chunked")) >= 0;
+      else if(nameLen == 14 && strncasecmp(name, "Content-Length", 14) == 0){
+        size_t v = colon + 1, vEnd = eol;
+        webTrimRange(block, v, vEnd);
+        char num[24];
+        size_t n = vEnd - v;
+        if(n >= sizeof num) n = sizeof(num) - 1;
+        memcpy(num, block + v, n);
+        num[n] = '\0';
+        h.contentLength = strtoul(num, nullptr, 10);
+      }
+      else if(nameLen == 12 && strncasecmp(name, "Content-Type", 12) == 0){
+        size_t v = colon + 1, vEnd = eol;
+        webTrimRange(block, v, vEnd);
+        h.multipart = (vEnd - v) >= 10 && memcmp(block + v, "multipart/", 10) == 0;
+      }
+      else if(nameLen == 17 && strncasecmp(name, "Transfer-Encoding", 17) == 0){
+        size_t v = colon + 1, vEnd = eol;
+        webTrimRange(block, v, vEnd);
+        h.chunked = webSpanContains(block + v, vEnd - v, "chunked", 7);
+      }
     }
     line = eol + 2;
   }
@@ -1025,7 +1054,9 @@ void handlePasswords(){
       return;
     }
     String testH1 = calcH1("admin", deviceName, request[F("oldadmin")].as<const char*>());
-    if( adminH1 && ! testH1.equals(bin2hex(adminH1,16))){
+    char curH1[33];
+    bin2hex(adminH1, 16, curH1);
+    if( adminH1 && ! testH1.equals(curH1)){
       server.send(400, txtPlain_P, F("Current admin password invalid."));
       return;
     }
