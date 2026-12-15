@@ -26,8 +26,8 @@ char*  JsonDetail(File file, JsonArray locator);    // Read and compress a detai
 String localDateString(uint32_t UNIXtime);          // Convert unixtime to a local data/time string
 uint32_t Unixtime(int year, uint8_t month, uint8_t day, uint8_t hour=0, uint8_t minute=0, uint8_t second=0); // Convert YMDhms to unixtime
 uint32_t YYYYMMDD2Unixtime(const char* YYYYMMDD);   // Convert character string YYYYMMDD to unixtime
-String datef(uint32_t unixtime, const char* format = "MM/DD/YY hh:mm:ss");
-int32_t HHMMSS2daytime(const char* HHMMSS, const char* format = "%2d:%2d:%2d");
+String datef(uint32_t unixtime, const char* format = nullptr);
+int32_t HHMMSS2daytime(const char* HHMMSS, const char* format = nullptr);
 
 
 

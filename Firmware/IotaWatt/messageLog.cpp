@@ -26,7 +26,9 @@ size_t messageLog::write(uint8_t byte){
             print(F("\r\n** Restart **\r\n\n"));
         }
         if(timeValid){
-            print(datef(localTime(), "M/DD/YY hh:mm:ss"));
+            char fmt[18];
+            strcpy_P(fmt, PSTR("M/DD/YY hh:mm:ss"));
+            print(datef(localTime(), fmt));
             if(!localTimeDiff) write('z');
             write(' ');
         }

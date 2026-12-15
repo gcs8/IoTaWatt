@@ -349,9 +349,9 @@ void handleRequest(){
   }
   
   trace(T_WEB,12); 
-  String message = "Not found: ";
-  message += (server.method() == HTTP_GET)?"GET":"POST";
-  message += ", URI: ";
+  String message = F("Not found: ");
+  message += (server.method() == HTTP_GET) ? F("GET") : F("POST");
+  message += F(", URI: ");
   message += server.uri();
   server.send(404, txtPlain_P, message);
 }
@@ -473,12 +473,12 @@ void webCloseRefused(WiFiClient& client){
 }
 
 static HTTPMethod webMethod(const char* name){
-  if(strcmp(name, "POST") == 0) return HTTP_POST;
-  if(strcmp(name, "PUT") == 0) return HTTP_PUT;
-  if(strcmp(name, "DELETE") == 0) return HTTP_DELETE;
-  if(strcmp(name, "PATCH") == 0) return HTTP_PATCH;
-  if(strcmp(name, "HEAD") == 0) return HTTP_HEAD;
-  if(strcmp(name, "OPTIONS") == 0) return HTTP_OPTIONS;
+  if(strcmp_P(name, PSTR("POST")) == 0) return HTTP_POST;
+  if(strcmp_P(name, PSTR("PUT")) == 0) return HTTP_PUT;
+  if(strcmp_P(name, PSTR("DELETE")) == 0) return HTTP_DELETE;
+  if(strcmp_P(name, PSTR("PATCH")) == 0) return HTTP_PATCH;
+  if(strcmp_P(name, PSTR("HEAD")) == 0) return HTTP_HEAD;
+  if(strcmp_P(name, PSTR("OPTIONS")) == 0) return HTTP_OPTIONS;
   return HTTP_GET;
 }
 
@@ -487,8 +487,10 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   webHeaders h = webPeekHeaders(block, len);
   headerLength = h.length;
   if( ! h.complete) return webEarlyContinue;            // the router decides, as before
-  const char* hashMethod = strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
-                           strcmp(method, "DELETE") == 0 ? method : "GET";   // as the hash has always named them
+  char getBuf[4];
+  strcpy_P(getBuf, PSTR("GET"));
+  const char* hashMethod = strcmp_P(method, PSTR("POST")) == 0 || strcmp_P(method, PSTR("PUT")) == 0 ||
+                           strcmp_P(method, PSTR("DELETE")) == 0 ? method : getBuf;   // as the hash has always named them
   authDecide(hashMethod, path, h.authorization, remoteIP);
   if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   HTTPMethod m = webMethod(method);
@@ -625,7 +627,7 @@ bool loadFromSdCard(String path){
       returnFail(F("Config not current"), 409);
       return true;
     }
-    if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");
+    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");
     server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
     server.setContentLength(config.size());
     server.send(200, dataType.c_str(), "");
@@ -659,18 +661,18 @@ bool loadFromSdCard(String path){
           // scripts) gets the SD copy if there is one (B75); ?download=true is a download either way.
     bool sdCopy = (bool)dataFile && ! dataFile.isDirectory();
     bool gzipOK = server.header(F("Accept-Encoding")).indexOf(F("gzip")) >= 0;
-    if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == "embedded") &&
+    if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == F("embedded")) &&
        (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
-      bool download = server.arg(F("download")) == "true";
-      webuiServe(path.c_str(), download ? "application/octet-stream" : dataType.c_str());
+      bool download = server.arg(F("download")) == F("true");
+      webuiServe(path.c_str(), download ? PSTR("application/octet-stream") : dataType.c_str());
       return true;
     }
   }
 #endif
 
   if (server.hasArg(F("download"))){
-    if(server.arg(F("download")) == "true") dataType = F("application/octet-stream");  
-    else if(server.arg(F("download")) == "yes"){
+    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");  
+    else if(server.arg(F("download")) == F("yes")){
       if(!webGuardRefuse(F("/query"))) handleQuery();
       return true;
     }
@@ -696,7 +698,7 @@ bool loadFromSdCard(String path){
 
 bool loadFromSpiffs(String path, String dataType){
   if( ! spiffsFileExists(path.c_str())){
-    server.send(404, txtPlain_P, "Not Found");
+    server.send(404, txtPlain_P, F("Not Found"));
     return false;
   }
   String contents = spiffsRead(path.c_str());
@@ -796,7 +798,7 @@ void handleFileUpload(){
   }
   
   if(upload.status == UPLOAD_FILE_START){
-    if(server.uri() != "/edit") return;
+    if(server.uri() != F("/edit")) return;
     if( ! authenticate(authAdmin)){                   // S37: refused: answer now and stop reading. The
       { auto&& refused = server.client(); webCloseRefused(refused); }               // request hook already refuses an upload without
       return;                                         // a login on core 3; this is the fallback
@@ -1002,37 +1004,37 @@ void handleCreate(){
 
 void printDirectory() {
   trace(T_WEB,7); 
-  if(!server.hasArg("dir")) return returnFail(F("BAD ARGS"));
+  if(!server.hasArg(F("dir"))) return returnFail(F("BAD ARGS"));
   String response;
-  String path = server.arg("dir");
+  String path = server.arg(F("dir"));
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
-  if(path.startsWith("/esp_spiffs")){
+  if(path.startsWith(F("/esp_spiffs"))){
     response = spiffsDirectory(path.substring(11));
   }
   else {
-    if(path != "/" && !SD.exists((char *)path.c_str())) return returnFail(F("BAD PATH"));
+    if(path != F("/") && !SD.exists((char *)path.c_str())) return returnFail(F("BAD PATH"));
     Dir dir = SDFS.openDir(path);
     JsonDocument jsonDoc;
     JsonArray array = jsonDoc.to<JsonArray>();
-    if(path == "/"){
+    if(path == F("/")){
       JsonObject object = array.add<JsonObject>();
-      object["type"] = "dir";
-      object["name"] = "esp_spiffs";
+      object[F("type")] = F("dir");
+      object[F("name")] = F("esp_spiffs");
     }
     dir.rewind();
     while(dir.next()){
       if(dir.isDirectory() && !dir.fileName().equalsIgnoreCase(F("system volume information"))){
         JsonObject object = array.add<JsonObject>();
-        object["type"] = "dir";
-        object["name"] = String(dir.fileName());
+        object[F("type")] = F("dir");
+        object[F("name")] = String(dir.fileName());
       }
     }
     dir.rewind();
     while(dir.next()){
       if(dir.isFile()){
         JsonObject object = array.add<JsonObject>();
-        object["type"] = "file";
-        object["name"] = String(dir.fileName());
+        object[F("type")] = F("file");
+        object[F("name")] = String(dir.fileName());
       }
     }
     serializeJson(array, response);
@@ -1047,13 +1049,13 @@ void printDirectory() {
  **********************************************************************************************/
 void handlePasswords(){
   trace(T_WEB,21);
-  int len = server.arg("plain").length();
+  int len = server.arg(F("plain")).length();
   if(len > 1024){                           // B140: a password request is a few hundred bytes at most (three
     server.send(400, txtPlain_P, F("Request too large."));   // long passphrases); larger only costs heap
     return;
   }
   char* buff = new char[(len + 2) * 3 / 4];
-  len = base64_decode_chars(server.arg("plain").c_str(), len, buff);
+  len = base64_decode_chars(server.arg(F("plain")).c_str(), len, buff);
   buff[len] = 0;
   String body = buff;
   delete[] buff;
@@ -1356,9 +1358,9 @@ void handleStatus(){
     out.field(F("stack"), ESP.getFreeHeap());
     out.field(F("cpu_mhz"), ESP.getCpuFreqMHz());
     trace(T_WEB,14);
-    out.field(F("version"), IOTAWATT_VERSION);
+    out.field(F("version"), F(IOTAWATT_VERSION));
     out.field(F("build"), Boot::ledger.build);
-    out.field(F("product"), IOTAWATT_PRODUCT);
+    out.field(F("product"), F(IOTAWATT_PRODUCT));
     trace(T_WEB,14);
     out.field(F("frequency"), frequency);
     trace(T_WEB,14);
@@ -1486,7 +1488,7 @@ void handleStatus(){
 
   if(server.hasArg(F("datalogs"))){
     out.array(F("datalogs"));
-    auto emit = [&](const char* id, IotaLog& data){
+    auto emit = [&](auto id, IotaLog& data){
       if(!out.object()) return false;
       out.field(F("id"), id);
       out.field(F("firstkey"), data.firstKey());
@@ -1496,7 +1498,7 @@ void handleStatus(){
       out.close('}');
       return true;
     };
-    if(!emit("Current", Current_log) || !emit("History", History_log)) return;
+    if(!emit(F("Current"), Current_log) || !emit(F("History"), History_log)) return;
     for(Script* script = integrations->first(); script; script = script->next()){
       integrator* intgr = (integrator*)script->getParm();
       IotaLog* data = intgr ? intgr->get_log() : nullptr;
@@ -1541,7 +1543,7 @@ void handleStatus(){
 
 void handleVcal(){
   trace(T_WEB,1); 
-  if( ! (server.hasArg(F("channel")) && server.hasArg("cal"))){
+  if( ! (server.hasArg(F("channel")) && server.hasArg(F("cal")))){
     server.send(400, txtJson_P, F("Missing parameters"));
     return;
   }
@@ -1552,8 +1554,8 @@ void handleVcal(){
     server.send(400, txtJson_P, F("Invalid channel"));
     return;
   }
-  float Vrms = sampleVoltage(channel, server.arg("cal").toFloat());
-  root["vrms"] = Vrms;
+  float Vrms = sampleVoltage(channel, server.arg(F("cal")).toFloat());
+  root[F("vrms")] = Vrms;
   String response = "";
   serializeJson(root, response);
   server.send(200, txtJson_P, response);  
@@ -1580,14 +1582,14 @@ void handleCommand(){
   }
   if(server.hasArg(F("restart"))) {
     trace(T_WEB,3); 
-    server.send(200, "text/plain", "ok");
+    server.send(200, txtPlain_P, F("ok"));
     log("Restart command received.");
     delay(500);
     Boot::restart(Boot::Admin);
   }
   if(server.hasArg(F("vtphase"))){
     trace(T_WEB,4); 
-    uint16_t chan = server.arg("vtphase").toInt();
+    uint16_t chan = server.arg(F("vtphase")).toInt();
     int refChan = 0;
     if(server.hasArg(F("refchan"))){
       refChan = server.arg(F("refchan")).toInt();
@@ -1731,7 +1733,7 @@ void handleQuery(){
   // Also reached through the legacy ?download=yes alias.
   if(!hasSD || !validConfig) return unavailable();
   // Series discovery uses configuration only, even during log recovery.
-  if(!server.arg(F("show")).equalsIgnoreCase("series") &&
+  if(strcasecmp_P(server.arg(F("show")).c_str(), PSTR("series")) != 0 &&
      (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
   CSVquery* query = new CSVquery();
@@ -1741,8 +1743,9 @@ void handleQuery(){
       delete query;
       return unavailable();
     }
-    String response("{\"error\":\"invalid query. ");
-    response += query->failReason() + "\"}";
+    String response(F("{\"error\":\"invalid query. "));
+    response += query->failReason();
+    response += F("\"}");
     server.send(400, txtPlain_P, response);
   } else {
     trace(T_WEB,52);
@@ -1768,7 +1771,8 @@ void handleQuery(){
       }
       if(stream.stalled || query->timedOut() || query->unavailable()){
         stream.abort();
-        log("query: %s, transfer aborted.", query->unavailable() ? "log read failed" : "time limit reached");
+        if(query->unavailable()) log("query: log read failed, transfer aborted.");
+        else log("query: time limit reached, transfer aborted.");
       } else if(!finalized) stream.finish();
     }
   }
@@ -1851,7 +1855,7 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
 void webUpdateBegin(){
   OTA::summary = {};
   OTA::refresh();
-  sdRemove("download/upload.tmp"); // interrupted upload only, never a user-selected SD image
+  sdRemove(F("download/upload.tmp")); // interrupted upload only, never a user-selected SD image
 }
 
 static bool uploadUnsafe = false;
@@ -1883,8 +1887,8 @@ void handleUpdateUpload(){
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)
     }
-    SD.mkdir("download");
-    if(!sdRemove("download/upload.tmp")){
+    SD.mkdir(F("download"));
+    if(!sdRemove(F("download/upload.tmp"))){
       uploadUnsafe = true;
       uploadAuthorized = false;
       return; // the done handler answers the authorized request once
@@ -1893,7 +1897,7 @@ void handleUpdateUpload(){
       uploadError = PSTR("the SD card is too full");
       return;
     }
-    uploadFile = SD.open("download/upload.tmp", FILE_WRITE);
+    uploadFile = SD.open(F("download/upload.tmp"), FILE_WRITE);
     if(!uploadFile || uploadFile.size()){
       if(uploadFile) uploadFile.close();
       uploadError = PSTR("cannot create staging file");
@@ -1922,7 +1926,7 @@ void handleUpdateUpload(){
     else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = PSTR("SD card full");
     if(uploadError){
       uploadFile.close();
-      sdRemove("download/upload.tmp");
+      sdRemove(F("download/upload.tmp"));
     }
   }
   else if(upload.status == UPLOAD_FILE_END){
@@ -1935,7 +1939,7 @@ void handleUpdateUpload(){
   }
   else if(upload.status == UPLOAD_FILE_ABORTED){
     if(uploadFile) uploadFile.close();
-    sdRemove("download/upload.tmp");
+    sdRemove(F("download/upload.tmp"));
     uploadAuthorized = false;
     uploadError = nullptr;
   }
@@ -1980,7 +1984,7 @@ void handleUpdateUploadDone(){
     server.send(400, txtPlain_P, F("No release file received."));
     return;
   }
-  installStaged("download/upload.tmp", OTA::Intent::Upload, uploadSize);
+  installStaged(F("download/upload.tmp"), OTA::Intent::Upload, uploadSize);
 }
 
 void handleUpdateMode(){
@@ -2011,12 +2015,12 @@ void handleDSTtest(){
         unsigned(localTime(begin)), datef(localTime(begin)).c_str(),
         unsigned(UTCtime(localTime(begin))), datef(UTCtime(localTime(begin))).c_str());
       if(begin != UTCtime(localTime(begin))){
-        buf.print(" FAILED");
+        buf.print(F(" FAILED"));
       }
       buf.println();
       begin += 60;
       if(buf.available() > 8000){
-        buf.println("too big");
+        buf.println(F("too big"));
         break;
       }
     }

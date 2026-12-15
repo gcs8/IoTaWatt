@@ -75,6 +75,7 @@ class IotaLog
   }
 	      
     int begin (const char* /* filepath */);
+    int begin (const __FlashStringHelper* /* filepath */);
     int write (IotaLogRecord* /* pointer to record to be written*/);
     int readKey (IotaLogRecord* /* pointer to caller's buffer */);
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 

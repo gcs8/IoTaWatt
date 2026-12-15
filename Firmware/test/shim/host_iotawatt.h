@@ -27,9 +27,14 @@ using std::min;
 #define sprintf_P sprintf
 #define snprintf_P snprintf
 #define pgm_read_byte(p) (*(const uint8_t*)(p))
+#define pgm_read_word(p) (*(const uint16_t*)(p))
 #define pgm_read_ptr(p) (*(const void* const*)(p))
+#define sscanf_P sscanf
+#define strchr_P strchr
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
+#ifndef F
 #define F(s) (s)
+#endif
 class __FlashStringHelper;                      // only named by overloads in the real utilities
 #define FPSTR(s) (reinterpret_cast<const __FlashStringHelper*>(s))
 #define strstr_P strstr

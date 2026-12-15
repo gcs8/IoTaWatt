@@ -28,4 +28,7 @@ struct IPAddress {
   operator uint32_t() const { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 };
 
+#ifndef F
+#define F(s) (s)
+#endif
 #endif

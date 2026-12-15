@@ -138,17 +138,17 @@ String wifiScanJson(){
     if( ! ssid.length()) continue;
     bool seen = false;
     for(JsonObject n : list){
-      if(ssid.equals(n["ssid"].as<const char*>())){
+      if(ssid.equals(n[F("ssid")].as<const char*>())){
         seen = true;
-        if(WiFi.RSSI(i) > n["rssi"].as<int>()){ n["rssi"] = WiFi.RSSI(i); n["channel"] = WiFi.channel(i); }
+        if(WiFi.RSSI(i) > n[F("rssi")].as<int>()){ n[F("rssi")] = WiFi.RSSI(i); n[F("channel")] = WiFi.channel(i); }
       }
     }
     if(seen) continue;
     JsonObject n = list.add<JsonObject>();
-    n["ssid"] = ssid;
-    n["rssi"] = WiFi.RSSI(i);
-    n["channel"] = WiFi.channel(i);
-    n["open"] = WiFi.encryptionType(i) == ENC_TYPE_NONE;
+    n[F("ssid")] = ssid;
+    n[F("rssi")] = WiFi.RSSI(i);
+    n[F("channel")] = WiFi.channel(i);
+    n[F("open")] = WiFi.encryptionType(i) == ENC_TYPE_NONE;
   }
   WiFi.scanDelete();
   String out;

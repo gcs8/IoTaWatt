@@ -142,6 +142,13 @@ bool IotaLog::quarantine(const char* path, const char* backup){
     return backup && *backup && !SD.exists(backup) && SDFS.rename(path, backup);
 }
 
+int IotaLog::begin(const __FlashStringHelper* path){
+	char buf[32];
+	strncpy_P(buf, reinterpret_cast<PGM_P>(path), sizeof(buf) - 1);
+	buf[sizeof(buf) - 1] = 0;
+	return begin(buf);
+}
+
 int IotaLog::begin(const char* path){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
@@ -182,11 +189,12 @@ int IotaLog::begin(const char* path){
 	if(rc){
 		// An I/O error says nothing about the contents. Retry without moving the file.
 		if(end() != OK || rc == IO_ERROR) return IO_ERROR;
-		String damaged = String(_path) + ".damaged-" + String(localTime());
+		String damaged = String(_path) + F(".damaged-") + String(localTime());
 		if(!quarantine(_path, damaged.c_str())){
 			_degraded = true;
 			bool opened = IotaFile.open(_path, O_RDONLY);
-			log("IotaLog: damaged %s, quarantine failed (%s)", _path, opened ? "read only" : "closed");
+			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
+			else log("IotaLog: damaged %s, quarantine failed (closed)", _path);
 			return CORRUPT;
 		}
 		log("IotaLog: damaged log saved as %s", damaged.c_str());

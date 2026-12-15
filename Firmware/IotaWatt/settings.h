@@ -75,10 +75,10 @@ class Slots {
   }
   State state[2] = {State::Missing, State::Missing};
   size_t capacity() const { return auth ? AuthMax : ConfigMax; }
-  const char* name(int i) const {
-    if(kind == Trust) return i ? "trust.b" : "trust.a";
-    if(auth) return i ? "auth.b" : "auth.a";
-    return i ? "config.b" : "config.a";
+  PGM_P nameP(int i) const {
+    if(kind == Trust) return i ? PSTR("trust.b") : PSTR("trust.a");
+    if(auth) return i ? PSTR("auth.b") : PSTR("auth.a");
+    return i ? PSTR("config.b") : PSTR("config.a");
   }
   uint32_t generation[2] = {};
   uint32_t damaged = 0;
@@ -116,12 +116,16 @@ class Slots {
 
   bool open(FatFile& file, int i, int flags){
     FatFile root, dir;
+    char d[10];
+    strcpy_P(d, PSTR("iotawatt"));
     if(!root.open("/", O_RDONLY)){ ioError = true; return false; }
-    if(!dir.open(&root, "iotawatt", O_RDONLY)){
+    if(!dir.open(&root, d, O_RDONLY)){
       if(root.getError()) ioError = true;
       return false;
     }
-    if(!dir.isDir() || !file.open(&dir, name(i), flags)){
+    char nm[10];
+    strcpy_P(nm, nameP(i));
+    if(!dir.isDir() || !file.open(&dir, nm, flags)){
       if(!dir.isDir() || dir.getError()) ioError = true;
       return false;
     }

@@ -146,10 +146,12 @@ inline int install(File& file, Intent::Source source, bool older, Intent& result
   result.source = source;
   result.mode = policy.mode;
   Boot::planUpdate(result);
+  char srcBuf[8], keyBuf[65];
+  strcpy_P(srcBuf, source == Intent::Upload ? PSTR("upload") : PSTR("sd"));
+  if(result.mode == Intent::Unsigned) strcpy_P(keyBuf, PSTR("unsigned"));
+  else bin2hex(result.fingerprint, 32, keyBuf);
   log("Update: source=%s mode=%s key=%s build=%u:%s",
-      source == Intent::Upload ? "upload" : "sd",
-      name(result.mode), result.mode == Intent::Unsigned ? "unsigned" : bin2hex(result.fingerprint,32).c_str(),
-      (unsigned)result.epoch,result.build);
+      srcBuf, name(result.mode), keyBuf, (unsigned)result.epoch, result.build);
   return 200;
 }
 }

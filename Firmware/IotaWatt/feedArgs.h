@@ -25,9 +25,16 @@ inline uint32_t feedUnixTime(const char* arg){
 
 inline uint32_t feedModeInterval(const char* mode){
   if( ! mode) return 0;
+#ifdef PSTR
+  if(strcmp_P(mode, PSTR("daily"))   == 0) return 86400;
+  if(strcmp_P(mode, PSTR("weekly"))  == 0) return 86400 * 7;
+  if(strcmp_P(mode, PSTR("monthly")) == 0) return 86400 * 30;
+  if(strcmp_P(mode, PSTR("yearly"))  == 0) return 86400 * 365;
+#else
   if(strcmp(mode, "daily")   == 0) return 86400;
   if(strcmp(mode, "weekly")  == 0) return 86400 * 7;
   if(strcmp(mode, "monthly") == 0) return 86400 * 30;
   if(strcmp(mode, "yearly")  == 0) return 86400 * 365;
+#endif
   return 0;                                  // unrecognized: the request is refused, not given an interval
 }
