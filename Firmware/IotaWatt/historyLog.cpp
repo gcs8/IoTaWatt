@@ -75,7 +75,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         // Initialize the historyLog class
      
       trace(T_history,2);   
-      if(int rtc = History_log.begin(IOTA_HISTORY_LOG_PATH)){
+      if(int rtc = History_log.begin(F(IOTA_HISTORY_LOG_PATH))){
         if(!openFailed) log("historyLog: Log file open failed: %d", rtc);
         openFailed = true;
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
@@ -163,7 +163,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         if(historySource(logRecord)) return UTCtime() + 5;
         trace(T_history,7); 
         if(logRecord->UNIXtime % History_log.interval()){
-          Serial.print("log file record not multiple of history interval: ");
+          Serial.print(F("log file record not multiple of history interval: "));
           Serial.println(logRecord->UNIXtime);
           delete logRecord;
           logRecord = nullptr;

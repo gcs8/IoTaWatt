@@ -119,7 +119,8 @@ static void test_precision_per_unit(void){
 
 static void test_units_name_is_case_insensitive(void){
   Script s("t", "kwh", "@1");
-  TEST_ASSERT_EQUAL_STRING("kWh", s.getUnits());
+  TEST_ASSERT_EQUAL_INT(kWh, s.unit());
+  TEST_ASSERT_EQUAL_STRING("kWh", reinterpret_cast<const char*>(s.getUnits_P()));
   NEAR(2.0, s.run(&oldRec, &newRec));
 }
 
@@ -212,6 +213,57 @@ static void test_json_script_no_dead_print_churn(void){
   NEAR(1000.0 + 150.0 + 1.5, s.run(&oldRec, &newRec));
 }
 
+static void test_runInput_bit_identical(void){
+  auto sameBits = [](double a, double b){
+    if(std::isnan(a) && std::isnan(b)) return true;
+    uint64_t ua = 0, ub = 0;
+    memcpy(&ua, &a, sizeof ua);
+    memcpy(&ub, &b, sizeof ub);
+    return ua == ub;
+  };
+  const units allUnits[] = {Watts, Volts, Amps, VA, VAh, Hz, Wh, kWh, PF, VAR, VARh, unitsNone};
+  struct Case {
+    double dh;
+    double v1, hz1, a1, a2;
+    bool useOld;
+  };
+  const Case cases[] = {
+    {2.0,  240.0, 120.0,  2000.0,  2500.0, true},   // normal inductive load
+    {2.0,  240.0, 120.0, -2000.0,  2500.0, true},   // negative watts (export)
+    {2.0,  240.0, 120.0,  2500.0,  2499.0, true},   // unity PF noise (watts > va)
+    {2.0,  240.0, 120.0,    -0.0,     0.0, true},   // signed zero
+    {2.0,  240.0, 120.0,     0.0,   -10.0, true},   // PF with 0 / negative
+    {2.0,    0.0, 120.0,   100.0,   200.0, true},   // zero volts (Amps div0 guard)
+    {2.0,  240.0, 120.0,   100.0,     0.0, true},   // zero VA (PF div0 guard)
+    {2.0,  240.0, 120.0,     0.0,     0.0, true},   // all zero
+    {0.0,  240.0, 120.0,  1000.0,  1200.0, true},   // elapsedHours == 0 -> NAN
+    {-1.0, 240.0, 120.0,  1000.0,  1200.0, true},   // elapsedHours < 0 -> NAN
+    {1.0,  120.0,  60.0,   500.0,   625.0, false},  // oldRec == nullptr
+    {2.0,  240.0, 120.0, INFINITY, 1000.0, true},   // nonfinite accum1
+    {2.0,  240.0, 120.0,  1000.0,     NAN, true},   // NaN accum2
+    {2.0,  240.0, 120.0,   1e200,   1e200, true},   // squared overflow -> NAN
+  };
+  for(const auto& c : cases){
+    IotaLogRecord o{}, n{};
+    o.logHours = 10.0;
+    n.logHours = 10.0 + c.dh;
+    o.accum1[0] = 100.0; o.accum2[0] = 50.0;
+    n.accum1[0] = 100.0 + c.v1; n.accum2[0] = 50.0 + c.hz1;
+    o.accum1[1] = 10.0; o.accum2[1] = 20.0;
+    n.accum1[1] = (c.useOld ? 10.0 : 0.0) + c.a1;
+    n.accum2[1] = (c.useOld ? 20.0 : 0.0) + c.a2;
+    IotaLogRecord* op = c.useOld ? &o : nullptr;
+    for(units u : allUnits){
+      Script ref("ref", "Watts", "@1");
+      double want = ref.run(op, &n, u);
+      double got = Script::runInput(1, op, &n, u);
+      TEST_ASSERT_TRUE(sameBits(want, got));
+    }
+  }
+  TEST_ASSERT_TRUE(std::isnan(Script::runInput(maxInputs, &oldRec, &newRec, Watts)));
+  TEST_ASSERT_TRUE(std::isnan(Script::runInput(255, &oldRec, &newRec, Wh)));
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_units_for_one_input);
@@ -229,6 +281,7 @@ int main(int, char**){
   RUN_TEST(test_many_constants);
   RUN_TEST(test_long_integration_name);
   RUN_TEST(test_json_script_no_dead_print_churn);
+  RUN_TEST(test_runInput_bit_identical);
   RUN_TEST(test_fuzz_random_scripts);
   return UNITY_END();
 }

@@ -46,12 +46,12 @@ void authRequestReset(){
 static const bool authHostResetHooked = (hostRequestReset = authRequestReset, true);   // server.reset() ends a request
 #endif
 
-static const char* authMethodName(HTTPMethod method){       // as the hash has always named them
+static PGM_P authMethodNameP(HTTPMethod method){       // as the hash has always named them
   switch(method){
-    case HTTP_POST:   return "POST";
-    case HTTP_PUT:    return "PUT";
-    case HTTP_DELETE: return "DELETE";
-    default:          return "GET";
+    case HTTP_POST:   return PSTR("POST");
+    case HTTP_PUT:    return PSTR("PUT");
+    case HTTP_DELETE: return PSTR("DELETE");
+    default:          return PSTR("GET");
   }
 }
 
@@ -171,15 +171,18 @@ void authDecide(const char* method, const String& path, const String& authorizat
   md5.getBytes(digest);
   bin2hex(digest, 16, h2Hex);
 
+  const char colon = ':';
+  char authLit[7];
+  strcpy_P(authLit, PSTR(":auth:"));
   md5.begin();
   md5AddBytes(md5, h1Hex, 32);
-  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, &colon, 1);
   md5AddBytes(md5, _nonce.ptr, _nonce.len);
-  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, &colon, 1);
   md5AddBytes(md5, _nc.ptr, _nc.len);
-  md5AddBytes(md5, ":", 1);
+  md5AddBytes(md5, &colon, 1);
   md5AddBytes(md5, _cnonce.ptr, _cnonce.len);
-  md5AddBytes(md5, ":auth:", 6);
+  md5AddBytes(md5, authLit, 6);
   md5AddBytes(md5, h2Hex, 32);
   md5.calculate();
   md5.getBytes(digest);
@@ -223,7 +226,9 @@ bool authDecided(){
 
 bool auth(authLevel level){
   if( ! authRequest.decided){
-    authDecide(authMethodName(server.method()), server.uri(), server.header(FPSTR(AUTH_HEADER)),
+    char methodBuf[8];
+    strcpy_P(methodBuf, authMethodNameP(server.method()));
+    authDecide(methodBuf, server.uri(), server.header(FPSTR(AUTH_HEADER)),
                (uint32_t)server.client().remoteIP());
   }
   if(level == authNone) return true;
@@ -241,8 +246,11 @@ String authChallenge(){
   char nonceHex[33];
   authSession* session = newAuthSession();
   bin2hex(session->nonce, 16, nonceHex);
-  snprintf_P(authHeader, sizeof(authHeader), PSTR("Digest realm=\"%s\",qop=\"auth\",nonce=\"%s\"%s"), deviceName,
-             nonceHex, authRequest.stale ? ",stale=true" : "");
+  if(authRequest.stale){
+    snprintf_P(authHeader, sizeof(authHeader), PSTR("Digest realm=\"%s\",qop=\"auth\",nonce=\"%s\",stale=true"), deviceName, nonceHex);
+  } else {
+    snprintf_P(authHeader, sizeof(authHeader), PSTR("Digest realm=\"%s\",qop=\"auth\",nonce=\"%s\""), deviceName, nonceHex);
+  }
   if(authDebug) Serial.printf_P(PSTR("Auth: challenge %s\n"), authHeader);
   return String(authHeader);
 }
@@ -405,9 +413,12 @@ bool authSavePwds(){
 // directory lookup can establish the absence of legacy credentials.
 static bool noLegacyPassword(){
   FatFile root, dir, entry;
+  char name[10];
+  strcpy_P(name, PSTR("iotawatt"));
   if(!root.open("/", O_RDONLY)) return false;
-  if(!dir.open(&root, "iotawatt", O_RDONLY)) return !root.getError();
-  return dir.isDir() && !entry.open(&dir, "auth.txt", O_RDONLY) && !dir.getError();
+  if(!dir.open(&root, name, O_RDONLY)) return !root.getError();
+  strcpy_P(name, PSTR("auth.txt"));
+  return dir.isDir() && !entry.open(&dir, name, O_RDONLY) && !dir.getError();
 }
 
 enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authNoSD };

@@ -172,7 +172,7 @@ bool spiffsFileExists(const char* path){
 }
 //************************************* return a Json array with pseudo directory elements *******************************
 String spiffsDirectory(String path){
-    if( ! spiffsBegin()) return String("[]");
+    if( ! spiffsBegin()) return String(F("[]"));
     Dir dir = SPIFFS.openDir(path);
     JsonDocument jsonDoc;
     JsonArray array = jsonDoc.to<JsonArray>();
@@ -184,7 +184,7 @@ String spiffsDirectory(String path){
       if(name.indexOf('/') > 0){                    
         int i = 0;  
         for(; i<array.size(); i++){
-            if(name.substring(0,name.indexOf('/')).equals(array[i]["name"].as<const char*>())) break; 
+            if(name.substring(0,name.indexOf('/')).equals(array[i][F("name")].as<const char*>())) break; 
         }
         if(i != array.size()) continue;   
       }
@@ -193,11 +193,11 @@ String spiffsDirectory(String path){
 
       JsonObject object = array.add<JsonObject>();
       if(name.indexOf('/') > 0){
-        object["type"] = "dir";
-        object["name"] = name.substring(0,name.indexOf('/'));
+        object[F("type")] = F("dir");
+        object[F("name")] = name.substring(0,name.indexOf('/'));
       } else {
-        object["type"] = "file";
-        object["name"] = name;
+        object[F("type")] = F("file");
+        object[F("name")] = name;
       }
     }
     String response;

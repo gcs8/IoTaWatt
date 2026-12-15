@@ -57,14 +57,14 @@ uint32_t getFeedData(){
   const uint32_t startTime = millis();
 
   // Validate the request parameters.
-  const uint32_t startUnixTime = feedUnixTime(server.arg("start").c_str());      // B130: unsigned (toInt() saturated at
-  const uint32_t endUnixTime = feedUnixTime(server.arg("end").c_str());          // 2038); the interval is per request
+  const uint32_t startUnixTime = feedUnixTime(server.arg(F("start")).c_str());      // B130: unsigned (toInt() saturated at
+  const uint32_t endUnixTime = feedUnixTime(server.arg(F("end")).c_str());          // 2038); the interval is per request
   uint32_t intervalSeconds = 0;
-  if(server.hasArg("interval")){
-    intervalSeconds = feedUnixTime(server.arg("interval").c_str());
+  if(server.hasArg(F("interval"))){
+    intervalSeconds = feedUnixTime(server.arg(F("interval")).c_str());
   }
-  else if(server.hasArg("mode")){
-    intervalSeconds = feedModeInterval(server.arg("mode").c_str());
+  else if(server.hasArg(F("mode"))){
+    intervalSeconds = feedModeInterval(server.arg(F("mode")).c_str());
   }
   if((startUnixTime % 5) ||
      (endUnixTime % 5) ||
@@ -72,38 +72,38 @@ uint32_t getFeedData(){
      ( ! intervalSeconds) ||
      (endUnixTime < startUnixTime) ||
      ((endUnixTime - startUnixTime) / intervalSeconds > 2000)) {
-    server.send(400, "text/plain", "Invalid request");
+    server.send(400, PSTR("text/plain"), F("Invalid request"));
     return 0;
   }
 
   // Parse the ID parm into a list.
-  String idParm = server.arg("id");
+  String idParm = server.arg(F("id"));
   const unsigned idCount = feedIdCount(idParm);
   const uint32_t rows = 1 + (endUnixTime - startUnixTime) / intervalSeconds;
   if(!idCount || rows * idCount > FEED_MAX_VALUES){
-    server.send(400, "text/plain", "Invalid or oversized feed request");
+    server.send(400, PSTR("text/plain"), F("Invalid or oversized feed request"));
     return 0;
   }
   unsigned i = 0;
-  if(idParm.startsWith("[")){
+  if(idParm.length() && idParm[0] == '['){
     idParm[idParm.length()-1] = ',';
     i = 1;
   } else {
-    if(!idParm.concat(",")){
-      server.send(503, "text/plain", "Busy");
+    if(!idParm.concat(F(","))){
+      server.send(503, PSTR("text/plain"), F("Busy"));
       return 0;
     }
   }
   std::unique_ptr<req> reqRoot(new (std::nothrow) req);
   if(!reqRoot){
-    server.send(503, "text/plain", "Busy");
+    server.send(503, PSTR("text/plain"), F("Busy"));
     return 0;
   }
   req* reqPtr = reqRoot.get();
   while(i < idParm.length()){
     reqPtr->next = new (std::nothrow) req;
     if(!reqPtr->next){
-      server.send(503, "text/plain", "Busy");
+      server.send(503, PSTR("text/plain"), F("Busy"));
       return 0;
     }
     reqPtr = reqPtr->next;
@@ -140,7 +140,7 @@ uint32_t getFeedData(){
   std::unique_ptr<IotaLogRecord> logRecord(new (std::nothrow) IotaLogRecord);
   std::unique_ptr<IotaLogRecord> lastRecord(new (std::nothrow) IotaLogRecord);
   if(!logRecord || !lastRecord){
-    server.send(503, "text/plain", "Busy");
+    server.send(503, PSTR("text/plain"), F("Busy"));
     return 0;
   }
 

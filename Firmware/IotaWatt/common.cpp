@@ -129,10 +129,8 @@
 
       // Define instances of major classes to be used
 
-WiFiClient WifiClient;
 IotaLog Current_log(256,5,365,32);              // current data log  (1 year) 
 IotaLog History_log(256,60,3652,48);            // history data log  (10 years)
-IotaLog *Export_log = nullptr;                  // Optional export log    
 RTC rtc;                                        // Instance of clock handler class
 Ticker Led_timer;
 messageLog Message_log;                         // Message log handler
@@ -185,7 +183,6 @@ float       VrefVolts = 2.5;              // Voltage reference shunt value used 
       // handlers if the statistics are used.
 
 float   frequency = 55;                  // Split the difference to start
-float   configFrequency;                 // Frequency at last config (phase corrrection basis)    
 float   samplesPerCycle = 550;           // Here as well
 float   cycleSampleRate = 0;
 int16_t cycleSamples = 0;
@@ -198,8 +195,6 @@ IotaLogRecord statRecord;                 // Maintained by statService with real
 IotaWebServer server(80);
 bool    hasSD = false;
 bool    logFailed = false;
-File    uploadFile;
-SHA256* uploadSHA;
 boolean serverAvailable = true;           // Set false when asynchronous handler active to avoid new requests
 uint32_t wifiConnectTime = 0;             // Time WiFi was connected, 0 if disconnected
 uint8_t configSHA256[32];                 // Hash of config file last time read or written

@@ -63,7 +63,7 @@ void setup()
   //*************************************** Initialize SPI *******************************************
   
   SPI.begin();
-  Serial.println("\r\nSPI started.");
+  Serial.println(F("\r\nSPI started."));
    
   //*************************************** Initialize the SD card ************************************
 
@@ -115,26 +115,35 @@ size_t EEsize = sizeof(EEprom);
 // }
 // EEPROM.end();
 
-EEPROM.begin(EEsize);
-for(int i=0; i<EEsize; i++){
-  EEbytes[i] = EEPROM.read(i);
-}
-if( ! memcmp(EE->id, "IoTaWatt", 8)){
-  if(EE->EEversion > 0){
-    log("EEPROM unrecognized version %d", EE->EEversion);
-  } else {
-    deviceMajorVersion = EE->deviceMajorVersion;
-    deviceMinorVersion  = EE->deviceMinorVersion;
-    VrefVolts = (float)EE->mfgRefVolts / 1000.0;
+{
+  EEPROMClass eeprom;
+  eeprom.begin(EEsize);
+  for(int i=0; i<EEsize; i++){
+    EEbytes[i] = eeprom.read(i);
   }
-} 
-EEPROM.end();
+  if( ! memcmp_P(EE->id, PSTR("IoTaWatt"), 8)){
+    if(EE->EEversion > 0){
+      log("EEPROM unrecognized version %d", EE->EEversion);
+    } else {
+      deviceMajorVersion = EE->deviceMajorVersion;
+      deviceMinorVersion  = EE->deviceMinorVersion;
+      VrefVolts = (float)EE->mfgRefVolts / 1000.0;
+    }
+  }
+  eeprom.end();
+}
 delete EE;
 EE = nullptr;
 
 //**************************************** Display software version *********************************
 
-log("IoTaWatt %d.%s, %s firmware version %s, build %s, CPU %u MHz", deviceMajorVersion, deviceMajorVersion < 5 ? "x" : String(deviceMinorVersion).c_str(), IOTAWATT_PRODUCT, IOTAWATT_VERSION, IOTAWATT_BUILD, unsigned(ESP.getCpuFreqMHz()));
+if(deviceMajorVersion < 5){
+  log("IoTaWatt %d.x, " IOTAWATT_PRODUCT " firmware version " IOTAWATT_VERSION ", build " IOTAWATT_BUILD ", CPU %u MHz",
+      deviceMajorVersion, unsigned(ESP.getCpuFreqMHz()));
+} else {
+  log("IoTaWatt %d.%u, " IOTAWATT_PRODUCT " firmware version " IOTAWATT_VERSION ", build " IOTAWATT_BUILD ", CPU %u MHz",
+      deviceMajorVersion, unsigned(deviceMinorVersion), unsigned(ESP.getCpuFreqMHz()));
+}
 
 //*************************************** Mount the SPIFFS ******************************************
 
@@ -155,7 +164,8 @@ declare_uploaders();
   else authNoCard();                    // a unit that had a password stays locked until the card mounts
 
 #ifdef IOTAWATT_EMBED_WEBUI
-  log("webui: %s web UI %s", webuiFromSD ? "SD card (embedded as fallback)," : "embedded", WEBUI_ID);
+  if(webuiFromSD) log("webui: SD card (embedded as fallback), web UI " WEBUI_ID);
+  else log("webui: embedded web UI " WEBUI_ID);
 #endif 
 
 //*************************************** Start the WiFi  connection *****************************
@@ -165,16 +175,14 @@ declare_uploaders();
  //*************************************** Start the web server ****************************
 
   server.onNotFound(handleRequest);
-  const char * headerkeys[] = {
-    "X-configSHA256",
-    "Origin",                        // setup form must originate on the hotspot
-    "Accept-Encoding",               // embedded web UI: gzip or not (webServer.cpp)
-    "X-IotaWatt-Request",            // a page confirms a change (S28, webServer.cpp)
-    "Sec-Fetch-Site",                // where a browser request comes from (S28)
-    "X-IotaWatt-Update",             // local updates (webServer.cpp)
-  };
-  size_t headerkeyssize = sizeof(headerkeys)/sizeof(char*);
-  server.collectHeaders(headerkeys, headerkeyssize );
+  server.collectHeaders(
+    F("X-configSHA256"),
+    F("Origin"),                        // setup form must originate on the hotspot
+    F("Accept-Encoding"),               // embedded web UI: gzip or not (webServer.cpp)
+    F("X-IotaWatt-Request"),            // a page confirms a change (S28, webServer.cpp)
+    F("Sec-Fetch-Site"),                // where a browser request comes from (S28)
+    F("X-IotaWatt-Update")              // local updates (webServer.cpp)
+  );
 #ifdef CORE_3_0
   server.addHook(webRequestHook);       // S37: the login decided before any request body is read
 #endif
@@ -204,9 +212,13 @@ declare_uploaders();
 static void startSDServices(){
   // This runs once, whether the card mounted at boot or during a later probe.
   const auto& boot = Boot::ledger;
+  char tagNote[16];
+  strcpy_P(tagNote, boot.lastTag == Boot::DataStall ? PSTR(" (DataStall)")
+                  : boot.lastTag == Boot::Supervisor ? PSTR(" (Supervisor)") : PSTR(""));
+  char tierNote[16];
+  strcpy_P(tierNote, boot.tier == Boot::Normal ? PSTR("") : PSTR(" (safe mode)"));
   log("Current boot: reason=%u, tag=%u%s, streak=%u, tier=%u%s", boot.reason, boot.lastTag,
-      boot.lastTag == Boot::DataStall ? " (DataStall)" : boot.lastTag == Boot::Supervisor ? " (Supervisor)" : "",
-      boot.streak, boot.tier, boot.tier == Boot::Normal ? "" : " (safe mode)");
+      tagNote, boot.streak, boot.tier, tierNote);
   const auto& prior = Boot::previous;
   if(prior.magic){
     log("Previous boot: uptime=%u ms, minHeap=%u, minBlock=%u, reason=%u, tag=%u, priorTrace=%u",
@@ -225,7 +237,11 @@ static void startSDServices(){
   }
   validConfig = loadConfig();
 
-  log("Local time zone: %+d:%02d%s", (int)localTimeDiff/60, (int)localTimeDiff%60, timezoneRule ? ", using DST/BST when in effect." : "");
+  if(timezoneRule){
+    log("Local time zone: %+d:%02d, using DST/BST when in effect.", (int)localTimeDiff/60, (int)localTimeDiff%60);
+  } else {
+    log("Local time zone: %+d:%02d", (int)localTimeDiff/60, (int)localTimeDiff%60);
+  }
   log("device name: %s", deviceName);
 
   // No SD means no password file. Don't even register the upload handlers until auth is loaded.

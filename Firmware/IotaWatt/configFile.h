@@ -33,9 +33,12 @@ public:
       length = stagedLength ? stagedLength : h.length;
       if(!length || length > Settings::ConfigMax) return false;
     } else {
-      if(source == Flash || source == FlashPrev)
-        file = spiffsOpenRead(source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
-      else file = SD.open(source == Legacy ? IOTA_CONFIG_PATH : IOTA_CONFIG_OLD_PATH);
+      if(source == Flash || source == FlashPrev){
+        char p[20];
+        strcpy_P(p, source == Flash ? PSTR(IOTA_CONFIG_PATH) : PSTR(IOTA_CONFIG_PATH ".prev"));
+        file = spiffsOpenRead(p);
+      }
+      else file = SD.open(source == Legacy ? F(IOTA_CONFIG_PATH) : F(IOTA_CONFIG_OLD_PATH));
       if(!file || file.isDirectory()) return false;
       length = file.size();
     }

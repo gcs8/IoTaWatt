@@ -64,7 +64,8 @@ class Script {
     ~Script();
 
     const char*   name();     // name associated with this Script
-    const char*   getUnits();    // units associated with this Script
+    const __FlashStringHelper* getUnits_P() const;
+    units         unit() const { return _units; }
     void    setUnits(const char*);
     void    setParm(void*);      // Set parm value
     void*   getParm();           // Retrieve parm value
@@ -78,7 +79,6 @@ class Script {
     int     precision();
 
   private:
-    Script() = default; // value-initialized for the two-token input evaluator
     double evaluate(uint8_t*, IotaLogRecord*, IotaLogRecord*, units);
 
   protected:

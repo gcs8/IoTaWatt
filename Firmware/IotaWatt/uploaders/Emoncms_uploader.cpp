@@ -22,7 +22,7 @@ static uint32_t emoncmsTargetHash(const String& target){
 }
 
 static uint32_t emoncmsReadPosition(uint32_t targetHash){
-    File f = SD.open(EMONCMS_POSITION_FILE, FILE_READ);
+    File f = SD.open(F(EMONCMS_POSITION_FILE), FILE_READ);
     if( ! f) return 0;
     char buf[24] = {0};
     f.read((uint8_t*)buf, sizeof(buf) - 1);
@@ -34,17 +34,22 @@ static uint32_t emoncmsReadPosition(uint32_t targetHash){
 }
 
 static void emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
-    if(!sdRemove(EMONCMS_POSITION_FILE)) return;
-    File f = SD.open(EMONCMS_POSITION_FILE, FILE_WRITE);
+    if(!sdRemove(F(EMONCMS_POSITION_FILE))) return;
+    File f = SD.open(F(EMONCMS_POSITION_FILE), FILE_WRITE);
     if( ! f) return;
     char buf[24];
-    int n = snprintf(buf, sizeof(buf), "%u %08x", lastSent, targetHash);
+    int n = snprintf_P(buf, sizeof(buf), PSTR("%u %08x"), lastSent, targetHash);
     f.write((uint8_t*)buf, n);
     f.close();
 }
 
 uint32_t Emoncms_uploader::positionTarget(){
-    return emoncmsTargetHash(_url->build() + "|" + _node + "|" + (_userID ? _userID : ""));
+    String target = _url->build();
+    target += '|';
+    target += _node;
+    target += '|';
+    if(_userID) target += _userID;
+    return emoncmsTargetHash(target);
 }
 
 uint32_t Emoncms_uploader::handle_query_s(){
@@ -55,11 +60,12 @@ uint32_t Emoncms_uploader::handle_query_s(){
         _lastSent = MAX(_lastSent, Current_log.firstKey());
         _lastSent -= _lastSent % _interval;
         _lastSaved = _lastSent;
-        log("%s: Start posting at %s (%s)", _id, localDateString(_lastSent + _interval).c_str(), saved ? "saved position" : "no saved position");
+        if(saved) log("%s: Start posting at %s (saved position)", _id, localDateString(_lastSent + _interval).c_str());
+        else log("%s: Start posting at %s (no saved position)", _id, localDateString(_lastSent + _interval).c_str());
         _state = write_s;
         return 1;
     }
-    String endpoint = "/input/get?node=";
+    String endpoint(F("/input/get?node="));
     endpoint += _node;
     _encrypted = false;
     HTTPGet(endpoint.c_str(), checkQuery_s);
@@ -77,7 +83,7 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
         return 15;
     }
     String response = _request->responseText();
-    if (response.startsWith("\"Node does not exist\"")){
+    if (response.startsWith(F("\"Node does not exist\""))){
         trace(T_Emoncms,31);
         log("%s: No existing inputs found for node %s.", _id, _node);
         _lastSent = Current_log.lastKey();
@@ -93,7 +99,7 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
         trace(T_Emoncms,32);
         int pos = 0;
         _lastSent = _uploadStartDate;
-        while((pos = response.indexOf("\"time\":", pos)) > 0) {      
+        while((pos = response.indexOf(F("\"time\":"), pos)) > 0) {      
             pos += 7;
             uint32_t _time = (uint32_t)response.substring(pos, response.indexOf(',',pos)).toInt();
             _lastSent = MAX(_lastSent, _time);
@@ -185,16 +191,16 @@ uint32_t Emoncms_uploader::handle_write_s(){
                 IotaInputChannel *_input = inputChannel[i];
                 double value1 = (newRecord->accum1[i] - oldRecord->accum1[i]) / elapsedHours;
                 if( ! _input || !isfinite(value1)){
-                    reqData.write(",null");
+                    reqData.print(F(",null"));
                 }
                 else if(_input->_type == channelTypeVoltage){
-                    reqData.printf(",%.1f", value1);
+                    reqData.printf_P(PSTR(",%.1f"), value1);
                 }
                 else if(_input->_type == channelTypePower){
-                    reqData.printf(",%.1f", value1);
+                    reqData.printf_P(PSTR(",%.1f"), value1);
                 }
                 else{
-                    reqData.printf(",%.0f", value1);
+                    reqData.printf_P(PSTR(",%.0f"), value1);
                 }
             }
         }
@@ -203,11 +209,11 @@ uint32_t Emoncms_uploader::handle_write_s(){
             Script* script = _outputs->first();
             int index=1;
             while(script){
-                while(index++ < String(script->name()).toInt()) reqData.write(",null");
+                while(index++ < String(script->name()).toInt()) reqData.print(F(",null"));
                 double value1 = script->run(oldRecord, newRecord);
                 if(isfinite(value1)){
                     char valstr[40];
-                    int end = script->precision() ? snprintf(valstr, sizeof(valstr), ",%.*f", script->precision(), value1) : 0;
+                    int end = script->precision() ? snprintf_P(valstr, sizeof(valstr), PSTR(",%.*f"), script->precision(), value1) : 0;
                     if(end > 0 && end < (int)sizeof(valstr)){
                         while(valstr[--end] == '0'){
                             valstr[end] = 0;
@@ -218,10 +224,10 @@ uint32_t Emoncms_uploader::handle_write_s(){
                         reqData.write(valstr);
                     }
                     else {
-                        reqData.printf(",%.*f", script->precision(), value1);
+                        reqData.printf_P(PSTR(",%.*f"), script->precision(), value1);
                     }
                 } else {
-                    reqData.write(",null");
+                    reqData.print(F(",null"));
                 }
                 script = script->next();
             }
@@ -241,7 +247,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
 
     if(!_encrypt){
         _encrypted = false;
-        HTTPPost("/input/bulk", checkWrite_s, "application/x-www-form-urlencoded");
+        HTTPPost(F("/input/bulk"), checkWrite_s, F("application/x-www-form-urlencoded"));
         return 1;
     }
 
@@ -328,7 +334,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
     base64encode(&reqData); 
     trace(T_Emoncms,71);
     _encrypted = true;
-    HTTPPost("/input/bulk", checkWrite_s, "aes128cbc");
+    HTTPPost(F("/input/bulk"), checkWrite_s, F("aes128cbc"));
     return 1;
 }
 
@@ -346,7 +352,7 @@ uint32_t Emoncms_uploader::handle_checkWrite_s(){
         delete[] _statusMessage;
         _statusMessage = nullptr;
         String response = _request->responseText();
-        if((!_encrypted && response.startsWith("ok")) || (_encrypted && response.startsWith(_base64Sha))){
+        if((!_encrypted && response.startsWith(F("ok"))) || (_encrypted && response.startsWith(_base64Sha))){
             _lastSent = _lastPost; 
             if(_encrypt && _lastSent - _lastSaved >= EMONCMS_POSITION_SAVE_S){
                 emoncmsSavePosition(_lastSent, positionTarget());
@@ -357,7 +363,7 @@ uint32_t Emoncms_uploader::handle_checkWrite_s(){
             return 1;
         }
         Serial.println(response.substring(0, 80));
-        String msg = "Invalid response: " + response.substring(0, 80);
+        String msg = String(F("Invalid response: ")) + response.substring(0, 80);
         delete[] _statusMessage;                // B136: as above: a server answering wrongly leaked one per try
         _statusMessage = charstar(msg.c_str());
     }
@@ -388,12 +394,12 @@ void Emoncms_uploader::setRequestHeaders(){
     if(_encrypted){
         String auth(_userID);
         auth += ':' + bin2hex(_sha256, 32);
-        _request->setReqHeader("Authorization", auth.c_str());
+        _request->setReqHeader(F("Authorization"), auth.c_str());
     }
     else {
-        String auth("Bearer ");
+        String auth(F("Bearer "));
         auth += bin2hex(_cryptoKey, 16).c_str();
-        _request->setReqHeader("Authorization", auth.c_str());
+        _request->setReqHeader(F("Authorization"), auth.c_str());
     }
     trace(T_Emoncms,95);
 }
@@ -410,7 +416,7 @@ void Emoncms_uploader::setRequestHeaders(){
 bool Emoncms_uploader::configCB(JsonObject& config){
     
     trace(T_Emoncms,100);
-    String apikey = jStr(config["apikey"]);
+    String apikey = jStr(config[F("apikey")]);
     if(apikey.length() == 0){
         log("%s, apikey not specified.", _id);
         return false;
@@ -423,13 +429,13 @@ bool Emoncms_uploader::configCB(JsonObject& config){
     }
     hex2bin(_cryptoKey, apikey.c_str(), 16);
     delete[] _node;
-    _node = charstar(jStr(config["node"]));
+    _node = charstar(jStr(config[F("node")]));
     if( ! _node){
         log("%s, node not specified.", _id);
         return false; 
     }
     delete[] _userID;
-    _userID = charstar(jStr(config["userid"]));
+    _userID = charstar(jStr(config[F("userid")]));
     if(!_userID || strlen(_userID) == 0){
         _encrypt = false;
         delete[] _sha256;

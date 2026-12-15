@@ -662,6 +662,8 @@ static uint8_t bcd2bin(uint8_t val) { return val - 6 * (val >> 4); }
 /**************************************************************************/
 static uint8_t bin2bcd(uint8_t val) { return val + 6 * (val / 10); }
 
+static_assert(I2C_BUFFER_LENGTH >= 16, "RTC burst read/write is 16 bytes");
+
 bool RTC::writeBytes(const uint8_t* data, uint8_t len){
     RTCWireBus->beginTransmission(_RTCaddr);
     size_t sent = RTCWireBus->write(data, len);

@@ -35,11 +35,11 @@ void declare_uploaders(){
     /******************************************************************************************/
 
     trace(T_uploaderRegistry, 0,1);    
-    uploaderNames[uploaderCount++] = charstar("Emoncms");
+    uploaderNames[uploaderCount++] = charstar(F("Emoncms"));
     trace(T_uploaderRegistry, 0,2);
-    uploaderNames[uploaderCount++] = charstar("influxDB");
+    uploaderNames[uploaderCount++] = charstar(F("influxDB"));
     trace(T_uploaderRegistry, 0,3);
-    uploaderNames[uploaderCount++] = charstar("influxDB2");
+    uploaderNames[uploaderCount++] = charstar(F("influxDB2"));
     
 }
 

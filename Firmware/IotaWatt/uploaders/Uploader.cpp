@@ -147,30 +147,48 @@ uint32_t Uploader::handle_initialize_s(){
 // Subsystem to initiate HTTP transactions and wait for completion.
 // Handles directing to HTTPS proxy when configured and requested.
 
-void Uploader::HTTPPost(const char* endpoint, states completionState, const char* contentType){
-    HTTP("POST", endpoint, completionState, contentType);
+void Uploader::setHTTPRequest(methods method, const char* endpoint, states completionState, const char* contentType, uint8_t progmemMask){
+    if( ! _POSTrequest) _POSTrequest = new POSTrequest;
+    delete[] _POSTrequest->endpoint;
+    delete[] _POSTrequest->contentType;
+#ifndef IOTAWATT_HOST_TEST
+    _POSTrequest->endpoint = (progmemMask & 1)
+        ? charstar(reinterpret_cast<const __FlashStringHelper*>(endpoint))
+        : charstar(endpoint);
+    _POSTrequest->contentType = (progmemMask & 2)
+        ? charstar(reinterpret_cast<const __FlashStringHelper*>(contentType))
+        : charstar(contentType);
+#else
+    (void)progmemMask;
+    _POSTrequest->endpoint = charstar(endpoint);
+    _POSTrequest->contentType = charstar(contentType);
+#endif
+    _POSTrequest->completionState = completionState;
+    _POSTrequest->method = method;
+    _state = HTTPpost_s;
 }
 
+void Uploader::HTTPPost(const char* endpoint, states completionState, const char* contentType){
+    setHTTPRequest(method_POST, endpoint, completionState, contentType, 0);
+}
+
+#ifndef IOTAWATT_HOST_TEST
+void Uploader::HTTPPost(const __FlashStringHelper* endpoint, states completionState, const __FlashStringHelper* contentType){
+    setHTTPRequest(method_POST, reinterpret_cast<const char*>(endpoint), completionState, reinterpret_cast<const char*>(contentType), 3);
+}
+
+void Uploader::HTTPPost(const char* endpoint, states completionState, const __FlashStringHelper* contentType){
+    setHTTPRequest(method_POST, endpoint, completionState, reinterpret_cast<const char*>(contentType), 2);
+}
+#endif
+
 void Uploader::HTTPGet(const char* endpoint, states completionState){
-    HTTP("GET", endpoint, completionState);
+    setHTTPRequest(method_GET, endpoint, completionState, nullptr, 0);
 }
 
 void Uploader::HTTP(const char *method, const char* endpoint, states completionState, const char* contentType){
-    
-    // Build a request control block for this request,
-    // set state to handle the request and return to caller.
-    // Actual post is done in next tick handler.
-    
-    if( ! _POSTrequest){
-        _POSTrequest = new POSTrequest;
-    }
-    delete[] _POSTrequest->endpoint;
-    _POSTrequest->endpoint = charstar(endpoint);
-    delete[] _POSTrequest->contentType;
-    _POSTrequest->contentType = charstar(contentType);
-    _POSTrequest->completionState = completionState;
-    _POSTrequest->method = strcmp(method,"GET") == 0 ? method_GET : method_POST;
-    _state = HTTPpost_s;
+    if(strcmp_P(method, PSTR("GET")) == 0) HTTPGet(endpoint, completionState);
+    else HTTPPost(endpoint, completionState, contentType);
 }
 
 uint32_t Uploader::handle_HTTPpost_s(){
@@ -205,7 +223,9 @@ uint32_t Uploader::handle_HTTPpost_s(){
     _request->setDebug(false);
     if(_request->debug())    {
         Serial.println(ESP.getFreeHeap()); 
-        Serial.println(datef(localTime(),"hh:mm:ss"));
+        char fmt[10];
+        strcpy_P(fmt, PSTR("hh:mm:ss"));
+        Serial.println(datef(localTime(), fmt));
         Serial.println(reqData.peekString(reqData.available()));
     }
     trace(T_uploader,120);
@@ -234,7 +254,9 @@ uint32_t Uploader::handle_HTTPpost_s(){
         }
 
         trace(T_uploader,123);
-        if( ! _request->open(_POSTrequest->method == method_POST ? "POST" : "GET", URL.c_str())){
+        char methodBuf[5];
+        strcpy_P(methodBuf, _POSTrequest->method == method_POST ? PSTR("POST") : PSTR("GET"));
+        if( ! _request->open(methodBuf, URL.c_str())){
             trace(T_uploader,123);
             HTTPrelease(_HTTPtoken);
             delete _request;
@@ -337,7 +359,7 @@ bool Uploader::config(const char *jsonConfig)
     // If config not changed, return success.
 
     trace(T_uploader, 100);
-    if (_revision == jInt<int32_t>(config["revision"]) && _integrationsGeneration == integrationsGeneration)
+    if (_revision == jInt<int32_t>(config[F("revision")]) && _integrationsGeneration == integrationsGeneration)
     {
         return true;                        // B124: also rebuilt when the integration list changed
     }
@@ -350,14 +372,14 @@ bool Uploader::config(const char *jsonConfig)
     if(!_url){
         _url = new xurl;
     }
-    if (! _url->parse(jStr(config["url"]).c_str()))
+    if (! _url->parse(jStr(config[F("url")]).c_str()))
     {
         log("%s: invalid URL", _id);
         return false;
     }
     _url->query(nullptr);
     _useProxyServer = false;
-    if(strcmp_ci(_url->method(),"https://")== 0){
+    if(strcasecmp_P(_url->method(), PSTR("https://")) == 0){
         if(HTTPSproxy){
             _useProxyServer = true;
         }
@@ -370,16 +392,16 @@ bool Uploader::config(const char *jsonConfig)
     // Gather and check parameters
 
     trace(T_uploader, 100);
-    _interval = jInt<unsigned int>(config["postInterval"]);
+    _interval = jInt<unsigned int>(config[F("postInterval")]);
     if (!_interval || (_interval % 5 != 0))
     {
         log("%s: Invalid interval", _id);
         return false;
     }
-    _bulkSend = jInt<unsigned int>(config["bulksend"]);
+    _bulkSend = jInt<unsigned int>(config[F("bulksend")]);
     _bulkSend = constrain(_bulkSend, 1, 10);
-    _stop = jBool(config["stop"]);
-    _uploadStartDate = jInt<unsigned int>(config["begdate"]);
+    _stop = jBool(config[F("stop")]);
+    _uploadStartDate = jInt<unsigned int>(config[F("begdate")]);
 
         // Build the measurement scriptset
 
@@ -387,7 +409,7 @@ bool Uploader::config(const char *jsonConfig)
     delete _outputs;
     _outputs = nullptr;                     // a config without outputs leaves none, not a freed one (B65)
     _script = nullptr;                      // B114: it pointed into the old outputs
-    JsonVariant var = config["outputs"];
+    JsonVariant var = config[F("outputs")];
     if(var.is<JsonArray>() && var.as<JsonArray>().size()){      // B114: an empty list crashed the query
         trace(T_uploader,102);
         _outputs = new ScriptSet(var.as<JsonArray>());
@@ -409,7 +431,7 @@ bool Uploader::config(const char *jsonConfig)
             sb->serviceParm = (void *)this;
             _serviceStarted = true;
         }
-        _revision = jInt<int32_t>(config["revision"]);
+        _revision = jInt<int32_t>(config[F("revision")]);
         _integrationsGeneration = integrationsGeneration;
         trace(T_uploader,106);
         return true;

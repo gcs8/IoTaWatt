@@ -52,7 +52,7 @@ bool CSVquery::setup(){
                 // query - show=series
 
     if(server.hasArg(F("show"))){
-        if(server.arg(F("show")).equalsIgnoreCase("series")){
+        if(strcasecmp_P(server.arg(F("show")).c_str(), PSTR("series")) == 0){
             _format = formatJson;
             _query = show;
             _startMs = millis();
@@ -155,8 +155,8 @@ bool    CSVquery::parseRange(){
 bool    CSVquery::parseGroup(){
     if(server.hasArg(F("resolution"))){
         const String& arg = server.arg(F("resolution"));
-        if(arg.equalsIgnoreCase("low")) _highRes = false;
-        else if(arg.equalsIgnoreCase("high")) _highRes = true;
+        if(strcasecmp_P(arg.c_str(), PSTR("low")) == 0) _highRes = false;
+        else if(strcasecmp_P(arg.c_str(), PSTR("high")) == 0) _highRes = true;
         else {
             _failReason = F("Invalid resolution");
             return false;
@@ -166,18 +166,19 @@ bool    CSVquery::parseGroup(){
     trace(T_CSVquery,10);
     const String& group = server.arg(F("group"));
     if(group.length() > 12) return false;
-    if(group.equals("auto")){
-        const uint16_t intervals[] = {5, 10, 15, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 21600, 28800};
+    if(strcmp_P(group.c_str(), PSTR("auto")) == 0){
+        static const uint16_t intervals[] PROGMEM = {5, 10, 15, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 21600, 28800};
         uint32_t rawInterval = (_end - _begin) / (_highRes ? 800 : 400);
         _groupMult = 86400;
-        for(uint16_t interval : intervals){
+        for(size_t i = 0; i < sizeof(intervals) / sizeof(intervals[0]); ++i){
+            uint16_t interval = pgm_read_word(&intervals[i]);
             if(rawInterval <= interval){
                 _groupMult = interval;
                 break;
             }
         }
         _groupUnits = tUnitsSeconds;
-    } else if(group.equals("all")){
+    } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
         _groupMult = _end - _begin;
         _groupUnits = tUnitsSeconds;
     } else {
@@ -216,18 +217,18 @@ bool    CSVquery::parseGroup(){
 bool    CSVquery::parseOptions(){
     if(server.hasArg(F("missing"))){
         const String& arg = server.arg(F("missing"));
-        _missingSkip = arg.equalsIgnoreCase("skip");
-        _missingZero = arg.equalsIgnoreCase("zero");
+        _missingSkip = strcasecmp_P(arg.c_str(), PSTR("skip")) == 0;
+        _missingZero = strcasecmp_P(arg.c_str(), PSTR("zero")) == 0;
     }
     if(server.hasArg(F("header"))){
         const String& arg = server.arg(F("header"));
-        if(arg.equalsIgnoreCase("yes")) _header = true;
-        if(arg.equalsIgnoreCase("no")) _header = false;
+        if(strcasecmp_P(arg.c_str(), PSTR("yes")) == 0) _header = true;
+        if(strcasecmp_P(arg.c_str(), PSTR("no")) == 0) _header = false;
     }
     if(server.hasArg(F("format"))){
         const String& arg = server.arg(F("format"));
-        if(arg.equalsIgnoreCase("json")) _format = formatJson;
-        else if(arg.equalsIgnoreCase("CSV")) _format = formatCSV;
+        if(strcasecmp_P(arg.c_str(), PSTR("json")) == 0) _format = formatJson;
+        else if(strcasecmp_P(arg.c_str(), PSTR("CSV")) == 0) _format = formatCSV;
         else {
             _failReason = F("Invalid format");
             return false;
@@ -235,7 +236,7 @@ bool    CSVquery::parseOptions(){
     }
     if(server.hasArg(F("limit"))){
         const String& arg = server.arg(F("limit"));
-        if (arg.equalsIgnoreCase("none")) {
+        if (strcasecmp_P(arg.c_str(), PSTR("none")) == 0) {
             _limit = -1;
         }
         else {
@@ -254,7 +255,7 @@ bool    CSVquery::parseOptions(){
 // scratch space, never copy or repeatedly move the remaining selector.
 bool CSVquery::parseColumns(){
     const String& array = server.arg(F("select"));
-    if(array.length() > 4096 || !array.startsWith("[") || !array.endsWith("]")){
+    if(array.length() > 4096 || !array.length() || array[0] != '[' || array[array.length() - 1] != ']'){
         _failReason = F("Invalid select array");
         return false;
     }
@@ -297,7 +298,7 @@ bool CSVquery::parseColumns(){
 
 bool CSVquery::parseColumn(char* element, column* col){
     char* name = strsep(&element, ".");
-    if(!strcasecmp(name, "time")){
+    if(!strcasecmp_P(name, PSTR("time"))){
         col->source = 'T';
         col->timeFormat = iso;
         col->timeLocal = true;
@@ -318,8 +319,8 @@ bool CSVquery::parseColumn(char* element, column* col){
         for(Script* script = outputs->first(); script; script = script->next()){
             if(!strcmp(name, script->name())){
                 col->source = 'O';
-                if(strcmp(script->getUnits(),"Volts") == 0) col->unit = Volts;
-                else if(strcmp(script->getUnits(),"Watts") == 0) col->unit = Watts;
+                if(script->unit() == Volts) col->unit = Volts;
+                else if(script->unit() == Watts) col->unit = Watts;
                 else col->decimals = script->precision();
                 col->script = script;
                 break;
@@ -342,10 +343,10 @@ bool CSVquery::parseColumn(char* element, column* col){
         for(char* p = method; *p; ++p) *p = tolower((unsigned char)*p);
 
         if(col->source == 'T'){
-            if(!strcmp(method, "local")) col->timeLocal = true;
-            else if(!strcmp(method, "utc")) col->timeLocal = false;
-            else if(!strcmp(method, "iso")) col->timeFormat = iso;
-            else if(!strcmp(method, "unix")) col->timeFormat = unix;
+            if(!strcmp_P(method, PSTR("local"))) col->timeLocal = true;
+            else if(!strcmp_P(method, PSTR("utc"))) col->timeLocal = false;
+            else if(!strcmp_P(method, PSTR("iso"))) col->timeFormat = iso;
+            else if(!strcmp_P(method, PSTR("unix"))) col->timeFormat = unix;
             else {
                 _failReason = String(F("invalid time method: ")) + method;
                 return false;
@@ -380,7 +381,49 @@ bool    CSVquery::isJson(){
 }
 
 String  CSVquery::failReason(){
-    return _failReason.length() ? _failReason : "unspecified";
+    return _failReason.length() ? _failReason : String(F("unspecified"));
+}
+
+void CSVquery::formatISO8601(uint32_t epoch, char out[20]){
+    uint32_t rem = epoch;
+    uint32_t days = rem / 86400u;
+    rem -= days * 86400u;
+    uint32_t hh = rem / 3600u;
+    rem -= hh * 3600u;
+    uint32_t mm = rem / 60u;
+    uint32_t ss = rem - mm * 60u;
+
+    // Howard Hinnant's civil_from_days: exact for all uint32_t epochs (1970-01-01..2106-02-07).
+    uint32_t z = days + 719468u;
+    uint32_t era = z / 146097u;
+    uint32_t doe = z - era * 146097u;
+    uint32_t yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    uint32_t y = yoe + era * 400u;
+    uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    uint32_t mp = (5u * doy + 2u) / 153u;
+    uint32_t d = doy - (153u * mp + 2u) / 5u + 1u;
+    uint32_t m = mp < 10u ? mp + 3u : mp - 9u;
+    y += (m <= 2u);
+
+    auto put2 = [](char* p, uint32_t v){
+        uint32_t q = v / 10u;
+        p[0] = char('0' + q);
+        p[1] = char('0' + (v - q * 10u));
+    };
+    uint32_t yHi = y / 100u;
+    put2(out + 0, yHi);
+    put2(out + 2, y - yHi * 100u);
+    out[4] = '-';
+    put2(out + 5, m);
+    out[7] = '-';
+    put2(out + 8, d);
+    out[10] = 'T';
+    put2(out + 11, hh);
+    out[13] = ':';
+    put2(out + 14, mm);
+    out[16] = ':';
+    put2(out + 17, ss);
+    out[19] = '\0';
 }
 
 //*****************************************************************************************
@@ -389,36 +432,41 @@ String  CSVquery::failReason(){
 void CSVquery::buildField(){
     column* col = _field;
     _field = col->next;
-    if(col != _columns) _buffer.print(_format == formatJson ? "," : ", ");
+    if(col != _columns){
+        if(_format == formatJson) _buffer.print(',');
+        else _buffer.print(F(", "));
+    }
     if(_labels){
         if(_format == formatJson) _buffer.print('"');
-        if(col->source == 'T') _buffer.print("Time");
+        if(col->source == 'T') _buffer.print(F("Time"));
         else if(col->source == 'I') _buffer.print(inputChannel[col->input]->_name);
         else _buffer.print(col->script->name());
         if(_format == formatJson) _buffer.print('"');
         if(!_field){
             _labels = false;
             if(_format == formatJson) _buffer.print(F("],\r\n\"data\":["));
-            else _buffer.print("\r\n");
+            else _buffer.print(F("\r\n"));
         }
         return;
     }
     bool valid = _rowValid;
     double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
     if(col->source == 'T'){
-        time_t Time = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
+        uint32_t epoch = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
         if(col->timeFormat == unix){
-            _buffer.print(Time);
+            _buffer.print(epoch);
         }
         else {
             trace(T_CSVquery,62);
-            _tm = gmtime(&Time);
-            char out[80];
-            strftime(out, 80, "%FT%T", _tm);
+            char out[22];
             if(_format == formatJson){
-                _buffer.printf("\"%s\"", out);
+                out[0] = '"';
+                formatISO8601(epoch, out + 1);
+                out[20] = '"';
+                _buffer.write(reinterpret_cast<const uint8_t*>(out), 21);
             } else {
-                _buffer.print(out);
+                formatISO8601(epoch, out);
+                _buffer.write(reinterpret_cast<const uint8_t*>(out), 19);
             }
         }
     }
@@ -429,7 +477,7 @@ void CSVquery::buildField(){
             _buffer.print('0');
         }
         else {
-            _buffer.print("null");
+            _buffer.print(F("null"));
         }
     }
 
@@ -447,13 +495,13 @@ void CSVquery::buildField(){
 
 void CSVquery::printValue(const double value, const int8_t decimals){
     if(!isfinite(value)){
-        _buffer.print("null");
+        _buffer.print(F("null"));
         return;
     }
     char str[40];
-    int len = snprintf(str,sizeof(str),"%#.*f",decimals,value);
+    int len = snprintf_P(str, sizeof(str), PSTR("%#.*f"), decimals, value);
     if(len < 0 || len >= (int)sizeof(str)){     // too long to trim safely: print it whole
-        _buffer.printf("%.*f", decimals, value);
+        _buffer.printf_P(PSTR("%.*f"), decimals, value);
         return;
     }
     while(str[--len] == '0');
@@ -517,25 +565,27 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
                 else if(_query == show){
                     const char* name;
-                    const char* unit;
+                    PGM_P unitP;
                     if(_input < maxInputs){
                         auto* ch = inputChannel[_input++];
                         if(!ch->isActive()) continue;
                         name = ch->_name;
-                        if(ch->_type == channelTypeVoltage) unit = "Volts";
-                        else if(ch->_type == channelTypePower) unit = "Watts";
+                        if(ch->_type == channelTypeVoltage) unitP = PSTR("Volts");
+                        else if(ch->_type == channelTypePower) unitP = PSTR("Watts");
                         else continue;
                     } else if(_output){
                         name = _output->name();
-                        unit = _output->getUnits();
+                        unitP = reinterpret_cast<PGM_P>(_output->getUnits_P());
                         _output = _output->next();
                     } else {
-                        _buffer.print("]}");
+                        _buffer.print(F("]}"));
                         _lastLine = true;
                         continue;
                     }
                     if(!_firstLine) _buffer.print(',');
                     _firstLine = false;
+                    char unit[6];
+                    strcpy_P(unit, unitP);
                     _buffer.printf_P(PSTR("{\"name\":\"%s\",\"unit\":\"%s\"}"), name, unit);
                 }
 

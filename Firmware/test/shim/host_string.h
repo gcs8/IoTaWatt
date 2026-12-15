@@ -54,6 +54,7 @@ class String {
   String& operator+=(int v) { _s += std::to_string(v); return *this; }
   static inline int failConcat = -1; // simulate an Arduino String allocation refusal
   bool concat(const char* o) { return concat(o, o ? strlen(o) : 0); }
+  bool concat(const class __FlashStringHelper* o) { return concat(reinterpret_cast<const char*>(o)); }
   bool concat(const char* o, unsigned int n) {
     if(failConcat >= 0 && failConcat-- == 0) return false;
     if(o) _s.append(o, n);

@@ -96,7 +96,8 @@ bool loadConfig(){
     for(int i : {current, 1-current}){
       if(activate(i, false, false)){
         bool fallback = i != current || slots.ioError || slots.lostNewest();
-        log("Config: using slot %c%s", 'A'+i, fallback ? " (fallback)" : "");
+        if(fallback) log("Config: using slot %c (fallback)", 'A'+i);
+  else log("Config: using slot %c", 'A'+i);
         return true;
       }
     }
@@ -407,7 +408,8 @@ bool configDevice(const char* JsonStr){
           // else, if there is a burden object in the config, use that.
           // else, the default in the IotaInputChannel constructor prevails.
 
-  const char burdenFileName[] = "/config/device/burden.txt";
+  char burdenFileName[32];
+  strcpy_P(burdenFileName, PSTR("/config/device/burden.txt"));
   JsonDocument burdenDoc;
   JsonArray burden = device[F("burden")];
   if(spiffsFileExists(burdenFileName)){
@@ -437,10 +439,17 @@ bool configDevice(const char* JsonStr){
 
 //********************************** configure DST *********************************************
 
+static void loadDstPeriod(JsonVariantConst period, dateTimeRule& out){
+  out.month = jInt<int>(period[F("month")]);
+  out.weekday = jInt<int>(period[F("weekday")]);
+  out.instance = jInt<int>(period[F("instance")]);
+  out.time = jInt<int>(period[F("time")]);
+}
+
 bool configDST(const char* JsonStr){
   JsonDocument Json;
   DeserializationError parseError = deserializeJson(Json, JsonStr);
-  JsonVariant dstRule = Json.as<JsonVariant>();
+  JsonVariantConst dstRule = Json.as<JsonVariantConst>();
   if(parseError){
     log("DST: Json parse failed");
     return false;
@@ -448,14 +457,8 @@ bool configDST(const char* JsonStr){
   timezoneRule = new tzRule;
   timezoneRule->useUTC = jBool(dstRule[F("utc")]);
   timezoneRule->adjMinutes = jInt<int>(dstRule[F("adj")]);
-  timezoneRule->begPeriod.month = jInt<int>(dstRule["begin"]["month"]);
-  timezoneRule->begPeriod.weekday = jInt<int>(dstRule["begin"]["weekday"]);
-  timezoneRule->begPeriod.instance = jInt<int>(dstRule["begin"]["instance"]);
-  timezoneRule->begPeriod.time = jInt<int>(dstRule["begin"]["time"]);
-  timezoneRule->endPeriod.month = jInt<int>(dstRule["end"]["month"]);
-  timezoneRule->endPeriod.weekday = jInt<int>(dstRule["end"]["weekday"]);
-  timezoneRule->endPeriod.instance = jInt<int>(dstRule["end"]["instance"]);
-  timezoneRule->endPeriod.time = jInt<int>(dstRule["end"]["time"]);
+  loadDstPeriod(dstRule[F("begin")], timezoneRule->begPeriod);
+  loadDstPeriod(dstRule[F("end")], timezoneRule->endPeriod);
 
   /******************************************************************************************************************************
    * 
@@ -500,7 +503,7 @@ bool configInputs(const char* JsonStr){
   for(int i=0; i<MIN(maxInputs,JsonInputs.size()); i++) {
     if(JsonInputs[i].is<JsonObject>()){
       JsonObject input = JsonInputs[i].as<JsonObject>();
-      if(i != jInt<int>(input["channel"])){
+      if(i != jInt<int>(input[F("channel")])){
         log("Config input channel mismatch: %d", i);
         continue;
       }
@@ -509,7 +512,7 @@ bool configInputs(const char* JsonStr){
       delete[] inputChannel[i]->_model;
       inputChannel[i]->_model = charstar(jStr(input[F("model")]));
       if( ! inputChannel[i]->_name){            // missing name/model: defaults, never null (strcmp'd and printed)
-        inputChannel[i]->_name = charstar(String("Input(") + String(i) + ")");
+        inputChannel[i]->_name = charstar(String(F("Input(")) + String(i) + ')');
       }
       if( ! inputChannel[i]->_model){
         inputChannel[i]->_model = new char[1];
@@ -526,15 +529,15 @@ bool configInputs(const char* JsonStr){
       }
       inputChannel[i]->_phase = configPhase(jFloat(input[F("phase")]), i);
       inputChannel[i]->_vphase = configPhase(jFloat(input[F("vphase")]), i);
-      inputChannel[i]->_vchannel = ( ! input["vref"].isNull()) ? jInt<int>(input["vref"]) : 0;
+      inputChannel[i]->_vchannel = ( ! input[F("vref")].isNull()) ? jInt<int>(input[F("vref")]) : 0;
       inputChannel[i]->active(true);
       String type = jStr(input[F("type")]);
       inputChannel[i]->_reverse = input[F("reverse")] | false;
-      if(type == "VT") {
+      if(type == F("VT")) {
         inputChannel[i]->_type = channelTypeVoltage; 
         inputChannel[i]->_vchannel = i;
       }
-      else if (type == "CT"){
+      else if (type == F("CT")){
         inputChannel[i]->_type = channelTypePower;
         inputChannel[i]->_vchannel = jInt<int>(input[F("vchan")]);
         inputChannel[i]->_signed = input[F("signed")] | false;
@@ -553,8 +556,8 @@ bool configInputs(const char* JsonStr){
         inputChannel[i]->_vmult *= 2.0;
       }
       {
-        int vref = (type == "CT") ? jInt<int>(input[F("vchan")]) : ( ! input["vref"].isNull()) ? jInt<int>(input["vref"]) : inputChannel[i]->_vchannel;
-        if(type == "VT") vref = i;
+        int vref = (type == F("CT")) ? jInt<int>(input[F("vchan")]) : ( ! input[F("vref")].isNull()) ? jInt<int>(input[F("vref")]) : inputChannel[i]->_vchannel;
+        if(type == F("VT")) vref = i;
         if(vref < 0 || vref >= maxInputs){    // _vchannel is a byte: check before it truncates
           log("Config input %d: voltage reference %d out of range, using 0.", i, vref);
           inputChannel[i]->_vchannel = 0;     // used as an index on every sample
@@ -767,26 +770,28 @@ bool configMasterPhaseArray(){
 
   trace(T_CONFIG, 20, 2);
   File tableFile;
-  String tableFileURL = IOTA_TABLE_PATH;
-  tableFile = SD.open(tableFileURL, FILE_READ);
+  tableFile = SD.open(F(IOTA_TABLE_PATH), FILE_READ);
   if(!tableFile) return false;
 
   trace(T_CONFIG, 20, 3);
   int totalEntries = 0;
+  char p50[8], p60[8], brace[2] = {'}', 0};
+  strcpy_P(p50, PSTR("\"p50\":"));
+  strcpy_P(p60, PSTR("\"p60\":"));
   for(int t=0; t<models; t++){
     trace(T_CONFIG, 21);
     tableFile.seek(0);
-    String quotedModel = String("\"") + table[t].model + "\"";   // exact match: "TDC DA-10-09" is a prefix of "TDC DA-10-09-E6"
+    String quotedModel = String('"') + table[t].model + '"';   // exact match: "TDC DA-10-09" is a prefix of "TDC DA-10-09-E6"
     if(tableFile.find(quotedModel.c_str())){
       trace(T_CONFIG, 22);
       int pos = tableFile.position();
-      if(tableFile.findUntil("\"p50\":", 6, "}", 1)){
+      if(tableFile.findUntil(p50, 6, brace, 1)){
         table[t].p50_pos = tableFile.position();
         table[t].p50_n = arraySize(tableFile);
         totalEntries += table[t].p50_n;
       }
       tableFile.seek(pos);
-      if(tableFile.findUntil("\"p60\":", 6, "}", 1)){
+      if(tableFile.findUntil(p60, 6, brace, 1)){
         table[t].p60_pos = tableFile.position();
         table[t].p60_n = arraySize(tableFile);
         totalEntries += table[t].p60_n;

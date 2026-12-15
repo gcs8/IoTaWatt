@@ -95,6 +95,10 @@ class Uploader
         virtual void HTTPPost(const char *endpoint, states completionState, const char *contentType);
         virtual void HTTPGet(const char *endpoint, states completionState);
         virtual void HTTP(const char* method, const char *endpoint, states completionState, const char *contentType = nullptr);
+#ifndef IOTAWATT_HOST_TEST
+        void HTTPPost(const __FlashStringHelper *endpoint, states completionState, const __FlashStringHelper *contentType);
+        void HTTPPost(const char *endpoint, states completionState, const __FlashStringHelper *contentType);
+#endif
 
     protected:
 
@@ -112,6 +116,7 @@ class Uploader
         uint32_t openRecords();         // zero when primed, otherwise a scheduler delay
         bool nextRecord();              // oldRecord = newRecord, read the following interval into newRecord
         void freeRecords();
+        void setHTTPRequest(methods method, const char *endpoint, states completionState, const char *contentType, uint8_t progmemMask);
 
              // Parameters supplied to HTTPost                
 

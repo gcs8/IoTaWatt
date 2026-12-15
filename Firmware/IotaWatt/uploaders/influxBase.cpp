@@ -27,21 +27,23 @@ static bool lpPutVarEscaped(char* dst, size_t cap, size_t& pos, const char* in, 
     size_t start = pos;
     while(*in){
         if(*in == '$'){
-            if(strncmp(in, "$device", 7) == 0){
+            if(strncmp_P(in, PSTR("$device"), 7) == 0){
                 if(!deviceName) return false;
                 lpPutEscaped(dst, cap, pos, deviceName, escEquals);
                 in += 7;
                 continue;
             }
-            if(strncmp(in, "$name", 5) == 0){
+            if(strncmp_P(in, PSTR("$name"), 5) == 0){
                 if(!script) return false;
                 lpPutEscaped(dst, cap, pos, script->name(), escEquals);
                 in += 5;
                 continue;
             }
-            if(strncmp(in, "$units", 6) == 0){
+            if(strncmp_P(in, PSTR("$units"), 6) == 0){
                 if(!script) return false;
-                lpPutEscaped(dst, cap, pos, script->getUnits(), escEquals);
+                char u[6];
+                strcpy_P(u, reinterpret_cast<PGM_P>(script->getUnits_P()));
+                lpPutEscaped(dst, cap, pos, u, escEquals);
                 in += 6;
                 continue;
             }
@@ -59,7 +61,9 @@ static bool lpPutVarEscaped(char* dst, size_t cap, size_t& pos, const char* in, 
 size_t influxBase::formatPoint(char* dst, size_t cap, Script* script, double value, uint32_t key, bool heap){
     size_t pos = 0;
     if(heap){
-        lpPutEscaped(dst, cap, pos, "heap", false);
+        char lit[6];
+        strcpy_P(lit, PSTR("heap"));
+        lpPutEscaped(dst, cap, pos, lit, false);
     } else if(!lpPutVarEscaped(dst, cap, pos, _measurement, script, false)){
         return 0;
     }
@@ -73,7 +77,9 @@ size_t influxBase::formatPoint(char* dst, size_t cap, Script* script, double val
     }
     lpPut(dst, cap, pos, ' ');
     if(heap){
-        lpPutEscaped(dst, cap, pos, "value", true);
+        char lit[6];
+        strcpy_P(lit, PSTR("value"));
+        lpPutEscaped(dst, cap, pos, lit, true);
     } else if(!lpPutVarEscaped(dst, cap, pos, _fieldKey, script, true)){
         return 0;
     }
@@ -126,7 +132,7 @@ uint32_t influxBase::probe(Rejected& bad, const char* line, size_t len){
     _probe = &bad;
     _oomLogged = false;
     freeRecords();
-    HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
+    HTTPPost(writeEndpoint().c_str(), checkWrite_s, F("text/plain"));
     return 1;
 }
 
@@ -238,7 +244,7 @@ uint32_t influxBase::handle_write_s(){
     freeRecords();
     rowBuf.reset();
     _oomLogged = false;
-    HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
+    HTTPPost(writeEndpoint().c_str(), checkWrite_s, F("text/plain"));
     return 1;
 }
 
@@ -391,9 +397,9 @@ bool influxBase::configLineProtocol(JsonObject& config){
         auto fits = [&](const char* p){
             unsigned before = bytes;
             while(*p){
-                if(!strncmp(p, "$device", 7)){ bytes += deviceName ? strlen(deviceName) : 0; p += 7; }
-                else if(!strncmp(p, "$name", 5)){ bytes += strlen(script->name()); p += 5; }
-                else if(!strncmp(p, "$units", 6)){ bytes += strlen(script->getUnits()); p += 6; }
+                if(!strncmp_P(p, PSTR("$device"), 7)){ bytes += deviceName ? strlen(deviceName) : 0; p += 7; }
+                else if(!strncmp_P(p, PSTR("$name"), 5)){ bytes += strlen(script->name()); p += 5; }
+                else if(!strncmp_P(p, PSTR("$units"), 6)){ bytes += strlen_P(reinterpret_cast<PGM_P>(script->getUnits_P())); p += 6; }
                 else { ++bytes; ++p; }
                 if(bytes > 320) return false;
             }
@@ -431,16 +437,16 @@ String influxBase::varStr(const char* in, Script* script)
 
   String out;
   while(*in){ 
-    if(strncmp(in,"$device",7) == 0){                  // strncmp: memcmp read past the end of short strings
+    if(strncmp_P(in, PSTR("$device"), 7) == 0){                  // strncmp: memcmp read past the end of short strings
       if(!out.concat(deviceName)) return {};
       in += 7;
     }
-    else if(strncmp(in,"$name",5) == 0){
+    else if(strncmp_P(in, PSTR("$name"), 5) == 0){
       if(!out.concat(script->name())) return {};
       in += 5;
     }
-    else if(strncmp(in,"$units",6) == 0){
-      if(!out.concat(script->getUnits())) return {};
+    else if(strncmp_P(in, PSTR("$units"), 6) == 0){
+      if(!out.concat(script->getUnits_P())) return {};
       in += 6;
     }
     else {

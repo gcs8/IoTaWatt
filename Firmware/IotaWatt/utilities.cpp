@@ -176,11 +176,13 @@ String base64encode(const uint8_t* in, size_t len){
 /**************************************************************************************************
  *     Unixtime() - Convert year,month,day [,hour [,min [,sec]]] to Unixtime                                                                 *  
  * ************************************************************************************************/
+static const uint16_t kMonth2Date[13] PROGMEM = {0,31,59,90,120,151,181,212,243,273,304,334,365};
+static const uint16_t kMonth2LeapDate[13] PROGMEM = {0,31,60,91,121,152,182,213,244,274,305,335,366};
+
 uint32_t Unixtime(int year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second){
     if(year < 1970 || month > 12 || day > 31 || hour > 23 || minute > 59 || second > 59 ) return 0;
-    uint16_t month2date[] = {0,31,59,90,120,151,181,212,243,273,304,334,365};
     uint32_t unixdays = (year-1970) * 365 + ((year-1969)/4);
-    unixdays += month2date[month-1] + (day-1) + ((year % 4 == 0 && month > 2) ? 1 : 0);
+    unixdays += pgm_read_word(&kMonth2Date[month-1]) + (day-1) + ((year % 4 == 0 && month > 2) ? 1 : 0);
     return unixdays * 86400 + hour * 3600 + minute * 60 + second;
 }
 
@@ -188,9 +190,13 @@ uint32_t Unixtime(int year, uint8_t month, uint8_t day, uint8_t hour, uint8_t mi
  *     datef(unixtime, format) Generate formatted date/time string.                                                               *  
  * ************************************************************************************************/
 String datef(uint32_t unixtime, const char* format){
-    const uint16_t month2date[] = {0,31,59,90,120,151,181,212,243,273,304,334,365};
-    const uint16_t month2leapdate[] = {0,31,60,91,121,152,182,213,244,274,305,335,366};
-    const char formatChar[] = {"YMDhms"};
+    char defaultFmt[18];
+    if(!format){
+        strcpy_P(defaultFmt, PSTR("MM/DD/YY hh:mm:ss"));
+        format = defaultFmt;
+    }
+    char formatChar[7];
+    strcpy_P(formatChar, PSTR("YMDhms"));
     int value[6];                                           // YMDHMS
     uint32_t daytime = unixtime % 86400;                    // Get time of day
     value[3] = daytime / 3600;                              // Extract hour
@@ -204,35 +210,34 @@ String datef(uint32_t unixtime, const char* format){
     if(unixtime < 1095){                                    // Ends in one of first three non-leapyears
         value[0] += unixtime / 365;                             // Add whole years
         unixtime = unixtime % 365;                          // Days in last year (-1)
-        while(unixtime >= month2date[++month]);              // Lookup month
-        value[2] = unixtime - month2date[month-1] + 1;      // Compute residual days
+        while(unixtime >= pgm_read_word(&kMonth2Date[++month]));              // Lookup month
+        value[2] = unixtime - pgm_read_word(&kMonth2Date[month-1]) + 1;      // Compute residual days
     } else {                                                // Ends in leap year
         value[0] += 3;                                      // Count three good years    
         unixtime -= 1095;                                   // Days in last year (-1)    
-        while(unixtime >= month2leapdate[++month]);          // Lookup month in leapyear
-        value[2] = unixtime - month2leapdate[month-1] + 1;  // Compute residual days
+        while(unixtime >= pgm_read_word(&kMonth2LeapDate[++month]));          // Lookup month in leapyear
+        value[2] = unixtime - pgm_read_word(&kMonth2LeapDate[month-1]) + 1;  // Compute residual days
     }
     value[1] = month;
 
         // Construct output string
 
-    char* str = new char[30]; 
+    char str[30];
     char* out = str;
     const char* in = format;
-    char* f;
     while(*in){
         if(const char* f = strchr(formatChar, *in)){
             int ndx = f - formatChar;
             int len = 0;
             while(*in == *(in+1+len++));
             if(len == 1){
-                out += sprintf(out, "%d", value[ndx] % 100);
+                out += sprintf_P(out, PSTR("%d"), value[ndx] % 100);
             }
             else if(len == 2){
-                out += sprintf(out, "%02d", value[ndx] % 100);
+                out += sprintf_P(out, PSTR("%02d"), value[ndx] % 100);
             } 
             else {
-                out += sprintf(out, "%0*d", len, value[ndx]);
+                out += sprintf_P(out, PSTR("%0*d"), len, value[ndx]);
             }
             in += len;
         } else {
@@ -240,18 +245,18 @@ String datef(uint32_t unixtime, const char* format){
         }
     }
     *out = 0;
-    String result(str);
-    delete[] str;
-    return result;
+    return String(str);
 }
 
 String localDateString(uint32_t UNIXtime){
-    return datef(UTC2Local(UNIXtime), "MM/DD/YY hh:mm:ss");
+    return datef(UTC2Local(UNIXtime));
 }
 
 uint32_t YYYYMMDD2Unixtime(const char* YYYYMMDD){
     int year, month, day;
-    if(sscanf(YYYYMMDD, "%4d%2d%2d", &year, &month, &day) == 3){
+    char fmt[10];
+    strcpy_P(fmt, PSTR("%4d%2d%2d"));
+    if(sscanf(YYYYMMDD, fmt, &year, &month, &day) == 3){
         return Unixtime(year, month, day);
     }
     return 0; 
@@ -259,6 +264,11 @@ uint32_t YYYYMMDD2Unixtime(const char* YYYYMMDD){
 
 int32_t HHMMSS2daytime(const char* HHMMSS, const char* format){
     int hour(0), minute(0), second(0);
+    char defaultFmt[12];
+    if(!format){
+        strcpy_P(defaultFmt, PSTR("%2d:%2d:%2d"));
+        format = defaultFmt;
+    }
     if(sscanf(HHMMSS, format, &hour, &minute, &second)){
         return hour * 3600 + minute * 60 + second;
     }
@@ -284,7 +294,7 @@ int32_t parseSemanticVersion(const char * ver){
 
 String   displaySemanticVersion(int32_t ver){
     if(ver < 0){
-        return "invalid";
+        return F("invalid");
     }
     uint8_t *node = (uint8_t *)&ver;  // little endian
     String result(node[2]);             

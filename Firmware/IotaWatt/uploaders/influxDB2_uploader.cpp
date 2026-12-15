@@ -61,7 +61,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
             }
         }
         reqData.printf_P(PSTR(" and r._field == %s)"), fluxString(varStr(_fieldKey, script).c_str()).c_str());
-        connectOr = " or";
+        connectOr = F(" or");
         script = script->next();
         if(reqData.available() >= 768) break;
     }
@@ -72,9 +72,9 @@ uint32_t influxDB2_uploader::handle_query_s(){
 
     // Initiate the HTTP request.
 
-    String endpoint = "/api/v2/query?orgID=";
+    String endpoint(F("/api/v2/query?orgID="));
     endpoint += urlEncode(_orgID);              // B136: encoded, as in the write endpoint
-    HTTPPost(endpoint.c_str(), checkQuery_s, "application/vnd.flux");
+    HTTPPost(endpoint.c_str(), checkQuery_s, F("application/vnd.flux"));
     return 1;
 }
 
@@ -82,7 +82,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
  *          setRequestHeaders()
  * **************************************************************************************/
 void influxDB2_uploader::setRequestHeaders(){
-    String auth = "Token ";
+    String auth(F("Token "));
     auth += _token;
     _request->setReqHeader(F("Authorization"), auth.c_str());
 }
@@ -132,7 +132,7 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
         return queryComplete();
     }
     for (int i = 0; i < headline.length(); i++){
-        if(strcmp(headline[i],"_time") == 0 || strcmp(headline[i],"_time\r") == 0){   // lines end in CRLF
+        if(strcmp_P(headline[i], PSTR("_time")) == 0 || strcmp_P(headline[i], PSTR("_time\r")) == 0){   // lines end in CRLF
             char *data = dataline[i];
             if(data){
                 uint32_t latest = strtoul(data, nullptr, 10);
@@ -141,7 +141,7 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
         }
     }
     delete[] _statusMessage;
-    _statusMessage = charstar("Last sent query invalid, delay and retry.");
+    _statusMessage = charstar(F("Last sent query invalid, delay and retry."));
     _lookbackHours = 0;
     _script = nullptr;
     delay(backoff(60), query_s);
@@ -172,9 +172,9 @@ uint32_t influxDB2_uploader::transportRetry(){
  *          writeEndpoint(): where influxBase::handle_write_s() posts
  * **************************************************************************************/
 String influxDB2_uploader::writeEndpoint(){
-    String endpoint = "/api/v2/write?precision=s&orgID=";
+    String endpoint(F("/api/v2/write?precision=s&orgID="));
     endpoint += urlEncode(_orgID);              // B136: as above
-    endpoint += "&bucket=";
+    endpoint += F("&bucket=");
     endpoint += urlEncode(_bucket);
     return endpoint;
 }
@@ -220,7 +220,7 @@ bool influxDB2_uploader::configCB(JsonObject& config){
             // if url contains /api/v2 path, remove it.
 
     String path = _url->path();
-    if(path.endsWith("/api/v2")){
+    if(path.endsWith(F("/api/v2"))){
         path.remove(path.length() - 7);
         _url->path(path.c_str());
     }
