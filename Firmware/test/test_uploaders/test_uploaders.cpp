@@ -9,8 +9,11 @@
 // test_restart_does_not_leak with an allocation count instead.
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
+static int failNothrowAlloc = -1;
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { if(failNothrowAlloc >= 0 && failNothrowAlloc-- == 0) return nullptr; void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p; }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { if(failNothrowAlloc >= 0 && failNothrowAlloc-- == 0) return nullptr; void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p; }
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
@@ -942,25 +945,90 @@ static void test_influx_empty_expansion(){
 
 static void test_influx_point_oom(){
   influxDB_uploader u;
-  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
+  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"heap\":true,\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
   auto sb = hostServices.back();
   for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
   for(int i=0; i<20 && u._state != Uploader::write_s; ++i) sb->service(sb);
-  // Refuse successive appends including the completed row and the next interval.
-  for(int at=0; at<40; ++at){
-    String::failConcat = at;
+  // Refuse every successive reqData.write() call in the batch (including mid-batch rows and the trailing heap line).
+  int refused = 0;
+  for(int at=0; at<32; ++at){
+    xbuf::failWrite = at;
     auto next = sb->service(sb);
-    String::failConcat = -1;
+    xbuf::failWrite = -1;
+    if(u._state == Uploader::HTTPpost_s) break;
     TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
     TEST_ASSERT_TRUE(next > hostUTC);
     hostUTC = next;
+    ++refused;
   }
-  runUntil(sb,3);
-  TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+  TEST_ASSERT_GREATER_OR_EQUAL_INT(8, refused);
+  // Reset state back to write_s via a clean 503 retry, then verify zero String::concat
+  // allocations during handle_write_s(): even with String::failConcat = 0, batch building succeeds.
+  hostHttpReplies.push_back({503, "busy"});
+  runUntil(sb, 3);
+  sb->service(sb);
+  auto retryAt = sb->service(sb);
+  if(retryAt > hostUTC) hostUTC = retryAt;
+  TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  String::failConcat = 0;
+  auto next = sb->service(sb);
+  String::failConcat = -1;
+  TEST_ASSERT_EQUAL_UINT32(1, next);
+  TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u._state);
+  runUntil(sb, 4);
+  TEST_ASSERT_EQUAL(4, hostHttpLog.size());
   auto data = lines(hostHttpLog.back().body);
   auto first = "Main,site=foo value=100.00 " + std::to_string(T0+10);
   TEST_ASSERT_TRUE(!data.empty() && data.front() == first);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("heap,site=foo value=") != std::string::npos);
   TEST_ASSERT_FALSE(logged("skipping rejected"));
+}
+
+static void test_influx_zero_alloc_line_protocol_parity(){
+  struct Probe : influxDB_uploader {
+    bool build(String& out, Script* s, double v, uint32_t k, bool heap){ return point(out, s, v, k, heap); }
+    String refBuild(Script* s, double v, uint32_t k, bool heap){
+      String line;
+      line.concat(heap ? "heap" : lpMeasurement(varStr(_measurement, s).c_str()).c_str());
+      for(auto tag = _tagSet; tag; tag = tag->next){
+        line.concat(","); line.concat(lpKey(tag->key).c_str());
+        line.concat("="); line.concat(lpKey(varStr(tag->value, s).c_str()).c_str());
+      }
+      char suffix[64];
+      snprintf(suffix, sizeof suffix, "=%.*f %u\n", heap ? 0 : s->precision(), v, k);
+      line.concat(" ");
+      line.concat(heap ? "value" : lpKey(varStr(_fieldKey, s).c_str()).c_str());
+      line.concat(suffix);
+      return line;
+    }
+  } u;
+  std::string cfg = "{\"type\":\"influxdb\",\"revision\":1,\"url\":\"http://influx.lan:8086\",\"database\":\"iotawatt\","
+    "\"postInterval\":10,\"measurement\":\"$device panel,1=2\",\"fieldkey\":\"$units,a=b $x\","
+    "\"tagset\":[{\"key\":\"k=1, 2\",\"value\":\"$name, $device=3\"},{\"key\":\"plain\",\"value\":\"ok\"}],"
+    "\"outputs\":[{\"name\":\"Line 1,A=B\",\"units\":\"Watts\",\"script\":\"@1\"}]}";
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  Script s("Line 1,A=B", "Watts", "@1");
+  for(bool heap : {false, true}){
+    String got;
+    TEST_ASSERT_TRUE(u.build(got, &s, 628.75, 1700000000u, heap));
+    String want = u.refBuild(&s, 628.75, 1700000000u, heap);
+    TEST_ASSERT_EQUAL_STRING(want.c_str(), got.c_str());
+  }
+  // point(String&) still propagates String::concat failure cleanly.
+  String failLine;
+  String::failConcat = 0;
+  TEST_ASSERT_FALSE(u.build(failLine, &s, 628.75, 1700000000u, false));
+  String::failConcat = -1;
+  delete hostServices.back(); hostServices.pop_back();
+
+  // config() fails cleanly (no crash, no leak, stays unstarted) when _rowBuf allocation fails.
+  {
+    influxDB_uploader oom;
+    failNothrowAlloc = 0;
+    TEST_ASSERT_FALSE(oom.config(cfg.c_str()));
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL(Uploader::initialize_s, oom._state);
+  }
 }
 
 static void test_influx_bad_revision_stays_stopped(){
@@ -1164,6 +1232,7 @@ int main(int, char**){
   RUN_TEST(test_influx_wide_record_retry);
   RUN_TEST(test_influx_restart_after_probe);
   RUN_TEST(test_influx_point_oom);
+  RUN_TEST(test_influx_zero_alloc_line_protocol_parity);
   RUN_TEST(test_influx_empty_expansion);
   RUN_TEST(test_influx_bad_revision_stays_stopped);
   RUN_TEST(test_influx_422_backlog);

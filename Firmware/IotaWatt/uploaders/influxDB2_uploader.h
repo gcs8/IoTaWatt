@@ -48,7 +48,6 @@ class influxDB2_uploader : public influxBase
 
         uint32_t handle_query_s();
         uint32_t handle_checkQuery_s();
-        String writeEndpoint();
         bool configCB(JsonObject &);
 
         void setRequestHeaders();

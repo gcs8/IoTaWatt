@@ -255,6 +255,54 @@ void logBench(){
   Serial.printf_P(PSTR("OUTPUT,series=%u\n"), unsigned(bytes));
   server.benchArgs("");
 
+  // Exercise handle_write_s() with a 9-level-deep script (MAX_PAREN_DEPTH = 8)
+  // plus heap telemetry on the live cont stack while Current_log is populated.
+  {
+    struct WriteBench : public influxDB_uploader {
+      WriteBench(){ _serviceStarted = true; } // keep config() from registering a live service
+      ~WriteBench(){ delete _outputs; _outputs = nullptr; }
+      void resetRun(uint32_t lastSent){
+        reqData.flush();
+        freeRecords();
+        delete _POSTrequest;
+        _POSTrequest = nullptr;
+        _state = write_s;
+        _lastSent = lastSent;
+        _lastPost = 0;
+        _skip = _postSkip = 0;
+        _resume = _resumeAfter = 0;
+        _isolateThrough = 0;
+        _sentHeap = false;
+      }
+      size_t queuedBytes(){ return reqData.available(); }
+      String peekBody(){ return reqData.peekString(reqData.available()); }
+      using influxBase::handle_write_s;
+    } writer;
+    static const char kCfg[] PROGMEM =
+      "{\"type\":\"influxdb\",\"revision\":1,\"url\":\"http://127.0.0.1:8086\","
+      "\"database\":\"bench\",\"postInterval\":5,\"bulksend\":1,\"heap\":true,"
+      "\"measurement\":\"panel power\",\"fieldkey\":\"$units\","
+      "\"tagset\":[{\"key\":\"channel\",\"value\":\"$name\"}],"
+      "\"outputs\":[{\"name\":\"Deep 9\",\"units\":\"Watts\","
+      "\"script\":\"((((((((@1+#1)+#1)+#1)+#1)+#1)+#1)+#1)+#1)\"}]}";
+    String cfg(FPSTR(kCfg));
+    bool cfgOk = writer.config(cfg.c_str());
+    size_t bodyLen = 0;
+    measure("influx.write.deep9", 16, [&]{
+      if(!cfgOk) return false;
+      uint32_t rc = writer.handle_write_s();
+      bodyLen = writer.queuedBytes();
+      if(observing) observing->sample();
+      return rc == 1 && writer._state == Uploader::HTTPpost_s && bodyLen >= 200;
+    }, [&]{
+      writer.resetRun(first);
+      bingoTime = micros() + 5000000u;
+    });
+    String body = writer.peekBody();
+    bool bodyOk = body.indexOf("=378.00 ") > 0 && body.indexOf("heap,channel=Deep\\ 9 value=") > 0;
+    if(!bodyOk) ++failures;
+    Serial.printf_P(PSTR("OUTPUT,influx.write.deep9=%u,bodyOk=%u\n"), unsigned(bodyLen), unsigned(bodyOk));
+  }
   Current_log.end();
 }
 

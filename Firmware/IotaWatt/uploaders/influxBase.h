@@ -22,6 +22,8 @@ class influxBase : public Uploader
             :_tagSet(nullptr)
             ,_measurement(nullptr)
             ,_fieldKey(nullptr)
+            ,_writeEndpoint(nullptr)
+            ,_rowBuf(nullptr)
             ,_heap(false)
             ,_traceModule(traceModule)
             {}
@@ -30,6 +32,8 @@ class influxBase : public Uploader
         virtual ~influxBase(){
             delete[] _measurement;
             delete[] _fieldKey;
+            delete[] _writeEndpoint;
+            delete[] _rowBuf;
             delete _tagSet;
         }
 
@@ -53,6 +57,8 @@ class influxBase : public Uploader
 
         char *_measurement;
         char *_fieldKey;
+        char *_writeEndpoint;
+        char *_rowBuf;
         uint32_t _skipKey = 0, _postKey = 0, _isolateThrough = 0;
         unsigned _skip = 0, _postSkip = 0;
         uint8_t _failures = 0, _bad = 0;
@@ -64,11 +70,12 @@ class influxBase : public Uploader
         Rejected* _probe = nullptr;
         bool _sentHeap = false;
         Rejected* rejected(unsigned field);
-        uint32_t probe(Rejected& bad, const String& line);
+        uint32_t probe(Rejected& bad, const char* line, size_t len);
         void discardRequest();
         uint32_t retryBuild();
         uint32_t backoff(unsigned first = 10);
         uint32_t transportRetry() override;
+        size_t formatPoint(char* dst, size_t cap, Script* script, double value, uint32_t key, bool heap);
         bool point(String&, Script*, double, uint32_t, bool);
         uint32_t handle_checkWrite_s() override;
         bool _heap;
@@ -76,7 +83,7 @@ class influxBase : public Uploader
         const uint8_t _traceModule;                         // T_influx1 or T_influx2
 
         uint32_t handle_write_s();                          // build the line protocol and post it
-        virtual String writeEndpoint() = 0;                 // where handle_write_s posts
+        const char* writeEndpoint() const { return _writeEndpoint ? _writeEndpoint : ""; }
         bool configLineProtocol(JsonObject& config);        // the shared settings; sorts the outputs
         String varStr(const char *in, Script *script);      // $device, $name, $units substituted
 };

@@ -168,17 +168,6 @@ uint32_t influxDB2_uploader::transportRetry(){
     return wait;
 }
 
-/*****************************************************************************************
- *          writeEndpoint(): where influxBase::handle_write_s() posts
- * **************************************************************************************/
-String influxDB2_uploader::writeEndpoint(){
-    String endpoint = "/api/v2/write?precision=s&orgID=";
-    endpoint += urlEncode(_orgID);              // B136: as above
-    endpoint += "&bucket=";
-    endpoint += urlEncode(_bucket);
-    return endpoint;
-}
-
 //********************************************************************************************************************
 //
 //               CCC     OOO    N   N   FFFFF   III    GGG    CCC   BBBB
@@ -216,6 +205,13 @@ bool influxDB2_uploader::configCB(JsonObject& config){
         return false;
     }
     if( ! configLineProtocol(config)) return false;
+
+    String endpoint = "/api/v2/write?precision=s&orgID=";
+    endpoint += urlEncode(_orgID);              // B136: as above
+    endpoint += "&bucket=";
+    endpoint += urlEncode(_bucket);
+    delete[] _writeEndpoint;
+    _writeEndpoint = charstar(endpoint.c_str());
 
             // if url contains /api/v2 path, remove it.
 
