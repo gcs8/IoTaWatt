@@ -19,7 +19,7 @@ int word(int a, int b){ return 256*a+b; }
 
 static constexpr unsigned idle=(1<<15)|5;
 static unsigned GPO=idle, transfers, jamAt, us, stallAt;
-static int transactions, refCode=3200, pos, count;
+static int transactions, refCode=3200, refPortCode[8], pos, count;
 static int volts[MAX_SAMPLES], amps[MAX_SAMPLES];
 struct Pin {
   bool high;
@@ -38,7 +38,7 @@ struct Command {
     if(++transfers==jamAt){ busy=SPIBUSY; return; }
     const bool slow=((SPI1U1>>SPILMOSI)&511)==23;
     const int port=(SPI1W0>>(slow?0:3))&7;
-    const int code=!(GPO&4) ? refCode : port ? amps[pos] : volts[pos];
+    const int code=!(GPO&4) ? (refPortCode[port] ? refPortCode[port] : refCode) : port ? amps[pos] : volts[pos];
     SPI1W0=slow ? ((code>>6)<<8)|((code&63)<<18)
                 : (code>>11)|(((code>>3)&255)<<8)|((code&7)<<21);
     us+=13;
@@ -63,7 +63,7 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
   count=lround(1e6/(26*hz));
   SPI1CMD=0;
   pos=transfers=jamAt=stallAt=us=0;
-  GPO=idle; refCode=3200;
+  GPO=idle; refCode=3200; memset(refPortCode, 0, sizeof refPortCode);
   for(int i=0;i<count;i++){
     const double a=(i-20.25)*2*M_PI/count, b=a+M_PI/count;
     volts[i]=2047+lround(1500*sin(a));
@@ -291,6 +291,42 @@ static void waveform_energy(){
   TEST_ASSERT_TRUE(ct.getPower()==0x1.8a5a8ep+7 && ct.dataBucket.VA==0x1.3b3f68p+9);
 }
 
+static void sample_phase_uses_channel_references(){
+  // Single shared reference (channel 0 and channel 1 both _aRef == 8): baseline.
+  wave(60, 400, 0.25, 0);
+  double vPriShared = 0, vSecShared = 0;
+  float phaseShared = samplePhase(0, 1, 0, &vPriShared, &vSecShared);
+  TEST_ASSERT_TRUE(phaseShared > -900.0f);
+  TEST_ASSERT_TRUE(vPriShared > 0 && vSecShared > 0);
+
+  // Distinct per-channel references: channel 0 uses port 0 (3200), channel 1 uses port 1 (3000),
+  // channel 2 (clone of channel 1 signal) uses port 2 (3400).
+  wave(60, 400, 0.25, 0);
+  IotaInputChannel ct2(2);
+  ct2 = ct; ct2._channel = 2; ct2._addr = 1; // reads amps[pos] on ADC0 port 1
+  vt._aRef = 8; ct._aRef = 9; ct2._aRef = 10;
+  IotaInputChannel* three[] = {&vt, &ct, &ct2};
+  inputChannel = three;
+  refPortCode[0] = 3200;
+  refPortCode[1] = 3000;
+  refPortCode[2] = 3400;
+  double vPri = 0, vSec = 0;
+  float phase = samplePhase(0, 1, 0, &vPri, &vSec);
+  TEST_ASSERT_EQUAL_FLOAT(phaseShared, phase);
+  TEST_ASSERT_EQUAL_DOUBLE(vPriShared, vPri);
+  // Secondary uses channel 1's _aRef (3000 vs 3200), scaling VSec by 3200/3000.
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, vSecShared * (3200.0 / 3000.0), vSec);
+
+  // Primary != 0 and secondary != 0: both must read their own channel's _aRef, not channel 0.
+  pos = transfers = us = 0;
+  double vPri2 = 0, vSec2 = 0;
+  float phase2 = samplePhase(1, 2, 0, &vPri2, &vSec2);
+  TEST_ASSERT_TRUE(phase2 > -900.0f);
+  // Both channel 1 and channel 2 sample identical amps[], so VPri/VSec must equal (3400/3000).
+  TEST_ASSERT_DOUBLE_WITHIN(1e-4, 3400.0 / 3000.0, vPri2 / vSec2);
+  inputChannel = channels;
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(bus_exclusion_and_timeout);
@@ -304,5 +340,6 @@ int main(){
   RUN_TEST(no_voltage_is_not_an_adc_fault);
   RUN_TEST(accumulate_across_millis_wrap);
   RUN_TEST(waveform_energy);
+  RUN_TEST(sample_phase_uses_channel_references);
   return UNITY_END();
 }

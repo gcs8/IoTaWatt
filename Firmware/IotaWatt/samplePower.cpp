@@ -499,9 +499,9 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
   double IC = sumIC / samples;
   float  phaseDiff = ((double)57.29578 * acos(IC / (Irms * Crms))) - 0.040;
   double shiftDeg = (double)shift * (360.0 * (float)cycles) / (float)samples;
-  float primary = reference(bus, 0);
+  float primary = reference(bus, Ichan);
   if(primary <= 0) return -999.0;
-  float secondary = reference(bus, 0);
+  float secondary = reference(bus, Cchan);
   if(secondary <= 0) return -999.0;
   *VPri = Irms * primary / 16384.0;
   *VSec = Crms * secondary / 16384.0;
