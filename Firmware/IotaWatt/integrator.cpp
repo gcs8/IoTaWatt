@@ -165,7 +165,7 @@ uint32_t integrator::handle_integrate_s(){
         _readRetry.success(_id, _newRec->UNIXtime);
         if(!append(_oldRec, _newRec)) return UTCtime() + 5;
 
-        if((micros() + 2500) >= bingoTime){
+        if(int32_t((micros() + 2500u) - bingoTime) >= 0){
             return 10;
         }
     }

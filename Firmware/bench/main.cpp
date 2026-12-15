@@ -6,7 +6,15 @@
 #include "adc.h"
 #include "uploaders/influxDB_uploader.h"
 #include "updateImage.h"
+#include "phaseColdPairs.h"
 #include <memory>
+
+void benchPhaseBlockFrac(const int16_t* vp, const int16_t* ip, int run,
+                         uint32_t hi, uint32_t lo, uint32_t k,
+                         uint32_t& outVsq, int32_t& outVI);
+void benchPhaseAccumulate(const int16_t* V, const int16_t* I, int count,
+                          int stepCorrection, float stepFraction,
+                          int64_t& sumVsq, int64_t& sumVI);
 
 namespace {
 struct Memory {
@@ -75,6 +83,93 @@ void channels(){
   maxInputs = MAXINPUTS;
 }
 
+__attribute__((noinline))
+int refMainPhaseInterp(float stepFraction, int16_t v0, int16_t v1){
+  // Literal float expression from main's samplePower.cpp, compiled for xtensa
+  // against mask-ROM __floatsisf / __mulsf3 and libgcc __fixsfsi.
+  return int(stepFraction * (v1 - v0));
+}
+
+void phaseSelfCheck(){
+  uint32_t sweepPairs = 0, coldPairs = 0, edgeChecks = 0, diffs = 0;
+  measure("phase.selfcheck", 1, [&]{
+    sweepPairs = coldPairs = edgeChecks = diffs = 0;
+    int16_t v[2], ip[1] = {1};
+    // 13 binades (k = 0..12) x 10 strided mantissas x all dV 1..8190 = 1,064,700 pairs.
+    for(uint32_t k = 0; k < 13; ++k){
+      uint32_t exp = 126u - k;
+      for(uint32_t m = 0; m < 10; ++m){
+        uint32_t mantFrac = (m < 9) ? (m * 0x0E38E3u) : 0x7FFFFFu;
+        uint32_t bits = (exp << 23) | mantFrac;
+        uint32_t mant = mantFrac | 0x800000u;
+        uint32_t hi = mant >> 12;
+        uint32_t lo = mant & 0xFFFu;
+        float sf;
+        memcpy(&sf, &bits, sizeof sf);
+        for(int dV = 1; dV <= 8190; ++dV){
+          v[0] = -4095;
+          v[1] = int16_t(-4095 + dV);
+          uint32_t bVsq;
+          int32_t bVI;
+          benchPhaseBlockFrac(v, ip, 1, hi, lo, k, bVsq, bVI);
+          int got = bVI + 4095;
+          int want = refMainPhaseInterp(sf, v[0], v[1]);
+          if(got != want || bVsq != uint32_t(bVI * bVI)) ++diffs;
+          ++sweepPairs;
+        }
+        ESP.wdtFeed();
+        yield();
+      }
+    }
+    // Host-generated cold-path boundary pairs (+dV and -dV).
+    constexpr size_t nCold = sizeof(kPhaseColdPairs) / sizeof(kPhaseColdPairs[0]);
+    for(size_t idx = 0; idx < nCold; ++idx){
+      PhaseColdPair pair;
+      memcpy_P(&pair, &kPhaseColdPairs[idx], sizeof pair);
+      uint32_t bits = pair.bits;
+      uint32_t mant = (bits & 0x7FFFFFu) | 0x800000u;
+      uint32_t hi = mant >> 12;
+      uint32_t lo = mant & 0xFFFu;
+      uint32_t k = 126u - ((bits >> 23) & 0xFFu);
+      float sf;
+      memcpy(&sf, &bits, sizeof sf);
+      for(int sgn : {1, -1}){
+        if(sgn > 0){ v[0] = -4095; v[1] = int16_t(-4095 + pair.dV); }
+        else       { v[0] =  4095; v[1] = int16_t( 4095 - pair.dV); }
+        uint32_t bVsq;
+        int32_t bVI;
+        benchPhaseBlockFrac(v, ip, 1, hi, lo, k, bVsq, bVI);
+        int got = bVI - v[0];
+        int want = refMainPhaseInterp(sf, v[0], v[1]);
+        if(got != want || bVsq != uint32_t(bVI * bVI)) ++diffs;
+        ++coldPairs;
+      }
+    }
+    // Edge stepFractions through phaseAccumulate (zero path, just below 1/8192, 1.0f, NaN).
+    int16_t eV[3] = {-4095, 4095, -4095};
+    int16_t eI[3] = {100, -200, 100};
+    int64_t zeroVsq = 0, zeroVI = 0;
+    benchPhaseAccumulate(eV, eI, 2, 0, 0.0f, zeroVsq, zeroVI);
+    float belowMin;
+    uint32_t belowBits = 0x38FFFFFFu;
+    memcpy(&belowMin, &belowBits, sizeof belowMin);
+    for(float sf : {0.0f, -0.0f, belowMin, NAN}){
+      int64_t sVsq = 0, sVI = 0;
+      benchPhaseAccumulate(eV, eI, 2, 0, sf, sVsq, sVI);
+      if(sVsq != zeroVsq || sVI != zeroVI) ++diffs;
+      ++edgeChecks;
+    }
+    int64_t step1Vsq = 0, step1VI = 0, ref1Vsq = 0, ref1VI = 0;
+    benchPhaseAccumulate(eV, eI, 2, 0, 1.0f, step1Vsq, step1VI);
+    benchPhaseAccumulate(eV, eI, 2, 1, 0.0f, ref1Vsq, ref1VI);
+    if(step1Vsq != ref1Vsq || step1VI != ref1VI) ++diffs;
+    ++edgeChecks;
+    return diffs == 0 && sweepPairs == 1064700u && coldPairs == 2u * nCold;
+  });
+  Serial.printf_P(PSTR("SELFCHECK,phase,sweep=%u,cold=%u,edge=%u,diffs=%u\n"),
+      sweepPairs, coldPairs, edgeChecks, diffs);
+}
+
 void samplingBench(){
   measure("sampleCycle", 32, []{
     return sampleCycle(inputChannel[0], inputChannel[1]) == SampleOK && samples == 640;
@@ -89,6 +184,7 @@ void samplingBench(){
   }
   Serial.printf_P(PSTR("SIGNAL,pairs=%d,V=%.2f,W=%.2f,Hz=%.3f\n"), samples,
       inputChannel[0]->getVoltage(), inputChannel[1]->getPower(), inputChannel[0]->getHz());
+  phaseSelfCheck();
 }
 
 // The server is listening but the cooperative request loop hasn't run yet.
@@ -158,6 +254,61 @@ void logBench(){
   measure("query.series", 8, query);
   Serial.printf_P(PSTR("OUTPUT,series=%u\n"), unsigned(bytes));
   server.benchArgs("");
+
+  // Exercise handle_write_s() with a 9-level-deep script (MAX_PAREN_DEPTH = 8)
+  // plus heap telemetry on the live cont stack while Current_log is populated.
+  {
+    struct WriteBench : public influxDB_uploader {
+      WriteBench(){ _serviceStarted = true; } // keep config() from registering a live service
+      ~WriteBench(){ delete _outputs; _outputs = nullptr; }
+      void resetRun(uint32_t lastSent){
+        reqData.flush();
+        freeRecords();
+        delete _POSTrequest;
+        _POSTrequest = nullptr;
+        _state = write_s;
+        _lastSent = lastSent;
+        _lastPost = 0;
+        _skip = _postSkip = 0;
+        _resume = _resumeAfter = 0;
+        _isolateThrough = 0;
+        _sentHeap = false;
+      }
+      size_t queuedBytes(){ return reqData.available(); }
+      String peekBody(){ return reqData.peekString(reqData.available()); }
+      using influxBase::handle_write_s;
+    } writer;
+    static const char kCfg[] PROGMEM =
+      "{\"type\":\"influxdb\",\"revision\":1,\"url\":\"http://127.0.0.1:8086\","
+      "\"database\":\"bench\",\"postInterval\":5,\"bulksend\":1,\"heap\":true,"
+      "\"measurement\":\"panel power\",\"fieldkey\":\"$units\","
+      "\"tagset\":[{\"key\":\"channel\",\"value\":\"$name\"}],"
+      "\"outputs\":[{\"name\":\"Deep 9\",\"units\":\"Watts\","
+      "\"script\":\"((((((((@1+#1)+#1)+#1)+#1)+#1)+#1)+#1)+#1)\"}]}";
+    uint32_t heapBefore = ESP.getFreeHeap();
+    bool cfgOk = false;
+    {
+      String cfg(FPSTR(kCfg));
+      cfgOk = writer.config(cfg.c_str());
+    }
+    uint32_t heapIdle = ESP.getFreeHeap();
+    size_t bodyLen = 0;
+    measure("influx.write.deep9", 16, [&]{
+      if(!cfgOk) return false;
+      uint32_t rc = writer.handle_write_s();
+      bodyLen = writer.queuedBytes();
+      if(observing) observing->sample();
+      return rc == 1 && writer._state == Uploader::HTTPpost_s && bodyLen >= 200;
+    }, [&]{
+      writer.resetRun(first);
+      bingoTime = micros() + 5000000u;
+    });
+    String body = writer.peekBody();
+    bool bodyOk = body.indexOf("=378.00 ") > 0 && body.indexOf("heap,channel=Deep\\ 9 value=") > 0;
+    if(!bodyOk) ++failures;
+    Serial.printf_P(PSTR("OUTPUT,influx.write.deep9=%u,bodyOk=%u,heapBefore=%u,heapIdle=%u\n"),
+        unsigned(bodyLen), unsigned(bodyOk), unsigned(heapBefore), unsigned(heapIdle));
+  }
   Current_log.end();
 }
 

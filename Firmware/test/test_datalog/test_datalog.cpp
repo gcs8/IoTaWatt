@@ -283,6 +283,34 @@ static void test_history_recovers_during_carry_forward(void){
   TEST_ASSERT_EQUAL_DOUBLE(12, r.logHours);
 }
 
+static void test_history_bingo_wrap(void){
+  struct Guard { ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; } } guard;
+  Current_log.end(); History_log.end();
+  Current_log.begin("/iotawatt/wrap_cur.log");
+  History_log.begin("/iotawatt/wrap_hist.log");
+  History_log.setDays(0);
+  synchronized = false;
+  IotaLogRecord r;
+  r.logHours = 1;
+  r.UNIXtime = T0;
+  TEST_ASSERT_EQUAL_INT(0, History_log.write(&r));
+  for(int i = 0; i <= 36; i++){ // 3 minutes of 5-second current records
+    r.UNIXtime = T0 + i * 5;
+    r.logHours = 1 + i * (5.0 / 3600);
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  }
+  // Past wrap: micros wrapped past bingoTime -> must yield (15) after first write.
+  hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+  TEST_ASSERT_EQUAL_UINT32(15, historyLog(nullptr));
+  TEST_ASSERT_FALSE(synchronized);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 60, History_log.lastKey());
+  // Before wrap: bingoTime wrapped 4352 us ahead -> must finish remaining minutes without yielding.
+  hostMicros = 0xFFFFFF00u; bingoTime = 0x00001000u;
+  TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
+  TEST_ASSERT_TRUE(synchronized);
+  TEST_ASSERT_EQUAL_UINT32(T0 + 180, History_log.lastKey());
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -306,5 +334,6 @@ int main(int, char**){
   RUN_TEST(test_history_passes_torn_minute);
   RUN_TEST(test_no_history_without_context);
   RUN_TEST(test_history_recovers_during_carry_forward);
+  RUN_TEST(test_history_bingo_wrap);
   return UNITY_END();
 }

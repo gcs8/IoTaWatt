@@ -9,8 +9,11 @@
 // test_restart_does_not_leak with an allocation count instead.
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
+static int failNothrowAlloc = -1;
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { if(failNothrowAlloc >= 0 && failNothrowAlloc-- == 0) return nullptr; void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p; }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { if(failNothrowAlloc >= 0 && failNothrowAlloc-- == 0) return nullptr; void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p; }
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
@@ -47,8 +50,10 @@ void setUp(void){
   Boot::ledger.tier = Boot::Normal;
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
+  ESP.randomCalls = 0; ESP.randomFill = hostFillRandom;
+  failNothrowAlloc = -1;
 }
-void tearDown(void){}
+void tearDown(void){ failNothrowAlloc = -1; }
 
 // Run the uploader's service until n requests have been made (or a step limit).
 static void runUntil(serviceBlock* sb, size_t requests, int maxSteps = 5000){
@@ -498,6 +503,7 @@ static void test_emoncms_encrypted(void){
   hostHttpReplies.push_back({200, EMONCMS_REPLY});
   runUntil(hostServices.back(), 1);
   TEST_ASSERT_EQUAL_INT(1, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, ESP.randomCalls, "Emoncms IV must be filled via ESP.random()");
   const HostHttpRequest& w = hostHttpLog[0];
   TEST_ASSERT_EQUAL_STRING("http://emoncms.lan/input/bulk", w.url.c_str());
   TEST_ASSERT_EQUAL_STRING("aes128cbc", w.headers.at("content-type").c_str());
@@ -940,24 +946,187 @@ static void test_influx_empty_expansion(){
 
 static void test_influx_point_oom(){
   influxDB_uploader u;
-  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
+  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"heap\":true,\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
   auto sb = hostServices.back();
   for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
   for(int i=0; i<20 && u._state != Uploader::write_s; ++i) sb->service(sb);
-  // Refuse successive appends including the completed row and the next interval.
-  for(int at=0; at<40; ++at){
-    String::failConcat = at;
+  // Refuse every successive reqData.write() call in the batch (including mid-batch rows and the trailing heap line).
+  int refused = 0;
+  for(int at=0; at<32; ++at){
+    xbuf::failWrite = at;
     auto next = sb->service(sb);
-    String::failConcat = -1;
+    xbuf::failWrite = -1;
+    if(u._state == Uploader::HTTPpost_s) break;
     TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
     TEST_ASSERT_TRUE(next > hostUTC);
     hostUTC = next;
+    ++refused;
   }
-  runUntil(sb,3);
-  TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+  TEST_ASSERT_GREATER_OR_EQUAL_INT(8, refused);
+  // Reset state back to write_s via a clean 503 retry, then verify zero String::concat
+  // allocations during handle_write_s(): even with String::failConcat = 0, batch building succeeds.
+  hostHttpReplies.push_back({503, "busy"});
+  runUntil(sb, 3);
+  sb->service(sb);
+  auto retryAt = sb->service(sb);
+  if(retryAt > hostUTC) hostUTC = retryAt;
+  TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  String::failConcat = 0;
+  auto next = sb->service(sb);
+  String::failConcat = -1;
+  TEST_ASSERT_EQUAL_UINT32(1, next);
+  TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u._state);
+  runUntil(sb, 4);
+  TEST_ASSERT_EQUAL(4, hostHttpLog.size());
   auto data = lines(hostHttpLog.back().body);
   auto first = "Main,site=foo value=100.00 " + std::to_string(T0+10);
   TEST_ASSERT_TRUE(!data.empty() && data.front() == first);
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.find("heap,site=foo value=") != std::string::npos);
+  TEST_ASSERT_FALSE(logged("skipping rejected"));
+}
+
+static void test_influx_zero_alloc_line_protocol_parity(){
+  struct Probe : influxDB_uploader {
+    bool build(String& out, Script* s, double v, uint32_t k, bool heap){ return point(out, s, v, k, heap); }
+    String refBuild(Script* s, double v, uint32_t k, bool heap){
+      String line;
+      line.concat(heap ? "heap" : lpMeasurement(varStr(_measurement, s).c_str()).c_str());
+      for(auto tag = _tagSet; tag; tag = tag->next){
+        line.concat(","); line.concat(lpKey(tag->key).c_str());
+        line.concat("="); line.concat(lpKey(varStr(tag->value, s).c_str()).c_str());
+      }
+      char suffix[64];
+      snprintf(suffix, sizeof suffix, "=%.*f %u\n", heap ? 0 : s->precision(), v, k);
+      line.concat(" ");
+      line.concat(heap ? "value" : lpKey(varStr(_fieldKey, s).c_str()).c_str());
+      line.concat(suffix);
+      return line;
+    }
+  } u;
+  std::string cfg = "{\"type\":\"influxdb\",\"revision\":1,\"url\":\"http://influx.lan:8086\",\"database\":\"iotawatt\","
+    "\"postInterval\":10,\"measurement\":\"$device panel,1=2\",\"fieldkey\":\"$units,a=b $x\","
+    "\"tagset\":[{\"key\":\"k=1, 2\",\"value\":\"$name, $device=3\"},{\"key\":\"plain\",\"value\":\"ok\"}],"
+    "\"outputs\":[{\"name\":\"Line 1,A=B\",\"units\":\"Watts\",\"script\":\"@1\"}]}";
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  Script s("Line 1,A=B", "Watts", "@1");
+  for(bool heap : {false, true}){
+    String got;
+    TEST_ASSERT_TRUE(u.build(got, &s, 628.75, 1700000000u, heap));
+    String want = u.refBuild(&s, 628.75, 1700000000u, heap);
+    TEST_ASSERT_EQUAL_STRING(want.c_str(), got.c_str());
+  }
+  // point(String&) still propagates String::concat and nothrow buffer allocation failures cleanly.
+  String failLine;
+  String::failConcat = 0;
+  TEST_ASSERT_FALSE(u.build(failLine, &s, 628.75, 1700000000u, false));
+  String::failConcat = -1;
+  failNothrowAlloc = 0;
+  TEST_ASSERT_FALSE(u.build(failLine, &s, 628.75, 1700000000u, false));
+  failNothrowAlloc = -1;
+  delete hostServices.back(); hostServices.pop_back();
+}
+
+static void test_influx_rowbuf_oom_backoff_and_recovery(){
+  auto countOomLogs = [](){
+    unsigned n = 0;
+    for(auto& msg : hostLog) if(msg.find("out of memory") != std::string::npos) ++n;
+    return n;
+  };
+
+  // When dataForPost() is false (already caught up), handle_write_s() returns early
+  // without attempting to allocate the per-call row buffer.
+  {
+    influxDB_uploader idle;
+    TEST_ASSERT_TRUE(idle.config(influxV1Config().c_str()));
+    auto sb = hostServices.back();
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, Current_log.lastKey())});
+    for(int i = 0; i < 40 && idle._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, idle._state);
+    failNothrowAlloc = 0;
+    uint32_t next = sb->service(sb);
+    int untouched = failNothrowAlloc;
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + 1, next);
+    TEST_ASSERT_EQUAL_INT(0, untouched);
+    TEST_ASSERT_EQUAL_UINT(0, countOomLogs());
+    delete sb; hostServices.pop_back();
+  }
+
+  hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"heap\":true,\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
+  auto sb = hostServices.back();
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  size_t postsBefore = hostHttpLog.size();
+
+  // Episode 1: three consecutive null row-buffer allocations back off exponentially
+  // (10s, 20s, 40s) and log at most once across the entire backoff episode.
+  for(uint32_t expectedDelay : {10u, 20u, 40u}){
+    failNothrowAlloc = 0;
+    uint32_t next = sb->service(sb);
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + expectedDelay, next);
+    TEST_ASSERT_EQUAL_UINT(postsBefore, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_UINT(1, countOomLogs());
+    hostUTC = next;
+  }
+
+  // Recovery: complete two consecutive POSTs and verify every interval is delivered
+  // in strict sequence with no lost or duplicated rows.
+  uint32_t expectedTs = T0 + 10;
+  auto verifyPostBody = [&](const std::string& body){
+    auto L = lines(body);
+    TEST_ASSERT_TRUE(L.size() >= 3);
+    size_t dataLines = L.size();
+    if(L.back().find("heap,site=foo value=") == 0) --dataLines;
+    TEST_ASSERT_TRUE(dataLines >= 2 && (dataLines % 2) == 0);
+    for(size_t i = 0; i < dataLines; i += 2){
+      char wantMain[128], wantVolts[128];
+      snprintf(wantMain, sizeof wantMain, "Main,site=foo value=%.2f %u", wattsAt(expectedTs), expectedTs);
+      snprintf(wantVolts, sizeof wantVolts, "Volts,site=foo value=120.00 %u", expectedTs);
+      TEST_ASSERT_EQUAL_STRING(wantMain, L[i].c_str());
+      TEST_ASSERT_EQUAL_STRING(wantVolts, L[i + 1].c_str());
+      expectedTs += 10;
+    }
+  };
+
+  for(int batch = 0; batch < 2; ++batch){
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, hostHttpLog.size() + 1);
+    verifyPostBody(hostHttpLog.back().body);
+    for(int i = 0; i < 10 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  }
+  uint32_t afterTwoPosts = expectedTs;
+  TEST_ASSERT_TRUE(afterTwoPosts > T0 + 50);
+
+  // Episode 2: yield mid-batch on bingoTime (with oldRecord open), then hit two
+  // consecutive null row-buffer allocations on continuation ticks. retryBuild() must
+  // flush any partial batch, log once for this new episode, back off cleanly, and
+  // recover without losing or duplicating a single row.
+  {
+    struct Guard { ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; } } guard;
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(10, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  }
+  for(uint32_t expectedDelay : {10u, 20u}){
+    failNothrowAlloc = 0;
+    uint32_t next = sb->service(sb);
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + expectedDelay, next);
+    TEST_ASSERT_EQUAL_UINT(2, countOomLogs());
+    hostUTC = next;
+  }
+
+  hostHttpReplies.push_back({204, ""});
+  runUntil(sb, hostHttpLog.size() + 1);
+  verifyPostBody(hostHttpLog.back().body);
+  TEST_ASSERT_TRUE(expectedTs > afterTwoPosts);
   TEST_ASSERT_FALSE(logged("skipping rejected"));
 }
 
@@ -1102,6 +1271,50 @@ static void influxBacklog(bool outage){
 static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){ influxBacklog(false); }
 static void test_influx_whole_log_outage_preserves_backlog(){ influxBacklog(true); }
 
+static void test_bingo_wrap_influx_and_emoncms(void){
+  // 71.58-min micros() wrap: before wrap (bingoTime wrapped into future), must NOT yield;
+  // after wrap (micros wrapped past bingoTime in the past), MUST yield.
+  struct Guard {
+    ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; }
+  } guard;
+  {
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+    auto sb = hostServices.back();
+    for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Past wrap: micros wrapped to 100, bingoTime is 256 us in the past -> must yield (10), not post.
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(10, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Before wrap: micros near UINT32_MAX, bingoTime wrapped 4352 us ahead -> must NOT yield, builds POST.
+    hostMicros = 0xFFFFFF00u; bingoTime = 0x00001000u;
+    TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::HTTPpost_s, u._state);
+    delete sb; hostServices.pop_back();
+  }
+  {
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+    char r[200]; snprintf(r, sizeof r, "{\"1\":{\"time\":%u,\"value\":100},\"3\":{\"time\":%u,\"value\":120}}", T0, T0);
+    hostHttpReplies.push_back({200, r});
+    auto sb = hostServices.back();
+    for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Past wrap -> must yield (15), not build a post.
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(15, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Before wrap -> must NOT yield, builds POST.
+    hostMicros = 0xFFFFFF00u; bingoTime = 0x00001000u;
+    TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::HTTPpost_s, u._state);
+    delete sb; hostServices.pop_back();
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1118,6 +1331,8 @@ int main(int, char**){
   RUN_TEST(test_influx_wide_record_retry);
   RUN_TEST(test_influx_restart_after_probe);
   RUN_TEST(test_influx_point_oom);
+  RUN_TEST(test_influx_zero_alloc_line_protocol_parity);
+  RUN_TEST(test_influx_rowbuf_oom_backoff_and_recovery);
   RUN_TEST(test_influx_empty_expansion);
   RUN_TEST(test_influx_bad_revision_stays_stopped);
   RUN_TEST(test_influx_422_backlog);
@@ -1157,6 +1372,7 @@ int main(int, char**){
   RUN_TEST(test_long_server_url_not_truncated);
   RUN_TEST(test_absurd_server_url_stops);
   RUN_TEST(test_one_service_per_uploader);
+  RUN_TEST(test_bingo_wrap_influx_and_emoncms);
   RUN_TEST(test_fuzz_server_replies);
   return UNITY_END();
 }

@@ -78,6 +78,14 @@ struct HostESP {
   void restart() { restarts++; }       // the device never returns from this; tests check the count
   uint32_t freeHeap = 40000;            // tests may lower it (webGuard)
   uint32_t getFreeHeap() { return freeHeap; }
+  uint32_t randomCalls = 0;
+  uint8_t* (*randomFill)(uint8_t*, size_t) = nullptr;
+  uint8_t* random(uint8_t* buf, size_t len) {
+    randomCalls++;
+    if (randomFill) return randomFill(buf, len);
+    for (size_t i = 0; i < len; ++i) buf[i] = uint8_t(i);
+    return buf;
+  }
 };
 inline HostESP ESP;
 inline bool HostESP::flashWrite(uint32_t a, const uint32_t* d, size_t n) {

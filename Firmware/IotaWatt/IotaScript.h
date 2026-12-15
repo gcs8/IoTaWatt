@@ -75,7 +75,6 @@ class Script {
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, const char* overideUnits);
 
     static double runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* newRec, units);
-    void    print();
     int     precision();
 
   private:

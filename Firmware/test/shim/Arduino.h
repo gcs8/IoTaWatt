@@ -12,7 +12,8 @@ typedef bool boolean;
 inline uint64_t hostMillis = 0;                    // tests advance this
 inline uint32_t millis() { return hostMillis; }
 inline uint64_t micros64() { return hostMillis * 1000; }
-inline unsigned long micros() { return 0; }
+inline uint32_t hostMicros = 0;                    // tests advance this across the 71.58-min wrap
+inline uint32_t micros() { return hostMicros; }
 inline long hostYields = 0;   // counted: long loops must yield (B111)
 inline void yield() { hostYields++; }
 #include "host_string.h"                 // ::String, which ArduinoJson uses (ARDUINOJSON_ENABLE_ARDUINO_STRING)

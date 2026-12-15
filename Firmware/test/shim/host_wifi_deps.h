@@ -8,9 +8,9 @@ using WiFiEventHandler = void (*)(const WiFiEventStationModeGotIP&);
 struct DNSServer { uint32_t address = 0; bool start(int,const char*,uint32_t ip){ address = ip; return true; } void stop(){} void processNextRequest(){} };
 
 struct serviceBlock;
-static uint32_t wifiConnectTime, localIP, gatewayIP, subnetMask, HTTPlock, HTTPrequestStart[1];
-static int HTTPrequestFree, HTTPrequestId[1];
-constexpr int HTTPrequestMax = 1;
+static uint32_t wifiConnectTime, localIP, gatewayIP, subnetMask, HTTPlock, HTTPrequestStart[2];
+static int HTTPrequestFree, HTTPrequestId[2];
+static int HTTPrequestMax = 1;
 static const char* deviceName = "IotaWatt";
 static uint32_t UTCtime(){ return 1001 + hostMillis / 1000; }
 static void purgeAuthSessions(){}

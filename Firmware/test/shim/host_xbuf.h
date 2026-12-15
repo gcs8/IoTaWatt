@@ -23,7 +23,11 @@ class xbuf {
   size_t write(uint8_t c) { _s += (char)c; return 1; }
   void   flush() { _s.clear(); }
   String peekString(int n) { return String(_s.substr(0, n)); }
-  size_t write(const uint8_t* b, size_t n) { _s.append((const char*)b, n); return n; }
+  static inline int failWrite = -1; // simulate xbuf OOM refusal
+  size_t write(const uint8_t* b, size_t n) {
+    if (failWrite >= 0 && failWrite-- == 0) return 0;
+    _s.append((const char*)b, n); return n;
+  }
   size_t read(uint8_t* buf, size_t n) { n = std::min(n, _s.size()); memcpy(buf, _s.data(), n); _s.erase(0, n); return n; }
   size_t printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
     va_list a; va_start(a, fmt); int n = vsnprintf(nullptr, 0, fmt, a); va_end(a);

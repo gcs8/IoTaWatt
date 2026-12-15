@@ -63,12 +63,14 @@ class influxBase : public Uploader
         struct Rejected { unsigned field; uint32_t retry; } _rejected[8]{}, _heapReject{};
         Rejected* _probe = nullptr;
         bool _sentHeap = false;
+        bool _oomLogged = false;
         Rejected* rejected(unsigned field);
-        uint32_t probe(Rejected& bad, const String& line);
+        uint32_t probe(Rejected& bad, const char* line, size_t len);
         void discardRequest();
         uint32_t retryBuild();
         uint32_t backoff(unsigned first = 10);
         uint32_t transportRetry() override;
+        size_t formatPoint(char* dst, size_t cap, Script* script, double value, uint32_t key, bool heap);
         bool point(String&, Script*, double, uint32_t, bool);
         uint32_t handle_checkWrite_s() override;
         bool _heap;

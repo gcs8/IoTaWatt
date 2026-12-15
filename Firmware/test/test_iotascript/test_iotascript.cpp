@@ -1,9 +1,19 @@
 // IotaScript: the output/integration script engine (left-to-right, no precedence; @n input, #k constant,
 // !name integration, ~0 simulated solar; + - * / < (min) > (max) | (abs) ( ) ).
 #include <unity.h>
+#include <atomic>
+#include <new>
 #include "host_iotawatt.h"
 #include "host_script_deps.h"
 #include "IotaScript.cpp"
+
+static std::atomic<long> scriptAllocs{0};
+void* operator new(size_t n){ scriptAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void* operator new[](size_t n){ scriptAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void operator delete(void* p) noexcept { free(p); }
+void operator delete[](void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
+void operator delete[](void* p, size_t) noexcept { free(p); }
 
 static IotaInputChannel* chans[3];
 static IotaLogRecord oldRec, newRec;
@@ -189,6 +199,19 @@ static void test_fuzz_random_scripts(void){
   }
 }
 
+static void test_json_script_no_dead_print_churn(void){
+  JsonDocument d;
+  TEST_ASSERT_FALSE(deserializeJson(d, "{\"name\":\"Main\",\"units\":\"Watts\",\"script\":\"@1+@2+#1.5\"}"));
+  JsonObject obj = d.as<JsonObject>();
+  long before = scriptAllocs.load();
+  Script s(obj);
+  long allocs = scriptAllocs.load() - before;
+  // Without dead Script::print(), only _name, _tokens, and _constants allocate (3);
+  // Script::print() builds a >30-char String that spills past SSO and churns heap.
+  TEST_ASSERT_EQUAL_INT(3, (int)allocs);
+  NEAR(1000.0 + 150.0 + 1.5, s.run(&oldRec, &newRec));
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_units_for_one_input);
@@ -205,6 +228,7 @@ int main(int, char**){
   RUN_TEST(test_virtual_index_bounded);
   RUN_TEST(test_many_constants);
   RUN_TEST(test_long_integration_name);
+  RUN_TEST(test_json_script_no_dead_print_churn);
   RUN_TEST(test_fuzz_random_scripts);
   return UNITY_END();
 }

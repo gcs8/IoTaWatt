@@ -26,7 +26,7 @@ inline IotaLog   Current_log;
 inline IotaLog   History_log(256, 60, 3650, 0);
 inline int32_t   uploaderBufferLimit = 3000;
 inline int32_t   uploaderBufferTotal = 6000;
-inline uint32_t  bingoTime = 0xFFFFFFFF;            // micros() is 0 on the host: never "time to sample"
+inline uint32_t  bingoTime = 0x7FFFFFFF;            // hostMicros is 0 on the host: never "time to sample"
 inline uint32_t  hostUTC = 1795561084;
 inline uint32_t  UTCtime() { return hostUTC; }
 inline uint32_t  UTCtime(uint32_t local) { return local2UTC(local); }
@@ -73,9 +73,13 @@ inline serviceBlock* NewService(Service s, const uint8_t taskID = 0, void* parm 
   auto* b = new serviceBlock(); b->service = s; b->taskID = taskID; b->serviceParm = parm; hostServices.push_back(b); return b;
 }
 
-// ---- deterministic random() (Emoncms IVs) ----
+// ---- deterministic random() and ESP.random() fill hook (Emoncms IVs) ----
 inline uint32_t hostRandomSeed = 1;
 inline long random(long howbig) { hostRandomSeed = hostRandomSeed * 1103515245u + 12345u; return (hostRandomSeed >> 16) % howbig; }
+inline uint8_t* hostFillRandom(uint8_t* buf, size_t len) {
+  for (size_t i = 0; i < len; ++i) buf[i] = uint8_t(random(256));
+  return buf;
+}
 
 // ---- fake HTTP ----
 struct HostHttpRequest { std::string method, url, body; std::map<std::string, std::string> headers; };

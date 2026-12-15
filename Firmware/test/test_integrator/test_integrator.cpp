@@ -233,6 +233,30 @@ static void test_rotate_future_integration(){
   integrations = nullptr;
 }
 
+static void test_integrator_bingo_wrap(){
+  struct Guard { ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; } } guard;
+  SD.reset(); Current_log.begin("/current.log");
+  IotaLogRecord r;
+  for(int i = 0; i <= 6; i++){
+    r.UNIXtime = 1700000000 + i * 5; r.logHours = i * 0.001;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  }
+  Script s("Net", "Wh", "#2");
+  integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb)); // initialize -> integrate_s
+  // Past wrap: micros wrapped past bingoTime -> must yield (10) after one record.
+  hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+  TEST_ASSERT_EQUAL_UINT32(10, sb->service(sb));
+  TEST_ASSERT_EQUAL_UINT32(1700000005, in.get_log()->lastKey());
+  // Before wrap: micros 4096 us before wrap, bingoTime wrapped 256 us past wrap (4352 us ahead > 2500 us margin).
+  // Must NOT yield prematurely; finishes the rest of the log.
+  hostMicros = 0xFFFFF000u; bingoTime = 0x00000100u;
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  TEST_ASSERT_EQUAL_UINT32(1700000030, in.get_log()->lastKey());
+  delete sb; hostServices.clear();
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
@@ -242,5 +266,6 @@ int main(int, char**){
   RUN_TEST(test_recover_unreadable_integration_tail);
   RUN_TEST(test_integration_selected_in_write_window);
   RUN_TEST(test_rotate_future_integration);
+  RUN_TEST(test_integrator_bingo_wrap);
   return UNITY_END();
 }
