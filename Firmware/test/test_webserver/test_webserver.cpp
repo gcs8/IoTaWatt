@@ -1,6 +1,20 @@
 // Web server handlers (webServer.cpp) against a fake ESP8266WebServer that records every
 // response: /status, /vcal, /command, passwords, feed list, directory listing and /query.
 #include <unity.h>
+#include <new>
+
+static size_t hostFailNothrowArraySize = 0;
+static unsigned hostFailedNothrowArrays = 0;
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+  if(hostFailNothrowArraySize && n == hostFailNothrowArraySize){
+    ++hostFailedNothrowArrays;
+    return nullptr;
+  }
+  return malloc(n ? n : 1);
+}
+void* operator new[](size_t n){ void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void  operator delete[](void* p) noexcept { free(p); }
+void  operator delete[](void* p, size_t) noexcept { free(p); }
 #define CORE_3_0                             // exercise the real request hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
 #include "host_web_deps.h"
@@ -871,6 +885,30 @@ static void test_stream_low_heap_stack_fallback(){
   std::string fallbackCsv = server.content;
   unsigned fallbackWrites = server.client().writes;
 
+  // Null-allocation branch: gate passes (large maxBlock), but new(std::nothrow) returns null.
+  // Must fall back cleanly to the 256 B stack buffer with identical headers, framing, and body.
+  ESP.freeHeap = 40000;
+  ESP.maxBlock = UINT32_MAX;
+  hostFailedNothrowArrays = 0;
+  hostFailNothrowArraySize = WebStream::maxFrameBytes;
+  request({{"inputs","yes"},{"outputs","yes"}});
+  handleStatus();
+  unsigned nullStatusWrites = server.client().writes;
+  bool nullStatusFinal = server.client().finalChunk;
+  std::string nullStatusHeader = server.client().capturedHeader;
+  std::string nullStatusBody = server.content;
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  hostFailNothrowArraySize = 0;
+  TEST_ASSERT_EQUAL_UINT32(2, hostFailedNothrowArrays);
+  TEST_ASSERT_TRUE(nullStatusFinal);
+  TEST_ASSERT_TRUE(nullStatusWrites >= 2);
+  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", nullStatusHeader.c_str());
+  TEST_ASSERT_EQUAL_STRING(wantStatus, nullStatusBody.c_str());
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_EQUAL_UINT32(fallbackWrites, server.client().writes);
+  TEST_ASSERT_EQUAL_STRING(fallbackCsv.c_str(), server.content.c_str());
+
   // Healthy heap: 1024 B heap coalescing path produces identical body in fewer writes.
   ESP.freeHeap = 40000;
   ESP.maxBlock = UINT32_MAX;
@@ -1528,7 +1566,9 @@ extern "C" void __sanitizer_free_hook(const volatile void* p){
 
 // As on the device only one handler executes at a time. Three clients poll
 // round-robin while a backlog POST is queued, then again during HTTPwait.
-static void test_ha_with_influx(){
+static size_t run_ha_with_influx_replay(uint32_t maxBlock, const char* label){
+  const uint32_t savedMaxBlock = ESP.maxBlock;
+  ESP.maxBlock = maxBlock;
   influxDB_uploader u;
   TEST_ASSERT_TRUE(u.config(R"({"revision":1,"url":"http://influx.lan:8086","database":"energy","postInterval":10,"outputs":[{"name":"Main","units":"Watts","script":"@1"}]})"));
   auto* sb = hostServices.back();
@@ -1554,7 +1594,7 @@ static void test_ha_with_influx(){
         auto peak = Heap::peak - base;
         const auto& r = server.responses.at(0);
         const auto& body = r.body.empty() ? server.content : r.body;
-        if(!phase && client == 1) printf("HEAP %s %zu\n", name, peak);
+        if(!phase && client == 1) printf("HEAP %s:%s %zu\n", label, name, peak);
         TEST_ASSERT_EQUAL(200, r.code);
         TEST_ASSERT_EQUAL_STRING("application/json", r.type.c_str());
         TEST_ASSERT_TRUE(server.client().finalChunk);
@@ -1574,10 +1614,22 @@ static void test_ha_with_influx(){
     upload = std::max(upload, Heap::peak);
   }
   Heap::stop();
-  printf("HEAP upload %zu replay %zu payload %zu\n", upload, Heap::overall, hostHttpLog.back().body.size());
+  const size_t overall = Heap::overall;
+  printf("HEAP %s upload %zu replay %zu payload %zu\n", label, upload, overall, hostHttpLog.back().body.size());
   TEST_ASSERT_EQUAL(Uploader::checkWrite_s, u._state);
-  hostHttpLog.clear(); delete sb; hostServices.pop_back(); webGuard = {};
-  TEST_ASSERT_LESS_THAN(6000, Heap::overall);
+  hostHttpLog.clear(); hostHttpLog.shrink_to_fit();
+  delete sb; hostServices.pop_back(); webGuard = {};
+  ESP.maxBlock = savedMaxBlock;
+  return overall;
+}
+
+static void test_ha_with_influx(){
+  // Below the 9,072 B WebStream heap gate (256 B stack fallback): peak must not exceed main's 4,839 B.
+  const size_t fallbackPeak = run_ha_with_influx_replay(WEB_GUARD_MIN_HEAP + WebStream::maxFrameBytes + 2048 - 1, "fallback");
+  TEST_ASSERT_LESS_OR_EQUAL(4839, fallbackPeak);
+  // Above the gate (transient 1,024 B coalescing buffer): peak is bounded by fallback + maxFrameBytes.
+  const size_t heapPeak = run_ha_with_influx_replay(UINT32_MAX, "heap");
+  TEST_ASSERT_LESS_OR_EQUAL(fallbackPeak + WebStream::maxFrameBytes, heapPeak);
 }
 
 // Exercise the real log writer including re-entry from a storage diagnostic.

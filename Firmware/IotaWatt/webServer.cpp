@@ -412,6 +412,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
   h.complete = true;
   h.length = end;
   size_t line = 0;
+  bool seenContentLength = false;
   while(line + 2 < end){
     size_t eol = line;
     while(eol + 1 < end && ! (block[eol] == '\r' && block[eol+1] == '\n')) eol++;
@@ -427,7 +428,10 @@ webHeaders webPeekHeaders(const char* block, size_t len){
         uint32_t parsed = 0;
         for(size_t k = v; k < vEnd; ++k){
           char c = block[k];
-          if(c < '0' || c > '9') break;
+          if(c < '0' || c > '9'){
+            parsed = UINT32_MAX;
+            break;
+          }
           uint32_t d = uint32_t(c - '0');
           if(parsed > (UINT32_MAX - d) / 10u){
             parsed = UINT32_MAX;
@@ -435,7 +439,9 @@ webHeaders webPeekHeaders(const char* block, size_t len){
           }
           parsed = parsed * 10u + d;
         }
-        h.contentLength = parsed;
+        if(seenContentLength && parsed != h.contentLength) h.contentLength = UINT32_MAX;
+        else h.contentLength = parsed;
+        seenContentLength = true;
       }
       else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
