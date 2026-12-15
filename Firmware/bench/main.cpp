@@ -335,6 +335,27 @@ void lineBench(){
   });
 }
 
+void cadenceBench(){
+  for(unsigned hz : {45u, 50u, 60u, 65u}){
+    BenchAdc::hz = hz;
+    unsigned good = 0, interrupted = 0, sum = 0, low = MAX_SAMPLES, high = 0;
+    for(unsigned i = 0; i < 32; ++i){
+      yield();
+      auto result = sampleCycle(inputChannel[0], inputChannel[1]);
+      if(result == Interrupted) ++interrupted;
+      if(result != SampleOK) continue;
+      ++good;
+      sum += samples;
+      low = min(low, unsigned(samples));
+      high = max(high, unsigned(samples));
+    }
+    Serial.printf_P(PSTR("CADENCE,%u,%u,%u,%u,%u,%u\n"),
+                    hz, good, interrupted, sum, good ? low : 0, high);
+    if(!good || good + interrupted != 32 || high >= MAX_SAMPLES) ++failures;
+  }
+  BenchAdc::hz = 0;
+}
+
 void digestBench(){
   // Hash four blocks of actual captured samples. No signing, storage or OTA.
   const auto data = reinterpret_cast<const uint8_t*>(Vsample);
@@ -380,6 +401,7 @@ void runBench(){
   logBench();
   lineBench();
   digestBench();
+  cadenceBench();
   Serial.printf_P(PSTR("BENCH_END,%u,%u\n"), rows, failures);
   // Leave synthetic channels active for the normal loop and statService.
 }

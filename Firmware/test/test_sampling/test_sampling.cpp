@@ -32,11 +32,26 @@ struct {
 } SPI;
 struct Command {
   unsigned busy=0;
-  operator unsigned() const { return busy; }
+  uint32_t previousStart=0, minGap=UINT32_MAX;
+  bool completeDuringInterrupt=false;
+  operator unsigned(){
+    const unsigned polled=busy;
+    if(busy && completeDuringInterrupt){
+      // The first BUSY read is stale by the time the CPU resumes.
+      completeDuringInterrupt=false;
+      ESP.cycles+=110*(F_CPU/1000000);
+      busy=0;
+    }
+    return polled;
+  }
   void operator=(unsigned v){ busy=v; }
   void operator|=(unsigned){
     if(++transfers==jamAt){ busy=SPIBUSY; return; }
     const bool slow=((SPI1U1>>SPILMOSI)&511)==23;
+    if(!slow){
+      if(transfers > 2) minGap=std::min(minGap,ESP.cycles-previousStart);
+      previousStart=ESP.cycles;
+    }
     const int port=(SPI1W0>>(slow?0:3))&7;
     const int code=!(GPO&4) ? (refPortCode[port] ? refPortCode[port] : refCode) : port ? amps[pos] : volts[pos];
     SPI1W0=slow ? ((code>>6)<<8)|((code&63)<<18)
@@ -62,6 +77,7 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
   vt._active=ct._active=ct._signed=true;
   count=lround(1e6/(26*hz));
   SPI1CMD=0;
+  SPI1CMD.minGap=UINT32_MAX;
   pos=transfers=jamAt=stallAt=us=0;
   GPO=idle; refCode=3200; memset(refPortCode, 0, sizeof refPortCode);
   for(int i=0;i<count;i++){
@@ -104,6 +120,64 @@ static void bus_exclusion_and_timeout(){
     TEST_ASSERT_EQUAL(SampleOK,ct._sampleFault);
     TEST_ASSERT_EQUAL(idle,GPO);
     TEST_ASSERT_EQUAL(0,SPI1CMD.busy);
+  }
+}
+
+#if F_CPU > 80000000L
+static void completed_spi_survives_a_late_deadline_check(){
+  GPO=idle^1u;
+  SPI1CMD=SPIBUSY;
+  SPI1CMD.completeDuringInterrupt=true;
+  TEST_ASSERT_TRUE(AdcBus::finish(1u));
+  TEST_ASSERT_EQUAL(0,spiSkips);
+  TEST_ASSERT_EQUAL(idle,GPO);
+}
+
+static void stuck_spi_has_a_wall_time_budget(){
+  // Host counter advances one microsecond per read, including across wrap.
+  const uint32_t start = ESP.cycles = UINT32_MAX - 20 * (F_CPU / 1000000);
+  jamAt=1;
+  TEST_ASSERT_EQUAL(SpiBusy,sampleCycle(&vt,&ct));
+  TEST_ASSERT_UINT32_WITHIN(3,100,(ESP.cycles-start)/(F_CPU/1000000));
+  TEST_ASSERT_EQUAL(idle,GPO);
+}
+#endif
+
+static void bounded_acquisition(){
+#if F_CPU > 80000000L
+  const uint32_t perUs = F_CPU / 1000000;
+  ESP.cycles = UINT32_MAX - 5 * perUs;
+  AdcCadence cadence;
+  cadence.start();
+  for(unsigned pause : {0u, 500u, 0u}){
+    uint32_t before = ESP.cycles;
+    ESP.cycles += pause * perUs;
+    cadence.start();
+    TEST_ASSERT_UINT32_WITHIN(1,pause ? pause : 12,(ESP.cycles-before)/perUs);
+  }
+#endif
+  // The waveform advances by 26 us per pair at both clocks. Check the
+  // production start spacing independently on the simulated CPU clock.
+  for(int hz=45; hz<=65; ++hz){
+    wave(hz);
+    TEST_ASSERT_EQUAL(SampleOK,sampleCycle(&vt,&ct));
+    TEST_ASSERT_TRUE(samples == count && samples < MAX_SAMPLES);
+#if F_CPU > 80000000L
+    TEST_ASSERT_EQUAL_UINT32(12*perUs,SPI1CMD.minGap);
+#else
+    TEST_ASSERT_EQUAL_UINT32(0,SPI1CMD.minGap); // main does not poll ccount
+#endif
+    wave(hz); stallAt=240;
+    TEST_ASSERT_EQUAL(Interrupted,sampleCycle(&vt,&ct));
+    TEST_ASSERT_TRUE(samples < MAX_SAMPLES);
+  }
+  // A second cycle cannot fit. Force exhaustion, including a missed
+  // crossing. ASan covers the extra interpolated write and the next pair.
+  for(unsigned stall : {0u,240u}){
+    wave(50); stallAt=stall;
+    TEST_ASSERT_EQUAL(NoVoltage,sampleCycle(&vt,&ct,2));
+    TEST_ASSERT_EQUAL(MAX_SAMPLES,samples);
+    TEST_ASSERT_EQUAL(idle,GPO);
   }
 }
 
@@ -480,6 +554,11 @@ static void phase_accumulate_fullscale_no_overflow(){
 int main(){
   UNITY_BEGIN();
   RUN_TEST(bus_exclusion_and_timeout);
+#if F_CPU > 80000000L
+  RUN_TEST(completed_spi_survives_a_late_deadline_check);
+  RUN_TEST(stuck_spi_has_a_wall_time_budget);
+#endif
+  RUN_TEST(bounded_acquisition);
   RUN_TEST(reject_faults_without_backfilling);
   RUN_TEST(incomplete_cycle_is_not_a_bias_fault);
   RUN_TEST(busy_visit_holds_energy);
