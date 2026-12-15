@@ -13,6 +13,9 @@
 static Ticker supervisor;
 
 static bool mountSD(){
+#ifdef IOTAWATT_BENCH
+  return false; // never mount real storage for synthetic readings
+#endif
   for(uint32_t hz : {SD_SCK_MHZ(25), SD_SCK_MHZ(8), SD_SCK_MHZ(4)}){
     digitalWrite(pin_CS_ADC0, HIGH);     // shared with greenLed during recovery
     digitalWrite(pin_CS_ADC1, HIGH);
@@ -191,6 +194,10 @@ declare_uploaders();
     setLedCycle(LED_BAD_CONFIG);
   }
 
+#ifdef IOTAWATT_BENCH
+  extern void runBench();
+  runBench();
+#endif
 }  // setup()
 /***************************************** End of Setup **********************************************/
 

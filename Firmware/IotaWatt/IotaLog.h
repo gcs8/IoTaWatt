@@ -7,6 +7,9 @@
 #define IotaLog_h
 #include "SPI.h"
 #include "SD.h"
+#ifdef IOTAWATT_BENCH
+#include "../bench/ramFile.h"
+#endif
 
 #define IOTALOG_PREFORMAT_RECORDS 24
 
@@ -109,7 +112,21 @@ class IotaLog
 
   protected:
         
+#ifdef IOTAWATT_BENCH
+    BenchFile IotaFile;
+  public:
+    void benchFile(uint8_t* data, size_t capacity){
+      IotaFile.attach(data, capacity);
+      _clusterBytes = 4096;
+      _preformat = 0;
+      IotaFile.fgetpos(&_origin);
+      memset(_cacheKey, 0, _cacheSize * sizeof(*_cacheKey));
+      memset(_cacheSerial, 0, _cacheSize * sizeof(*_cacheSerial));
+    }
+  protected:
+#else
     FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
+#endif
     bool     _degraded = false;
     bool     _resync = false;
     bool     _partial = false;              // Known short overwrite of the oldest slot
