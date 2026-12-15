@@ -120,6 +120,27 @@ inline void status(JsonObject root){
   }
 }
 
+template<class Out>
+inline void emitStatus(Out& out){
+  if(!hasSD || !summary.valid){
+    out.field(F("update_mode"), F("locked"));
+    return;
+  }
+  bool window = summary.window();
+  auto mode = window ? Intent::Unsigned : summary.saved;
+  out.field(F("update_mode"), name(mode));
+  out.field(F("update_release_key"), pgm_read_byte(releasePublicKey) != 0);
+  out.field(F("update_persistent_unsigned"), mode == Intent::Unsigned && !window);
+  if(mode == Intent::Unsigned) out.field(F("update_warning"), F("Firmware signatures not required"));
+  if(window) out.field(F("update_window"), true);
+  if(summary.saved == Intent::Pinned){
+    char hex[65];
+    bin2hex(summary.fingerprint, 32, hex);
+    out.field(F("update_pin"), hex);
+    out.field(F("update_also_release"), summary.alsoRelease);
+  }
+}
+
 // Called only after admin Digest + custom header. A temporary override never
 // writes the card. Even a reboot during the window restores the saved mode.
 inline int change(const String& mode, String pem, bool alsoRelease, bool persist, bool confirmed){

@@ -54,19 +54,19 @@ static std::string feed(const std::string& ids, uint32_t start, uint32_t end, ui
   return dechunk(server._client.written);
 }
 
-static void test_feed_list_final_scalar_oom(void){
+static void test_feed_list_zero_alloc_and_write_abort(void){
   server.reset();
   jsonAllocations = 0;
   handleGetFeedList();
   TEST_ASSERT_TRUE(server.client().finalChunk);
-  TEST_ASSERT_TRUE(jsonAllocations > 0);
+  TEST_ASSERT_EQUAL_INT(0, jsonAllocations);
 
-  // Fail the last allocation so no subsequent object can catch the error.
+  // A short write on the final frame still aborts without a zero chunk.
+  unsigned totalWrites = server.client().writes;
+  TEST_ASSERT_TRUE(totalWrites >= 1);
   server.reset();
-  failAt = jsonAllocations;
-  jsonAllocations = 0;
+  server.client().shortAt = totalWrites;
   handleGetFeedList();
-  failAt = 0;
   TEST_ASSERT_FALSE(server.client().finalChunk);
   TEST_ASSERT_TRUE(server.client().stopped);
 }
@@ -136,7 +136,7 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r);
     if(ts % 60 == 0) History_log.write(&r); }
   UNITY_BEGIN();
-  RUN_TEST(test_feed_list_final_scalar_oom);
+  RUN_TEST(test_feed_list_zero_alloc_and_write_abort);
   RUN_TEST(test_invalid_feed_lists);
   RUN_TEST(test_too_many_ids);
   RUN_TEST(test_feed_work_budget);

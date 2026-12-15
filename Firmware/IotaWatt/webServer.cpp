@@ -1123,39 +1123,147 @@ static auto timeSourceName(TimePolicy::Source source){
   }
 }
 
-static void bootStats(JsonObject stats, const Boot::Ledger& boot){
-  stats[F("uptime_ms")] = boot.uptime();
-  stats[F("min_heap")] = boot.minHeap;
-  stats[F("min_block")] = boot.minBlock;
-  stats[F("reset_reason")] = boot.reason;
-  stats[F("restart_tag")] = uint8_t(boot.lastTag);
-  stats[F("prior_trace")] = boot.priorTrace;
-}
-
-// Serialize scalars with ArduinoJson (including its escaping and rounding),
-// but keep neither a tree of channels nor a copy of the response.
+// Zero-alloc direct JSON emitter over WebStream. Matches ArduinoJson 7.4.3's
+// escaping (EscapeSequence::escapeChar) and float formatting (TextFormatter::writeFloat)
+// byte-for-byte without constructing per-field JsonDocuments or StringNodes.
 class StatusStream : public WebStream {
   uint32_t started = millis();
   bool first = true;
+
+  static char jsonEscape(char c){
+    switch(c){
+      case '"':  return '"';
+      case '\\': return '\\';
+      case '\b': return 'b';
+      case '\f': return 'f';
+      case '\n': return 'n';
+      case '\r': return 'r';
+      case '\t': return 't';
+      default:   return 0;
+    }
+  }
+
+  void writeEscaped(const char* s, size_t n){
+    size_t runStart = 0;
+    for(size_t i = 0; i < n && !failed; ++i){
+      char c = s[i];
+      char esc = jsonEscape(c);
+      if(esc || c == '\0'){
+        if(i > runStart) write(s + runStart, i - runStart);
+        if(esc){
+          char seq[2] = {'\\', esc};
+          write(seq, 2);
+        } else {
+          write("\\u0000", 6);
+        }
+        runStart = i + 1;
+      }
+    }
+    if(n > runStart && !failed) write(s + runStart, n - runStart);
+  }
+
+  void writeEscapedP(PGM_P s){
+    char chunk[32];
+    while(!failed){
+      size_t n = 0;
+      while(n < sizeof chunk){
+        char c = char(pgm_read_byte(s++));
+        if(!c) break;
+        chunk[n++] = c;
+      }
+      if(n) writeEscaped(chunk, n);
+      if(n < sizeof chunk) break;
+    }
+  }
+
+  void writeUint32(uint32_t v){
+    char tmp[12];
+    char* end = tmp + sizeof tmp;
+    char* p = end;
+    do {
+      *--p = char('0' + (v % 10));
+      v /= 10;
+    } while(v);
+    write(p, size_t(end - p));
+  }
+
+  void writeUint64(uint64_t v){
+    if(v <= UINT32_MAX){
+      writeUint32(uint32_t(v));
+      return;
+    }
+    char tmp[24];
+    char* end = tmp + sizeof tmp;
+    char* p = end;
+    do {
+      *--p = char('0' + (v % 10));
+      v /= 10;
+    } while(v);
+    write(p, size_t(end - p));
+  }
+
 public:
   using WebStream::write;
   void separator(){ if(!first) write(','); first = false; }
-  // Avoid a full variant pool for a double. Mirror ArduinoJson 7.4.3's
-  // VariantData::setFloat narrowing before using its own wire formatter.
+
+  void scalar(std::nullptr_t){ write("null", 4); }
+  void scalar(bool value){
+    if(value) write("true", 4);
+    else write("false", 5);
+  }
+  void scalar(const char* s){
+    if(!s){ write("null", 4); return; }
+    write('"');
+    writeEscaped(s, strlen(s));
+    write('"');
+  }
+  void scalar(const __FlashStringHelper* s){
+    if(!s){ write("null", 4); return; }
+    write('"');
+    writeEscapedP(reinterpret_cast<PGM_P>(s));
+    write('"');
+  }
+  void scalar(const String& s){
+    write('"');
+    writeEscaped(s.c_str(), s.length());
+    write('"');
+  }
+  // Mirror ArduinoJson 7.4.3's VariantData::setFloat narrowing and wire formatter.
   void scalar(double value){
     ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
     if(value == float(value)) json.writeFloat(float(value));
     else json.writeFloat(value);
   }
-  template<class T> void scalar(T value){
-    JsonDocument v;
-    if(!v.set(value)) failed = true;
-    serializeJson(v, *this);
+  void scalar(float value){
+    ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
+    json.writeFloat(value);
   }
-  template<class K, class V> void field(K key, V value){
+  template<class T, typename std::enable_if<std::is_integral<T>::value && std::is_unsigned<T>::value && !std::is_same<T, bool>::value, int>::type = 0>
+  void scalar(T value){
+    writeUint64(uint64_t(value));
+  }
+  template<class T, typename std::enable_if<std::is_integral<T>::value && std::is_signed<T>::value && !std::is_same<T, bool>::value, int>::type = 0>
+  void scalar(T value){
+    uint64_t uv;
+    if(value < 0){
+      write('-');
+      uv = uint64_t(0) - uint64_t(value);
+    } else {
+      uv = uint64_t(value);
+    }
+    writeUint64(uv);
+  }
+
+  template<class K, class V> void field(K key, const V& value){
     separator(); scalar(key); write(':'); scalar(value);
   }
-  // Fixed-size metadata sections, and one uploader at a time.
+  template<class K> void fieldConcat(K key, const char* a, const char* b){
+    separator(); scalar(key); write(':'); write('"');
+    if(a) writeEscaped(a, strlen(a));
+    if(b) writeEscaped(b, strlen(b));
+    write('"');
+  }
+  // Uploaders still report into a small JsonObject; stream one uploader at a time.
   bool members(JsonDocument& doc){
     if(doc.overflowed()) failed = true;
     for(JsonPair p : doc.as<JsonObject>()){
@@ -1168,6 +1276,9 @@ public:
   template<class K> void array(K key){
     separator(); scalar(key); write(':'); write('['); first = true;
   }
+  template<class K> void object(K key){
+    separator(); scalar(key); write(':'); write('{'); first = true;
+  }
   bool object(){
     if(failed || uint32_t(millis() - started) >= 60000) return abort();
     separator(); write('{'); first = true; return true;
@@ -1175,201 +1286,235 @@ public:
   void close(char ch){ write(ch); first = false; }
 };
 
+static void emitBootStats(StatusStream& out, const Boot::Ledger& boot){
+  out.field(F("uptime_ms"), boot.uptime());
+  out.field(F("min_heap"), boot.minHeap);
+  out.field(F("min_block"), boot.minBlock);
+  out.field(F("reset_reason"), boot.reason);
+  out.field(F("restart_tag"), uint8_t(boot.lastTag));
+  out.field(F("prior_trace"), boot.priorTrace);
+}
+
+static void formatIPv4(IPAddress ip, char out[16]){
+  uint32_t raw = uint32_t(ip);
+  snprintf_P(out, 16, PSTR("%u.%u.%u.%u"),
+             unsigned(raw & 0xFFu), unsigned((raw >> 8) & 0xFFu),
+             unsigned((raw >> 16) & 0xFFu), unsigned((raw >> 24) & 0xFFu));
+}
+
 void handleStatus(){
   trace(T_WEB,0);
   StatusStream out;
   if(!out.begin(appJson_P)) return;
   out.write('{');
-  {
-    JsonDocument jsonDoc;
-    JsonObject root = jsonDoc.to<JsonObject>();
-    if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::status(root);
-    if(server.hasArg(F("device"))){
-      JsonObject device = root[F("device")].to<JsonObject>();
-      device[F("name")] = deviceName;
-      device[F("timediff")] = localTimeDiff;
-      device[F("allowdst")] = timezoneRule?true:false;
-      device[F("update")] = F("NONE"); // legacy status field
-    }
-    
-    if(!hasSD || server.hasArg(F("stats"))){
-      trace(T_WEB,14);
-      JsonObject stats = root[F("stats")].to<JsonObject>();
-      trace(T_WEB,14);
-      stats[F("cyclerate")] = samplesPerCycle;
-      trace(T_WEB,14);
-      stats[F("chanrate")] = cycleSampleRate;
-      stats[F("spi_skips")] = spiSkips;
-      stats[F("sample_skips")] = sampleSkips;
-      trace(T_WEB,14);
-      stats[F("starttime")] = programStartTime;
-      trace(T_WEB,14);
-      stats[F("currenttime")] = timeValid ? UTCtime() : 0;
-      trace(T_WEB,14);
-      stats[F("runseconds")] = monotonicMillis() / 1000;
-      stats[F("wifi_restarts")] = wifiRestarts;
-      trace(T_WEB,14);
-      stats[F("stack")] = ESP.getFreeHeap();
-      trace(T_WEB,14);
-      stats[F("version")] = IOTAWATT_VERSION;
-      stats[F("build")] = Boot::ledger.build;
-      stats[F("product")] = IOTAWATT_PRODUCT;
-      trace(T_WEB,14);
-      stats[F("frequency")] = frequency;
-      trace(T_WEB,14);
-      stats[F("lowbat")] = RTClowBat;
-      stats[F("rtc_ok")] = RTCrunning;
-      stats[F("rtc_lowbat")] = RTClowBat;
-      const auto& clock = timeStatus();
-      stats[F("time_source")] = timeSourceName(clock.source);
-      stats[F("time_conflict")] = clock.conflict;
-      stats[F("log_ahead")] = clock.ahead;
-      if(monotonicMillis() < clock.step.expires){
-        JsonObject step = stats[F("time_step")].to<JsonObject>();
-        step[F("when")] = clock.step.when;
-        step[F("delta")] = clock.step.delta;
-        step[F("source")] = timeSourceName(clock.step.source);
-      } else stats[F("time_step")] = nullptr;
-      stats[F("time_valid")] = timeValid;
-      stats[F("ntp_synced")] = ntpSynced;
-      stats[F("sd_ok")] = hasSD;
-      stats[F("log_failed")] = logFailed;
-      stats[F("log_pending")] = Boot::progress.logPending;
-      if(Boot::progress.haveRecord) stats[F("log_age_s")] = (monotonicMillis() - Boot::progress.written) / 1000;
-      else stats[F("log_age_s")] = nullptr;
-      stats[F("safe_mode")] = Boot::ledger.tier != Boot::Normal;
-      stats[F("tier")] = uint8_t(Boot::ledger.tier);
-      stats[F("crash_streak")] = Boot::ledger.streak;
-      bootStats(stats, Boot::ledger);
-      if(Boot::previous.magic) bootStats(stats[F("previous_boot")].to<JsonObject>(), Boot::previous);
-    }
-    if(!out.members(jsonDoc)) return;
-
-    if(server.hasArg(F("inputs"))){
-      trace(T_WEB,15);
-      out.array(F("inputs"));
-      for(int i=0; i<maxInputs; i++){
-        if(inputChannel[i]->isActive()){
-          if(!out.object()) return;
-          out.field(F("channel"), inputChannel[i]->_channel);
-          if(inputChannel[i]->_sampleFault != SampleOK)
-            out.field(F("sample_fault"), uint8_t(inputChannel[i]->_sampleFault));
-          // The stats window can still contain the pre-outage reading.
-          bool off = inputChannel[i]->_sampleFault == NoVoltage;
-          if(inputChannel[i]->_type == channelTypeVoltage){
-            out.field(F("Vrms"), off ? 0 : statRecord.accum1[i]);
-            out.field(F("Hz"), off ? 0 : statRecord.accum2[i]);
-            out.field(F("phase"), inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts));
-          }
-          else if(inputChannel[i]->_type == channelTypePower){
-            if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
-            double watts = off ? 0 : statRecord.accum1[i];
-            if(isfinite(watts)) out.field(F("Watts"), String(watts,0));
-            else out.field(F("Watts"), nullptr);
-            double pf = off ? 0 : statRecord.accum2[i];
-            if(pf != 0){
-              pf = watts / pf;
-            }
-            out.field(F("Pf"), pf);
-            if(inputChannel[i]->_reversed){
-              out.field(F("reversed"), true);
-            }
-            double volts = inputChannel[inputChannel[i]->_vchannel]->dataBucket.volts;
-            double amps = (volts < 50) ? 0 : inputChannel[i]->dataBucket.VA / volts;
-            out.field(F("phase"), inputChannel[i]->getPhase(amps));
-            out.field(F("lastphase"), inputChannel[i]->_lastPhase);
-          }
-          out.close('}');
-        }
-      }
-      out.close(']');
-    }
-
-    if(server.hasArg(F("outputs"))){
-      trace(T_WEB,16);
-      out.array(F("outputs"));
-      Script* script = outputs->first();
-      statRecord.UNIXtime = UTCtime();
-      statRecord.logHours = 1;
-      while(script){
-        trace(T_WEB,16,1);
-        if(!out.object()) return;
-        out.field(F("name"), script->name());
-        out.field(F("units"), script->getUnits());
-        if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
-        else out.field(F("value"), script->run(nullptr, &statRecord));
-        out.close('}');
-        script = script->next();
-      }
-      out.close(']');
-      trace(T_WEB,16,2);
-    }
-
-    if(server.hasArg(F("uploaders"))){
-      out.array(F("uploaders"));
-      auto emit = [&](auto* uploader){
-        if(!out.object()) return false;
-        JsonObject status = jsonDoc.to<JsonObject>();
-        uploader->getStatusJson(status);
-        if(!out.members(jsonDoc)) return false;
-        out.close('}');
-        return true;
-      };
-      for(char** name = get_uploader_list(); *name; ++name){
-        Uploader* uploader = get_uploader_instance(*name);
-        if(uploader && !emit(uploader)) return;
-      }
-      if(PVoutput && !emit(PVoutput)) return;
-      out.close(']');
-    }
-
-    if(server.hasArg(F("datalogs"))){
-      out.array(F("datalogs"));
-      auto emit = [&](const char* id, IotaLog& data){
-        if(!out.object()) return false;
-        out.field(F("id"), id);
-        out.field(F("firstkey"), data.firstKey());
-        out.field(F("lastkey"), data.lastKey());
-        out.field(F("size"), data.fileSize());
-        out.field(F("interval"), data.interval());
-        out.close('}');
-        return true;
-      };
-      if(!emit("Current", Current_log) || !emit("History", History_log)) return;
-      for(Script* script = integrations->first(); script; script = script->next()){
-        integrator* intgr = (integrator*)script->getParm();
-        IotaLog* data = intgr ? intgr->get_log() : nullptr;
-        if(data && !emit(script->name(), *data)) return;
-      }
-      out.close(']');
-    }
-
-    root = jsonDoc.to<JsonObject>();
-    if(hasSD && server.hasArg(F("wifi"))){
-      trace(T_WEB,19,1);
-      JsonObject wifi = root[F("wifi")].to<JsonObject>();
-      wifi[F("connecttime")] = timeValid ? wifiConnectTime : 0;
-      if(wifiConnectTime){
-        wifi[F("SSID")] = WiFi.SSID();
-        String ip = WiFi.localIP().toString();
-        wifi[F("IP")] = ip;
-        const IPAddress ap = wifiPortalActive() ? IPAddress(setupIP) : wifiSetupAddress(WiFi.localIP(), WiFi.subnetMask());
-        if(uint32_t(ap)) wifi[F("setupIP")] = ap.toString();
-        wifi[F("channel")] = WiFi.channel();
-        wifi[F("RSSI")] = WiFi.RSSI();
-        wifi[F("mac")] = WiFi.macAddress();
-      }
-    }
-
-    if(server.hasArg(F("passwords"))){
-      trace(T_WEB,19,2);
-      JsonObject passwords = root[F("passwords")].to<JsonObject>();
-      passwords[F("admin")] = adminH1 != nullptr;
-      passwords[F("user")] = userH1 != nullptr;
-      passwords[F("localAccess")] = localAccess;
-    }
-    if(!out.members(jsonDoc)) return;
+  if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::emitStatus(out);
+  if(server.hasArg(F("device"))){
+    out.object(F("device"));
+    out.field(F("name"), deviceName);
+    out.field(F("timediff"), localTimeDiff);
+    out.field(F("allowdst"), timezoneRule ? true : false);
+    out.field(F("update"), F("NONE")); // legacy status field
+    out.close('}');
   }
+
+  if(!hasSD || server.hasArg(F("stats"))){
+    trace(T_WEB,14);
+    out.object(F("stats"));
+    trace(T_WEB,14);
+    out.field(F("cyclerate"), samplesPerCycle);
+    trace(T_WEB,14);
+    out.field(F("chanrate"), cycleSampleRate);
+    out.field(F("spi_skips"), spiSkips);
+    out.field(F("sample_skips"), sampleSkips);
+    trace(T_WEB,14);
+    out.field(F("starttime"), programStartTime);
+    trace(T_WEB,14);
+    out.field(F("currenttime"), timeValid ? UTCtime() : uint32_t(0));
+    trace(T_WEB,14);
+    out.field(F("runseconds"), monotonicMillis() / 1000);
+    out.field(F("wifi_restarts"), wifiRestarts);
+    trace(T_WEB,14);
+    out.field(F("stack"), ESP.getFreeHeap());
+    trace(T_WEB,14);
+    out.field(F("version"), IOTAWATT_VERSION);
+    out.field(F("build"), Boot::ledger.build);
+    out.field(F("product"), IOTAWATT_PRODUCT);
+    trace(T_WEB,14);
+    out.field(F("frequency"), frequency);
+    trace(T_WEB,14);
+    out.field(F("lowbat"), RTClowBat);
+    out.field(F("rtc_ok"), RTCrunning);
+    out.field(F("rtc_lowbat"), RTClowBat);
+    const auto& clock = timeStatus();
+    out.field(F("time_source"), timeSourceName(clock.source));
+    out.field(F("time_conflict"), clock.conflict);
+    out.field(F("log_ahead"), clock.ahead);
+    if(monotonicMillis() < clock.step.expires){
+      out.object(F("time_step"));
+      out.field(F("when"), clock.step.when);
+      out.field(F("delta"), clock.step.delta);
+      out.field(F("source"), timeSourceName(clock.step.source));
+      out.close('}');
+    } else out.field(F("time_step"), nullptr);
+    out.field(F("time_valid"), timeValid);
+    out.field(F("ntp_synced"), ntpSynced);
+    out.field(F("sd_ok"), hasSD);
+    out.field(F("log_failed"), logFailed);
+    out.field(F("log_pending"), Boot::progress.logPending);
+    if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);
+    else out.field(F("log_age_s"), nullptr);
+    out.field(F("safe_mode"), Boot::ledger.tier != Boot::Normal);
+    out.field(F("tier"), uint8_t(Boot::ledger.tier));
+    out.field(F("crash_streak"), Boot::ledger.streak);
+    emitBootStats(out, Boot::ledger);
+    if(Boot::previous.magic){
+      out.object(F("previous_boot"));
+      emitBootStats(out, Boot::previous);
+      out.close('}');
+    }
+    out.close('}');
+  }
+  if(!out.check()) return;
+
+  if(server.hasArg(F("inputs"))){
+    trace(T_WEB,15);
+    out.array(F("inputs"));
+    for(int i=0; i<maxInputs; i++){
+      if(inputChannel[i]->isActive()){
+        if(!out.object()) return;
+        out.field(F("channel"), inputChannel[i]->_channel);
+        if(inputChannel[i]->_sampleFault != SampleOK)
+          out.field(F("sample_fault"), uint8_t(inputChannel[i]->_sampleFault));
+        // The stats window can still contain the pre-outage reading.
+        bool off = inputChannel[i]->_sampleFault == NoVoltage;
+        if(inputChannel[i]->_type == channelTypeVoltage){
+          out.field(F("Vrms"), off ? 0.0 : statRecord.accum1[i]);
+          out.field(F("Hz"), off ? 0.0 : statRecord.accum2[i]);
+          out.field(F("phase"), inputChannel[i]->getPhase(inputChannel[i]->dataBucket.volts));
+        }
+        else if(inputChannel[i]->_type == channelTypePower){
+          if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
+          double watts = off ? 0.0 : statRecord.accum1[i];
+          if(isfinite(watts)){
+            char wbuf[40];
+#ifdef IOTAWATT_HOST_TEST
+            snprintf(wbuf, sizeof wbuf, "%.0f", watts);
+#else
+            // Match ESP8266 String(double, 0) -> dtostrf(watts, 2, 0, buf) byte-for-byte.
+            if(fabs(watts) < 1e30) dtostrf(watts, 2, 0, wbuf);
+            else snprintf_P(wbuf, sizeof wbuf, PSTR("%.0f"), watts);
+#endif
+            out.field(F("Watts"), wbuf);
+          } else out.field(F("Watts"), nullptr);
+          double pf = off ? 0.0 : statRecord.accum2[i];
+          if(pf != 0){
+            pf = watts / pf;
+          }
+          out.field(F("Pf"), pf);
+          if(inputChannel[i]->_reversed){
+            out.field(F("reversed"), true);
+          }
+          double volts = inputChannel[inputChannel[i]->_vchannel]->dataBucket.volts;
+          double amps = (volts < 50) ? 0 : inputChannel[i]->dataBucket.VA / volts;
+          out.field(F("phase"), inputChannel[i]->getPhase(amps));
+          out.field(F("lastphase"), inputChannel[i]->_lastPhase);
+        }
+        out.close('}');
+      }
+    }
+    out.close(']');
+  }
+
+  if(server.hasArg(F("outputs"))){
+    trace(T_WEB,16);
+    out.array(F("outputs"));
+    Script* script = outputs->first();
+    statRecord.UNIXtime = UTCtime();
+    statRecord.logHours = 1;
+    while(script){
+      trace(T_WEB,16,1);
+      if(!out.object()) return;
+      out.field(F("name"), script->name());
+      out.field(F("units"), script->getUnits());
+      if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
+      else out.field(F("value"), script->run(nullptr, &statRecord));
+      out.close('}');
+      script = script->next();
+    }
+    out.close(']');
+    trace(T_WEB,16,2);
+  }
+
+  if(server.hasArg(F("uploaders"))){
+    JsonDocument jsonDoc;
+    out.array(F("uploaders"));
+    auto emit = [&](auto* uploader){
+      if(!out.object()) return false;
+      JsonObject status = jsonDoc.to<JsonObject>();
+      uploader->getStatusJson(status);
+      if(!out.members(jsonDoc)) return false;
+      out.close('}');
+      return true;
+    };
+    for(char** name = get_uploader_list(); *name; ++name){
+      Uploader* uploader = get_uploader_instance(*name);
+      if(uploader && !emit(uploader)) return;
+    }
+    if(PVoutput && !emit(PVoutput)) return;
+    out.close(']');
+  }
+
+  if(server.hasArg(F("datalogs"))){
+    out.array(F("datalogs"));
+    auto emit = [&](const char* id, IotaLog& data){
+      if(!out.object()) return false;
+      out.field(F("id"), id);
+      out.field(F("firstkey"), data.firstKey());
+      out.field(F("lastkey"), data.lastKey());
+      out.field(F("size"), data.fileSize());
+      out.field(F("interval"), data.interval());
+      out.close('}');
+      return true;
+    };
+    if(!emit("Current", Current_log) || !emit("History", History_log)) return;
+    for(Script* script = integrations->first(); script; script = script->next()){
+      integrator* intgr = (integrator*)script->getParm();
+      IotaLog* data = intgr ? intgr->get_log() : nullptr;
+      if(data && !emit(script->name(), *data)) return;
+    }
+    out.close(']');
+  }
+
+  if(hasSD && server.hasArg(F("wifi"))){
+    trace(T_WEB,19,1);
+    out.object(F("wifi"));
+    out.field(F("connecttime"), timeValid ? wifiConnectTime : uint32_t(0));
+    if(wifiConnectTime){
+      out.field(F("SSID"), WiFi.SSID());
+      char ipBuf[16];
+      formatIPv4(WiFi.localIP(), ipBuf);
+      out.field(F("IP"), ipBuf);
+      const IPAddress ap = wifiPortalActive() ? IPAddress(setupIP) : wifiSetupAddress(WiFi.localIP(), WiFi.subnetMask());
+      if(uint32_t(ap)){
+        formatIPv4(ap, ipBuf);
+        out.field(F("setupIP"), ipBuf);
+      }
+      out.field(F("channel"), WiFi.channel());
+      out.field(F("RSSI"), WiFi.RSSI());
+      out.field(F("mac"), WiFi.macAddress());
+    }
+    out.close('}');
+  }
+
+  if(server.hasArg(F("passwords"))){
+    trace(T_WEB,19,2);
+    out.object(F("passwords"));
+    out.field(F("admin"), adminH1 != nullptr);
+    out.field(F("user"), userH1 != nullptr);
+    out.field(F("localAccess"), localAccess);
+    out.close('}');
+  }
+  if(!out.check()) return;
   out.close('}');
   out.finish();
 }
@@ -1502,9 +1647,7 @@ void handleGetFeedList(){
   out.write('[');
   auto feed = [&](const char* prefix, auto tag, const char* name){
     if(!out.object()) return false;
-    String id(prefix);
-    if(!id.concat(name)) return out.abort();
-    out.field(F("id"), id);
+    out.fieldConcat(F("id"), prefix, name);
     out.field(F("tag"), tag);
     out.field(F("name"), name);
     out.close('}');
@@ -1522,10 +1665,10 @@ void handleGetFeedList(){
   for(Script* script = outputs ? outputs->first() : nullptr; script; script = script->next()){
     const char* name = script->name();
     if(strchr(name, ' ')) continue;
-    String units = script->getUnits();
-    if(units.equalsIgnoreCase("volts")){
+    const char* units = script->getUnits();
+    if(units && strcasecmp(units, "volts") == 0){
       if(!feed("OV", F("Voltage"), name)) return;
-    } else if(units.equalsIgnoreCase("watts")){
+    } else if(units && strcasecmp(units, "watts") == 0){
       if(!feed("OP", F("Power"), name) || !feed("OE", F("Energy"), name)) return;
     } else if(!feed("OO", F("Outputs"), name)) return;
   }

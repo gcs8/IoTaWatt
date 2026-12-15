@@ -1591,6 +1591,55 @@ static void test_torn_message_rename(){
   TEST_ASSERT_EQUAL(4,server.contentLength);
 }
 
+static void test_status_stream_matches_arduinojson(void){
+  auto compare = [](auto val, const char* label){
+    JsonDocument doc;
+    doc.set(val);
+    std::string ref;
+    serializeJson(doc, ref);
+    server.reset();
+    {
+      StatusStream out;
+      TEST_ASSERT_TRUE(out.begin(appJson_P));
+      out.scalar(val);
+      out.finish();
+    }
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(ref.c_str(), server.content.c_str(), label);
+  };
+  compare(nullptr, "nullptr");
+  compare(true, "true");
+  compare(false, "false");
+  compare((const char*)nullptr, "null_cstr");
+  compare("", "empty");
+  compare("plain ASCII 0123456789", "plain");
+  compare("quote\"backslash\\ctrl\b\f\n\r\tend", "escapes");
+  compare("utf8: café ⚡ 日本語", "utf8");
+  compare(F("flash\"key\\tab\tline\n"), "flash_string");
+  compare(String("str\"val\\\r\n"), "arduino_string");
+  // All 255 non-NUL byte values must match ArduinoJson 7.4.3 byte-for-byte.
+  std::string allBytes;
+  for(int c = 1; c < 256; ++c) allBytes.push_back(char(c));
+  compare(allBytes.c_str(), "all_255_bytes");
+  compare(int8_t(-128), "int8_min");
+  compare(int8_t(127), "int8_max");
+  compare(uint8_t(0), "uint8_0");
+  compare(uint8_t(255), "uint8_255");
+  compare(int16_t(-32768), "int16_min");
+  compare(int32_t(INT32_MIN), "int32_min");
+  compare(int32_t(INT32_MAX), "int32_max");
+  compare(uint32_t(0), "uint32_0");
+  compare(uint32_t(UINT32_MAX), "uint32_max");
+  compare(int64_t(INT64_MIN), "int64_min");
+  compare(int64_t(INT64_MAX), "int64_max");
+  compare(uint64_t(UINT64_MAX), "uint64_max");
+  for(float fv : {0.0f, -0.0f, 1.0f, -1.0f, 59.96f, 643.25f, 39.75f, 0.1234567f, 1e-6f, 1e12f, NAN, INFINITY, -INFINITY}){
+    compare(fv, "float");
+  }
+  for(double dv : {0.0, -0.0, -0.4, -0.5, 0.5, 0.9, 1.5, 120.5, 999999.9, 0.123456789, 1e-9, 1e15, double(NAN), double(INFINITY), -double(INFINITY)}){
+    compare(dv, "double");
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1608,6 +1657,7 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_status_stream_matches_arduinojson);
   RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
   RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_graph_progress_and_continuation);
