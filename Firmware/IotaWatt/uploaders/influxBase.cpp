@@ -1,5 +1,6 @@
 #include "influxBase.h"
 #include "influxEscape.h"
+#include <memory>
 #include <new>
 
 // asyncHTTPrequest takes ownership of the body at send(), with no producer
@@ -89,12 +90,10 @@ size_t influxBase::formatPoint(char* dst, size_t cap, Script* script, double val
 }
 
 bool influxBase::point(String& line, Script* script, double value, uint32_t key, bool heap){
-    if(!_rowBuf){
-        _rowBuf = new (std::nothrow) char[writeBytes];
-        if(!_rowBuf) return false;
-    }
-    size_t n = formatPoint(_rowBuf, writeBytes, script, value, key, heap);
-    return n > 0 && n <= writeBytes && line.concat(_rowBuf, n);
+    std::unique_ptr<char[]> buf(new (std::nothrow) char[writeBytes]);
+    if(!buf) return false;
+    size_t n = formatPoint(buf.get(), writeBytes, script, value, key, heap);
+    return n > 0 && n <= writeBytes && line.concat(buf.get(), n);
 }
 
 // An isolated field or daily probe can advance server discovery even for
@@ -125,19 +124,27 @@ influxBase::Rejected* influxBase::rejected(unsigned field){
 uint32_t influxBase::probe(Rejected& bad, const char* line, size_t len){
     if(reqData.write((const uint8_t*)line, len) != len) return retryBuild();
     _probe = &bad;
+    _oomLogged = false;
     freeRecords();
-    HTTPPost(writeEndpoint(), checkWrite_s, "text/plain");
+    HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
     return 1;
 }
 
 uint32_t influxBase::handle_write_s(){
     if(_stop){ stop(); return 1; }
-    if(!_rowBuf) return retryBuild();
     if(!oldRecord){
         if(!dataForPost() && !_skip && !_isolateThrough) return UTCtime() + 1;
         if(uint32_t retry = openRecords()) return retry;
         _lastPost = _lastSent;
         _postSkip = 0;
+    }
+    std::unique_ptr<char[]> rowBuf(new (std::nothrow) char[writeBytes]);
+    if(!rowBuf){
+        if(!_oomLogged){
+            log("%s: out of memory allocating write buffer", _id);
+            _oomLogged = true;
+        }
+        return retryBuild();
     }
     size_t limit = writeBytes;
     // One rejected field at a time while diagnosing a mixed batch. Omit
@@ -150,9 +157,9 @@ uint32_t influxBase::handle_write_s(){
         heapFree = ESP.getFreeHeap();
         heapTime = UTCtime();
         if(heapDue){
-            size_t n = formatPoint(_rowBuf, writeBytes, _outputs->first(), heapFree, heapTime, true);
+            size_t n = formatPoint(rowBuf.get(), writeBytes, _outputs->first(), heapFree, heapTime, true);
             if(!n || n > writeBytes) return retryBuild();
-            return probe(_heapReject, _rowBuf, n);
+            return probe(_heapReject, rowBuf.get(), n);
         }
         size_t n = formatPoint(nullptr, 0, _outputs->first(), heapFree, heapTime, true);
         if(!n) return retryBuild();
@@ -184,14 +191,14 @@ uint32_t influxBase::handle_write_s(){
             double value = script->run(oldRecord, newRecord);
             if(!isfinite(value)) continue;
             size_t avail = writeBytes - rowLen;
-            size_t n = formatPoint(_rowBuf + rowLen, avail, script, value, key, false);
+            size_t n = formatPoint(rowBuf.get() + rowLen, avail, script, value, key, false);
             if(!n || n > writeBytes) return retryBuild();
             if(bad){
                 if(n > avail){
-                    formatPoint(_rowBuf, writeBytes, script, value, key, false);
-                    return probe(*bad, _rowBuf, n);
+                    formatPoint(rowBuf.get(), writeBytes, script, value, key, false);
+                    return probe(*bad, rowBuf.get(), n);
                 }
-                return probe(*bad, _rowBuf + rowLen, n);
+                return probe(*bad, rowBuf.get() + rowLen, n);
             }
             if(n > limit){ heapLen = 0; limit = writeBytes; }
             if(reqData.available() + rowLen + n > limit || (isolate && rowLen)){
@@ -204,7 +211,7 @@ uint32_t influxBase::handle_write_s(){
         }
         if(full && reqData.available()) break;
         if(!rowLen) continue;
-        if(reqData.write((const uint8_t*)_rowBuf, rowLen) != rowLen){
+        if(reqData.write((const uint8_t*)rowBuf.get(), rowLen) != rowLen){
             return retryBuild();
         }
         _postKey = key;
@@ -215,6 +222,7 @@ uint32_t influxBase::handle_write_s(){
     if(!reqData.available()){
         // Keep the scan position across an all-missing run, but not the
         // two log records while waiting for the next sample.
+        _oomLogged = false;
         _resumeAfter = _lastSent;
         _resume = newRecord->UNIXtime;
         freeRecords();
@@ -222,13 +230,15 @@ uint32_t influxBase::handle_write_s(){
     }
     _sentHeap = heapLen && reqData.available() + heapLen <= writeBytes;
     if(_sentHeap){
-        size_t n = formatPoint(_rowBuf, writeBytes, _outputs->first(), heapFree, heapTime, true);
-        if(n != heapLen || reqData.write((const uint8_t*)_rowBuf, n) != n){
+        size_t n = formatPoint(rowBuf.get(), writeBytes, _outputs->first(), heapFree, heapTime, true);
+        if(n != heapLen || reqData.write((const uint8_t*)rowBuf.get(), n) != n){
             return retryBuild();
         }
     }
     freeRecords();
-    HTTPPost(writeEndpoint(), checkWrite_s, "text/plain");
+    rowBuf.reset();
+    _oomLogged = false;
+    HTTPPost(writeEndpoint().c_str(), checkWrite_s, "text/plain");
     return 1;
 }
 
@@ -404,13 +414,12 @@ bool influxBase::configLineProtocol(JsonObject& config){
     _outputs->sort([this](Script* a, Script* b)->int {
         return strcmp(varStr(_measurement, a).c_str(), varStr(_measurement, b).c_str());
     });
-    if(!_rowBuf) _rowBuf = new (std::nothrow) char[writeBytes];
-    if(!_rowBuf) return false;
     discardRequest();
     _state = initialize_s;
     _readRetry.reset();
     _lastSent = _resume = _isolateThrough = _skip = _bad = _failures = 0;
     _probe = nullptr;
+    _oomLogged = false;
     _heapReject = {};
     for(auto& bad : _rejected) bad = {};
     return true;

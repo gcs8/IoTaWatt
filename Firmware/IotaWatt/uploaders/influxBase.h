@@ -22,8 +22,6 @@ class influxBase : public Uploader
             :_tagSet(nullptr)
             ,_measurement(nullptr)
             ,_fieldKey(nullptr)
-            ,_writeEndpoint(nullptr)
-            ,_rowBuf(nullptr)
             ,_heap(false)
             ,_traceModule(traceModule)
             {}
@@ -32,8 +30,6 @@ class influxBase : public Uploader
         virtual ~influxBase(){
             delete[] _measurement;
             delete[] _fieldKey;
-            delete[] _writeEndpoint;
-            delete[] _rowBuf;
             delete _tagSet;
         }
 
@@ -57,8 +53,6 @@ class influxBase : public Uploader
 
         char *_measurement;
         char *_fieldKey;
-        char *_writeEndpoint;
-        char *_rowBuf;
         uint32_t _skipKey = 0, _postKey = 0, _isolateThrough = 0;
         unsigned _skip = 0, _postSkip = 0;
         uint8_t _failures = 0, _bad = 0;
@@ -69,6 +63,7 @@ class influxBase : public Uploader
         struct Rejected { unsigned field; uint32_t retry; } _rejected[8]{}, _heapReject{};
         Rejected* _probe = nullptr;
         bool _sentHeap = false;
+        bool _oomLogged = false;
         Rejected* rejected(unsigned field);
         uint32_t probe(Rejected& bad, const char* line, size_t len);
         void discardRequest();
@@ -83,7 +78,7 @@ class influxBase : public Uploader
         const uint8_t _traceModule;                         // T_influx1 or T_influx2
 
         uint32_t handle_write_s();                          // build the line protocol and post it
-        const char* writeEndpoint() const { return _writeEndpoint ? _writeEndpoint : ""; }
+        virtual String writeEndpoint() = 0;                 // where handle_write_s posts
         bool configLineProtocol(JsonObject& config);        // the shared settings; sorts the outputs
         String varStr(const char *in, Script *script);      // $device, $name, $units substituted
 };

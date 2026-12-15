@@ -285,8 +285,13 @@ void logBench(){
       "\"tagset\":[{\"key\":\"channel\",\"value\":\"$name\"}],"
       "\"outputs\":[{\"name\":\"Deep 9\",\"units\":\"Watts\","
       "\"script\":\"((((((((@1+#1)+#1)+#1)+#1)+#1)+#1)+#1)+#1)\"}]}";
-    String cfg(FPSTR(kCfg));
-    bool cfgOk = writer.config(cfg.c_str());
+    uint32_t heapBefore = ESP.getFreeHeap();
+    bool cfgOk = false;
+    {
+      String cfg(FPSTR(kCfg));
+      cfgOk = writer.config(cfg.c_str());
+    }
+    uint32_t heapIdle = ESP.getFreeHeap();
     size_t bodyLen = 0;
     measure("influx.write.deep9", 16, [&]{
       if(!cfgOk) return false;
@@ -301,7 +306,8 @@ void logBench(){
     String body = writer.peekBody();
     bool bodyOk = body.indexOf("=378.00 ") > 0 && body.indexOf("heap,channel=Deep\\ 9 value=") > 0;
     if(!bodyOk) ++failures;
-    Serial.printf_P(PSTR("OUTPUT,influx.write.deep9=%u,bodyOk=%u\n"), unsigned(bodyLen), unsigned(bodyOk));
+    Serial.printf_P(PSTR("OUTPUT,influx.write.deep9=%u,bodyOk=%u,heapBefore=%u,heapIdle=%u\n"),
+        unsigned(bodyLen), unsigned(bodyOk), unsigned(heapBefore), unsigned(heapIdle));
   }
   Current_log.end();
 }

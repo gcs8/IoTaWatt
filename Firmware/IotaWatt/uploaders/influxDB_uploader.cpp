@@ -139,6 +139,19 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
 }
 
 /*****************************************************************************************
+ *          writeEndpoint(): where influxBase::handle_write_s() posts
+ * **************************************************************************************/
+String influxDB_uploader::writeEndpoint(){
+    String endpoint = "/write?precision=s&db=";
+    endpoint += urlEncode(_database);           // B136: the names go in a URL: a space or & broke the request
+    if(_retention){
+        endpoint += "&rp=";
+        endpoint += urlEncode(_retention);
+    }
+    return endpoint;
+}
+
+/*****************************************************************************************
  *          setRequestHeaders()
  * **************************************************************************************/
 void influxDB_uploader::setRequestHeaders(){
@@ -178,15 +191,6 @@ bool influxDB_uploader::configCB(JsonObject& config){
     _retention = charstar(jStr(config[F("retp")]));
     if(!_database || strlen(_database) > 128 || (_retention && strlen(_retention) > 128)) return false;
     if( ! configLineProtocol(config)) return false;
-
-    String endpoint = "/write?precision=s&db=";
-    endpoint += urlEncode(_database);           // B136: the names go in a URL: a space or & broke the request
-    if(_retention){
-        endpoint += "&rp=";
-        endpoint += urlEncode(_retention);
-    }
-    delete[] _writeEndpoint;
-    _writeEndpoint = charstar(endpoint.c_str());
 
     // If port wasn't specified, set influxDB_v1 default port.
 

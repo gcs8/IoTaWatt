@@ -51,8 +51,9 @@ void setUp(void){
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
   ESP.randomCalls = 0; ESP.randomFill = hostFillRandom;
+  failNothrowAlloc = -1;
 }
-void tearDown(void){}
+void tearDown(void){ failNothrowAlloc = -1; }
 
 // Run the uploader's service until n requests have been made (or a step limit).
 static void runUntil(serviceBlock* sb, size_t requests, int maxSteps = 5000){
@@ -1014,21 +1015,119 @@ static void test_influx_zero_alloc_line_protocol_parity(){
     String want = u.refBuild(&s, 628.75, 1700000000u, heap);
     TEST_ASSERT_EQUAL_STRING(want.c_str(), got.c_str());
   }
-  // point(String&) still propagates String::concat failure cleanly.
+  // point(String&) still propagates String::concat and nothrow buffer allocation failures cleanly.
   String failLine;
   String::failConcat = 0;
   TEST_ASSERT_FALSE(u.build(failLine, &s, 628.75, 1700000000u, false));
   String::failConcat = -1;
+  failNothrowAlloc = 0;
+  TEST_ASSERT_FALSE(u.build(failLine, &s, 628.75, 1700000000u, false));
+  failNothrowAlloc = -1;
   delete hostServices.back(); hostServices.pop_back();
+}
 
-  // config() fails cleanly (no crash, no leak, stays unstarted) when _rowBuf allocation fails.
+static void test_influx_rowbuf_oom_backoff_and_recovery(){
+  auto countOomLogs = [](){
+    unsigned n = 0;
+    for(auto& msg : hostLog) if(msg.find("out of memory") != std::string::npos) ++n;
+    return n;
+  };
+
+  // When dataForPost() is false (already caught up), handle_write_s() returns early
+  // without attempting to allocate the per-call row buffer.
   {
-    influxDB_uploader oom;
+    influxDB_uploader idle;
+    TEST_ASSERT_TRUE(idle.config(influxV1Config().c_str()));
+    auto sb = hostServices.back();
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, Current_log.lastKey())});
+    for(int i = 0; i < 40 && idle._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, idle._state);
     failNothrowAlloc = 0;
-    TEST_ASSERT_FALSE(oom.config(cfg.c_str()));
+    uint32_t next = sb->service(sb);
+    int untouched = failNothrowAlloc;
     failNothrowAlloc = -1;
-    TEST_ASSERT_EQUAL(Uploader::initialize_s, oom._state);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + 1, next);
+    TEST_ASSERT_EQUAL_INT(0, untouched);
+    TEST_ASSERT_EQUAL_UINT(0, countOomLogs());
+    delete sb; hostServices.pop_back();
   }
+
+  hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config(1, ",\"heap\":true,\"tagset\":[{\"key\":\"site\",\"value\":\"foo\"}]").c_str()));
+  auto sb = hostServices.back();
+  for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+  for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  size_t postsBefore = hostHttpLog.size();
+
+  // Episode 1: three consecutive null row-buffer allocations back off exponentially
+  // (10s, 20s, 40s) and log at most once across the entire backoff episode.
+  for(uint32_t expectedDelay : {10u, 20u, 40u}){
+    failNothrowAlloc = 0;
+    uint32_t next = sb->service(sb);
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + expectedDelay, next);
+    TEST_ASSERT_EQUAL_UINT(postsBefore, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_UINT(1, countOomLogs());
+    hostUTC = next;
+  }
+
+  // Recovery: complete two consecutive POSTs and verify every interval is delivered
+  // in strict sequence with no lost or duplicated rows.
+  uint32_t expectedTs = T0 + 10;
+  auto verifyPostBody = [&](const std::string& body){
+    auto L = lines(body);
+    TEST_ASSERT_TRUE(L.size() >= 3);
+    size_t dataLines = L.size();
+    if(L.back().find("heap,site=foo value=") == 0) --dataLines;
+    TEST_ASSERT_TRUE(dataLines >= 2 && (dataLines % 2) == 0);
+    for(size_t i = 0; i < dataLines; i += 2){
+      char wantMain[128], wantVolts[128];
+      snprintf(wantMain, sizeof wantMain, "Main,site=foo value=%.2f %u", wattsAt(expectedTs), expectedTs);
+      snprintf(wantVolts, sizeof wantVolts, "Volts,site=foo value=120.00 %u", expectedTs);
+      TEST_ASSERT_EQUAL_STRING(wantMain, L[i].c_str());
+      TEST_ASSERT_EQUAL_STRING(wantVolts, L[i + 1].c_str());
+      expectedTs += 10;
+    }
+  };
+
+  for(int batch = 0; batch < 2; ++batch){
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, hostHttpLog.size() + 1);
+    verifyPostBody(hostHttpLog.back().body);
+    for(int i = 0; i < 10 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  }
+  uint32_t afterTwoPosts = expectedTs;
+  TEST_ASSERT_TRUE(afterTwoPosts > T0 + 50);
+
+  // Episode 2: yield mid-batch on bingoTime (with oldRecord open), then hit two
+  // consecutive null row-buffer allocations on continuation ticks. retryBuild() must
+  // flush any partial batch, log once for this new episode, back off cleanly, and
+  // recover without losing or duplicating a single row.
+  {
+    struct Guard { ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; } } guard;
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(10, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+  }
+  for(uint32_t expectedDelay : {10u, 20u}){
+    failNothrowAlloc = 0;
+    uint32_t next = sb->service(sb);
+    failNothrowAlloc = -1;
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + expectedDelay, next);
+    TEST_ASSERT_EQUAL_UINT(2, countOomLogs());
+    hostUTC = next;
+  }
+
+  hostHttpReplies.push_back({204, ""});
+  runUntil(sb, hostHttpLog.size() + 1);
+  verifyPostBody(hostHttpLog.back().body);
+  TEST_ASSERT_TRUE(expectedTs > afterTwoPosts);
+  TEST_ASSERT_FALSE(logged("skipping rejected"));
 }
 
 static void test_influx_bad_revision_stays_stopped(){
@@ -1233,6 +1332,7 @@ int main(int, char**){
   RUN_TEST(test_influx_restart_after_probe);
   RUN_TEST(test_influx_point_oom);
   RUN_TEST(test_influx_zero_alloc_line_protocol_parity);
+  RUN_TEST(test_influx_rowbuf_oom_backoff_and_recovery);
   RUN_TEST(test_influx_empty_expansion);
   RUN_TEST(test_influx_bad_revision_stays_stopped);
   RUN_TEST(test_influx_422_backlog);
