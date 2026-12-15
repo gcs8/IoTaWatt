@@ -1,31 +1,38 @@
 #pragma once
+#include <memory>
+#include "webGuard.h"
 
 // Single-write coalesced HTTP stream (headers + chunk framing + payload +
-// optional terminating chunk in <= 1408 B frames, fitting TCP_MSS=1460 and
+// optional terminating chunk in <= 1024 B frames, fitting TCP_MSS=1460 and
 // < TCP_SND_BUF/2=1460) with TCP_NODELAY enabled for the transfer.
+// Allocates the coalescing buffer transiently on the heap only when
+// ESP.getMaxFreeBlockSize() leaves comfortable headroom above WEB_GUARD_MIN_HEAP;
+// otherwise falls back to main's 256 B stack buffer with zero heap spend.
 // The core's sendContent() ignores short writes; WebStream owns framing
 // through the last byte so only a complete response can end with a zero chunk.
 class WebStream {
-  static constexpr size_t staticCap = 1408;
+  static constexpr size_t heapCap = 1024;
+  static constexpr size_t stackCap = 256;
+  static constexpr uint32_t heapHeadroom = 2048; // headroom above WEB_GUARD_MIN_HEAP after alloc
   static constexpr size_t prefixReserve = 6;   // up to "ffff\r\n"
   static constexpr size_t trailerReserve = 7;  // "\r\n0\r\n\r\n"
   static constexpr size_t maxHeaderStage = 512;
-  inline static uint8_t sharedBuf[staticCap];
-  inline static bool sharedInUse = false;
 
-  uint8_t fallbackBuf[64];
-  uint8_t* buf;
-  size_t bufCap;
-  bool ownsShared;
+  std::unique_ptr<uint8_t[]> heapBuf;
+  uint8_t stackBuf[stackCap];
+  uint8_t* buf = stackBuf;
+  size_t bufCap = stackCap;
   unsigned long savedTimeout = server.client().getTimeout();
   bool savedNoDelay = server.client().getNoDelay();
   bool chunked = false;
   size_t pendingHeader = 0;
 
-  bool part(const void* data, size_t len){
+  bool part(const void* data, size_t len, bool final = false){
 #ifdef IOTAWATT_BENCH
-    extern bool benchSink(const void*, size_t);
-    if(benchSink(data, len)) return true;
+    extern bool benchSink(const void*, size_t, bool);
+    if(benchSink(data, len, final)) return true;
+#else
+    (void)final;
 #endif
     // Only time a pending write. Producing the next chunk (SD seeks etc.)
     // isn't a stalled peer. Every completed write earns a fresh deadline.
@@ -48,28 +55,16 @@ protected:
 
 public:
   static constexpr uint32_t budget = 3000;
-  static constexpr size_t maxFrameBytes = staticCap;
+  static constexpr size_t maxFrameBytes = heapCap;
   bool stalled = false;
 
-  WebStream(){
-    if(!sharedInUse){
-      sharedInUse = true;
-      ownsShared = true;
-      buf = sharedBuf;
-      bufCap = staticCap;
-    } else {
-      ownsShared = false;
-      buf = fallbackBuf;
-      bufCap = sizeof fallbackBuf;
-    }
-  }
+  WebStream() = default;
   WebStream(const WebStream&) = delete;
   WebStream& operator=(const WebStream&) = delete;
   ~WebStream(){
     auto& client = server.client();
     client.setNoDelay(savedNoDelay);
     client.setTimeout(savedTimeout);
-    if(ownsShared) sharedInUse = false;
   }
 
   bool ok() const { return !failed; }
@@ -87,15 +82,22 @@ public:
     String header;
     chunked = server.streamHeader(header, type);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    if(ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
+      heapBuf.reset(new (std::nothrow) uint8_t[heapCap]);
+      if(heapBuf){
+        buf = heapBuf.get();
+        bufCap = heapCap;
+      }
+    }
     server.client().setNoDelay(true);
     const size_t hLen = header.length();
     const size_t overhead = chunked ? (prefixReserve + trailerReserve + 16) : 16;
-    if(hLen <= maxHeaderStage && hLen + overhead <= bufCap){
+    if(heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
       memcpy(buf, header.c_str(), hLen);
       pendingHeader = hLen;
       return true;
     }
-    return part(header.c_str(), hLen);
+    return part(header.c_str(), hLen, false);
   }
 
   size_t payloadOffset() const {
@@ -119,15 +121,15 @@ public:
     if(!chunked){
       const size_t total = hLen + len;
       pendingHeader = 0;
-      if(total && !part(buf, total)) return false;
+      if(total && !part(buf, total, final)) return false;
       if(final) server.client().stop(budget);
       return true;
     }
     if(!len){
       pendingHeader = 0;
-      if(!final) return hLen ? part(buf, hLen) : true;
+      if(!final) return hLen ? part(buf, hLen, false) : true;
       memcpy(buf + hLen, "0\r\n\r\n", 5);
-      return part(buf, hLen + 5);
+      return part(buf, hLen + 5, true);
     }
     char pfx[12];
     int pLen = snprintf_P(pfx, sizeof pfx, PSTR("%x\r\n"), unsigned(len));
@@ -143,7 +145,7 @@ public:
       tailPos += 5;
     }
     pendingHeader = 0;
-    return part(buf + gap, tailPos - gap);
+    return part(buf + gap, tailPos - gap, final);
   }
 
   bool flush(){

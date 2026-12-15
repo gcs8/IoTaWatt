@@ -85,7 +85,7 @@ void authDecide(const char* method, const String& path, const String& authorizat
   if(authDebug) Serial.printf_P(PSTR("Auth: header %s\n"), authorization.c_str());
   const char* authPtr = authorization.c_str();
   const size_t authLen = authorization.length();
-  if(authLen < 7 || memcmp(authPtr, "Digest ", 7) != 0) return;
+  if(authLen < 7 || memcmp_P(authPtr, PSTR("Digest "), 7) != 0) return;
 
   AuthSpan _username, _realm, _nonce, _uri, _response, _nc, _cnonce, _qop;
   const char* req = authPtr + 7;
@@ -121,14 +121,14 @@ void authDecide(const char* method, const String& path, const String& authorizat
       val = {req + valStart, valEnd - valStart};
     }
     const char* key = req + keyStart;
-    if(keyLen == 8 && memcmp(key, "username", 8) == 0 && _username.empty()) _username = val;
-    else if(keyLen == 5 && memcmp(key, "realm", 5) == 0 && _realm.empty()) _realm = val;
-    else if(keyLen == 5 && memcmp(key, "nonce", 5) == 0 && _nonce.empty()) _nonce = val;
-    else if(keyLen == 3 && memcmp(key, "uri", 3) == 0 && _uri.empty()) _uri = val;
-    else if(keyLen == 8 && memcmp(key, "response", 8) == 0 && _response.empty()) _response = val;
-    else if(keyLen == 2 && memcmp(key, "nc", 2) == 0 && _nc.empty()) _nc = val;
-    else if(keyLen == 6 && memcmp(key, "cnonce", 6) == 0 && _cnonce.empty()) _cnonce = val;
-    else if(keyLen == 3 && memcmp(key, "qop", 3) == 0 && _qop.empty()) _qop = val;
+    if(keyLen == 8 && memcmp_P(key, PSTR("username"), 8) == 0 && _username.empty()) _username = val;
+    else if(keyLen == 5 && memcmp_P(key, PSTR("realm"), 5) == 0 && _realm.empty()) _realm = val;
+    else if(keyLen == 5 && memcmp_P(key, PSTR("nonce"), 5) == 0 && _nonce.empty()) _nonce = val;
+    else if(keyLen == 3 && memcmp_P(key, PSTR("uri"), 3) == 0 && _uri.empty()) _uri = val;
+    else if(keyLen == 8 && memcmp_P(key, PSTR("response"), 8) == 0 && _response.empty()) _response = val;
+    else if(keyLen == 2 && memcmp_P(key, PSTR("nc"), 2) == 0 && _nc.empty()) _nc = val;
+    else if(keyLen == 6 && memcmp_P(key, PSTR("cnonce"), 6) == 0 && _cnonce.empty()) _cnonce = val;
+    else if(keyLen == 3 && memcmp_P(key, PSTR("qop"), 3) == 0 && _qop.empty()) _qop = val;
   }
   if(_realm.empty() || _nonce.empty() || _uri.empty() || _response.empty() || _cnonce.empty()) {
     if(authDebug) Serial.printf_P(PSTR("Auth: required parameters missing.\n"));
@@ -139,7 +139,7 @@ void authDecide(const char* method, const String& path, const String& authorizat
         // and a captured response can't be replayed with new nc values. The response must be for this
         // request's path (the uri's part before '?') and this device's realm.
 
-  if(!_qop.equals("auth", 4)) return;
+  if(_qop.len != 4 || memcmp_P(_qop.ptr, PSTR("auth"), 4) != 0) return;
   const char* qmark = static_cast<const char*>(memchr(_uri.ptr, '?', _uri.len));
   const size_t uriPathLen = qmark ? size_t(qmark - _uri.ptr) : _uri.len;
   if(uriPathLen != path.length() || memcmp(_uri.ptr, path.c_str(), uriPathLen) != 0) return;
@@ -147,11 +147,11 @@ void authDecide(const char* method, const String& path, const String& authorizat
 
   char h1Hex[33];
   authWho who;
-  if(_username.equals("admin", 5)){
+  if(_username.len == 5 && memcmp_P(_username.ptr, PSTR("admin"), 5) == 0){
     bin2hex(adminH1, 16, h1Hex);
     who = authWhoAdmin;
   }
-  else if(_username.equals("user", 4) && userH1){
+  else if(_username.len == 4 && memcmp_P(_username.ptr, PSTR("user"), 4) == 0 && userH1){
     bin2hex(userH1, 16, h1Hex);
     who = authWhoUser;
   }
