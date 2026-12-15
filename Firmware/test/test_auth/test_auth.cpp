@@ -526,9 +526,90 @@ static void test_corrupt_pair_locks(){ corruptPasswords(false,true); }
 static void test_corrupt_pair_ignores_legacy(){ corruptPasswords(true,true); }
 static void test_corrupt_newest_cannot_revive_password(){ corruptPasswords(false,false); }
 
+static size_t authMallocCount = 0;
+static bool authCountMalloc = false;
+extern "C" void __sanitizer_malloc_hook(const volatile void*, size_t){
+  if(authCountMalloc) ++authMallocCount;
+}
+
+static void test_bin2hex_hex2bin_stack(void){
+  uint8_t src[48];
+  for(size_t i = 0; i < sizeof src; ++i) src[i] = uint8_t(i * 5 + 3);
+  for(size_t n : {size_t(0), size_t(1), size_t(16), size_t(32), size_t(48)}){
+    char stackHex[97];
+    bin2hex(src, n, stackHex);
+    String wrapped = bin2hex(src, n);
+    TEST_ASSERT_EQUAL_UINT32(n * 2, strlen(stackHex));
+    TEST_ASSERT_EQUAL_STRING(stackHex, wrapped.c_str());
+    uint8_t decoded[48] = {};
+    hex2bin(decoded, stackHex, n);
+    if(n) TEST_ASSERT_EQUAL_UINT8_ARRAY(src, decoded, n);
+  }
+  uint8_t upper[4] = {};
+  hex2bin(upper, "DEADBEEF", 4);
+  const uint8_t expect[4] = {0xde, 0xad, 0xbe, 0xef};
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(expect, upper, 4);
+  // Non-hex characters must not trigger signed-shift UB.
+  uint8_t bad[2] = {0xff, 0xff};
+  hex2bin(bad, "zzG!", 2);
+  const uint8_t expectBad[2] = {0x00, 0x00};
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(expectBad, bad, 2);
+}
+
+static void test_auth_decide_zero_alloc_and_rfc2617_edges(void){
+  String n = challenge();
+  Login l;
+  l.uri = "/query?select=[time.iso,Main.watts]&begin=d&end=s&group=all";
+  l.path = "/query";
+  l.nc = 1;
+  String realm(deviceName);
+  String h1 = md5(String("admin:") + realm + ":secret");
+  String h2 = md5(String("GET:") + l.uri);
+  char nc[9]; snprintf(nc, sizeof nc, "%08x", l.nc);
+  String cnonce = "0a4f113b";
+  String resp = md5(h1 + ":" + n + ":" + nc + ":" + cnonce + ":auth:" + h2);
+
+  // cnonce before nonce + quoted qop="auth" + commas/= inside uri
+  String hdr = String("Digest cnonce=\"") + cnonce + "\", username=\"admin\", realm=\"" + realm +
+               "\", uri=\"" + l.uri + "\", qop=\"auth\", nc=" + nc +
+               ", nonce=\"" + n + "\", response=\"" + resp + "\"";
+  String path(l.path);
+
+  server.reset();
+  authMallocCount = 0;
+  authCountMalloc = true;
+  authDecide("GET", path, hdr, 0);
+  authCountMalloc = false;
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, authMallocCount, "authDecide allocated heap memory");
+  TEST_ASSERT_TRUE(auth(authAdmin));
+
+  // Unclosed quote must fail cleanly with zero allocations.
+  String broken = String("Digest username=\"admin\", realm=\"") + realm + "\", nonce=\"" + n +
+                  "\", uri=\"/query, response=\"" + resp + "\", cnonce=\"" + cnonce + "\", nc=00000002, qop=auth";
+  server.reset();
+  authMallocCount = 0;
+  authCountMalloc = true;
+  authDecide("GET", path, broken, 0);
+  authCountMalloc = false;
+  TEST_ASSERT_EQUAL_UINT32(0, authMallocCount);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+
+  // Uppercase response hex rejected (matches legacy lowercase md5.toString() compare).
+  String upperResp = md5(h1 + ":" + n + ":00000002:" + cnonce + ":auth:" + h2);
+  upperResp.toUpperCase();
+  String hdrUpper = String("Digest username=\"admin\", realm=\"") + realm + "\", nonce=\"" + n +
+                    "\", uri=\"" + l.uri + "\", response=\"" + upperResp + "\", cnonce=\"" + cnonce +
+                    "\", nc=00000002, qop=auth";
+  server.reset();
+  authDecide("GET", path, hdrUpper, 0);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+}
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
+  RUN_TEST(test_bin2hex_hex2bin_stack);
+  RUN_TEST(test_auth_decide_zero_alloc_and_rfc2617_edges);
   RUN_TEST(test_password_file_keeps_its_realm);
   RUN_TEST(test_password_file_without_realm_still_loads);
   RUN_TEST(test_login_works);

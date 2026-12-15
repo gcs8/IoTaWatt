@@ -363,11 +363,12 @@ void digestBench(){
 }
 } // namespace
 
-bool benchSink(const void* data, size_t len){
+bool benchSink(const void* data, size_t len, bool final){
+  (void)data;
   if(!discard) return false;
   if(observing) observing->sample();
   bytes += len;
-  finished = len == 5 && !memcmp(data, "0\r\n\r\n", 5);
+  finished = final;
   return true;
 }
 

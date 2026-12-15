@@ -282,6 +282,35 @@ static void test_peek_headers(void){
   TEST_ASSERT_TRUE(h.complete);
   TEST_ASSERT_EQUAL_UINT32(2, h.length);
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, h.contentLength, "body lines were read as headers");
+  const char* zpad = "Content-Length: 000000000000000000000001000000\r\n\r\n";
+  h = webPeekHeaders(zpad, strlen(zpad));
+  TEST_ASSERT_TRUE(h.complete);
+  TEST_ASSERT_EQUAL_UINT32(1000000, h.contentLength);
+  const char* huge = "Content-Length: 999999999999999999999999999999\r\n\r\n";
+  h = webPeekHeaders(huge, strlen(huge));
+  TEST_ASSERT_TRUE(h.complete);
+  TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, h.contentLength);
+  const char* emptyCl = "Content-Length:  \t \r\n\r\n";
+  h = webPeekHeaders(emptyCl, strlen(emptyCl));
+  TEST_ASSERT_TRUE(h.complete);
+  TEST_ASSERT_EQUAL_UINT32(0, h.contentLength);
+  const char* malformed[] = {
+    "Content-Length: +1000000\r\n\r\n",
+    "Content-Length: -1\r\n\r\n",
+    "Content-Length: \v1000000\r\n\r\n",
+    "Content-Length: \f1\r\n\r\n",
+    "Content-Length: \v\r\n\r\n",
+    "Content-Length: \f\r\n\r\n",
+    "Content-Length: 1 2\r\n\r\n",
+    "Content-Length: 12a\r\n\r\n",
+    "Content-Length: abc\r\n\r\n",
+    "Content-Length: 1000000\r\nContent-Length: 0\r\n\r\n",
+  };
+  for(const char* hdr : malformed){
+    h = webPeekHeaders(hdr, strlen(hdr));
+    TEST_ASSERT_TRUE(h.complete);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(UINT32_MAX, h.contentLength, hdr);
+  }
 }
 
 // S37 review: a refused request's connection is closed only after what already arrived is read and dropped
@@ -310,6 +339,25 @@ static void test_early_check(void){
                                 "an upload without a login wasn't refused before its body");
   TEST_ASSERT_EQUAL_INT(1, hostDecides);
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", "Content-Length: 40\r\n\r\n"), "a POST without a login");
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", "Content-Length: 000000000000000000000001000000\r\n\r\n"),
+                                "zero-padded Content-Length must not bypass early refusal");
+  const char* malformedEarly[] = {
+    "Content-Length: +1000000\r\n\r\n",
+    "Content-Length: -1\r\n\r\n",
+    "Content-Length: \v1000000\r\n\r\n",
+    "Content-Length: \f1\r\n\r\n",
+    "Content-Length: \v\r\n\r\n",
+    "Content-Length: \f\r\n\r\n",
+    "Content-Length: 1 2\r\n\r\n",
+    "Content-Length: 12a\r\n\r\n",
+    "Content-Length: 999999999999999999999999999999\r\n\r\n",
+    "Content-Length: 1000000\r\nContent-Length: 0\r\n\r\n",
+  };
+  for(const char* hdr : malformedEarly){
+    TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", hdr), hdr);
+  }
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyContinue, check("POST", "/edit", "Content-Length: \r\n\r\n"),
+                                "empty Content-Length behaves as no body");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/update/upload", "Transfer-Encoding: chunked\r\n\r\n"),
                                 "a chunked body without a login");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyContinue, check("POST", "/edit", "Content-Length: 0\r\n\r\n"),
@@ -337,6 +385,9 @@ static void test_early_check(void){
   hostAdminOK = true;
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/auth", "Authorization: Digest x\r\nContent-Length: 900000\r\nContent-Type: multipart/form-data; boundary=b\r\n\r\n"),
                                 "multipart exempt only on the upload routes");
+  for(const char* hdr : malformedEarly){
+    TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyTooLarge, check("POST", "/auth", hdr), hdr);
+  }
   const char* last = "Content-Length: 10\r\n\r\n";
   check("POST", "/auth", last);
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(strlen(last), len, "the header length the hook consumes");

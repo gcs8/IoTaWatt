@@ -1,0 +1,195 @@
+#pragma once
+#include <memory>
+#include "webGuard.h"
+
+// Single-write coalesced HTTP stream (headers + chunk framing + payload +
+// optional terminating chunk in <= 1024 B frames, fitting TCP_MSS=1460 and
+// < TCP_SND_BUF/2=1460) with TCP_NODELAY enabled for the transfer.
+// Allocates the coalescing buffer transiently on the heap only when
+// ESP.getMaxFreeBlockSize() leaves comfortable headroom above WEB_GUARD_MIN_HEAP;
+// otherwise falls back to main's 256 B stack buffer with zero heap spend.
+// The core's sendContent() ignores short writes; WebStream owns framing
+// through the last byte so only a complete response can end with a zero chunk.
+class WebStream {
+  static constexpr size_t heapCap = 1024;
+  static constexpr size_t stackCap = 256;
+  static constexpr uint32_t heapHeadroom = 2048; // headroom above WEB_GUARD_MIN_HEAP after alloc
+  static constexpr size_t prefixReserve = 6;   // up to "ffff\r\n"
+  static constexpr size_t trailerReserve = 7;  // "\r\n0\r\n\r\n"
+  static constexpr size_t maxHeaderStage = 512;
+
+  std::unique_ptr<uint8_t[]> heapBuf;
+  uint8_t stackBuf[stackCap];
+  uint8_t* buf = stackBuf;
+  size_t bufCap = stackCap;
+  unsigned long savedTimeout = server.client().getTimeout();
+  bool savedNoDelay = server.client().getNoDelay();
+  bool chunked = false;
+  size_t pendingHeader = 0;
+
+  bool part(const void* data, size_t len, bool final = false){
+#ifdef IOTAWATT_BENCH
+    extern bool benchSink(const void*, size_t, bool);
+    if(benchSink(data, len, final)) return true;
+#else
+    (void)final;
+#endif
+    // Only time a pending write. Producing the next chunk (SD seeks etc.)
+    // isn't a stalled peer. Every completed write earns a fresh deadline.
+    uint32_t start = millis();
+    auto expired = [&]{ return uint32_t(millis() - start) >= budget; };
+    auto& client = server.client();
+    // WiFiClient's timeout restarts on progress. Wait for room for the
+    // entire part first, then give write only the remaining budget.
+    while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
+    uint32_t elapsed = millis() - start;
+    if(!client.connected() || elapsed >= budget) return abort(expired());
+    client.setTimeout(budget - elapsed);
+    if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort(expired());
+    return true;
+  }
+
+protected:
+  bool failed = false;
+  size_t used = 0;
+
+public:
+  static constexpr uint32_t budget = 3000;
+  static constexpr size_t maxFrameBytes = heapCap;
+  bool stalled = false;
+
+  WebStream() = default;
+  WebStream(const WebStream&) = delete;
+  WebStream& operator=(const WebStream&) = delete;
+  ~WebStream(){
+    auto& client = server.client();
+    client.setNoDelay(savedNoDelay);
+    client.setTimeout(savedTimeout);
+  }
+
+  bool ok() const { return !failed; }
+
+  bool abort(bool timeout = false){
+    stalled |= timeout;
+    failed = true;
+    pendingHeader = 0;
+    used = 0;
+    server.client().stop(1); // no default multi-second ACK wait
+    return false;
+  }
+
+  bool begin(const char* type){
+    String header;
+    chunked = server.streamHeader(header, type);
+    if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    if(ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
+      heapBuf.reset(new (std::nothrow) uint8_t[heapCap]);
+      if(heapBuf){
+        buf = heapBuf.get();
+        bufCap = heapCap;
+      }
+    }
+    server.client().setNoDelay(true);
+    const size_t hLen = header.length();
+    const size_t overhead = chunked ? (prefixReserve + trailerReserve + 16) : 16;
+    if(heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
+      memcpy(buf, header.c_str(), hLen);
+      pendingHeader = hLen;
+      return true;
+    }
+    return part(header.c_str(), hLen, false);
+  }
+
+  size_t payloadOffset() const {
+    return pendingHeader + (chunked ? prefixReserve : 0);
+  }
+
+  uint8_t* payloadBuf(){
+    return buf + payloadOffset();
+  }
+
+  size_t payloadCap() const {
+    return bufCap - payloadOffset() - (chunked ? trailerReserve : 0);
+  }
+
+  // Send `len` payload bytes already placed at payloadBuf() as a single write.
+  // When `final` is true, appends the terminating zero chunk (HTTP/1.1) or
+  // closes cleanly after writing (HTTP/1.0).
+  bool sendPayload(size_t len, bool final = false){
+    if(failed) return false;
+    const size_t hLen = pendingHeader;
+    if(!chunked){
+      const size_t total = hLen + len;
+      pendingHeader = 0;
+      if(total && !part(buf, total, final)) return false;
+      if(final) server.client().stop(budget);
+      return true;
+    }
+    if(!len){
+      pendingHeader = 0;
+      if(!final) return hLen ? part(buf, hLen, false) : true;
+      memcpy(buf + hLen, "0\r\n\r\n", 5);
+      return part(buf, hLen + 5, true);
+    }
+    char pfx[12];
+    int pLen = snprintf_P(pfx, sizeof pfx, PSTR("%x\r\n"), unsigned(len));
+    if(pLen <= 0 || size_t(pLen) > prefixReserve) return abort();
+    const size_t gap = prefixReserve - size_t(pLen);
+    if(hLen && gap) memmove(buf + gap, buf, hLen);
+    memcpy(buf + gap + hLen, pfx, size_t(pLen));
+    size_t tailPos = hLen + prefixReserve + len;
+    buf[tailPos++] = '\r';
+    buf[tailPos++] = '\n';
+    if(final){
+      memcpy(buf + tailPos, "0\r\n\r\n", 5);
+      tailPos += 5;
+    }
+    pendingHeader = 0;
+    return part(buf + gap, tailPos - gap, final);
+  }
+
+  bool flush(){
+    if(failed) return false;
+    if(!used) return true;
+    size_t n = used;
+    used = 0;
+    if(!sendPayload(n, false)) return false;
+    yield();
+    return true;
+  }
+
+  size_t write(uint8_t ch){
+    if(failed) return 0;
+    size_t cap = payloadCap();
+    payloadBuf()[used++] = ch;
+    if(used == cap) flush();
+    return failed ? 0 : 1;
+  }
+
+  size_t write(const uint8_t* data, size_t n){
+    if(failed) return 0;
+    size_t written = 0;
+    while(written < n && !failed){
+      size_t cap = payloadCap();
+      size_t space = cap - used;
+      size_t take = n - written;
+      if(take > space) take = space;
+      memcpy(payloadBuf() + used, data + written, take);
+      used += take;
+      written += take;
+      if(used == cap) flush();
+    }
+    return written;
+  }
+
+  size_t write(const char* data, size_t n){
+    return write(reinterpret_cast<const uint8_t*>(data), n);
+  }
+
+  void finish(){
+    if(failed) return;
+    size_t n = used;
+    used = 0;
+    sendPayload(n, true);
+  }
+};

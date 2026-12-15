@@ -42,10 +42,19 @@ struct HostClient {
   bool connected() { return ! stopped && ! gone; }
   void stop(unsigned = 0) { stopped = true; }
   unsigned timeout = 5000, writes = 0, shortAt = 0;
+  bool noDelay = false, sawNoDelay = false;
   unsigned getTimeout() const { return timeout; }
   void setTimeout(unsigned ms){ timeout = ms; }
+  bool getNoDelay() const { return noDelay; }
+  void setNoDelay(bool nd){ noDelay = nd; sawNoDelay |= nd; }
   int availableForWrite(){ return 2920; }
   bool finalChunk = false, capture = false, http10 = false;
+  bool headerDone = false;
+  char capturedHeader[128] = {};
+  size_t capturedHeaderLen = 0;
+  std::string rxWire;
+  size_t chunkRem = 0;
+  int chunkState = 0;                              // 0=size line, 1=body, 2=body CRLF, 3=done
   std::string* sink = nullptr;
   uint32_t stall = 0;
   unsigned stallAt = 0;
@@ -59,15 +68,67 @@ struct HostClient {
   size_t write(const uint8_t* b, size_t n) {
     ++writes;
     auto data = (const char*)b;
-    size_t sent = writes == shortAt ? n-1 : n;
-    if(sink && writes > 1){
-      if(http10 || writes % 3 == 0){
-        if(writes == stallAt) stall = 10000;
-        hostMillis += std::min(stall, timeout);
-        if(stall >= timeout) sent = 0;
-        sink->append(data, sent);
+    size_t sent = writes == shortAt ? (n ? n - 1 : 0) : n;
+    if(sink){
+      if(writes == stallAt) stall = 10000;
+      hostMillis += std::min(stall, timeout);
+      if(stall >= timeout) sent = 0;
+      if(sent){
+        rxWire.append(data, sent);
+        // Track zero-chunk completion explicitly in strict chunked parser.
+        if(!headerDone){
+          size_t end = rxWire.find("\r\n\r\n");
+          if(end != std::string::npos){
+            capturedHeaderLen = std::min(end + 4, sizeof(capturedHeader) - 1);
+            memcpy(capturedHeader, rxWire.data(), capturedHeaderLen);
+            capturedHeader[capturedHeaderLen] = '\0';
+            rxWire.erase(0, end + 4);
+            headerDone = true;
+          }
+        }
+        if(headerDone){
+          if(http10){
+            sink->append(rxWire);
+            rxWire.clear();
+          } else {
+            while(!rxWire.empty() && chunkState != 3){
+              if(chunkState == 0){
+                size_t eol = rxWire.find("\r\n");
+                if(eol == std::string::npos) break;
+                char* endp = nullptr;
+                std::string hex = rxWire.substr(0, eol);
+                unsigned long len = strtoul(hex.c_str(), &endp, 16);
+                if(!eol || !endp || size_t(endp - hex.c_str()) != eol) break;
+                rxWire.erase(0, eol + 2);
+                if(len == 0){
+                  chunkState = 4; // awaiting terminating CRLF after 0\r\n
+                } else {
+                  chunkRem = len;
+                  chunkState = 1;
+                }
+              } else if(chunkState == 1){
+                size_t take = std::min(chunkRem, rxWire.size());
+                sink->append(rxWire.data(), take);
+                rxWire.erase(0, take);
+                chunkRem -= take;
+                if(!chunkRem) chunkState = 2;
+              } else if(chunkState == 2){
+                if(rxWire.size() < 2) break;
+                if(rxWire[0] != '\r' || rxWire[1] != '\n') break;
+                rxWire.erase(0, 2);
+                chunkState = 0;
+              } else if(chunkState == 4){
+                if(rxWire.size() < 2) break;
+                if(rxWire[0] != '\r' || rxWire[1] != '\n') break;
+                rxWire.erase(0, 2);
+                finalChunk = true;
+                chunkState = 3;
+              }
+            }
+          }
+        }
         if(disconnectAfter > 0 && !--disconnectAfter) gone = true;
-      } else if(sent == 5 && !memcmp(data,"0\r\n\r\n",5)) finalChunk = true;
+      }
     }
     if(!sink || capture) written.append(data, sent);
     return sent;

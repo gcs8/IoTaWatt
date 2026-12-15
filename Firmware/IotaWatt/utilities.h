@@ -14,6 +14,7 @@ char* charstar(const char str);                     // return a pointer.
 char* charstar(const __FlashStringHelper *str, const char *str2 = nullptr);
 
 String bin2hex(const uint8_t* in, size_t len);
+void   bin2hex(const uint8_t* in, size_t len, char* out);
 void   hex2bin(uint8_t* out, const char* in, size_t len); 
 
 void   base64encode(xbuf* buf);                     // Convert the contents of an xbuf to base64

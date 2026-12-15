@@ -52,6 +52,8 @@ struct HostSerial {
 inline void delay(unsigned long) {}
 #define strcmp_P strcmp
 #define strcasecmp_P strcasecmp
+#define strncasecmp_P strncasecmp
+#define memcmp_P memcmp
 #define strncpy_P strncpy
 inline HostSerial Serial;
 

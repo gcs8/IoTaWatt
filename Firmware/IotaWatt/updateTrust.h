@@ -102,21 +102,24 @@ inline void refresh(){
   summary.valid = true;
 }
 
-inline void status(JsonObject root){
+template<class Out>
+inline void emitStatus(Out& out){
   if(!hasSD || !summary.valid){
-    root[F("update_mode")] = F("locked");
+    out.field(F("update_mode"), F("locked"));
     return;
   }
   bool window = summary.window();
   auto mode = window ? Intent::Unsigned : summary.saved;
-  root[F("update_mode")] = name(mode);
-  root[F("update_release_key")] = pgm_read_byte(releasePublicKey) != 0;
-  root[F("update_persistent_unsigned")] = mode == Intent::Unsigned && !window;
-  if(mode == Intent::Unsigned) root[F("update_warning")] = F("Firmware signatures not required");
-  if(window) root[F("update_window")] = true;
+  out.field(F("update_mode"), name(mode));
+  out.field(F("update_release_key"), pgm_read_byte(releasePublicKey) != 0);
+  out.field(F("update_persistent_unsigned"), mode == Intent::Unsigned && !window);
+  if(mode == Intent::Unsigned) out.field(F("update_warning"), F("Firmware signatures not required"));
+  if(window) out.field(F("update_window"), true);
   if(summary.saved == Intent::Pinned){
-    root[F("update_pin")] = bin2hex(summary.fingerprint,32);
-    root[F("update_also_release")] = summary.alsoRelease;
+    char hex[65];
+    bin2hex(summary.fingerprint, 32, hex);
+    out.field(F("update_pin"), hex);
+    out.field(F("update_also_release"), summary.alsoRelease);
   }
 }
 

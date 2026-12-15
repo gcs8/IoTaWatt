@@ -1,6 +1,20 @@
 // Web server handlers (webServer.cpp) against a fake ESP8266WebServer that records every
 // response: /status, /vcal, /command, passwords, feed list, directory listing and /query.
 #include <unity.h>
+#include <new>
+
+static size_t hostFailNothrowArraySize = 0;
+static unsigned hostFailedNothrowArrays = 0;
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+  if(hostFailNothrowArraySize && n == hostFailNothrowArraySize){
+    ++hostFailedNothrowArrays;
+    return nullptr;
+  }
+  return malloc(n ? n : 1);
+}
+void* operator new[](size_t n){ void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+void  operator delete[](void* p) noexcept { free(p); }
+void  operator delete[](void* p, size_t) noexcept { free(p); }
 #define CORE_3_0                             // exercise the real request hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
 #include "host_web_deps.h"
@@ -85,6 +99,13 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FALSE(d["passwords"]["admin"].as<bool>());
   TEST_ASSERT_EQUAL_STRING("house", d["device"]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("NONE", d["device"]["update"].as<const char*>());
+  // Unset STA IP while wifiConnectTime != 0 must match Core 3.1.2 IPAddress::toString().
+  IPAddress savedIP = WiFi.staIP;
+  WiFi.staIP = IPAddress(0, 0, 0, 0);
+  request({{"wifi", ""}});
+  handleStatus();
+  WiFi.staIP = savedIP;
+  TEST_ASSERT_EQUAL_STRING("(IP unset)", lastJson()["wifi"]["IP"].as<const char*>());
 }
 
 static void test_status_inputs_and_outputs(void){
@@ -452,11 +473,11 @@ static void test_query_streaming_and_timeout_abort(void){
   JsonDocument d; TEST_ASSERT_FALSE_MESSAGE(deserializeJson(d, server.content), server.content.c_str());
   TEST_ASSERT_EQUAL_INT(2, d.size());
   TEST_ASSERT_FALSE(server.client().stopped);
-  // One successful 1.2 s chunk, then a stalled peer.
+  // One successful 1.2 s chunk, then a stalled peer on the second write.
   request({{"select", "[time.utc.unix,Main.watts]"}, {"begin", std::to_string(T0)}, {"end", std::to_string(T0 + 3 * 3600)},
            {"group", "5s"}, {"format", "json"}, {"limit", "none"}});
   server.millisPerChunk = 1200;
-  server.client().stallAt = 6;
+  server.client().stallAt = 2;
   auto start = millis();
   handleQuery();
   TEST_ASSERT_EQUAL_UINT32(4200, millis()-start);
@@ -803,9 +824,9 @@ static void test_query_stops_when_client_gone(void){
     return server.content.size();
   };
   size_t full = run(-1);
-  TEST_ASSERT_TRUE_MESSAGE(full > 3000, "the fixture must give several chunks");
+  TEST_ASSERT_TRUE_MESSAGE(full > 3 * WebStream::maxFrameBytes, "the fixture must give several chunks");
   size_t partial = run(3);
-  TEST_ASSERT_TRUE_MESSAGE(partial <= 3 * 256, "the query kept streaming to a client that had gone");
+  TEST_ASSERT_TRUE_MESSAGE(partial <= 3 * WebStream::maxFrameBytes, "the query kept streaming to a client that had gone");
   TEST_ASSERT_TRUE_MESSAGE(partial < full, "nothing was cut short");
 }
 
@@ -819,13 +840,15 @@ static void test_graph_progress_and_continuation(){
   graph(0,"json");
   auto expected = server.content;
   auto start = millis();
-  graph(40,"json");
+  graph(200,"json");
   printf("Graph: %zu bytes in %u ms\n",server.content.size(),millis()-start);
   TEST_ASSERT_TRUE(server.client().finalChunk && millis()-start > 3000 && server.content == expected);
+  hostReadMs = 60;
   graph(1200,"json");
   auto d = lastJson();
   TEST_ASSERT_TRUE(server.client().finalChunk && d["timeout"] == true && d["limit"].as<uint32_t>() > T0);
   graph(1200,"csv");
+  hostReadMs = 0;
   TEST_ASSERT_TRUE(server.client().finalChunk && server.content.find("(time limit)") != std::string::npos);
 }
 
@@ -837,11 +860,75 @@ static void test_slow_query_setup(){
   TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
 }
 
+static void test_stream_low_heap_stack_fallback(){
+  // Below WEB_GUARD_MIN_HEAP + 1024 + 2048 headroom, WebStream skips heap alloc
+  // and falls back to the 256 B stack buffer while preserving headers, framing, and body.
+  const char* wantStatus = R"({"inputs":[{"channel":0,"Vrms":120.5,"Hz":60,"phase":0},{"channel":1,"Watts":"900","Pf":0.9,"phase":0,"lastphase":0},{"channel":2,"Watts":"0","Pf":0,"phase":0,"lastphase":0}],"outputs":[{"name":"Total","units":"Watts","value":900}]})";
+  chans[1]->_lastPhase = chans[2]->_lastPhase = 0;
+  statRecord = IotaLogRecord(); statRecord.accum1[0] = 120.5; statRecord.accum2[0] = 60;
+  statRecord.accum1[1] = 900; statRecord.accum2[1] = 1000;
+
+  // Low-heap fallback: header written separately, body chunked in <=243 B frames.
+  ESP.freeHeap = 8000;
+  ESP.maxBlock = 7500;
+  request({{"inputs","yes"},{"outputs","yes"}});
+  handleStatus();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_TRUE(server.client().writes >= 2);
+  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
+  TEST_ASSERT_EQUAL_STRING(wantStatus, server.content.c_str());
+
+  // Multi-chunk query over 256 B stack fallback.
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  std::string fallbackCsv = server.content;
+  unsigned fallbackWrites = server.client().writes;
+
+  // Null-allocation branch: gate passes (large maxBlock), but new(std::nothrow) returns null.
+  // Must fall back cleanly to the 256 B stack buffer with identical headers, framing, and body.
+  ESP.freeHeap = 40000;
+  ESP.maxBlock = UINT32_MAX;
+  hostFailedNothrowArrays = 0;
+  hostFailNothrowArraySize = WebStream::maxFrameBytes;
+  request({{"inputs","yes"},{"outputs","yes"}});
+  handleStatus();
+  unsigned nullStatusWrites = server.client().writes;
+  bool nullStatusFinal = server.client().finalChunk;
+  std::string nullStatusHeader = server.client().capturedHeader;
+  std::string nullStatusBody = server.content;
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  hostFailNothrowArraySize = 0;
+  TEST_ASSERT_EQUAL_UINT32(2, hostFailedNothrowArrays);
+  TEST_ASSERT_TRUE(nullStatusFinal);
+  TEST_ASSERT_TRUE(nullStatusWrites >= 2);
+  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", nullStatusHeader.c_str());
+  TEST_ASSERT_EQUAL_STRING(wantStatus, nullStatusBody.c_str());
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_EQUAL_UINT32(fallbackWrites, server.client().writes);
+  TEST_ASSERT_EQUAL_STRING(fallbackCsv.c_str(), server.content.c_str());
+
+  // Healthy heap: 1024 B heap coalescing path produces identical body in fewer writes.
+  ESP.freeHeap = 40000;
+  ESP.maxBlock = UINT32_MAX;
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_EQUAL_STRING(fallbackCsv.c_str(), server.content.c_str());
+  TEST_ASSERT_TRUE(server.client().writes < fallbackWrites);
+}
+
 static void test_stream_connection_scope(){
   request({{"show","series"}});
   server.client().setTimeout(7890);
+  server.client().setNoDelay(false);
+  server.client().sawNoDelay = false;
   handleQuery();
   TEST_ASSERT_EQUAL(7890,server.client().getTimeout());
+  TEST_ASSERT_TRUE(server.client().sawNoDelay);
+  TEST_ASSERT_FALSE(server.client().getNoDelay());
+  TEST_ASSERT_EQUAL_UINT32(1, server.client().writes); // header + chunk + 0\r\n\r\n coalesced into 1 write
 }
 
 static void test_stream_deadline(){
@@ -863,16 +950,30 @@ static void test_stream_short_write(){
     auto& c = server.client(); c.capture = true; c.http10 = http10;
     handleQuery();
     TEST_ASSERT_EQUAL(http10,c.stopped);
+    TEST_ASSERT_EQUAL_UINT32(1, c.writes);
     char size[16]; snprintf(size,sizeof size,"%zx\r\n",server.content.size());
     auto wire = c.written.substr(c.written.find("\r\n\r\n")+4);
     TEST_ASSERT_TRUE(wire == (http10 ? server.content : size + server.content + "\r\n0\r\n\r\n"));
   }
-  for(unsigned fail=1; fail<=5; ++fail){ // headers, length, body, CRLF, final
-    request({{"show","series"}});
+  // Single-write short write on small response.
+  request({{"show","series"}});
+  server.client().shortAt = 1;
+  handleQuery();
+  TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+  TEST_ASSERT_EQUAL(1, server.client().writes);
+  // Multi-chunk short write: first frame, middle frame, and final frame.
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 3600)},
+           {"group","5s"},{"format","csv"}});
+  handleQuery();
+  unsigned totalWrites = server.client().writes;
+  TEST_ASSERT_TRUE(totalWrites >= 3);
+  for(unsigned fail : {1u, 2u, totalWrites}){
+    request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 3600)},
+             {"group","5s"},{"format","csv"}});
     auto& c = server.client(); c.shortAt = fail;
     handleQuery();
     TEST_ASSERT_TRUE(c.stopped && !c.finalChunk);
-    TEST_ASSERT_EQUAL(fail,c.writes);
+    TEST_ASSERT_EQUAL(fail, c.writes);
   }
 }
 
@@ -1403,6 +1504,9 @@ static void test_ha_poll_during_log_write(){
     handleQuery();
     hostLocalTime = hostUTC = Current_log.lastKey();
     TEST_ASSERT_EQUAL_INT(200, server.responses.front().code);
+    TEST_ASSERT_EQUAL_STRING("application/json", server.responses.front().type.c_str());
+    TEST_ASSERT_TRUE(server.client().finalChunk);
+    TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
     TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
   };
   check("[Main.watts]", "s-30s", "s", "30s", "[[500]]");
@@ -1462,7 +1566,9 @@ extern "C" void __sanitizer_free_hook(const volatile void* p){
 
 // As on the device only one handler executes at a time. Three clients poll
 // round-robin while a backlog POST is queued, then again during HTTPwait.
-static void test_ha_with_influx(){
+static size_t run_ha_with_influx_replay(uint32_t maxBlock, const char* label){
+  const uint32_t savedMaxBlock = ESP.maxBlock;
+  ESP.maxBlock = maxBlock;
   influxDB_uploader u;
   TEST_ASSERT_TRUE(u.config(R"({"revision":1,"url":"http://influx.lan:8086","database":"energy","postInterval":10,"outputs":[{"name":"Main","units":"Watts","script":"@1"}]})"));
   auto* sb = hostServices.back();
@@ -1488,8 +1594,11 @@ static void test_ha_with_influx(){
         auto peak = Heap::peak - base;
         const auto& r = server.responses.at(0);
         const auto& body = r.body.empty() ? server.content : r.body;
-        if(!phase && client == 1) printf("HEAP %s %zu\n", name, peak);
+        if(!phase && client == 1) printf("HEAP %s:%s %zu\n", label, name, peak);
         TEST_ASSERT_EQUAL(200, r.code);
+        TEST_ASSERT_EQUAL_STRING("application/json", r.type.c_str());
+        TEST_ASSERT_TRUE(server.client().finalChunk);
+        TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
         TEST_ASSERT_EQUAL_STRING(expected, body.c_str());
       }
     };
@@ -1505,10 +1614,22 @@ static void test_ha_with_influx(){
     upload = std::max(upload, Heap::peak);
   }
   Heap::stop();
-  printf("HEAP upload %zu replay %zu payload %zu\n", upload, Heap::overall, hostHttpLog.back().body.size());
+  const size_t overall = Heap::overall;
+  printf("HEAP %s upload %zu replay %zu payload %zu\n", label, upload, overall, hostHttpLog.back().body.size());
   TEST_ASSERT_EQUAL(Uploader::checkWrite_s, u._state);
-  hostHttpLog.clear(); delete sb; hostServices.pop_back(); webGuard = {};
-  TEST_ASSERT_LESS_THAN(6000, Heap::overall);
+  hostHttpLog.clear(); hostHttpLog.shrink_to_fit();
+  delete sb; hostServices.pop_back(); webGuard = {};
+  ESP.maxBlock = savedMaxBlock;
+  return overall;
+}
+
+static void test_ha_with_influx(){
+  // Below the 9,072 B WebStream heap gate (256 B stack fallback): peak must not exceed main's 4,839 B.
+  const size_t fallbackPeak = run_ha_with_influx_replay(WEB_GUARD_MIN_HEAP + WebStream::maxFrameBytes + 2048 - 1, "fallback");
+  TEST_ASSERT_LESS_OR_EQUAL(4839, fallbackPeak);
+  // Above the gate (transient 1,024 B coalescing buffer): peak is bounded by fallback + maxFrameBytes.
+  const size_t heapPeak = run_ha_with_influx_replay(UINT32_MAX, "heap");
+  TEST_ASSERT_LESS_OR_EQUAL(fallbackPeak + WebStream::maxFrameBytes, heapPeak);
 }
 
 // Exercise the real log writer including re-entry from a storage diagnostic.
@@ -1570,6 +1691,55 @@ static void test_torn_message_rename(){
   TEST_ASSERT_EQUAL(4,server.contentLength);
 }
 
+static void test_status_stream_matches_arduinojson(void){
+  auto compare = [](auto val, const char* label){
+    JsonDocument doc;
+    doc.set(val);
+    std::string ref;
+    serializeJson(doc, ref);
+    server.reset();
+    {
+      StatusStream out;
+      TEST_ASSERT_TRUE(out.begin(appJson_P));
+      out.scalar(val);
+      out.finish();
+    }
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(ref.c_str(), server.content.c_str(), label);
+  };
+  compare(nullptr, "nullptr");
+  compare(true, "true");
+  compare(false, "false");
+  compare((const char*)nullptr, "null_cstr");
+  compare("", "empty");
+  compare("plain ASCII 0123456789", "plain");
+  compare("quote\"backslash\\ctrl\b\f\n\r\tend", "escapes");
+  compare("utf8: café ⚡ 日本語", "utf8");
+  compare(F("flash\"key\\tab\tline\n"), "flash_string");
+  compare(String("str\"val\\\r\n"), "arduino_string");
+  // All 255 non-NUL byte values must match ArduinoJson 7.4.3 byte-for-byte.
+  std::string allBytes;
+  for(int c = 1; c < 256; ++c) allBytes.push_back(char(c));
+  compare(allBytes.c_str(), "all_255_bytes");
+  compare(int8_t(-128), "int8_min");
+  compare(int8_t(127), "int8_max");
+  compare(uint8_t(0), "uint8_0");
+  compare(uint8_t(255), "uint8_255");
+  compare(int16_t(-32768), "int16_min");
+  compare(int32_t(INT32_MIN), "int32_min");
+  compare(int32_t(INT32_MAX), "int32_max");
+  compare(uint32_t(0), "uint32_0");
+  compare(uint32_t(UINT32_MAX), "uint32_max");
+  compare(int64_t(INT64_MIN), "int64_min");
+  compare(int64_t(INT64_MAX), "int64_max");
+  compare(uint64_t(UINT64_MAX), "uint64_max");
+  for(float fv : {0.0f, -0.0f, 1.0f, -1.0f, 59.96f, 643.25f, 39.75f, 0.1234567f, 1e-6f, 1e12f, NAN, INFINITY, -INFINITY}){
+    compare(fv, "float");
+  }
+  for(double dv : {0.0, -0.0, -0.4, -0.5, 0.5, 0.9, 1.5, 120.5, 999999.9, 0.123456789, 1e-9, 1e15, double(NAN), double(INFINITY), -double(INFINITY)}){
+    compare(dv, "double");
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1587,10 +1757,12 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_status_stream_matches_arduinojson);
   RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
   RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_graph_progress_and_continuation);
   RUN_TEST(test_slow_query_setup);
+  RUN_TEST(test_stream_low_heap_stack_fallback);
   RUN_TEST(test_stream_connection_scope);
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);

@@ -62,26 +62,51 @@ char* charstar(const char str){
 }
 
 /**************************************************************************************************
- * Convert the input to a String of hex digits.
+ * Convert the input to a hex string (stack buffer or String wrapper).
  * ************************************************************************************************/
 
-String bin2hex(const uint8_t* in, size_t len){
-  char* hexcodes = new char[17];
-  strcpy_P(hexcodes, hexcodes_P);
-  String out;
-  for(int i=0; i<len; i++){
-    out += hexcodes[*in >> 4];
-    out += hexcodes[*in++ & 0x0f];
+void bin2hex(const uint8_t* in, size_t len, char* out){
+  for(size_t i = 0; i < len; ++i){
+    uint8_t b = in[i];
+    uint8_t hi = b >> 4;
+    uint8_t lo = b & 0x0f;
+    out[i * 2]     = char(hi < 10 ? '0' + hi : 'a' + (hi - 10));
+    out[i * 2 + 1] = char(lo < 10 ? '0' + lo : 'a' + (lo - 10));
   }
-  delete[] hexcodes;
+  out[len * 2] = '\0';
+}
+
+String bin2hex(const uint8_t* in, size_t len){
+  String out;
+  if(!len) return out;
+  char tmp[65];
+  if(len <= 32){
+    bin2hex(in, len, tmp);
+    out.concat(tmp, len * 2);
+    return out;
+  }
+  for(size_t i = 0; i < len; i += 32){
+    size_t n = len - i;
+    if(n > 32) n = 32;
+    bin2hex(in + i, n, tmp);
+    if(!out.concat(tmp, n * 2)) return String();
+  }
   return out;
 }
 
-void   hex2bin(uint8_t* out, const char* in, size_t len){
-    String hexchars(FPSTR(hexcodes_P));
-    for(int i=0; i<len; i++){
-        out[i] = hexchars.indexOf(in[i*2]) * 16 + hexchars.indexOf(in[i*2+1]);
-    }
+static inline uint8_t hexNibble(char c){
+  if(c >= '0' && c <= '9') return uint8_t(c - '0');
+  if(c >= 'a' && c <= 'f') return uint8_t(c - 'a' + 10);
+  if(c >= 'A' && c <= 'F') return uint8_t(c - 'A' + 10);
+  return 0;
+}
+
+void hex2bin(uint8_t* out, const char* in, size_t len){
+  for(size_t i = 0; i < len; ++i){
+    uint8_t hi = hexNibble(in[i * 2]);
+    uint8_t lo = hexNibble(in[i * 2 + 1]);
+    out[i] = uint8_t((unsigned(hi) << 4) | unsigned(lo));
+  }
 }
 
 /**************************************************************************************************
