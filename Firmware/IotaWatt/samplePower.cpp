@@ -3,6 +3,13 @@
 #include "IotaWatt.h"
 #include "adcBus.h"
 
+// Assert that scripts/sample_power_o2.py replaced -Os with -O2 for this TU on device builds.
+#ifndef IOTAWATT_HOST_TEST
+#if !defined(__OPTIMIZE__) || defined(__OPTIMIZE_SIZE__)
+#error "samplePower.cpp must be compiled at -O2 (not -Os); check scripts/sample_power_o2.py"
+#endif
+#endif
+
 // 64-sample block kernels for samplePower() phase interpolation.
 // Compiled at -O2 via scripts/sample_power_o2.py; kept in flash (iCache)
 // because on-device A/B benchmarking showed no gain from IRAM placement.
