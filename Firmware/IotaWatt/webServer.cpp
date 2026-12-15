@@ -675,7 +675,7 @@ bool loadFromSdCard(String path){
   else {
     size_t sent = server.streamFile(dataFile, dataType);
     if ( sent != dataFile.size()) {
-      Serial.printf_P(PSTR("Server: sent less data than expected. file %s, sent %d, expected %d\r\n"), dataFile.name(), sent, dataFile.size());
+      Serial.printf_P(PSTR("Server: sent less data than expected. file %s, sent %u, expected %u\r\n"), dataFile.name(), unsigned(sent), unsigned(dataFile.size()));
     }
   }
   dataFile.close();
@@ -1585,7 +1585,7 @@ void handleCommand(){
       return;
     }
     char response[100];
-    sprintf_P(response, PSTR("Phase Shift chan %d ref %d, %.2f"), chan, refChan, samplePhase(refChan, chan, shift));
+    snprintf_P(response, sizeof response, PSTR("Phase Shift chan %u ref %d, %.2f"), unsigned(chan), refChan, samplePhase(refChan, chan, shift));
     server.send(200, txtPlain_P, response);
     return; 
   }
@@ -1599,7 +1599,7 @@ void handleCommand(){
     int rtc = sampleCycle(inputChannel[inputChannel[chan]->_vchannel], inputChannel[chan]);
     if(rtc){
       char response[100];
-      sprintf_P(response, PSTR("Sample Channel %d, return code %d"), chan, rtc);
+      snprintf_P(response, sizeof response, PSTR("Sample Channel %u, return code %d"), unsigned(chan), rtc);
       server.send(200, txtPlain_P, response);
       return;
     }
@@ -1987,10 +1987,10 @@ void handleDSTtest(){
     uint32_t end = server.arg(F("end")).toInt();
     xbuf buf;
     while(begin <= end){
-      buf.printf_P(PSTR("UTC %d, %s, Local %d, %s, UTC %d, %s"),
-        begin, datef(begin).c_str(),
-        localTime(begin), datef(localTime(begin)).c_str(),
-        UTCtime(localTime(begin)), datef(UTCtime(localTime(begin))).c_str());
+      buf.printf_P(PSTR("UTC %u, %s, Local %u, %s, UTC %u, %s"),
+        unsigned(begin), datef(begin).c_str(),
+        unsigned(localTime(begin)), datef(localTime(begin)).c_str(),
+        unsigned(UTCtime(localTime(begin))), datef(UTCtime(localTime(begin))).c_str());
       if(begin != UTCtime(localTime(begin))){
         buf.print(" FAILED");
       }
@@ -2011,7 +2011,7 @@ void handleDSTtest(){
         // bufPos is end of body (chunksize+6).
 
 size_t sendChunk(char* buf, size_t bufPos){
-  sprintf(buf,"%04x\r",bufPos-6);
+  snprintf(buf, 6, "%04x\r", unsigned(bufPos - 6));
   *(buf+5) = '\n';
   memcpy(buf+bufPos,"\r\n",2);
   return server.client().write(buf,bufPos+2);
