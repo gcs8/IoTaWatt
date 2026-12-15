@@ -115,20 +115,23 @@ size_t EEsize = sizeof(EEprom);
 // }
 // EEPROM.end();
 
-EEPROM.begin(EEsize);
-for(int i=0; i<EEsize; i++){
-  EEbytes[i] = EEPROM.read(i);
-}
-if( ! memcmp(EE->id, "IoTaWatt", 8)){
-  if(EE->EEversion > 0){
-    log("EEPROM unrecognized version %d", EE->EEversion);
-  } else {
-    deviceMajorVersion = EE->deviceMajorVersion;
-    deviceMinorVersion  = EE->deviceMinorVersion;
-    VrefVolts = (float)EE->mfgRefVolts / 1000.0;
+{
+  EEPROMClass eeprom;
+  eeprom.begin(EEsize);
+  for(int i=0; i<EEsize; i++){
+    EEbytes[i] = eeprom.read(i);
   }
-} 
-EEPROM.end();
+  if( ! memcmp(EE->id, "IoTaWatt", 8)){
+    if(EE->EEversion > 0){
+      log("EEPROM unrecognized version %d", EE->EEversion);
+    } else {
+      deviceMajorVersion = EE->deviceMajorVersion;
+      deviceMinorVersion  = EE->deviceMinorVersion;
+      VrefVolts = (float)EE->mfgRefVolts / 1000.0;
+    }
+  }
+  eeprom.end();
+}
 delete EE;
 EE = nullptr;
 

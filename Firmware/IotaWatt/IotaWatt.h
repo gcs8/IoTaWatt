@@ -73,7 +73,6 @@
 
       // Declare global instances of classes
 
-extern WiFiClient WifiClient;
 // Keep the pinned core's headers (including keep-alive), but let the
 // streaming handlers check every write, including the terminating chunk.
 class IotaWebServer : public ESP8266WebServer {
@@ -102,7 +101,6 @@ public:
 extern IotaWebServer server;
 extern IotaLog Current_log;
 extern IotaLog History_log;
-extern IotaLog *Export_log;
 extern RTC rtc;
 extern Ticker Led_timer;
 extern simSolar *simsolar;
@@ -207,7 +205,6 @@ extern int16_t* masterPhaseArray;             // Single array containing all ind
       // handlers if the statistics are used.
 
 extern float   frequency;                             // Split the difference to start
-extern float   configFrequency;                       // Frequency at last config (phase corrrection basis)         
 extern float   samplesPerCycle;                       // Here as well
 extern float   cycleSampleRate;
 extern int16_t cycleSamples;
@@ -226,8 +223,6 @@ extern uint32_t integrationsGeneration;
 #define DBG_OUTPUT_PORT Serial
 extern bool     hasSD;
 extern bool     logFailed;
-extern File     uploadFile;
-extern SHA256*  uploadSHA;  
 extern boolean  serverAvailable;          // Set false when asynchronous handler active to avoid new requests
 extern uint32_t wifiConnectTime;          // Time of connection (zero if disconnected)
 extern uint8_t  configSHA256[32];         // Hash of config file

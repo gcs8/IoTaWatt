@@ -772,9 +772,12 @@ static void finishConfigUpload(Settings::Slots& slots){
   getNewConfig = true;
 }
 
+// Shared between handleFileUpload() and handleUpdateUpload(); ESP8266WebServer
+// services one request at a time, and both close any open handle at UPLOAD_FILE_START.
+static File uploadFile;
+
 void handleFileUpload(){
   trace(T_WEB, 11);
-  static File uploadFile;
   static std::unique_ptr<Settings::Slots> pendingConfig;
   static String partPath;
   HTTPUpload& upload = server.upload();
@@ -1869,9 +1872,9 @@ static bool sdHasRoom(uint64_t bytes){
 }
 
 void handleUpdateUpload(){
-  static File uploadFile;
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
+    if(uploadFile) uploadFile.close();
     uploadReceived = uploadUnsafe = false;
     uploadSize = 0;
     uploadError = nullptr;

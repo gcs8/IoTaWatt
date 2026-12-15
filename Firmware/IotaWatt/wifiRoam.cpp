@@ -1,6 +1,9 @@
 #include "IotaWatt.h"
 #include "wifiRoam.h"
 #include "monotonic.h"
+extern "C" {
+#include <user_interface.h>
+}
 
 // Zero means never. A clock sync must not expire the ten-minute hold.
 static uint32_t roamSeconds(){ return monotonicMillis() / 1000 + 1; }
@@ -20,7 +23,12 @@ static void roamScanDone(int found){
   String ssid = WiFi.SSID();
   int32_t currentRssi = WiFi.RSSI();
   uint8_t current[6];
-  memcpy(current, WiFi.BSSID(), 6);
+  {
+    // Read BSSID on the stack instead of WiFi.BSSID(), which pulls a 112 B static station_config into .bss.
+    struct station_config conf;
+    wifi_station_get_config(&conf);
+    memcpy(current, conf.bssid, 6);
+  }
   int n = found < 16 ? found : 16;
   roamCandidate list[16];
   for(int i = 0; i < n; i++){
