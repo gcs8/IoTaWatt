@@ -25,10 +25,10 @@ jobs:
       - name: Build script tests
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Build device firmware (core 3.1.2)
-        run: pio run -e core3
+        run: pio run -e core3 -e core3_160
       - name: Compile bare-board benchmarks (build only, no artifacts)
-        run: pio run -e core3_bench
+        run: pio run -e core3_bench -e core3_bench_160
       - name: Host unit tests (sanitizers, real core OTA finalization)
-        run: IOTA_CORE_TEST=1 pio test -e native   # every build checks dependencies.lock first
+        run: IOTA_CORE_TEST=1 pio test -e native -e native_160   # every build checks dependencies.lock first
       - name: Report image size
-        run: ls -l .pio/build/core3/firmware.bin
+        run: ls -l .pio/build/core3*/firmware.bin

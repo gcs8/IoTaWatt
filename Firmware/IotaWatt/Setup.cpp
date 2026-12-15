@@ -134,7 +134,7 @@ EE = nullptr;
 
 //**************************************** Display software version *********************************
 
-log("IoTaWatt %d.%s, %s firmware version %s, build %s", deviceMajorVersion, deviceMajorVersion < 5 ? "x" : String(deviceMinorVersion).c_str(), IOTAWATT_PRODUCT, IOTAWATT_VERSION, IOTAWATT_BUILD);
+log("IoTaWatt %d.%s, %s firmware version %s, build %s, CPU %u MHz", deviceMajorVersion, deviceMajorVersion < 5 ? "x" : String(deviceMinorVersion).c_str(), IOTAWATT_PRODUCT, IOTAWATT_VERSION, IOTAWATT_BUILD, unsigned(ESP.getCpuFreqMHz()));
 
 //*************************************** Mount the SPIFFS ******************************************
 

@@ -1351,6 +1351,7 @@ void handleStatus(){
     out.field(F("wifi_restarts"), wifiRestarts);
     trace(T_WEB,14);
     out.field(F("stack"), ESP.getFreeHeap());
+    out.field(F("cpu_mhz"), ESP.getCpuFreqMHz());
     trace(T_WEB,14);
     out.field(F("version"), IOTAWATT_VERSION);
     out.field(F("build"), Boot::ledger.build);

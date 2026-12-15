@@ -96,6 +96,9 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
   BenchAdc bus;
 #else
   AdcBus bus;
+#if F_CPU > 80000000L
+  AdcCadence cadence;
+#endif
 #endif
   int prime = bus ? bus.read(Vchannel->_addr) : -1;
   if(prime < 0){
@@ -114,7 +117,12 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
                        * Sample the Current (I) channel   *
                        ************************************/
                                                
-#ifndef IOTAWATT_BENCH
+#ifdef IOTAWATT_BENCH
+        bus.start();
+#else
+#if F_CPU > 80000000L
+        cadence.start();
+#endif
         GPOC = ADC_IselectMask;                            // digitalWrite(ADC_IselectPin, LOW); Select the ADC
 
               // hardware send 5 bit start + sgl/diff + port_addr
@@ -133,7 +141,9 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
             VsamplePtr++;                                 // Accumulate samples
             IsamplePtr++;                                 
             samples++;                                    // Count samples
-            if(samples >= MAX_SAMPLES){                   // If over the legal limit
+            // The final interpolated pair also needs slot [samples].
+            // Never continue with a one-past pointer, even on a lost cross.
+            if(samples >= MAX_SAMPLES){
               trace(T_SAMP,0);                            // shut down and return
               lastCrossUs = micros();
               return NoVoltage;
@@ -154,6 +164,7 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
         
 #ifdef IOTAWATT_BENCH
         rawI = bus.current(Ichan == Vchan) - offsetI;
+        bus.start();
 #else
         if(!bus.finish(ADC_IselectMask)){ lastCrossUs = micros(); return SpiBusy; }
 
@@ -165,6 +176,9 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
                        *  Sample the Voltage (V) channel  *
                        ************************************/
          
+#if F_CPU > 80000000L
+        cadence.start();
+#endif
         GPOC = ADC_VselectMask;                             // digitalWrite(ADC_VselectPin, LOW); Select the ADC
   
               // hardware send 5 bit start + sgl/diff + port_addr0
@@ -228,9 +242,8 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
             trace(T_SAMP,6);
             lastCrossUs = micros();                       // To compute frequency
 #ifdef IOTAWATT_BENCH
-            // Playback skips SPI waits. Keep real scheduler time, but
-            // derive signal frequency from the synthetic ADC clock.
-            firstCrossUs = lastCrossUs - 16667u * cycles;
+            // Only the CPU-only playback skips SPI waits.
+            if(!BenchAdc::hz) firstCrossUs = lastCrossUs - 16667u * cycles;
 #endif
             *VsamplePtr = (lastV + rawV) >> 1;                                       
             *IsamplePtr = rawI;                           // For main loop dispatcher to estimate when next crossing is imminent
