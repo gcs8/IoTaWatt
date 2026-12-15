@@ -141,7 +141,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
 
     while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
 
-        if(micros() > bingoTime){
+        if(int32_t(micros() - bingoTime) >= 0){
             return 15;
         }
 

@@ -1102,6 +1102,50 @@ static void influxBacklog(bool outage){
 static void test_influx_permanent_read_fault_posts_prefix_then_resumes(){ influxBacklog(false); }
 static void test_influx_whole_log_outage_preserves_backlog(){ influxBacklog(true); }
 
+static void test_bingo_wrap_influx_and_emoncms(void){
+  // 71.58-min micros() wrap: before wrap (bingoTime wrapped into future), must NOT yield;
+  // after wrap (micros wrapped past bingoTime in the past), MUST yield.
+  struct Guard {
+    ~Guard(){ hostMicros = 0; bingoTime = 0x7FFFFFFF; }
+  } guard;
+  {
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0)});
+    auto sb = hostServices.back();
+    for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Past wrap: micros wrapped to 100, bingoTime is 256 us in the past -> must yield (10), not post.
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(10, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Before wrap: micros near UINT32_MAX, bingoTime wrapped 4352 us ahead -> must NOT yield, builds POST.
+    hostMicros = 0xFFFFFF00u; bingoTime = 0x00001000u;
+    TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::HTTPpost_s, u._state);
+    delete sb; hostServices.pop_back();
+  }
+  {
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+    char r[200]; snprintf(r, sizeof r, "{\"1\":{\"time\":%u,\"value\":100},\"3\":{\"time\":%u,\"value\":120}}", T0, T0);
+    hostHttpReplies.push_back({200, r});
+    auto sb = hostServices.back();
+    for(int i = 0; i < 40 && u._state != Uploader::write_s; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Past wrap -> must yield (15), not build a post.
+    hostMicros = 0x00000100u; bingoTime = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT32(15, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::write_s, u._state);
+    // Before wrap -> must NOT yield, builds POST.
+    hostMicros = 0xFFFFFF00u; bingoTime = 0x00001000u;
+    TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+    TEST_ASSERT_EQUAL_INT(Uploader::HTTPpost_s, u._state);
+    delete sb; hostServices.pop_back();
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -1157,6 +1201,7 @@ int main(int, char**){
   RUN_TEST(test_long_server_url_not_truncated);
   RUN_TEST(test_absurd_server_url_stops);
   RUN_TEST(test_one_service_per_uploader);
+  RUN_TEST(test_bingo_wrap_influx_and_emoncms);
   RUN_TEST(test_fuzz_server_replies);
   return UNITY_END();
 }

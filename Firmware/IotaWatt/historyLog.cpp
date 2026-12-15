@@ -173,7 +173,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         trace(T_history,8); 
         if(History_log.write(logRecord)) return UTCtime() + 5;
         
-        if(micros() > bingoTime){
+        if(int32_t(micros() - bingoTime) >= 0){
           delete logRecord;
           logRecord = nullptr;
           return 15;

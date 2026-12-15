@@ -74,7 +74,7 @@ uint32_t influxBase::handle_write_s(){
     }
 
     while(newRecord->UNIXtime + _interval <= Current_log.lastKey()){
-        if(micros() > bingoTime) return 10;
+        if(int32_t(micros() - bingoTime) >= 0) return 10;
         if(!nextRecord()){
             if(uint32_t retry = readFailed(newRecord->UNIXtime + _interval)) return retry;
             break;
