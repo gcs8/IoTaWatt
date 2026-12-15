@@ -199,11 +199,11 @@ uint32_t getFeedData(){
         }
       }
       if(isfinite(value)){
-        char num[40];
+        char num[48];
 #ifdef IOTAWATT_HOST_TEST
         snprintf(num, sizeof num, "%.*f", precision, value);
 #else
-        if(fabs(value) < 1e30) dtostrf(value, precision + 2, precision, num);
+        if(fabs(value) < 1e20) dtostrf(value, precision + 2, precision, num);
         else snprintf_P(num, sizeof num, PSTR("%.*f"), precision, value);
 #endif
         stream.write(num, strlen(num));

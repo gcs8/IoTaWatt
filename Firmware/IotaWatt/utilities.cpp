@@ -94,18 +94,18 @@ String bin2hex(const uint8_t* in, size_t len){
   return out;
 }
 
-static inline int hexNibble(char c){
-  if(c >= '0' && c <= '9') return c - '0';
-  if(c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if(c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
+static inline uint8_t hexNibble(char c){
+  if(c >= '0' && c <= '9') return uint8_t(c - '0');
+  if(c >= 'a' && c <= 'f') return uint8_t(c - 'a' + 10);
+  if(c >= 'A' && c <= 'F') return uint8_t(c - 'A' + 10);
+  return 0;
 }
 
 void hex2bin(uint8_t* out, const char* in, size_t len){
   for(size_t i = 0; i < len; ++i){
-    int hi = hexNibble(in[i * 2]);
-    int lo = hexNibble(in[i * 2 + 1]);
-    out[i] = uint8_t((hi << 4) + lo);
+    uint8_t hi = hexNibble(in[i * 2]);
+    uint8_t lo = hexNibble(in[i * 2 + 1]);
+    out[i] = uint8_t((unsigned(hi) << 4) | unsigned(lo));
   }
 }
 

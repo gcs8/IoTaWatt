@@ -36,27 +36,32 @@ bool auth(authLevel){ return true; }
 static uint32_t T0;
 static IotaInputChannel* chans[3];
 
-static std::string dechunk(const std::string& in){         // HTTP chunked body -> data
-  std::string out; size_t p = 0;
-  while(p < in.size()){
-    size_t e = in.find("\r\n", p); if(e == std::string::npos) break;
-    size_t n = strtoul(in.substr(p, e - p).c_str(), nullptr, 16); p = e + 2;
-    if(n == 0) break;
-    out += in.substr(p, n); p += n + 2;
-  }
-  return out;
-}
 static std::string feed(const std::string& ids, uint32_t start, uint32_t end, uint32_t interval){
   server.reset(); server._uri = "/feed/data.json"; server._method = HTTP_GET;
-  server._client.capture = true;
   server.argv["id"] = ids; server.argv["start"] = std::to_string((uint64_t)start * 1000);
   server.argv["end"] = std::to_string((uint64_t)end * 1000); server.argv["interval"] = std::to_string(interval);
   for(int i = 0; i < 1000 && getFeedData(); i++){}
-  size_t hdrEnd = server._client.written.find("\r\n\r\n");
-  if(hdrEnd == std::string::npos) return "";
-  std::string wireDechunked = dechunk(server._client.written.substr(hdrEnd + 4));
-  TEST_ASSERT_EQUAL_STRING(server.content.c_str(), wireDechunked.c_str());
+  if(!server.responses.empty() && server.responses.back().code == 200){
+    TEST_ASSERT_TRUE(server.client().finalChunk);
+    TEST_ASSERT_EQUAL_STRING("application/octet-stream", server.responses.back().type.c_str());
+    TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
+  }
   return server.content;
+}
+
+struct ScriptUnitsHelper : Script {
+  static void setNone(Script* s){ static_cast<ScriptUnitsHelper*>(s)->_units = unitsNone; }
+};
+
+// Captured directly from origin/main (e8c4c731): covers IV/IP/IE/OP/OE,
+// kWh (precision 7), precision-0 OO output, missing series, and initial null row.
+static void test_feed_data_matches_main_literal(void){
+  std::string body = feed("[IVVolts,IPMain,IEMain,OPoutMain,OEoutMain,OOoutKwh,OOoutZero,IPMissing]", T0, T0 + 120, 60);
+  TEST_ASSERT_EQUAL_STRING(
+      "[[null,null,null,null,null,null,null,null],"
+      "[120.0,5123.5,0.085,5123.5,0.085,0.0853909,0,null],"
+      "[120.0,5123.5,0.171,5123.5,0.171,0.0853909,0,null]]",
+      body.c_str());
 }
 
 static void test_feed_list_zero_alloc_and_write_abort(void){
@@ -184,11 +189,9 @@ static void test_feed_webstream_abort_and_yield_cadence(void){
   server.argv["interval"] = "5";
   getFeedData();
   TEST_ASSERT_TRUE(server.client().stopped);
+  TEST_ASSERT_EQUAL_STRING("HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n", server.client().capturedHeader);
   auto wireBody = server._client.written.substr(server._client.written.find("\r\n\r\n") + 4);
-  TEST_ASSERT_EQUAL_STRING(server.content.c_str(), wireBody.c_str());
-  JsonDocument d;
-  TEST_ASSERT_FALSE(deserializeJson(d, wireBody));
-  TEST_ASSERT_EQUAL_INT(4, (int)d.size());
+  TEST_ASSERT_EQUAL_STRING("[[null],[5123.5],[5123.5],[5123.5]]", wireBody.c_str());
 }
 
 int main(int, char**){
@@ -202,9 +205,12 @@ int main(int, char**){
   inputChannel = chans; maxInputs = 3;
   std::string od = "[";                                          // 60 outputs: big values, 3 decimals
   for(int i = 0; i < 60; i++) od += std::string(i ? "," : "") + "{\"name\":\"out" + std::to_string(i) + "\",\"units\":\"Watts\",\"script\":\"@1*1000000\"}";
-  od += "]";
+  od += ",{\"name\":\"outMain\",\"units\":\"Watts\",\"script\":\"@1\"}";
+  od += ",{\"name\":\"outKwh\",\"units\":\"kWh\",\"script\":\"@1\"}";
+  od += ",{\"name\":\"outZero\",\"units\":\"Watts\",\"script\":\"@1\"}]";
   JsonDocument doc; deserializeJson(doc, od);
   delete outputs; outputs = new ScriptSet(doc.as<JsonArray>());
+  ScriptUnitsHelper::setNone(outputs->script("outZero"));
   integrations = new ScriptSet();
   SD.reset(); Current_log.begin("/iotawatt/iotalog.log"); History_log.begin("/iotawatt/histlog.log");
   IotaLogRecord r; double wh = 0, h = 0;
@@ -212,6 +218,7 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r);
     if(ts % 60 == 0) History_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_feed_data_matches_main_literal);
   RUN_TEST(test_feed_list_zero_alloc_and_write_abort);
   RUN_TEST(test_invalid_feed_lists);
   RUN_TEST(test_too_many_ids);

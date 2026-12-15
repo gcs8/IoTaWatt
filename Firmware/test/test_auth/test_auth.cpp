@@ -549,6 +549,11 @@ static void test_bin2hex_hex2bin_stack(void){
   hex2bin(upper, "DEADBEEF", 4);
   const uint8_t expect[4] = {0xde, 0xad, 0xbe, 0xef};
   TEST_ASSERT_EQUAL_UINT8_ARRAY(expect, upper, 4);
+  // Non-hex characters must not trigger signed-shift UB.
+  uint8_t bad[2] = {0xff, 0xff};
+  hex2bin(bad, "zzG!", 2);
+  const uint8_t expectBad[2] = {0x00, 0x00};
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(expectBad, bad, 2);
 }
 
 static void test_auth_decide_zero_alloc_and_rfc2617_edges(void){

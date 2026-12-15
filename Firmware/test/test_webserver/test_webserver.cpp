@@ -85,6 +85,13 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_FALSE(d["passwords"]["admin"].as<bool>());
   TEST_ASSERT_EQUAL_STRING("house", d["device"]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("NONE", d["device"]["update"].as<const char*>());
+  // Unset STA IP while wifiConnectTime != 0 must match Core 3.1.2 IPAddress::toString().
+  IPAddress savedIP = WiFi.staIP;
+  WiFi.staIP = IPAddress(0, 0, 0, 0);
+  request({{"wifi", ""}});
+  handleStatus();
+  WiFi.staIP = savedIP;
+  TEST_ASSERT_EQUAL_STRING("(IP unset)", lastJson()["wifi"]["IP"].as<const char*>());
 }
 
 static void test_status_inputs_and_outputs(void){
@@ -839,6 +846,41 @@ static void test_slow_query_setup(){
   TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
 }
 
+static void test_stream_low_heap_stack_fallback(){
+  // Below WEB_GUARD_MIN_HEAP + 1024 + 2048 headroom, WebStream skips heap alloc
+  // and falls back to the 256 B stack buffer while preserving headers, framing, and body.
+  const char* wantStatus = R"({"inputs":[{"channel":0,"Vrms":120.5,"Hz":60,"phase":0},{"channel":1,"Watts":"900","Pf":0.9,"phase":0,"lastphase":0},{"channel":2,"Watts":"0","Pf":0,"phase":0,"lastphase":0}],"outputs":[{"name":"Total","units":"Watts","value":900}]})";
+  chans[1]->_lastPhase = chans[2]->_lastPhase = 0;
+  statRecord = IotaLogRecord(); statRecord.accum1[0] = 120.5; statRecord.accum2[0] = 60;
+  statRecord.accum1[1] = 900; statRecord.accum2[1] = 1000;
+
+  // Low-heap fallback: header written separately, body chunked in <=243 B frames.
+  ESP.freeHeap = 8000;
+  ESP.maxBlock = 7500;
+  request({{"inputs","yes"},{"outputs","yes"}});
+  handleStatus();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_TRUE(server.client().writes >= 2);
+  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
+  TEST_ASSERT_EQUAL_STRING(wantStatus, server.content.c_str());
+
+  // Multi-chunk query over 256 B stack fallback.
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  std::string fallbackCsv = server.content;
+  unsigned fallbackWrites = server.client().writes;
+
+  // Healthy heap: 1024 B heap coalescing path produces identical body in fewer writes.
+  ESP.freeHeap = 40000;
+  ESP.maxBlock = UINT32_MAX;
+  request({{"select","[time.utc.unix,Main.watts]"},{"begin",std::to_string(T0)},{"end",std::to_string(T0 + 300)},{"group","5s"},{"format","csv"}});
+  handleQuery();
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  TEST_ASSERT_EQUAL_STRING(fallbackCsv.c_str(), server.content.c_str());
+  TEST_ASSERT_TRUE(server.client().writes < fallbackWrites);
+}
+
 static void test_stream_connection_scope(){
   request({{"show","series"}});
   server.client().setTimeout(7890);
@@ -1424,6 +1466,9 @@ static void test_ha_poll_during_log_write(){
     handleQuery();
     hostLocalTime = hostUTC = Current_log.lastKey();
     TEST_ASSERT_EQUAL_INT(200, server.responses.front().code);
+    TEST_ASSERT_EQUAL_STRING("application/json", server.responses.front().type.c_str());
+    TEST_ASSERT_TRUE(server.client().finalChunk);
+    TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
     TEST_ASSERT_EQUAL_STRING(expected, server.content.c_str());
   };
   check("[Main.watts]", "s-30s", "s", "30s", "[[500]]");
@@ -1511,6 +1556,9 @@ static void test_ha_with_influx(){
         const auto& body = r.body.empty() ? server.content : r.body;
         if(!phase && client == 1) printf("HEAP %s %zu\n", name, peak);
         TEST_ASSERT_EQUAL(200, r.code);
+        TEST_ASSERT_EQUAL_STRING("application/json", r.type.c_str());
+        TEST_ASSERT_TRUE(server.client().finalChunk);
+        TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", server.client().capturedHeader);
         TEST_ASSERT_EQUAL_STRING(expected, body.c_str());
       }
     };
@@ -1662,6 +1710,7 @@ int main(int, char**){
   RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_graph_progress_and_continuation);
   RUN_TEST(test_slow_query_setup);
+  RUN_TEST(test_stream_low_heap_stack_fallback);
   RUN_TEST(test_stream_connection_scope);
   RUN_TEST(test_ha_poll_during_log_write);
   RUN_TEST(test_partial_groups_ending_after_device_clock);

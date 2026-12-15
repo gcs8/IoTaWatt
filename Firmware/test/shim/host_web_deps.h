@@ -50,6 +50,8 @@ struct HostClient {
   int availableForWrite(){ return 2920; }
   bool finalChunk = false, capture = false, http10 = false;
   bool headerDone = false;
+  char capturedHeader[128] = {};
+  size_t capturedHeaderLen = 0;
   std::string rxWire;
   size_t chunkRem = 0;
   int chunkState = 0;                              // 0=size line, 1=body, 2=body CRLF, 3=done
@@ -76,7 +78,13 @@ struct HostClient {
         // Track zero-chunk completion explicitly in strict chunked parser.
         if(!headerDone){
           size_t end = rxWire.find("\r\n\r\n");
-          if(end != std::string::npos){ rxWire.erase(0, end + 4); headerDone = true; }
+          if(end != std::string::npos){
+            capturedHeaderLen = std::min(end + 4, sizeof(capturedHeader) - 1);
+            memcpy(capturedHeader, rxWire.data(), capturedHeaderLen);
+            capturedHeader[capturedHeaderLen] = '\0';
+            rxWire.erase(0, end + 4);
+            headerDone = true;
+          }
         }
         if(headerDone){
           if(http10){

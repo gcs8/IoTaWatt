@@ -282,6 +282,14 @@ static void test_peek_headers(void){
   TEST_ASSERT_TRUE(h.complete);
   TEST_ASSERT_EQUAL_UINT32(2, h.length);
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, h.contentLength, "body lines were read as headers");
+  const char* zpad = "Content-Length: 000000000000000000000001000000\r\n\r\n";
+  h = webPeekHeaders(zpad, strlen(zpad));
+  TEST_ASSERT_TRUE(h.complete);
+  TEST_ASSERT_EQUAL_UINT32(1000000, h.contentLength);
+  const char* huge = "Content-Length: 999999999999999999999999999999\r\n\r\n";
+  h = webPeekHeaders(huge, strlen(huge));
+  TEST_ASSERT_TRUE(h.complete);
+  TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, h.contentLength);
 }
 
 // S37 review: a refused request's connection is closed only after what already arrived is read and dropped
@@ -310,6 +318,8 @@ static void test_early_check(void){
                                 "an upload without a login wasn't refused before its body");
   TEST_ASSERT_EQUAL_INT(1, hostDecides);
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", "Content-Length: 40\r\n\r\n"), "a POST without a login");
+  TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/auth", "Content-Length: 000000000000000000000001000000\r\n\r\n"),
+                                "zero-padded Content-Length must not bypass early refusal");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyRefuse, check("POST", "/update/upload", "Transfer-Encoding: chunked\r\n\r\n"),
                                 "a chunked body without a login");
   TEST_ASSERT_EQUAL_INT_MESSAGE(webEarlyContinue, check("POST", "/edit", "Content-Length: 0\r\n\r\n"),

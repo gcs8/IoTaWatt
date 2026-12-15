@@ -388,10 +388,10 @@ static String webHeaderValue(const char* block, size_t v, size_t vEnd){
   return value;
 }
 
-static bool webSpanContains(const char* data, size_t len, const char* needle, size_t nLen){
+static bool webSpanContainsP(const char* data, size_t len, PGM_P needle, size_t nLen){
   if(nLen > len) return false;
   for(size_t i = 0; i + nLen <= len; ++i){
-    if(memcmp(data + i, needle, nLen) == 0) return true;
+    if(memcmp_P(data + i, needle, nLen) == 0) return true;
   }
   return false;
 }
@@ -420,26 +420,32 @@ webHeaders webPeekHeaders(const char* block, size_t len){
     if(colon < eol){
       size_t nameLen = colon - line;
       const char* name = block + line;
-      if(nameLen == 13 && strncasecmp(name, "Authorization", 13) == 0) h.authorization = webHeaderValue(block, colon + 1, eol);
-      else if(nameLen == 14 && strncasecmp(name, "Content-Length", 14) == 0){
+      if(nameLen == 13 && strncasecmp_P(name, PSTR("Authorization"), 13) == 0) h.authorization = webHeaderValue(block, colon + 1, eol);
+      else if(nameLen == 14 && strncasecmp_P(name, PSTR("Content-Length"), 14) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        char num[24];
-        size_t n = vEnd - v;
-        if(n >= sizeof num) n = sizeof(num) - 1;
-        memcpy(num, block + v, n);
-        num[n] = '\0';
-        h.contentLength = strtoul(num, nullptr, 10);
+        uint32_t parsed = 0;
+        for(size_t k = v; k < vEnd; ++k){
+          char c = block[k];
+          if(c < '0' || c > '9') break;
+          uint32_t d = uint32_t(c - '0');
+          if(parsed > (UINT32_MAX - d) / 10u){
+            parsed = UINT32_MAX;
+            break;
+          }
+          parsed = parsed * 10u + d;
+        }
+        h.contentLength = parsed;
       }
-      else if(nameLen == 12 && strncasecmp(name, "Content-Type", 12) == 0){
+      else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.multipart = (vEnd - v) >= 10 && memcmp(block + v, "multipart/", 10) == 0;
+        h.multipart = (vEnd - v) >= 10 && memcmp_P(block + v, PSTR("multipart/"), 10) == 0;
       }
-      else if(nameLen == 17 && strncasecmp(name, "Transfer-Encoding", 17) == 0){
+      else if(nameLen == 17 && strncasecmp_P(name, PSTR("Transfer-Encoding"), 17) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.chunked = webSpanContains(block + v, vEnd - v, "chunked", 7);
+        h.chunked = webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
       }
     }
     line = eol + 2;
@@ -1296,6 +1302,10 @@ static void emitBootStats(StatusStream& out, const Boot::Ledger& boot){
 }
 
 static void formatIPv4(IPAddress ip, char out[16]){
+  if(!ip.isSet()){
+    strcpy_P(out, PSTR("(IP unset)"));
+    return;
+  }
   uint32_t raw = uint32_t(ip);
   snprintf_P(out, 16, PSTR("%u.%u.%u.%u"),
              unsigned(raw & 0xFFu), unsigned((raw >> 8) & 0xFFu),
@@ -1396,12 +1406,12 @@ void handleStatus(){
           if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
           double watts = off ? 0.0 : statRecord.accum1[i];
           if(isfinite(watts)){
-            char wbuf[40];
+            char wbuf[48];
 #ifdef IOTAWATT_HOST_TEST
             snprintf(wbuf, sizeof wbuf, "%.0f", watts);
 #else
             // Match ESP8266 String(double, 0) -> dtostrf(watts, 2, 0, buf) byte-for-byte.
-            if(fabs(watts) < 1e30) dtostrf(watts, 2, 0, wbuf);
+            if(fabs(watts) < 1e20) dtostrf(watts, 2, 0, wbuf);
             else snprintf_P(wbuf, sizeof wbuf, PSTR("%.0f"), watts);
 #endif
             out.field(F("Watts"), wbuf);
