@@ -439,10 +439,17 @@ bool configDevice(const char* JsonStr){
 
 //********************************** configure DST *********************************************
 
+static void loadDstPeriod(JsonVariantConst period, dateTimeRule& out){
+  out.month = jInt<int>(period[F("month")]);
+  out.weekday = jInt<int>(period[F("weekday")]);
+  out.instance = jInt<int>(period[F("instance")]);
+  out.time = jInt<int>(period[F("time")]);
+}
+
 bool configDST(const char* JsonStr){
   JsonDocument Json;
   DeserializationError parseError = deserializeJson(Json, JsonStr);
-  JsonVariant dstRule = Json.as<JsonVariant>();
+  JsonVariantConst dstRule = Json.as<JsonVariantConst>();
   if(parseError){
     log("DST: Json parse failed");
     return false;
@@ -450,14 +457,8 @@ bool configDST(const char* JsonStr){
   timezoneRule = new tzRule;
   timezoneRule->useUTC = jBool(dstRule[F("utc")]);
   timezoneRule->adjMinutes = jInt<int>(dstRule[F("adj")]);
-  timezoneRule->begPeriod.month = jInt<int>(dstRule[F("begin")][F("month")]);
-  timezoneRule->begPeriod.weekday = jInt<int>(dstRule[F("begin")][F("weekday")]);
-  timezoneRule->begPeriod.instance = jInt<int>(dstRule[F("begin")][F("instance")]);
-  timezoneRule->begPeriod.time = jInt<int>(dstRule[F("begin")][F("time")]);
-  timezoneRule->endPeriod.month = jInt<int>(dstRule[F("end")][F("month")]);
-  timezoneRule->endPeriod.weekday = jInt<int>(dstRule[F("end")][F("weekday")]);
-  timezoneRule->endPeriod.instance = jInt<int>(dstRule[F("end")][F("instance")]);
-  timezoneRule->endPeriod.time = jInt<int>(dstRule[F("end")][F("time")]);
+  loadDstPeriod(dstRule[F("begin")], timezoneRule->begPeriod);
+  loadDstPeriod(dstRule[F("end")], timezoneRule->endPeriod);
 
   /******************************************************************************************************************************
    * 

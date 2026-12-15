@@ -147,50 +147,43 @@ uint32_t Uploader::handle_initialize_s(){
 // Subsystem to initiate HTTP transactions and wait for completion.
 // Handles directing to HTTPS proxy when configured and requested.
 
-void Uploader::HTTPPost(const char* endpoint, states completionState, const char* contentType){
+void Uploader::setHTTPRequest(methods method, const char* endpoint, states completionState, const char* contentType, uint8_t progmemMask){
     if( ! _POSTrequest) _POSTrequest = new POSTrequest;
     delete[] _POSTrequest->endpoint;
-    _POSTrequest->endpoint = charstar(endpoint);
     delete[] _POSTrequest->contentType;
+#ifndef IOTAWATT_HOST_TEST
+    _POSTrequest->endpoint = (progmemMask & 1)
+        ? charstar(reinterpret_cast<const __FlashStringHelper*>(endpoint))
+        : charstar(endpoint);
+    _POSTrequest->contentType = (progmemMask & 2)
+        ? charstar(reinterpret_cast<const __FlashStringHelper*>(contentType))
+        : charstar(contentType);
+#else
+    (void)progmemMask;
+    _POSTrequest->endpoint = charstar(endpoint);
     _POSTrequest->contentType = charstar(contentType);
+#endif
     _POSTrequest->completionState = completionState;
-    _POSTrequest->method = method_POST;
+    _POSTrequest->method = method;
     _state = HTTPpost_s;
+}
+
+void Uploader::HTTPPost(const char* endpoint, states completionState, const char* contentType){
+    setHTTPRequest(method_POST, endpoint, completionState, contentType, 0);
 }
 
 #ifndef IOTAWATT_HOST_TEST
 void Uploader::HTTPPost(const __FlashStringHelper* endpoint, states completionState, const __FlashStringHelper* contentType){
-    if( ! _POSTrequest) _POSTrequest = new POSTrequest;
-    delete[] _POSTrequest->endpoint;
-    _POSTrequest->endpoint = charstar(endpoint);
-    delete[] _POSTrequest->contentType;
-    _POSTrequest->contentType = charstar(contentType);
-    _POSTrequest->completionState = completionState;
-    _POSTrequest->method = method_POST;
-    _state = HTTPpost_s;
+    setHTTPRequest(method_POST, reinterpret_cast<const char*>(endpoint), completionState, reinterpret_cast<const char*>(contentType), 3);
 }
 
 void Uploader::HTTPPost(const char* endpoint, states completionState, const __FlashStringHelper* contentType){
-    if( ! _POSTrequest) _POSTrequest = new POSTrequest;
-    delete[] _POSTrequest->endpoint;
-    _POSTrequest->endpoint = charstar(endpoint);
-    delete[] _POSTrequest->contentType;
-    _POSTrequest->contentType = charstar(contentType);
-    _POSTrequest->completionState = completionState;
-    _POSTrequest->method = method_POST;
-    _state = HTTPpost_s;
+    setHTTPRequest(method_POST, endpoint, completionState, reinterpret_cast<const char*>(contentType), 2);
 }
 #endif
 
 void Uploader::HTTPGet(const char* endpoint, states completionState){
-    if( ! _POSTrequest) _POSTrequest = new POSTrequest;
-    delete[] _POSTrequest->endpoint;
-    _POSTrequest->endpoint = charstar(endpoint);
-    delete[] _POSTrequest->contentType;
-    _POSTrequest->contentType = nullptr;
-    _POSTrequest->completionState = completionState;
-    _POSTrequest->method = method_GET;
-    _state = HTTPpost_s;
+    setHTTPRequest(method_GET, endpoint, completionState, nullptr, 0);
 }
 
 void Uploader::HTTP(const char *method, const char* endpoint, states completionState, const char* contentType){

@@ -413,12 +413,12 @@ bool authSavePwds(){
 // directory lookup can establish the absence of legacy credentials.
 static bool noLegacyPassword(){
   FatFile root, dir, entry;
-  char dirName[10], fileName[10];
-  strcpy_P(dirName, PSTR("iotawatt"));
-  strcpy_P(fileName, PSTR("auth.txt"));
+  char name[10];
+  strcpy_P(name, PSTR("iotawatt"));
   if(!root.open("/", O_RDONLY)) return false;
-  if(!dir.open(&root, dirName, O_RDONLY)) return !root.getError();
-  return dir.isDir() && !entry.open(&dir, fileName, O_RDONLY) && !dir.getError();
+  if(!dir.open(&root, name, O_RDONLY)) return !root.getError();
+  strcpy_P(name, PSTR("auth.txt"));
+  return dir.isDir() && !entry.open(&dir, name, O_RDONLY) && !dir.getError();
 }
 
 enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authNoSD };

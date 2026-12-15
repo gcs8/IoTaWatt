@@ -64,7 +64,6 @@ class Script {
     ~Script();
 
     const char*   name();     // name associated with this Script
-    const char*   getUnits();    // units associated with this Script (legacy RAM helper)
     const __FlashStringHelper* getUnits_P() const;
     units         unit() const { return _units; }
     void    setUnits(const char*);

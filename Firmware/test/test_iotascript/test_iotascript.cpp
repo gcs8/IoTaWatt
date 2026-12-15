@@ -119,7 +119,8 @@ static void test_precision_per_unit(void){
 
 static void test_units_name_is_case_insensitive(void){
   Script s("t", "kwh", "@1");
-  TEST_ASSERT_EQUAL_STRING("kWh", s.getUnits());
+  TEST_ASSERT_EQUAL_INT(kWh, s.unit());
+  TEST_ASSERT_EQUAL_STRING("kWh", reinterpret_cast<const char*>(s.getUnits_P()));
   NEAR(2.0, s.run(&oldRec, &newRec));
 }
 
