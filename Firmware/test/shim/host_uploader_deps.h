@@ -103,6 +103,7 @@ class asyncHTTPrequest {
   size_t responseRead(uint8_t* b, size_t n) { n = std::min(n, available()); memcpy(b, _text.data() + _readPos, n); _readPos += n; return n; }
   typedef const __FlashStringHelper* FSH;      // the device library also takes flash strings
   void setReqHeader(FSH n, const char* v) { setReqHeader(reinterpret_cast<const char*>(n), v); }
+  void setReqHeader(FSH n, FSH v) { setReqHeader(reinterpret_cast<const char*>(n), reinterpret_cast<const char*>(v)); }
   bool respHeaderExists(FSH n) { return respHeaderExists(reinterpret_cast<const char*>(n)); }
   char* respHeaderValue(FSH n) { return respHeaderValue(reinterpret_cast<const char*>(n)); }
   bool respHeaderExists(const char* n) { return _hdrs.count(n); }

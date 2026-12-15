@@ -95,6 +95,10 @@ class Uploader
         virtual void HTTPPost(const char *endpoint, states completionState, const char *contentType);
         virtual void HTTPGet(const char *endpoint, states completionState);
         virtual void HTTP(const char* method, const char *endpoint, states completionState, const char *contentType = nullptr);
+#ifndef IOTAWATT_HOST_TEST
+        void HTTPPost(const __FlashStringHelper *endpoint, states completionState, const __FlashStringHelper *contentType);
+        void HTTPPost(const char *endpoint, states completionState, const __FlashStringHelper *contentType);
+#endif
 
     protected:
 

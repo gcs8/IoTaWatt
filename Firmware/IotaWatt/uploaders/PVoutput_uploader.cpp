@@ -187,7 +187,8 @@ uint32_t PVoutput_uploader::tickCheckSystemService(){
             if(response->parsel(2,0)){
                 _donator = true;
             }
-            log("%s: System %s, interval %d%s  ", _id, response->parseString(0,0).c_str(), _interval/60, _donator ? ", donator mode" : ", freeload mode");
+            if(_donator) log("%s: System %s, interval %d, donator mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
+            else log("%s: System %s, interval %d, freeload mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
             delete response;
             response = nullptr;
             _state = getStatus;
@@ -395,11 +396,11 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         bool validBase = true;
         Script* script = _outputs->first();
         while(script){
-            if(strcmp(script->name(),"generation") == 0){
+            if(strcmp_P(script->name(), PSTR("generation")) == 0){
                 _baseGeneration = script->run(nullptr, oldRecord, Wh);
                 if(!isfinite(_baseGeneration)) validBase = false;
             }
-            else if(strcmp(script->name(),"consumption") == 0){
+            else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
                 _baseConsumption = script->run(nullptr, oldRecord, Wh);
                 if(!isfinite(_baseConsumption)) validBase = false;
             }
@@ -457,11 +458,16 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
 
     trace(T_PVoutput,87);
     if(_reqEntries++ == 0){
-        reqData.print("data=");
+        reqData.print(F("data="));
     } else {
         reqData.print(';');
     }
-    reqData.printf_P("%s,%s", datef(_lastReqTime,"YYYYMMDD").c_str(), datef(_lastReqTime, "hh:mm").c_str());
+    {
+        char dFmt[10], tFmt[6];
+        strcpy_P(dFmt, PSTR("YYYYMMDD"));
+        strcpy_P(tFmt, PSTR("hh:mm"));
+        reqData.printf_P(PSTR("%s,%s"), datef(_lastReqTime, dFmt).c_str(), datef(_lastReqTime, tFmt).c_str());
+    }
 
             // run the scripts to collect the data.
 
@@ -478,18 +484,18 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     Script* script = _outputs->first();
     trace(T_PVoutput,88);
     while(script){
-        if(strcmp(script->name(),"generation") == 0){
+        if(strcmp_P(script->name(), PSTR("generation")) == 0){
             energyGeneration = script->run(nullptr, newRecord, Wh) - _baseGeneration;
             powerGeneration = script->run(oldRecord, newRecord, Watts);
         }
-        else if(strcmp(script->name(),"consumption") == 0){
+        else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
             energyConsumption = script->run(nullptr, newRecord, Wh) - _baseConsumption;
             powerConsumption = script->run(oldRecord, newRecord, Watts);  
         }
-        else if(strcmp(script->name(),"voltage") == 0){
+        else if(strcmp_P(script->name(), PSTR("voltage")) == 0){
             voltage = script->run(oldRecord, newRecord, Volts);    
         }
-        else if(strstr(script->name(),"extended_") == script->name()){
+        else if(strncmp_P(script->name(), PSTR("extended_"), 9) == 0){
             long ndx = strtol(script->name()+9,nullptr,10) - 1;
             if(ndx >= 0 && ndx <=5){
                 if(ndx > lastExtended){
@@ -507,22 +513,22 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
 
     trace(T_PVoutput,88);
     auto addPower = [this](double energy, double power){
-        if(!isfinite(power) || power < 0) reqData.print(",,");
-        else if(!isfinite(energy)) reqData.printf(",,%.0f", power);
-        else reqData.printf(",%.0f,%.0f", energy, power);
+        if(!isfinite(power) || power < 0) reqData.print(F(",,"));
+        else if(!isfinite(energy)) reqData.printf_P(PSTR(",,%.0f"), power);
+        else reqData.printf_P(PSTR(",%.0f,%.0f"), energy, power);
     };
     addPower(energyGeneration, powerGeneration);
     addPower(energyConsumption, powerConsumption);
     if(isfinite(voltage) && voltage >= 0){
-        reqData.printf(",,%.1f", voltage);
+        reqData.printf_P(PSTR(",,%.1f"), voltage);
     } else {
-        reqData.print(",,");
+        reqData.print(F(",,"));
     }
     if(_donator && lastExtended >= 0){
         for(int ndx=0; ndx<=lastExtended; ndx++){
             reqData.print(',');
             if(haveExtended[ndx] && isfinite(extended[ndx])){
-                reqData.printf("%.*f", extendedPrecision[ndx], extended[ndx]);
+                reqData.printf_P(PSTR("%.*f"), extendedPrecision[ndx], extended[ndx]);
             }
         }
     }
@@ -641,21 +647,24 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
             URL = HTTPSproxy;
         }
         else {
-            URL = "HTTP://pvoutput.org";
+            URL = F("HTTP://pvoutput.org");
         }
-        URL = URL + "/service/r2/" + _POSTrequest->URI;
+        URL += F("/service/r2/");
+        URL += _POSTrequest->URI;
 
-        if( ! request->open("POST", URL.c_str())){
+        char postBuf[5];
+        strcpy_P(postBuf, PSTR("POST"));
+        if( ! request->open(postBuf, URL.c_str())){
             HTTPrelease(_HTTPtoken);
             return UTCtime() + 10;
         }
     }
     if(HTTPSproxy){
-        request->setReqHeader(F("X-proxypass"),  "HTTPS://pvoutput.org");
+        request->setReqHeader(F("X-proxypass"), F("HTTPS://pvoutput.org"));
     }
     request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey);
     request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID);
-    request->setReqHeader(FPSTR(reqHeaderRate), "1");
+    request->setReqHeader(FPSTR(reqHeaderRate), F("1"));
     if(_POSTrequest->contentType){
         request->setReqHeader(FPSTR(reqHeaderContentType), _POSTrequest->contentType);
     }
@@ -723,7 +732,9 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
     }
     
     if(request->responseHTTPcode() == 403 && response->contains(F("Exceeded")) && response->contains(F("requests per hour"))){
-        _statusMessage = charstar(F("Transaction Rate-Limit exceeded.  Resume at "), datef(UTC2Local(_rateLimitReset), "hh:mm").c_str());
+        char tFmt[6];
+        strcpy_P(tFmt, PSTR("hh:mm"));
+        _statusMessage = charstar(F("Transaction Rate-Limit exceeded.  Resume at "), datef(UTC2Local(_rateLimitReset), tFmt).c_str());
         log("%s: %s", _id, _statusMessage);
         trace(T_PVoutput,123);
         _HTTPresponse = RATE_LIMIT;
@@ -802,30 +813,30 @@ bool PVoutput_uploader::config(const char* configObj){
         return false; 
     }
     trace(T_PVoutput,200);
-    if(config["type"].as<String>() != "pvoutput"){
+    if(config[F("type")].as<String>() != F("pvoutput")){
         return false;
     }
     _end = false;                           // configured again before a pending end() took effect
     trace(T_PVoutput,201);
-    if(_revision == jInt<int32_t>(config["revision"]) && _integrationsGeneration == integrationsGeneration){
+    if(_revision == jInt<int32_t>(config[F("revision")]) && _integrationsGeneration == integrationsGeneration){
         return true;                        // B124: also rebuilt when the integration list changed
     }
-    _revision = jInt<int32_t>(config["revision"]);
+    _revision = jInt<int32_t>(config[F("revision")]);
     _integrationsGeneration = integrationsGeneration;
-    _reload = jBool(config["reload"]);
+    _reload = jBool(config[F("reload")]);
     if(_reload && _started){
         _restart = true;
     }
-    _stop = jBool(config["stop"]);
+    _stop = jBool(config[F("stop")]);
     trace(T_PVoutput,202);
-    _beginPosting = jInt<uint32_t>(config["begdate"]);
+    _beginPosting = jInt<uint32_t>(config[F("begdate")]);
     delete[] _apiKey;
-    _apiKey = charstar(jStr(config["apikey"]));
+    _apiKey = charstar(jStr(config[F("apikey")]));
     delete[] _systemID;
-    _systemID = charstar(jStr(config["systemid"]));
+    _systemID = charstar(jStr(config[F("systemid")]));
     trace(T_PVoutput,203);
     delete _outputs;
-    JsonVariant var = config["outputs"];
+    JsonVariant var = config[F("outputs")];
     if( ! var.isNull()){
         trace(T_PVoutput,204);
         _outputs = new ScriptSet(var.as<JsonArray>());
@@ -926,8 +937,9 @@ uint32_t    PVresponse::parseDate(int section, int item){
 }
 
 uint32_t    PVresponse::parseTime(int section, int item){
-    char* pointer = parsePointer(section, item);
-    return HHMMSS2daytime(parseString(section, item).c_str(), "%2d:%2d");
+    char fmt[8];
+    strcpy_P(fmt, PSTR("%2d:%2d"));
+    return HHMMSS2daytime(parseString(section, item).c_str(), fmt);
 }
 
 String  PVresponse::peek(int length, int offset){

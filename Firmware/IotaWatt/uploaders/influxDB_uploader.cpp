@@ -43,7 +43,7 @@ Uploader *influxDB_v1 = nullptr;
         // Send the request
 
     trace(T_influx1,20);
-    HTTPPost("/query", checkQuery_s, "application/x-www-form-urlencoded");
+    HTTPPost(F("/query"), checkQuery_s, F("application/x-www-form-urlencoded"));
     return 1;
 }
 
@@ -94,14 +94,14 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     JsonObject results = Json.as<JsonObject>();
     if( ! parseError && ! results.isNull()){
         trace(T_influx1,35);
-        JsonArray columns = results["results"][0]["series"][0]["columns"];
-        JsonArray values = results["results"][0]["series"][0]["values"][0];
+        JsonArray columns = results[F("results")][0][F("series")][0][F("columns")];
+        JsonArray values = results[F("results")][0][F("series")][0][F("values")][0];
         if( ! columns.isNull() && ! values.isNull()){
             trace(T_influx1,35);
             for(int i=0; i<columns.size(); i++){
                 trace(T_influx1,35);
                 const char* column = columns[i].as<const char*>();     // null if the server sent a non-string
-                if(column && strcmp("time", column) == 0){
+                if(column && strcmp_P(column, PSTR("time")) == 0){
                     _lastSent = MAX(_lastSent, jInt<unsigned long>(values[i]));
                     break;
                 }
@@ -142,10 +142,10 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
  *          writeEndpoint(): where influxBase::handle_write_s() posts
  * **************************************************************************************/
 String influxDB_uploader::writeEndpoint(){
-    String endpoint = "/write?precision=s&db=";
+    String endpoint(F("/write?precision=s&db="));
     endpoint += urlEncode(_database);           // B136: the names go in a URL: a space or & broke the request
     if(_retention){
-        endpoint += "&rp=";
+        endpoint += F("&rp=");
         endpoint += urlEncode(_retention);
     }
     return endpoint;
@@ -159,13 +159,13 @@ void influxDB_uploader::setRequestHeaders(){
     _request->setDebug(false);
     if(_user && _pwd){
         xbuf xb;
-        xb.printf("%s:%s", _user, _pwd);
+        xb.printf_P(PSTR("%s:%s"), _user, _pwd);
         base64encode(&xb);
-        String auth = "Basic ";
+        String auth(F("Basic "));
         auth += xb.readString(xb.available());
-        _request->setReqHeader("Authorization", auth.c_str()); 
+        _request->setReqHeader(F("Authorization"), auth.c_str()); 
     }
-    _request->setReqHeader("Content-Type","application/x-www-form-urlencoded");
+    _request->setReqHeader(F("Content-Type"), F("application/x-www-form-urlencoded"));
     trace(T_influx1,95);
 }
 
@@ -195,7 +195,9 @@ bool influxDB_uploader::configCB(JsonObject& config){
     // If port wasn't specified, set influxDB_v1 default port.
 
     if( ! _url->port()){
-        _url->port(":8086");
+        char portBuf[6];
+        strcpy_P(portBuf, PSTR(":8086"));
+        _url->port(portBuf);
     }
 
     return true;
