@@ -41,7 +41,7 @@ header = (
     "#define WEBUI_ID \"%s\"            // SHA-256 prefix of the embedded files\n"
     "#define WEBUI_COUNT %d\n\n" % (digest.hexdigest()[:16], len(FILES))
     + "".join(parts)
-    + "\nstatic const webuiFile webuiFiles[WEBUI_COUNT] = {\n" + "".join(table) + "};\n"
+    + "\nstatic const webuiFile webuiFiles[WEBUI_COUNT] PROGMEM = {\n" + "".join(table) + "};\n"
 )
 path = os.path.join(out_dir, "webui_embedded.h")
 if not os.path.exists(path) or open(path).read() != header:

@@ -8,7 +8,7 @@
 
 // Following literals must match enumeration in .h
 
-const char*      unitstr[] = {
+static const char unitstr_P[][6] PROGMEM = {
                     "Watts",
                     "Volts", 
                     "Amps", 
@@ -23,7 +23,7 @@ const char*      unitstr[] = {
                     ""
                     };
 
-uint8_t     unitsPrecision[] = { 
+static const uint8_t unitsPrecision_P[] PROGMEM = { 
                     /*Watts*/ 2,
                     /*Volts*/ 2, 
                     /*Amps*/  3, 
@@ -38,7 +38,7 @@ uint8_t     unitsPrecision[] = {
                     /*None*/  0 
                     };
 
-const char  opChars[] = "=+-*/<>|()";
+static const char opChars_P[] PROGMEM = "=+-*/<>|()";
 
 Script::Script(JsonObject JsonScript)
       :_next(nullptr)
@@ -49,24 +49,24 @@ Script::Script(JsonObject JsonScript)
       ,_units(Watts)
       
     {
-      JsonVariant var = JsonScript["name"];
+      JsonVariant var = JsonScript[F("name")];
       if( ! var.isNull()){
         _name = charstar(jStr(var));
       }
     
       _units = Watts;
-      var = JsonScript["units"];
+      var = JsonScript[F("units")];
       if( ! var.isNull()){
         String unitsStr = jStr(var);
         for(int i=0; i<unitsNone; i++){
-          if(strcmp_ci(unitsStr.c_str(),unitstr[i]) == 0){
+          if(strcasecmp_P(unitsStr.c_str(), unitstr_P[i]) == 0){
             _units = (units)i;
             break;
           } 
         }
       }
 
-      var = JsonScript["script"];
+      var = JsonScript[F("script")];
       if( ! var.isNull()){
         if( ! encodeScript(jStr(var).c_str())){
           log("Script: invalid Script in output %s.", _name);
@@ -93,7 +93,7 @@ Script::Script(const char* name, const char* unit, const char* script)
       _name = charstar(name);
 
        for(int i=0; i<unitsNone; i++){
-          if(strcmp_ci(unit,unitstr[i]) == 0){
+          if(strcasecmp_P(unit, unitstr_P[i]) == 0){
             _units = (units)i;
             break;
           } 
@@ -112,13 +112,19 @@ Script*       Script::next() {return _next;}
 
 const char*   Script::name() {return _name;} 
 
-const char*   Script::getUnits() {return unitstr[_units];}
+const __FlashStringHelper* Script::getUnits_P() const {return FPSTR(unitstr_P[_units]);}
+
+const char*   Script::getUnits() {
+      static char buf[6];
+      strcpy_P(buf, unitstr_P[_units]);
+      return buf;
+    }
 
 void          Script::setParm(void* value) {_parm = value;}
 
 void*         Script::getParm() {return _parm;}
 
-int           Script::precision() {return unitsPrecision[_units];}
+int           Script::precision() {return pgm_read_byte(&unitsPrecision_P[_units]);}
 
 size_t        ScriptSet::count() {return _count;}
 
@@ -127,8 +133,9 @@ Script*       ScriptSet::first() {return _listHead;}
 bool    Script::encodeScript(const char* script){
   trace(T_Script, 5);
   char parseChars[16] = {SCRIPT_CHAR_CONSTANT, SCRIPT_CHAR_INPUT, SCRIPT_CHAR_INTEGRATION, SCRIPT_CHAR_VIRTUAL};
+  const char* opChars = &parseChars[4];
   trace(T_Script, 5);
-  strcpy(&parseChars[4], opChars);
+  strcpy_P(&parseChars[4], opChars_P);
   int tokenCount = 0;
   int constantCount = 0;
 
@@ -271,7 +278,7 @@ bool    Script::encodeScript(const char* script){
 
 double  Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, const char* overideUnits){
         for(int i=0; i<unitsNone; i++){
-          if(strcmp_ci(overideUnits,unitstr[i]) == 0){
+          if(strcasecmp_P(overideUnits, unitstr_P[i]) == 0){
             return run(oldRec, newRec, (units) i);
           } 
         }

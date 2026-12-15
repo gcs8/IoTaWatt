@@ -11,7 +11,8 @@ const webuiFile* webuiFind(const char* path){
   if( ! path) return nullptr;
   if(*path == '/') path++;
   for(int i=0; i<WEBUI_COUNT; i++){
-    if(strcasecmp_P(path, webuiFiles[i].name) == 0) return &webuiFiles[i];
+    const char* name = reinterpret_cast<const char*>(pgm_read_ptr(&webuiFiles[i].name));
+    if(strcasecmp_P(path, name) == 0) return &webuiFiles[i];
   }
   return nullptr;
 }
@@ -27,9 +28,11 @@ bool webuiUseEmbedded(const char* path, bool sdFileExists, bool forceEmbedded){
 bool webuiServe(const char* path, const char* dataType){
   const webuiFile* file = webuiFind(path);
   if( ! file) return false;
+  webuiFile entry;
+  memcpy_P(&entry, file, sizeof entry);
   server.sendHeader(F("Content-Encoding"), F("gzip"));
   server.sendHeader(F("Cache-Control"), F("no-cache"));
-  server.send_P(200, dataType, (PGM_P)file->gz, file->gzLen);
+  server.send_P(200, dataType, (PGM_P)entry.gz, entry.gzLen);
   return true;
 }
 

@@ -38,24 +38,23 @@ inline String fluxString(const char* s){
   }
   return out + '"';
 }
+inline char influxHexUpper(uint8_t n){ return char(n < 10 ? '0' + n : 'A' + (n - 10)); }
 inline String urlEncode(const char* s){      // B136: a URL query value: space is %20, never + (a database or
-  static const char hex[] = "0123456789ABCDEF";   // bucket name with a space must survive the round trip)
-  String out;
+  String out;                                // bucket name with a space must survive the round trip)
   for(; s && *s; s++){
     unsigned char c = *s;
     if(isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') out += (char)c;
-    else { out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+    else { out += '%'; out += influxHexUpper(c >> 4); out += influxHexUpper(c & 15); }
   }
   return out;
 }
 inline String formEncode(const char* s){
-  static const char hex[] = "0123456789ABCDEF";
   String out;
   for(; s && *s; s++){
     unsigned char c = *s;
     if(isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') out += (char)c;
     else if(c == ' ') out += '+';
-    else { out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+    else { out += '%'; out += influxHexUpper(c >> 4); out += influxHexUpper(c & 15); }
   }
   return out;
 }

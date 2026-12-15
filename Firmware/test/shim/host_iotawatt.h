@@ -27,6 +27,7 @@ using std::min;
 #define sprintf_P sprintf
 #define snprintf_P snprintf
 #define pgm_read_byte(p) (*(const uint8_t*)(p))
+#define pgm_read_ptr(p) (*(const void* const*)(p))
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
 #define F(s) (s)
 class __FlashStringHelper;                      // only named by overloads in the real utilities
@@ -51,6 +52,7 @@ struct HostSerial {
 };
 inline void delay(unsigned long) {}
 #define strcmp_P strcmp
+#define strncmp_P strncmp
 #define strcasecmp_P strcasecmp
 #define strncasecmp_P strncasecmp
 #define memcmp_P memcmp

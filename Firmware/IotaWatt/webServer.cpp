@@ -1455,7 +1455,7 @@ void handleStatus(){
       trace(T_WEB,16,1);
       if(!out.object()) return;
       out.field(F("name"), script->name());
-      out.field(F("units"), script->getUnits());
+      out.field(F("units"), script->getUnits_P());
       if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
       else out.field(F("value"), script->run(nullptr, &statRecord));
       out.close('}');
@@ -1685,10 +1685,9 @@ void handleGetFeedList(){
   for(Script* script = outputs ? outputs->first() : nullptr; script; script = script->next()){
     const char* name = script->name();
     if(strchr(name, ' ')) continue;
-    const char* units = script->getUnits();
-    if(units && strcasecmp(units, "volts") == 0){
+    if(script->unit() == Volts){
       if(!feed("OV", F("Voltage"), name)) return;
-    } else if(units && strcasecmp(units, "watts") == 0){
+    } else if(script->unit() == Watts){
       if(!feed("OP", F("Power"), name) || !feed("OE", F("Energy"), name)) return;
     } else if(!feed("OO", F("Outputs"), name)) return;
   }

@@ -318,8 +318,8 @@ bool CSVquery::parseColumn(char* element, column* col){
         for(Script* script = outputs->first(); script; script = script->next()){
             if(!strcmp(name, script->name())){
                 col->source = 'O';
-                if(strcmp(script->getUnits(),"Volts") == 0) col->unit = Volts;
-                else if(strcmp(script->getUnits(),"Watts") == 0) col->unit = Watts;
+                if(script->unit() == Volts) col->unit = Volts;
+                else if(script->unit() == Watts) col->unit = Watts;
                 else col->decimals = script->precision();
                 col->script = script;
                 break;
@@ -561,25 +561,27 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
                 else if(_query == show){
                     const char* name;
-                    const char* unit;
+                    PGM_P unitP;
                     if(_input < maxInputs){
                         auto* ch = inputChannel[_input++];
                         if(!ch->isActive()) continue;
                         name = ch->_name;
-                        if(ch->_type == channelTypeVoltage) unit = "Volts";
-                        else if(ch->_type == channelTypePower) unit = "Watts";
+                        if(ch->_type == channelTypeVoltage) unitP = PSTR("Volts");
+                        else if(ch->_type == channelTypePower) unitP = PSTR("Watts");
                         else continue;
                     } else if(_output){
                         name = _output->name();
-                        unit = _output->getUnits();
+                        unitP = reinterpret_cast<PGM_P>(_output->getUnits_P());
                         _output = _output->next();
                     } else {
-                        _buffer.print("]}");
+                        _buffer.print(F("]}"));
                         _lastLine = true;
                         continue;
                     }
                     if(!_firstLine) _buffer.print(',');
                     _firstLine = false;
+                    char unit[6];
+                    strcpy_P(unit, unitP);
                     _buffer.printf_P(PSTR("{\"name\":\"%s\",\"unit\":\"%s\"}"), name, unit);
                 }
 

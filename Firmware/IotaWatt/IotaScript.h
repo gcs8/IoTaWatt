@@ -64,7 +64,9 @@ class Script {
     ~Script();
 
     const char*   name();     // name associated with this Script
-    const char*   getUnits();    // units associated with this Script
+    const char*   getUnits();    // units associated with this Script (legacy RAM helper)
+    const __FlashStringHelper* getUnits_P() const;
+    units         unit() const { return _units; }
     void    setUnits(const char*);
     void    setParm(void*);      // Set parm value
     void*   getParm();           // Retrieve parm value
