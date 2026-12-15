@@ -1,6 +1,136 @@
 #include <new>
+#include <string.h>
 #include "IotaWatt.h"
 #include "adcBus.h"
+
+// 64-sample block kernels for samplePower() phase interpolation.
+// Compiled at -O2 via scripts/sample_power_o2.py; kept in flash (iCache)
+// because on-device A/B benchmarking showed no gain from IRAM placement.
+// Worst-case 12-bit ADC samples satisfy |rawV|, |rawI| <= 4095 and |dV| <= 4095,
+// so 64 * 4095^2 = 1,073,217,600 < INT32_MAX (no 32-bit block overflow).
+static __attribute__((noinline))
+void phaseBlockZero(const int16_t* vp, const int16_t* ip, int run,
+                    uint32_t& outVsq, int32_t& outVI){
+  uint32_t bVsq = 0;
+  int32_t bVI = 0;
+  const int16_t* vEnd = vp + run;
+  do {
+    int32_t rV = *vp++;
+    int32_t rI = *ip++;
+    bVsq += uint32_t(rV * rV);
+    bVI += rV * rI;
+  } while(vp != vEnd);
+  outVsq = bVsq;
+  outVI = bVI;
+}
+
+// Split-Q24 branchless integer interpolation with exact IEEE-754 float32
+// round-to-nearest-even boundary check (cold path, ~0.04% of samples).
+// Bit-identical to int(stepFraction * (vp[1] - vp[0])) for every float32
+// stepFraction in [1/8192, 1) and every |dV| <= 8190, with zero FP calls.
+static __attribute__((noinline))
+void phaseBlockFrac(const int16_t* vp, const int16_t* ip, int run,
+                    uint32_t hi, uint32_t lo, uint32_t k,
+                    uint32_t& outVsq, int32_t& outVI){
+  uint32_t shift = 12u + k;
+  uint32_t mask = (1u << shift) - 1u;
+  uint32_t bVsq = 0;
+  int32_t bVI = 0;
+  int32_t v0 = *vp++;
+  const int16_t* vEnd = vp + run;
+  do {
+    int32_t v1 = *vp++;
+    int32_t dV = v1 - v0;
+    uint32_t adV = dV < 0 ? uint32_t(-dV) : uint32_t(dV);
+    uint32_t loProd = adV * lo;
+    uint32_t s = (adV * hi) + (loProd >> 12);
+    uint32_t q = s >> shift;
+    uint32_t r = (s + 2u) & mask;
+    if(__builtin_expect(r <= 1u, 0)){
+      uint32_t dist = ((2u - r) << 12) - (loProd & 0xFFFu);
+      int expShift = int(k) + (q ? (31 - __builtin_clz(q)) : -1);
+      if(expShift >= 0 && dist <= (1u << expShift)) q++;
+    }
+    int32_t interp = dV < 0 ? -int32_t(q) : int32_t(q);
+    int32_t rV = v0 + interp;
+    v0 = v1;
+    int32_t rI = *ip++;
+    bVsq += uint32_t(rV * rV);
+    bVI += rV * rI;
+  } while(vp != vEnd);
+  outVsq = bVsq;
+  outVI = bVI;
+}
+
+static void phaseAccumulate(const int16_t* V, const int16_t* I, int count,
+                            int stepCorrection, float stepFraction,
+                            int64_t& sumVsq, int64_t& sumVI){
+  if(stepFraction >= 1.0f){
+    stepCorrection++;
+    stepFraction = 0.0f;
+  }
+  if(!(stepFraction > 0.0f)) stepFraction = 0.0f; // fold -0.0f, negative, and NaN to +0.0f
+  int Vindex = (count + stepCorrection) % count;
+  if(Vindex < 0) Vindex += count;
+
+  uint32_t bits;
+  memcpy(&bits, &stepFraction, sizeof bits);
+
+  int64_t totalVsq = 0;
+  int64_t totalVI = 0;
+  int rem = count;
+  int i = 0;
+  if(bits < 0x39000000u){ // stepFraction < 1/8192 => int(stepFraction * dV) == 0 for all |dV| <= 8190
+    while(rem > 0){
+      int run = count - Vindex;
+      if(run > rem) run = rem;
+      if(run > 64) run = 64;
+      uint32_t bVsq;
+      int32_t bVI;
+      phaseBlockZero(V + Vindex, I + i, run, bVsq, bVI);
+      totalVsq += bVsq;
+      totalVI += bVI;
+      i += run;
+      Vindex += run;
+      if(Vindex == count) Vindex = 0;
+      rem -= run;
+    }
+  } else {
+    uint32_t mant = (bits & 0x7FFFFFu) | 0x800000u;
+    uint32_t hi = mant >> 12;
+    uint32_t lo = mant & 0xFFFu;
+    uint32_t k = 126u - ((bits >> 23) & 0xFFu);
+    while(rem > 0){
+      int run = count - Vindex;
+      if(run > rem) run = rem;
+      if(run > 64) run = 64;
+      uint32_t bVsq;
+      int32_t bVI;
+      phaseBlockFrac(V + Vindex, I + i, run, hi, lo, k, bVsq, bVI);
+      totalVsq += bVsq;
+      totalVI += bVI;
+      i += run;
+      Vindex += run;
+      if(Vindex == count) Vindex = 0;
+      rem -= run;
+    }
+  }
+  sumVsq = totalVsq;
+  sumVI = totalVI;
+}
+
+#ifdef IOTAWATT_BENCH
+void benchPhaseBlockFrac(const int16_t* vp, const int16_t* ip, int run,
+                         uint32_t hi, uint32_t lo, uint32_t k,
+                         uint32_t& outVsq, int32_t& outVI){
+  phaseBlockFrac(vp, ip, run, hi, lo, k, outVsq, outVI);
+}
+void benchPhaseAccumulate(const int16_t* V, const int16_t* I, int count,
+                          int stepCorrection, float stepFraction,
+                          int64_t& sumVsq, int64_t& sumVI){
+  phaseAccumulate(V, I, count, stepCorrection, stepFraction, sumVsq, sumVI);
+}
+#endif
 
 static SampleResult measureVoltage(uint8_t channel, float calibration, float& volts);
 static uint16_t pendingFaults;
@@ -95,8 +225,6 @@ void samplePower(int channel, int overSample){
   double _watts = 0;
   double _Vrms = 0;
   double _VA = 0;
-
-  int16_t* IsamplePtr = Isample;
    
         // Invoke high speed sample collection.
         // If it fails, return.
@@ -136,21 +264,20 @@ void samplePower(int channel, int overSample){
       // (CT lead - VT lead) - any gross phase correction for 3 phase measurement.
       // Note that a reversed CT can be corrected by introducing a 180deg gross correction.
 
-  float _phaseCorrection =  (Ichannel->getPhase(_Irms) - Vchannel->getPhase(_Vrms) - Ichannel->_vphase) * samples / 360.0;  // fractional Isamples correction
+  float netPhase = Ichannel->getPhase(_Irms) - Vchannel->getPhase(_Vrms);
+  float _phaseCorrection = (netPhase - Ichannel->_vphase) * samples / 360.0;  // fractional Isamples correction
   int stepCorrection = int(_phaseCorrection);                                        // whole steps to correct 
   float stepFraction = _phaseCorrection - stepCorrection;                            // fractional step correction
   if(stepFraction < 0){                                                              // if current lead
     stepCorrection--;                                                                // One sample back
     stepFraction += 1.0;                                                             // and forward 1-fraction
   }
-  Ichannel->_lastPhase = Ichannel->getPhase(_Irms) - Vchannel->getPhase(_Vrms);
+  Ichannel->_lastPhase = netPhase;
 
   trace(T_POWER,3);
 
         // Recompute sums and squares with phase corrected samples.
 
-  int16_t rawV;
-  int16_t rawI;  
   // Products are integers. Sum exactly, then convert once: worst case
   // 999 * 2048^2 exceeds signed 32 bits but is exact in double.
   int64_t _sumVI = 0;
@@ -160,16 +287,7 @@ void samplePower(int channel, int overSample){
             
   Isample[samples] = Isample[0];
   Vsample[samples] = Vsample[0];      
-  int Vindex = (samples + stepCorrection) % samples;
-  for(int i=0; i<samples; i++){  
-    rawI = *IsamplePtr;
-    rawV = Vsample[Vindex]; 
-    rawV += int(stepFraction * (Vsample[Vindex + 1] - Vsample[Vindex]));
-    _sumVsq += rawV * rawV;
-    _sumVI += rawV * rawI;      
-    IsamplePtr++;
-    if(++Vindex == samples) Vindex = 0;
-  }
+  phaseAccumulate(Vsample, Isample, samples, stepCorrection, stepFraction, _sumVsq, _sumVI);
 
         // Compute Vrms, Irms, Power, etc.
 

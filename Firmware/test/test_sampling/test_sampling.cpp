@@ -327,6 +327,156 @@ static void sample_phase_uses_channel_references(){
   inputChannel = channels;
 }
 
+// Verbatim loop from main's samplePower.cpp (with Vindex normalized for
+// stepCorrection < -n to avoid UB in the reference when testing wide shifts).
+static void refPhaseAccumulate(const int16_t* V, const int16_t* I, int n,
+                               int stepCorrection, float stepFraction,
+                               int64_t& sumVsq, int64_t& sumVI){
+  int16_t rawV;
+  int16_t rawI;
+  int64_t _sumVI = 0;
+  int64_t _sumVsq = 0;
+  int Vindex = (n + stepCorrection) % n;
+  if(Vindex < 0) Vindex += n;
+  const int16_t* IsamplePtr = I;
+  for(int i = 0; i < n; i++){
+    rawI = *IsamplePtr;
+    rawV = V[Vindex];
+    rawV += int(stepFraction * (V[Vindex + 1] - V[Vindex]));
+    _sumVsq += rawV * rawV;
+    _sumVI += rawV * rawI;
+    IsamplePtr++;
+    if(++Vindex == n) Vindex = 0;
+  }
+  sumVsq = _sumVsq;
+  sumVI = _sumVI;
+}
+
+static void phase_sweep_bit_identical(){
+  // Both 36,006-pair phase sweeps (-30..+30 deg in 0.01 deg steps x 6 frequencies):
+  // peak=400 (test_sampling vector family) and peak=1400 (Opus PR #21 sweep).
+  for(int peak : {400, 1400}){
+    for(int hz : {49, 50, 51, 59, 60, 61}){
+      wave(hz, peak, 0.71, 0.35);
+      TEST_ASSERT_EQUAL(SampleOK, sampleCycle(&vt, &ct));
+      Isample[samples] = Isample[0];
+      Vsample[samples] = Vsample[0];
+      for(int p = -3000; p <= 3000; p++){
+        float pc = (p * 0.01f) * samples / 360.0;
+        int sc = int(pc);
+        float sf = pc - sc;
+        if(sf < 0){ sc--; sf += 1.0; }
+        int64_t refVsq, refVI, qVsq, qVI;
+        refPhaseAccumulate(Vsample, Isample, samples, sc, sf, refVsq, refVI);
+        phaseAccumulate(Vsample, Isample, samples, sc, sf, qVsq, qVI);
+        TEST_ASSERT_EQUAL_INT64(refVsq, qVsq);
+        TEST_ASSERT_EQUAL_INT64(refVI, qVI);
+      }
+    }
+  }
+}
+
+static void differential_scenarios_bit_identical(){
+  // End-to-end samplePower() bit-identity across harmonics, clipping, DC drift,
+  // 3-phase _vphase, _vmult, signed/unsigned, reverse flags, and varied loads.
+  struct Case { int hz, vPeak, iPeak, vDc, iDc; double lag, h2, h3; float phase, vphase, vmult; bool sgn, rev; };
+  const Case cases[] = {
+    {50, 1500, 0,    0,    0,    0,       0,   0,   0.0f,    0.0f,  1.0f, true,  false},
+    {50, 1500, 1,    0,    0,    0,       0,   0,   -1.35f,  0.0f,  1.0f, true,  false},
+    {50, 1500, 2,    0,    0,    0,       0,   0,   7.5f,    0.0f,  1.0f, false, false},
+    {50, 1500, 3,    0,    0,    M_PI/3,  0,   0,   -30.0f,  0.0f,  1.0f, true,  false},
+    {60, 1500, 10,   0,    0,    M_PI,    0,   0,   30.0f,   0.0f,  1.0f, false, true},
+    {60, 1500, 400,  0,    0,    -M_PI/2, 0,   0.8, 0.90f,   120.0f,2.0f, true,  false},
+    {59, 1500, 1900, 120, -250,  0.71,    0.5, 0.8, 1.80f,  -120.0f,1.0f, true,  false},
+    {49, 2400, 2047, -200, 250,  0.71,    0.5, 0.8, 0.90f,   240.0f,2.0f, true,  true},
+    {61, 2047, 2300, 250, -250,  M_PI/3,  0.5, 0.8, -1.35f,  240.0f,1.0f, false, false},
+  };
+  for(const auto& c : cases){
+    wave(c.hz, c.iPeak, c.lag, c.h3);
+    for(int i = 0; i < count; i++){
+      double a = (i - 20.25) * 2 * M_PI / count, b = a + M_PI / count;
+      long vv = 2047 + (c.vDc / 2) + lround(c.vPeak * (sin(a) + c.h3 * sin(3*a)));
+      long ii = 2047 + c.iDc + lround(c.iPeak * (sin(b - c.lag) + c.h2 * sin(2*b) + c.h3 * sin(3*b)));
+      volts[i] = std::clamp(vv, 0L, 4095L);
+      amps[i]  = std::clamp(ii, 0L, 4095L);
+    }
+    ct._phase = c.phase; ct._vphase = c.vphase; ct._vmult = c.vmult;
+    ct._signed = c.sgn; ct._reverse = c.rev;
+    samplePower(1, 0);
+    TEST_ASSERT_EQUAL(SampleOK, ct._sampleFault);
+    TEST_ASSERT_EQUAL_UINT8(0, ct._missedVisits); // confirm cycle was accepted, not Interrupted
+    // Recompute reference W and VA from the exact same captured Vsample/Isample/samples.
+    float refV = getAref(0), refI = getAref(1);
+    double Vratio = vt._calibration * Vadj_3 * refV / double(ADC_RANGE);
+    double Iratio = ct._calibration * refI / double(ADC_RANGE);
+    double Irms = Iratio * sqrt((double)sumIsq / samples);
+    double Vrms0 = Vratio * sqrt((double)sumVsq / samples);
+    float pc = (ct.getPhase(Irms) - vt.getPhase(Vrms0) - ct._vphase) * samples / 360.0;
+    int sc = int(pc);
+    float sf = pc - sc;
+    if(sf < 0){ sc--; sf += 1.0; }
+    int64_t refVsq, refVI;
+    refPhaseAccumulate(Vsample, Isample, samples, sc, sf, refVsq, refVI);
+    double refVrms = Vratio * sqrt((double)refVsq / samples);
+    double refW = Vratio * Iratio * ((double)refVI / samples) * ct._vmult;
+    double refVA = refVrms * Irms * ct._vmult;
+    if(!ct._signed && refW < 0) refW = -refW;
+    TEST_ASSERT_EQUAL_FLOAT(float(refW), float(ct.getPower()));
+    TEST_ASSERT_EQUAL_FLOAT(float(refVA), float(ct.dataBucket.VA));
+    // Bit-identical IEEE-754 doubles as stored in dataBucket (via setPower(float, float)).
+    TEST_ASSERT_TRUE(ct.getPower() == double(float(refW)));
+    TEST_ASSERT_TRUE(ct.dataBucket.VA == double(float(refVA)));
+  }
+}
+
+static void phase_accumulate_fullscale_no_overflow(){
+  // Worst-case 12-bit amplitude (|V|, |I| = 4095, |dV| = 4095) at max samples (999)
+  // plus edge stepFractions (-0.0f, 1.0f, 1/8192, nextafter(1,0), exact float32 round-up).
+  int16_t fullV[MAX_SAMPLES], fullI[MAX_SAMPLES];
+  const int n = MAX_SAMPLES - 1; // 999 (largest valid sample count, since SampleCycle rejects >= MAX_SAMPLES)
+  for(int i = 0; i < n; i++){
+    fullV[i] = (i & 1) ? 4095 : 0;      // |dV| == 4095 every sample
+    fullI[i] = (i & 2) ? 4095 : -4095;  // |rawI| == 4095 every sample
+  }
+  fullV[n] = fullV[0];
+  fullI[n] = fullI[0];
+  const float edgeFracs[] = {
+    0.0f, -0.0f, 1.0f / 16384.0f, 1.0f / 8192.0f, 1.0f / 4096.0f,
+    0.2599999905f, 0.626945496f, 0.9624999762f, std::nextafterf(1.0f, 0.0f), 1.0f
+  };
+  for(int sc : {-100, -1, 0, 1, 500}){
+    for(float sf : edgeFracs){
+      int64_t refVsq, refVI, qVsq, qVI;
+      refPhaseAccumulate(fullV, fullI, n, sc, sf, refVsq, refVI);
+      phaseAccumulate(fullV, fullI, n, sc, sf, qVsq, qVI);
+      TEST_ASSERT_EQUAL_INT64(refVsq, qVsq);
+      TEST_ASSERT_EQUAL_INT64(refVI, qVI);
+    }
+  }
+  // Constant max +4095/+4095 (maximal positive sum: 999 * 4095^2 = 16,752,255,975 > UINT32_MAX).
+  std::fill_n(fullV, n + 1, int16_t(4095));
+  std::fill_n(fullI, n + 1, int16_t(4095));
+  int64_t qVsq = 0, qVI = 0;
+  phaseAccumulate(fullV, fullI, n, 0, 0.0f, qVsq, qVI);
+  TEST_ASSERT_EQUAL_INT64(int64_t(n) * 4095LL * 4095LL, qVsq);
+  TEST_ASSERT_EQUAL_INT64(int64_t(n) * 4095LL * 4095LL, qVI);
+
+  // Non-finite and negative stepFraction values must fall back to the zero-fraction
+  // path without hitting a UB shift (k = 126 - exp out of 0..12).
+  int64_t zeroVsq = 0, zeroVI = 0;
+  phaseAccumulate(fullV, fullI, n, 0, 0.0f, zeroVsq, zeroVI);
+  for(float badSf : {NAN, -INFINITY, -0.5f}){
+    int64_t badVsq = 0, badVI = 0;
+    phaseAccumulate(fullV, fullI, n, 0, badSf, badVsq, badVI);
+    TEST_ASSERT_EQUAL_INT64(zeroVsq, badVsq);
+    TEST_ASSERT_EQUAL_INT64(zeroVI, badVI);
+  }
+  int64_t infVsq = 0, infVI = 0;
+  phaseAccumulate(fullV, fullI, n, 0, INFINITY, infVsq, infVI);
+  TEST_ASSERT_EQUAL_INT64(zeroVsq, infVsq);
+  TEST_ASSERT_EQUAL_INT64(zeroVI, infVI);
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(bus_exclusion_and_timeout);
@@ -341,5 +491,8 @@ int main(){
   RUN_TEST(accumulate_across_millis_wrap);
   RUN_TEST(waveform_energy);
   RUN_TEST(sample_phase_uses_channel_references);
+  RUN_TEST(phase_sweep_bit_identical);
+  RUN_TEST(differential_scenarios_bit_identical);
+  RUN_TEST(phase_accumulate_fullscale_no_overflow);
   return UNITY_END();
 }
