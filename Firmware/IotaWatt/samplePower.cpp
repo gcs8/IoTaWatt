@@ -309,8 +309,6 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
 
   uint32_t startMs = millis();                // Start of current half cycle
   uint32_t timeoutMs = 15;                    // Maximum time allowed per half cycle
-  uint32_t firstCrossUs;                      // Time cycle at usec resolution for phase calculation
-  uint32_t lastCrossUs;                       
 
   bool Ireverse = inputChannel[Ichan]->_reverse;
   bool Creverse = inputChannel[Cchan]->_reverse;
@@ -482,11 +480,9 @@ float samplePhase(uint8_t Ichan, uint8_t Cchan, int shift, double *VPri, double 
           if(crossCount == 1){
             rawI = rawI >> 1;
             samples = 0;
-            firstCrossUs = micros();
           }
           else if(crossCount == crossLimit) {
             rawI = rawI >> 1;
-            lastCrossUs = micros();                      // To compute frequency
             crossGuard = shift + 1;                      // Finish sampling shifted I
           }
         }

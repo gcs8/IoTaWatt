@@ -80,8 +80,7 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
   uint32_t startMs = millis();                // Start of current half cycle
   uint32_t timeoutMs = 12;                    // Maximum time allowed per half cycle
   
-  int16_t midCrossSamples;                    // Sample count at mid cycle and end of cycle
-  int16_t lastCrossSamples;                   // Used to determine if sampling was interrupted
+  int16_t midCrossSamples;                    // Sample count at mid cycle (half-cycle symmetry check)
 
   byte ADC_IselectPin = ADC_selectPin[inputChannel[Ichan]->_addr >> 3];  // Chip select pin
   byte ADC_VselectPin = ADC_selectPin[inputChannel[Vchan]->_addr >> 3];
@@ -235,7 +234,6 @@ SampleResult sampleCycle(IotaInputChannel *Vchannel, IotaInputChannel *Ichannel,
 #endif
             *VsamplePtr = (lastV + rawV) >> 1;                                       
             *IsamplePtr = rawI;                           // For main loop dispatcher to estimate when next crossing is imminent
-            lastCrossSamples = samples;
             crossGuard = 0;                               // No more crosses for awhile
           }
           else if(crossCount == ((crossLimit + 1) / 2)){
