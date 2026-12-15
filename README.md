@@ -159,7 +159,7 @@ cd Firmware
 python3 -B -m unittest discover -s scripts -p 'test_*.py'   # 6 build-script tests
 pio run -e core3                                            # firmware: .pio/build/core3/firmware.bin
 pio test -e native                                          # standalone native host suite (435 cases)
-IOTA_CORE_TEST=1 pio test -e native                         # CI native suite incl. real core OTA end() (437 cases)
+IOTA_CORE_TEST=1 pio test -e native                         # CI native suite incl. real core OTA end() (449 cases)
 ```
 
 See [Firmware/test/README.md](Firmware/test/README.md) for the list of test suites.
