@@ -15,7 +15,7 @@ pio run -e core3
 IOTA_CORE_TEST=1 pio test -e native
 ```
 
-With `IOTA_CORE_TEST=1`, the suite compiles the pinned ESP8266 Arduino core 3.1.2 `UpdaterClass::end()` unchanged with host flash reads and an eboot command recorder, exercising the built `core3` image both bare and signed by `scripts/sign_release.py` (437 passing cases across 28 suites). Without that flag, `test_otaweb` models `end()` on synthetic images only (435 cases across 28 suites). Both modes use OpenSSL in place of device BearSSL and do not touch hardware.
+With `IOTA_CORE_TEST=1`, the suite compiles the pinned ESP8266 Arduino core 3.1.2 `UpdaterClass::end()` unchanged with host flash reads and an eboot command recorder, exercising the built `core3` image both bare and signed by `scripts/sign_release.py` (449 passing cases across 29 suites). Without that flag, `test_otaweb` models `end()` on synthetic images only (447 cases across 29 suites). Both modes use OpenSSL in place of device BearSSL and do not touch hardware.
 
 Each `test_*` directory is one Unity test program compiling production files directly from `../IotaWatt` (`test_build_src = no`) with AddressSanitizer, UndefinedBehaviorSanitizer, and float-cast-overflow sanitizer enabled. `test/shim/` provides host stand-ins for Arduino and ESP8266 headers.
 
@@ -29,7 +29,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 - `test_lock_check.py` verifies `lock_check.py` on a temporary project (matching locks, moved symlinked package directories, missing vendored files, cross-environment update refusal).
 - `test_release_key.py` verifies default embedded release key selection (`Firmware/keys/release-public.pem`, SHA-256 DER `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`), `IOTA_RELEASE_KEY_FILE` overrides, and invalid RSA key rejection.
 
-## Test suites (28 suites, 437 CI cases)
+## Test suites (29 suites, 449 CI cases)
 
 | Suite | Covers |
 |---|---|
@@ -59,6 +59,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_uploaders` | InfluxDB v1/v2 and Emoncms state machines with a recording fake HTTP client: 768 B streaming POSTs, 400/422 point-error isolation and 24-hour re-probes, multi-output restart replay, Emoncms AES-128-CBC/HMAC vs Python, retries/backoff, lifecycle leak checks, and fuzzed replies. |
 | `test_websec` | Web security checks: path traversal and SdFat normalization refusal, `/iotawatt` delete protection, `/esp_spiffs/` auth, `Sec-Fetch-Site` cross-site write refusal, retired `/graph*` 404s even with stale SD files, and first-sector delete guard. |
 | `test_webserver` | Web handlers against a fake server: streamed `/status` sections, `/vcal`, `/command` (`rotatelogs`, `safemode`, `deletelog`), passwords, directory listing, streamed `/query` and stall timeouts, Home Assistant + InfluxDB heap replay (`test_ha_with_influx`), message log rotation and `.alt` fallback, and embedded web UI decompression and `?ui=embedded` rescue. |
+| `test_wifigateway` | Gateway ARP probe (`wifiGateway.h`) against a model of the lwIP 2 glue: lwIP 2's own station netif, never the SDK's lwIP 1.4 `eagle_lwip_getif()`; cached gateway without a request; two quiet hours without leaked requests or false renewals. |
 | `test_wifiroam` | Multi-AP roaming (off by default), hour-long outage without device resets, AP+STA setup hotspot windows and subnet isolation, credential rollback, two-phase ARP watchdog, stuck-radio backoff, and mDNS/LLMNR refresh after IP or SD recovery. |
 | `test_xurl` | Uploader URL splitting, rejects, round trips, and 20,000 fuzzed URLs. |
 
