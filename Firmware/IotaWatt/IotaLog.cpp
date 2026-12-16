@@ -419,10 +419,11 @@ int IotaLog::recover(bool legacy){
 		}
 		if(!capacity || seen < 2) return CORRUPT;
 		// A single displacement can also be a multiple of an older ring.
-		// Clean padding beyond a torn sector leaves that divisor ambiguous.
+		// Padding beyond a torn sector is ambiguous only below retention:
+		// lowering logdays wraps at the existing length without trimming it.
 		if(!_resync && _recordSize == sizeof(IotaLogRecord) && _interval == 5 &&
 		   high == low && high >= 2 * hour && end > hour && nonzero == end &&
-		   slots - end > sector && slots - end <= 32) return CORRUPT;
+		   slots - end > sector && slots - end <= 32 && capacity < _maxFileSize / _recordSize) return CORRUPT;
 	}
 
 	if(split){

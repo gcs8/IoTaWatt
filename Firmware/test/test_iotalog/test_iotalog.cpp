@@ -1111,11 +1111,56 @@ static void test_checkpoint_lifetime(){
   FatFile::step = 1;
 }
 
+// A smaller logdays stops growth, but does not trim the last preformat batch.
+// Reboot after exactly one replacement lap, when there is no split to find.
+static void test_lowered_logdays_at_lap_boundary(){
+  for(int days : {1, 2}) for(bool atBoot : {false, true}){
+    for(int residue = 0; residue < 33; ++residue){
+      SD.reset();
+      int n = days * 17280 + residue;
+      IotaLog live(256, 5, 365, 32), boot(256, 5, 365, 32);
+      TEST_ASSERT_EQUAL_INT(0, live.begin(PATH));
+      unsigned before = FatFile::reads;
+      for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(live, T0 + 5 * i));
+      TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+      auto file = SD.data(PATH);
+      TEST_ASSERT_EQUAL_UINT32((n + 32) / 33 * 33 * 256, file->size);
+      IotaLog& writer = atBoot ? boot : live;
+      if(atBoot) live.end();
+      writer.setDays(days);
+      if(atBoot) TEST_ASSERT_EQUAL_INT(0, writer.begin(PATH));
+      before = FatFile::reads;
+      for(int i = n; i < 2 * n; ++i) TEST_ASSERT_EQUAL_INT(0, put(writer, T0 + 5 * i));
+      TEST_ASSERT_EQUAL_UINT(before + n, FatFile::reads);
+      writer.end();
+
+      IotaLog reopened(256, 5, 365, 32);
+      reopened.setDays(days);
+      bool moved = false;
+      TEST_ASSERT_EQUAL_INT(0, reopened.begin(PATH, &moved));
+      TEST_ASSERT_FALSE(moved);
+      TEST_ASSERT_TRUE(SD.data(PATH) == file);
+      TEST_ASSERT_EQUAL_INT(n, reopened.firstSerial());
+      TEST_ASSERT_EQUAL_INT(2 * n - 1, reopened.lastSerial());
+      TEST_ASSERT_EQUAL_UINT32(T0 + 5 * n, reopened.firstKey());
+      TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (2 * n - 1), reopened.lastKey());
+      TEST_ASSERT_EQUAL_UINT32(n * 256, reopened.fileSize());
+      TEST_ASSERT_EQUAL_INT(0, put(reopened, T0 + 5 * (2 * n)));
+      TEST_ASSERT_EQUAL_INT(n + 1, reopened.firstSerial());
+    }
+  }
+}
+
 // upstream cbba3248 IotaLog::write: wrap at one hour, then raise logdays
 // with _wrap == 0. Appends and zero preformat resume, serials never restart.
 static void test_upstream_growth_after_wrap(){
   constexpr int old = 720, day = 17280;
-  for(int laps : {1, 3}){
+  // Growth lengths straddle preformat, wrap, tail-window and exact re-wrap boundaries.
+  const std::vector<int> single = {1, 2, 32, 33, 34, 67, 357, 358, 359, 360, 361,
+    718, 719, 720, 721, 1438, 1439, 1440, 1441, 16560, 16561, 16562, 33777,
+    33839, 33840, 33841, 51120};
+  const std::vector<int> multi = {2 * old + 67}; // outgrow the three-lap displacement
+  for(int laps : {1, 3}) for(int growth : (laps == 1 ? single : multi)){
     SD.reset();
     auto file = SD.create(PATH);
     auto sample = [](int s){
@@ -1125,9 +1170,7 @@ static void test_upstream_growth_after_wrap(){
       return r;
     };
     int base = laps * old, next = 0, slots = 0, wrap = 0;
-    // The extension must outgrow the displacement. Shorter multi-lap
-    // prefixes are indistinguishable from a truncated ring.
-    int extended = 2 * base + 67;
+    int extended = base + old + growth;
     for(int limit : {old, day}){
       int stop = limit == old ? base + old : extended;
       while(next < stop){
@@ -1140,7 +1183,11 @@ static void test_upstream_growth_after_wrap(){
       }
     }
     auto original = file->pages;
-    for(int stop : {extended + 1, base + day + 1, base + day + 301, base + 2 * day - 1, base + 2 * day + 1}){
+    std::vector<int> stops = {extended + 1};
+    // Continue one early snapshot from each origin through a landed I/O failure.
+    if(growth == 67 || laps == 3)
+      stops.insert(stops.end(), {base + day + 1, base + day + 301, base + 2 * day - 1, base + 2 * day + 1});
+    for(int stop : stops){
       IotaLog log(256, 5, 1, 32);
       bool moved = false;
       TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
@@ -1231,10 +1278,8 @@ static void test_multilap_growth_near_divisor(){
       bool moved = false;
       TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
       TEST_ASSERT_EQUAL_UINT32(365, log.setDays(365));
-      if(!moved){
-        TEST_ASSERT_EQUAL_INT(c.laps * 720, log.firstSerial());
-        TEST_ASSERT_EQUAL_INT(c.laps * 720 + end - 1, log.lastSerial());
-      }
+      TEST_ASSERT_TRUE(moved);
+      TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
     }
   }
 }
@@ -1437,6 +1482,7 @@ int main(int, char**){
   RUN_TEST(test_retry_skips_rotted_hours_once);
   RUN_TEST(test_pending_ring_keeps_first_unreadable_slot);
   RUN_TEST(test_unreadable_new_lap_with_padding);
+  RUN_TEST(test_lowered_logdays_at_lap_boundary);
   RUN_TEST(test_upstream_growth_after_wrap);
   RUN_TEST(test_truncated_wrapped_current);
   RUN_TEST(test_multilap_growth_near_divisor);
