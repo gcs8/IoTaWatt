@@ -41,7 +41,7 @@ int IotaLog::ioError(){
 // the table doubles the stride by retaining every second observation.
 void IotaLog::remember(){
 	uint32_t here = IotaFile.curPosition();
-	if(here / _stride != _count + 1 || here % _stride) return;
+	if(here / _stride != _count + 1u || here % _stride) return;
 	fspos_t cursor;
 	IotaFile.fgetpos(&cursor);
 	checkpoint(_count++) = cursor.cluster;
@@ -76,7 +76,7 @@ bool IotaLog::seekTo(uint32_t pos){
 	}
 
 	// A checkpoint can beat a long forward walk too (e.g. anchor -> now).
-	uint32_t k = min(_count, pos / _stride);
+	uint32_t k = min(uint32_t(_count), pos / _stride);
 	if(current > target || here < k * _stride || here / _stride > _count){
 		here = k * _stride;
 		if(k){

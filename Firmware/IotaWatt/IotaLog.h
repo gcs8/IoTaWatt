@@ -192,13 +192,16 @@ class IotaLog
       return i < smallSlots ? _small[i] : _index->extra[i - smallSlots];
     }
     uint32_t slotCount() const { return _index ? fullSlots : smallSlots; }
-    uint32_t _count = 0, _stride = 0, _clusterBytes = 0;
-    fspos_t _origin;  // zero cursor observed when opening this handle
+    uint32_t _stride = 0, _clusterBytes = 0;
     bool _cursorTrusted = false;
 #ifdef IOTAWATT_HOST_TEST
     SeekStats _stats;
 #endif
     bool _writerSaved = false;
+    // The checkpoint count fits beside the two cursor flags on device.
+    static_assert(fullSlots <= UINT16_MAX, "checkpoint count must fit");
+    uint16_t _count = 0;
+    fspos_t _origin;  // zero cursor observed when opening this handle
 };
 
 #endif
