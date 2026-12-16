@@ -1336,6 +1336,26 @@ static void test_one_bad_serial_is_not_an_upstream_origin(){
   TEST_ASSERT_EQUAL_INT(799, log.lastSerial());
 }
 
+static void test_impossible_live_oldest_key(){
+  for(int bad : {1, 66}){ // write probe or the next keyed read after 65 holes
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 0; i < 720; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    auto file = SD.data(PATH);
+    uint32_t zero = 0, late = T0 + 5 * 719;
+    for(int i = 1; i < bad; ++i) file->writeAt(256 * i, (uint8_t*)&zero, 4);
+    file->writeAt(256 * bad, (uint8_t*)&late, 4);
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * 720));
+    IotaLogRecord r; r.UNIXtime = T0 + 5 * (bad + 1);
+    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
+    TEST_ASSERT_EQUAL_INT(bad + 1, r.serial);
+    TEST_ASSERT_EQUAL_UINT32(r.UNIXtime, log.firstKey());
+    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&r, bad));
+    TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 720));
+  }
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_new_log_is_empty);
@@ -1392,5 +1412,6 @@ int main(int, char**){
   RUN_TEST(test_multilap_growth_near_divisor);
   RUN_TEST(test_duplicate_block_at_zero);
   RUN_TEST(test_one_bad_serial_is_not_an_upstream_origin);
+  RUN_TEST(test_impossible_live_oldest_key);
   return UNITY_END();
 }

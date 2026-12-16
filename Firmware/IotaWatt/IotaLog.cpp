@@ -381,7 +381,7 @@ static constexpr uint32_t probeLimit = 2048;
 
 // Holes keep their serials. Only the key bound moves to the first readable slot.
 int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHeader& rec,
-                        uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO){
+                        uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO, bool live){
 	bool readable = false;
 	for(uint32_t s = first; s <= last && s - first <= limit; s++){
 		if(s > first && (s - first) % 16 == 0) yield();
@@ -392,7 +392,12 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 			continue;
 		}
 		readable = true;
-		if(rec.valid(_interval) && uint32_t(rec.serial) == s && rec.key >= minKey && rec.key <= maxKey) return OK;
+		if(!rec.valid(_interval) || uint32_t(rec.serial) != s || rec.key < minKey || rec.key > maxKey) continue;
+		// A live writer requires strictly increasing integer seconds. Even
+		// without assuming aligned writes, each later serial needs a second.
+		// Recovery has no independently known tail key.
+		if(live && maxKey - rec.key < last - s) continue;
+		return OK;
 	}
 	if(!readable) return IO_ERROR;
 	// Continue a long run on the next write. The old key is still a lower bound.
@@ -631,7 +636,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 	int32_t lowSerial = _firstGood, highSerial = _lastSerial;
 	if(_firstPending){
 		LogHeader first;
-		if(int rc = firstValid(lowSerial, highSerial, _capacity, first, lowKey + 1, highKey, probeLimit, &_retryFirst)) return rc;
+		if(int rc = firstValid(lowSerial, highSerial, _capacity, first, lowKey + 1, highKey, probeLimit, &_retryFirst, true)) return rc;
 		if(!first.key) return CORRUPT;
 		_firstPending = false;
 		_firstGood = lowSerial = first.serial;
@@ -828,7 +833,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		uint32_t minKey = _firstKey + (_firstPending || first > uint32_t(_firstGood));
 		int32_t firstIO = -1;
 		if(_retryFirst >= 0 && first < start) firstIO = max(int32_t(first), _retryFirst);
-		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit, &firstIO);
+		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit, &firstIO, true);
 		if(_writerSaved) IotaFile.fsetpos(&writer);
 		_writerSaved = false;
 		if(rc) return rc;

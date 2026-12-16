@@ -170,7 +170,8 @@ class IotaLog
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
-                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
+                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr,
+                   bool live = false);
     void retryFirst();
     int recover();
     int openCurrent();
