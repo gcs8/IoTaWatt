@@ -271,6 +271,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
 // Pass through retry deadlines. Only a failed quarantine retires the service.
 uint32_t dataLog(serviceBlock* service){
+  IotaLog::maintenance();
   uint32_t next = dataLogStep(service);
   if(!next) logFailed = true;
   return next;

@@ -52,7 +52,9 @@ class FatFile : public File {
     maxSeek = std::max(maxSeek, to - from);
     return true;
   }
+  static inline unsigned reads = 0; // include failed transfers, not just bytes delivered
   int read(uint8_t* buf, size_t len) {
+    ++reads;
     uint32_t pos = position();
     if (pos >= size()) return 0;
     if (pos % SD.clusterSize() == 0) {

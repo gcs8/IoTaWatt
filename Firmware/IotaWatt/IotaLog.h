@@ -83,6 +83,7 @@ class IotaLog
     int end();
     // isOpen() also tests logical health. Even a degraded reader may own a handle.
     bool closeForRotation(){ return !IotaFile || end() == OK; }
+    static void maintenance();
     static bool quarantine(const char* path, const char* backup);
     // Also cover integrations and readers in degraded/recovery states.
     static bool ownsSector(uint32_t sector, const IotaLog* except){
@@ -134,6 +135,8 @@ class IotaLog
     bool     _ackRecovered = false;         // A reader may reconcile before the writer retries
     bool     _firstPending = false;         // Writer is still crossing a leading gap
 
+    uint8_t  _cacheWrap = 0;
+    uint8_t  _openFailures = 0;             // Consecutive integration recovery failures
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
@@ -150,7 +153,7 @@ class IotaLog
 
     int32_t   _retryFirst = -1;             // First unreadable serial before _firstGood
     static constexpr uint32_t _cacheSize = 10;
-    uint32_t  _cacheWrap = 0;  
+    uint32_t  _lastRetryMs = 0;
     uint32_t* _cacheKey;
     int32_t*  _cacheSerial;
   
@@ -159,7 +162,7 @@ class IotaLog
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
                    uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
-    int retryFirst();
+    void retryFirst();
     int recover();
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);

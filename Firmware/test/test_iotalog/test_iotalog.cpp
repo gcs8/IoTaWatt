@@ -729,28 +729,75 @@ static void test_history_retries_unreadable_oldest(){
   IotaLog history(256, 60, 1, 0);
   TEST_ASSERT_EQUAL_INT(0, history.begin(PATH));
   for(int i = 0; i < 100; ++i) TEST_ASSERT_EQUAL_INT(0, put(history, T0 + 60 * i));
+  history.end();
   auto file = SD.data(PATH);
-  for(int access = 0; access < 3; ++access){
-    history.end();
-    file->badSectors.insert(0); // both attempts at each of the first two slots fail
-    TEST_ASSERT_EQUAL_INT(0, history.begin(PATH));
-    TEST_ASSERT_EQUAL_UINT32(T0 + 120, history.firstKey());
-    IotaLogRecord r;
+  file->badSectors.insert(0);
+  hostMillis = UINT32_MAX - 30000;
+  TEST_ASSERT_EQUAL_INT(0, history.begin(PATH));
+  unsigned before = FatFile::reads;
+  for(int i = 0; i < 1000; ++i) TEST_ASSERT_EQUAL_UINT32(T0 + 120, history.firstKey());
+  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+  IotaLogRecord r;
+  for(int i = 0; i < 1000; ++i){
     r.UNIXtime = T0;
-    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, history.readKey(&r));
-    TEST_ASSERT_EQUAL_INT(0, history.readSerial(&r, 99));
-    file->badSectors.clear();
-    if(access == 0) TEST_ASSERT_EQUAL_UINT32(T0, history.firstKey());
-    if(access == 1){
-      r.UNIXtime = T0;
-      TEST_ASSERT_EQUAL_INT(0, history.readKey(&r));
-      TEST_ASSERT_EQUAL_INT(0, r.serial);
-    }
-    TEST_ASSERT_EQUAL_INT(0, history.readSerial(&r, 0));
-    TEST_ASSERT_EQUAL_UINT32(T0, r.UNIXtime);
-    TEST_ASSERT_EQUAL_UINT32(T0, history.firstKey());
-    TEST_ASSERT_EQUAL_INT(0, history.readNext(&r));
-    TEST_ASSERT_EQUAL_INT(1, r.serial);
+    TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, history.readKey(&r));
+    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, history.readSerial(&r, 0));
+  }
+  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+  hostMillis += 59999; // wraps millis()
+  IotaLog::maintenance();
+  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+  ++hostMillis;
+  IotaLog::maintenance();
+  TEST_ASSERT_EQUAL_UINT(before + 1, FatFile::reads);
+  file->badSectors.clear();
+  hostMillis += 59999;
+  IotaLog::maintenance();
+  TEST_ASSERT_EQUAL_UINT(before + 1, FatFile::reads);
+  ++hostMillis;
+  IotaLog::maintenance();
+  TEST_ASSERT_EQUAL_UINT32(T0, history.firstKey());
+  TEST_ASSERT_EQUAL_INT(0, history.readSerial(&r, 0));
+  TEST_ASSERT_EQUAL_UINT32(T0, r.UNIXtime);
+  TEST_ASSERT_EQUAL_INT(0, history.readNext(&r));
+  TEST_ASSERT_EQUAL_INT(1, r.serial);
+}
+
+static void test_datalog_quarantine_resumes_logging(){
+  for(char probe : {'a', 'b', 'c', 'd'}){
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    int n = probe == 'd' ? 800 : 200;
+    for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    log.end();
+    auto file = SD.data(PATH);
+    uint8_t zero[512] = {};
+    if(probe == 'a') file->writeAt(91 * 512, zero, sizeof zero);
+    if(probe == 'c') file->pages.clear(); // keep the extent, lose every header
+    if(probe == 'a') file->badSectors = {90};
+    if(probe == 'b') file->badSectors = {90, 91};
+    if(probe == 'c') file->badSectors = {99};
+    if(probe == 'd') file->badSectors = {30, 31}; // writer at slot 80
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
+    TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
+    TEST_ASSERT_EQUAL_INT(0, log.lastSerial());
+  }
+}
+
+static void test_linear_integration_prefix_cannot_hide_a_wrap(){
+  for(int n : {800, 1000, 5000}){
+    SD.reset();
+    IotaLog log(32, 5, 366, 32);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    log.end();
+    SD.data(PATH)->badSectors = {0};
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 80, log.firstKey());
+    TEST_ASSERT_EQUAL_INT(n - 1, log.lastSerial());
   }
 }
 
@@ -792,16 +839,30 @@ static void checkBadSectorPairs(int n){
     TEST_ASSERT_TRUE_MESSAGE(SD.data(PATH) == file, where);
     if(n == 200 && a == 1 && b == 2) TEST_ASSERT_EQUAL_INT(0, rc); // outside validation window
     if(rc == IotaLog::IO_ERROR){
-      TEST_ASSERT_FALSE_MESSAGE(log.isOpen(), where);
+      // Keep both faults active through the entire retry budget. The
+      // original must survive, and the replacement must accept an append.
+      for(int attempt = 2; attempt <= 40; ++attempt){
+        TEST_ASSERT_FALSE_MESSAGE(log.isOpen(), where);
+        TEST_ASSERT_TRUE_MESSAGE(SD.data(PATH) == file, where);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(attempt < 40 ? IotaLog::IO_ERROR : IotaLog::OK, log.begin(PATH), where);
+      }
+      std::string backup = std::string(PATH) + ".damaged-" + std::to_string(localTime());
+      TEST_ASSERT_TRUE_MESSAGE(SD.data(backup.c_str()) == file, where);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(-1, log.lastSerial(), where);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, put(log, T0 + 5 * n), where);
+      log.end();
+      TEST_ASSERT_TRUE(SD.remove(PATH));
+      TEST_ASSERT_TRUE(SD.rename(backup.c_str(), PATH));
       file->badSectors.clear();
       TEST_ASSERT_EQUAL_INT_MESSAGE(0, log.begin(PATH), where);
-      TEST_ASSERT_TRUE_MESSAGE(SD.data(PATH) == file, where);
     } else TEST_ASSERT_EQUAL_INT_MESSAGE(0, rc, where);
     TEST_ASSERT_EQUAL_INT_MESSAGE(n - 1, log.lastSerial(), where);
     IotaLogRecord r;
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, log.readSerial(&r, n - 1), where);
     TEST_ASSERT_EQUAL_DOUBLE_MESSAGE((T0 + 5 * (n - 1)) / 5.0, r.logHours, where);
     file->badSectors.clear();
+    hostMillis += 60000;
+    IotaLog::maintenance();
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(T0 + 5 * std::max(0, n - 720), log.firstKey(), where);
     log.end();
   }
@@ -827,10 +888,55 @@ static void test_history_retries_past_a_torn_slot(){
   file->badSectors.insert(0);
   TEST_ASSERT_EQUAL_INT(0, history.begin(PATH));
   file->badSectors.clear();
+  hostMillis += 60000;
+  IotaLog::maintenance();
   TEST_ASSERT_EQUAL_UINT32(T0 + 60, history.firstKey());
   IotaLogRecord r;
   TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, history.readSerial(&r, 0));
   TEST_ASSERT_EQUAL_INT(0, history.readSerial(&r, 1));
+}
+
+static void test_retry_skips_rotted_hours_once(){
+  IotaLog log(256, 60, 1, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  for(int i = 0; i < 100; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60 * i));
+  log.end();
+  auto file = SD.data(PATH);
+  file->badSectors = {0};
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  file->badSectors.clear();
+  double rotten = 1e30;
+  file->writeAt(offsetof(IotaLogRecord, logHours), (uint8_t*)&rotten, sizeof rotten);
+  hostMillis += 60000;
+  IotaLog::maintenance();
+  TEST_ASSERT_EQUAL_UINT32(T0 + 60, log.firstKey());
+  unsigned before = FatFile::reads;
+  hostMillis += 60000;
+  IotaLog::maintenance();
+  IotaLogRecord r; r.UNIXtime = T0;
+  TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, log.readKey(&r));
+  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+}
+
+static void test_pending_ring_keeps_first_unreadable_slot(){
+  for(unsigned sector : {1u, 33u}){ // failure during writer scan or pending readKey scan
+    SD.reset();
+    IotaLog log(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 0; i < 720; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    auto file = SD.data(PATH);
+    uint8_t zero[256] = {};
+    for(unsigned i = 1; i <= 65; ++i) if(i / 2 != sector) file->writeAt(i * 256, zero, sizeof zero);
+    file->badSectors = {sector};
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * 720));
+    IotaLogRecord r; r.UNIXtime = T0;
+    TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, log.readKey(&r));
+    TEST_ASSERT_TRUE(log.firstKey() > T0 + 10 * sector);
+    file->badSectors.clear();
+    hostMillis += 60000;
+    IotaLog::maintenance();
+    TEST_ASSERT_EQUAL_UINT32(T0 + 10 * sector, log.firstKey());
+  }
 }
 
 static void test_unreadable_new_lap_with_padding(){
@@ -1045,11 +1151,15 @@ int main(int, char**){
   RUN_TEST(test_transient_oldest_probe);
   RUN_TEST(test_fat_seek_budget);
   RUN_TEST(test_checkpoint_lifetime);
+  RUN_TEST(test_datalog_quarantine_resumes_logging);
+  RUN_TEST(test_linear_integration_prefix_cannot_hide_a_wrap);
   RUN_TEST(test_history_retries_unreadable_oldest);
   RUN_TEST(test_integration_excess_holes_need_readable_evidence);
   RUN_TEST(test_linear_bad_sector_pairs);
   RUN_TEST(test_wrapped_bad_sector_pairs);
   RUN_TEST(test_history_retries_past_a_torn_slot);
+  RUN_TEST(test_retry_skips_rotted_hours_once);
+  RUN_TEST(test_pending_ring_keeps_first_unreadable_slot);
   RUN_TEST(test_unreadable_new_lap_with_padding);
   return UNITY_END();
 }
