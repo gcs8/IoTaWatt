@@ -287,6 +287,81 @@ static void test_current_recovers_during_tail_health_check(){
   delete sb; hostServices.clear();
 }
 
+static unsigned messages(const char* text){
+  unsigned count = 0;
+  for(auto& line : hostLog) if(line.find(text) != std::string::npos) ++count;
+  return count;
+}
+
+static void test_flapping_integration_requires_six_good_appends(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  hostLog.clear();
+  file->failSeek = true;
+  checkPersistentFault(sb, 0);
+  file->failSeek = false;
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb)); // three good appends
+  IotaLogRecord r; r.UNIXtime = Current_log.lastKey();
+  TEST_ASSERT_EQUAL_INT(0, Current_log.readKey(&r));
+  for(int i = 0; i < 8; ++i){
+    auto old = r; r.UNIXtime += 5; r.logHours += 0.001;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+    file->failSeek = i == 0 || i == 7;
+    in.newLogEntry(&old, &r);
+    if(file->failSeek){
+      sb = hostServices.back();
+      for(int j = 0; j < 7; ++j) hostUTC = sb->service(sb);
+      file->failSeek = false;
+      TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+    }
+    TEST_ASSERT_EQUAL_UINT(i == 7 ? 2 : 1, messages("persistent"));
+    TEST_ASSERT_EQUAL_UINT(i >= 5 ? 1 : 0, messages("recovered"));
+  }
+  for(auto* b : hostServices) delete b;
+  hostServices.clear();
+}
+
+static void test_readd_during_integration_backoff(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); auto old = new integrator(); old->config(&s);
+  auto retiring = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, retiring->service(retiring));
+  hostLog.clear(); auto file = SD.data(netPath);
+  file->failSeek = true;
+  checkPersistentFault(retiring, 0);
+  file->failSeek = false;
+  old->end();
+  integrator fresh; fresh.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  auto replacement = SD.data(netPath);
+  TEST_ASSERT_EQUAL_UINT32(0, retiring->service(retiring));
+  TEST_ASSERT_TRUE(replacement && replacement == SD.data(netPath));
+  TEST_ASSERT_TRUE(file != replacement);
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  delete retiring; delete sb; hostServices.clear();
+}
+
+static void test_nonfinite_integration_tail_reports_rebase(){
+  seedIntegration(16);
+  {
+    IotaLog history(32, 5, 366, 32);
+    TEST_ASSERT_EQUAL_INT(0, history.begin(netPath));
+    IotaLogRecord r; r.UNIXtime = 1700000080; r.logHours = 116; r.Export = NAN;
+    TEST_ASSERT_EQUAL_INT(0, history.write(&r));
+    TEST_ASSERT_EQUAL_INT(0, history.end());
+  }
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); uint32_t next = 1;
+  for(int i = 0; i < 12 && next; ++i) next = sb->service(sb);
+  delete sb; hostServices.clear();
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  TEST_ASSERT_EQUAL_UINT(0, messages("I/O failure"));
+  TEST_ASSERT_EQUAL_UINT(1, messages("non-finite integration tail at serial 16, totals resume from serial 15"));
+}
+
 static void test_recover_unreadable_integration_tail(){
   SD.reset(); Current_log.begin("/current.log");
   struct OpenIntegrator : integrator {
@@ -310,6 +385,7 @@ static void test_recover_unreadable_integration_tail(){
   TEST_ASSERT_EQUAL_UINT32(0, next);
   TEST_ASSERT_EQUAL_INT(0, log->readSerial(&r, 32));
   TEST_ASSERT_EQUAL_DOUBLE(117, r.logHours); // last readable sum (115) plus one interval
+  TEST_ASSERT_EQUAL_UINT(1, messages("unreadable integration tail at serial 31, totals resume from serial 15"));
 }
 
 static void test_integration_selected_in_write_window(){
@@ -366,7 +442,6 @@ static void test_rotate_future_integration(){
     TEST_ASSERT_EQUAL_INT(0,History_log.write(&r));
     auto saved = SD.data(path);
     TEST_ASSERT_TRUE(rotateLogs(1800000000));
-    // Check before destruction: removing a configured integrator normally unlinks its live name.
     TEST_ASSERT_FALSE(old.get_log()->isOpen());
     TEST_ASSERT_TRUE(saved && SD.data(backup)==saved && !SD.exists(path));
   }
@@ -426,6 +501,9 @@ int main(int, char**){
   RUN_TEST(test_wrapped_integration_distinguishes_tail_from_older_hole);
   RUN_TEST(test_current_recovers_during_tail_health_check);
   RUN_TEST(test_recover_unreadable_integration_tail);
+  RUN_TEST(test_nonfinite_integration_tail_reports_rebase);
+  RUN_TEST(test_flapping_integration_requires_six_good_appends);
+  RUN_TEST(test_readd_during_integration_backoff);
   RUN_TEST(test_integration_selected_in_write_window);
   RUN_TEST(test_rotate_future_integration);
   RUN_TEST(test_integrator_bingo_wrap);

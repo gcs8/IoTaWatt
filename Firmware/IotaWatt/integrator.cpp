@@ -46,11 +46,6 @@ uint32_t integrator::dispatch(struct serviceBlock *serviceBlock)
 }
 
 integrator::~integrator(){
-    bool closed = !_log || _log->closeForRotation();
-    String filepath(FPSTR(intDirectory_P)); // includes trailing slash
-    filepath += _name;
-    filepath += ".log";
-    if(closed && sdRemove(filepath)) log("%s: Integration log %s deleted.", _id, _name);
     delete _log;
     delete[] _name;
     delete _oldRec;
@@ -60,8 +55,13 @@ integrator::~integrator(){
 // SdFat cannot distinguish a transient read error from a dead sector.
 // Give the same operation six short retries, then warn once and probe at
 // increasing intervals up to five minutes. Only real progress resets this.
-uint32_t integrator::ioFailed(){
-    if(_ioFailures == 6) log("%s: persistent integration log I/O failure, backing off", _id);
+uint32_t integrator::ioFailed(bool nonFinite){
+    if(_goodAppendsNeeded) _goodAppendsNeeded = recoveryAppends;
+    else if(_ioFailures == 6){
+        if(nonFinite) log("%s: persistent non-finite integration sums, backing off", _id);
+        else log("%s: persistent integration log I/O failure, backing off", _id);
+        _goodAppendsNeeded = recoveryAppends;
+    }
     return UTCtime() + (_ioFailures < 9 ? 1u << _ioFailures++ : 300u);
 }
 
@@ -98,13 +98,15 @@ uint32_t integrator::handle_initialize_s(){
         // Only walk past an unreadable record once we know the true tail
         // AND can prove an earlier baseline exists. A card outage is not a gap.
         const int32_t tail = _log->lastSerial();
+        bool nonFinite = false;
         auto load = [&](int32_t serial){
-            return !_log->readSerial((IotaLogRecord*)&start, serial) &&
-                   isfinite(start.sumNegative) && isfinite(start.sumNet);
+            if(_log->readSerial((IotaLogRecord*)&start, serial)) return false;
+            nonFinite = !isfinite(start.sumNegative) || !isfinite(start.sumNet);
+            return !nonFinite;
         };
         if(_baseline < 0) _baseline = tail;
         if(!load(_baseline)){
-            uint32_t retry = ioFailed();
+            uint32_t retry = ioFailed(nonFinite);
             if(_ioFailures <= 6) return retry;
             intRecord probe;
             probe.UNIXtime = _log->firstKey();
@@ -125,7 +127,11 @@ uint32_t integrator::handle_initialize_s(){
         // actual tail; a failed or non-finite reread must not spoil start.
         if(_baseline != tail){
             intRecord earlier = start;
-            if(!load(tail)) start = earlier;
+            if(!load(tail)){
+                start = earlier;
+                if(nonFinite) log("%s: non-finite integration tail at serial %d, totals resume from serial %d", _id, tail, _baseline);
+                else log("%s: unreadable integration tail at serial %d, totals resume from serial %d", _id, tail, _baseline);
+            }
         }
         start.UNIXtime = _log->lastKey();
         log("%s: Last log entry %s", _id, localDateString(start.UNIXtime).c_str());
@@ -237,8 +243,13 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
         }
         else _gap = false;
     }
-    if(_log->write((IotaLogRecord*)&next)) return false;
+    if(_log->write((IotaLogRecord*)&next)){
+        // Live writes hand off to catch-up without calling ioFailed().
+        if(_goodAppendsNeeded) _goodAppendsNeeded = recoveryAppends;
+        return false;
+    }
     _ioFailures = 0;
+    if(_goodAppendsNeeded && !--_goodAppendsNeeded) log("%s: integration log recovered", _id);
     _intRec = next;
     return true;
 }
@@ -257,6 +268,16 @@ IotaLog* integrator::get_log(){
 }
 
 void integrator::end(){
+    // A queued service may outlive this configuration by five minutes.
+    // Relinquish the path now, before another integration can reuse it.
+    if(_state == end_s) return;
+    bool closed = !_log || _log->closeForRotation();
+    String filepath(FPSTR(intDirectory_P)); // includes trailing slash
+    filepath += _name;
+    filepath += ".log";
+    if(closed && sdRemove(filepath)) log("%s: Integration log %s deleted.", _id, _name);
+    delete _log;
+    _log = nullptr;
     if(_synchronized){
         delete this;
     }
