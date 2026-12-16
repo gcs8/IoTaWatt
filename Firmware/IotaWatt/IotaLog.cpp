@@ -251,6 +251,14 @@ int IotaLog::recover(){
 	// An unreadable sector is a hole only when other headers are readable.
 	// Never quarantine a card just because every read failed.
 	bool readable = false;
+	// A short integration record carries cumulative totals. An I/O error
+	// beyond the newest confirmed header could hide a *later* total. Don't
+	// turn it into free space or quarantine the file. Older holes are OK.
+	const bool integration = _recordSize == 32;
+	bool tailIO = false, prefixIO = false;
+	// readAt deliberately rejects a known short overwrite of the oldest
+	// slot. That hole must not prevent the pending writer from reconciling.
+	const uint32_t partialSlot = _partial ? position(_firstSerial, _capacity) / _recordSize : slots;
 
 	// In physical order, serial - slot is constant or drops by exactly one
 	// lap. Sample both ends, including a sector past a possibly torn slot 0.
@@ -273,7 +281,12 @@ int IotaLog::recover(){
 			else head = min(probeLimit, head * 2);
 		}
 		if(i % 16 == 0) yield();
-		if(!readAt(position(i, 0), &rec, sizeof(rec))) continue;
+		if(!readAt(position(i, 0), &rec, sizeof(rec))){
+			if(i == partialSlot) continue;
+			if(!seen) prefixIO = true;
+			if(high == low) tailIO = true;
+			continue;
+		}
 		readable = true;
 		if(!rec.valid(_interval) || uint32_t(rec.serial) < i) continue;
 		uint32_t lap = rec.serial - i;
@@ -292,9 +305,11 @@ int IotaLog::recover(){
 			low = lap;
 			split = i;
 		}
-		if(lap == high) newest = rec;
+		if(lap == high){ newest = rec; tailIO = false; }
 	}
 	if(slots && !readable) return IO_ERROR;
+	// On a full ring an unreadable prefix could be the start of a new lap.
+	if(integration && high == low && (tailIO || (prefixIO && slots >= minimum && end == slots))) return IO_ERROR;
 	if(!seen || (end <= tail && high == low)) return CORRUPT;
 
 	// A displacement can span multiple laps. Require a unique capacity
@@ -316,19 +331,28 @@ int IotaLog::recover(){
 		uint32_t lo = newest.serial - high + 1;
 		while(lo < split){
 			uint32_t mid = lo + (split - lo) / 2, i = mid;
+			bool missed = false;
 			for(; i < split; i++){
-				if(!budget) return CORRUPT;
+				if(!budget) return integration && (missed || tailIO) ? IO_ERROR : CORRUPT;
 				budget--;
 				if(i % 16 == 0) yield();
-				if(!readAt(position(i, 0), &rec, sizeof(rec))) continue;
+				if(!readAt(position(i, 0), &rec, sizeof(rec))){
+					if(i != partialSlot) missed = true;
+					continue;
+				}
 				if(rec.valid(_interval) && (uint32_t(rec.serial) == high + i || uint32_t(rec.serial) == low + i)) break;
 			}
-			if(i == split || uint32_t(rec.serial) == low + i) split = mid;
+			if(i == split || uint32_t(rec.serial) == low + i){
+				// A proven older header rules out any failures to its right.
+				tailIO = missed || (i == split && tailIO);
+				split = mid;
+			}
 			else { newest = rec; lo = i + 1; }
 			yield();
 		}
 	}
 
+	if(integration && tailIO) return IO_ERROR;
 	if(_capacity && _capacity != capacity) return CORRUPT; // resync cannot change the ring
 	uint32_t last = newest.serial;
 	uint32_t oldest = capacity ? last + 1 - capacity : 0;
@@ -345,7 +369,9 @@ int IotaLog::recover(){
 	double prevHours = first.hours;
 	for(uint32_t s = max(oldest, last > 63 ? last - 63 : 0u); s <= last; s++){
 		if(s % 16 == 0) yield();
-		if(!readAt(position(s, capacity), &rec, sizeof(rec)) || !rec.valid(_interval) ||
+		bool ok = readAt(position(s, capacity), &rec, sizeof(rec));
+		if(!ok && integration && s == last) return IO_ERROR;
+		if(!ok || !rec.valid(_interval) ||
 		   uint32_t(rec.serial) != s || s < uint32_t(first.serial)){ holes++; continue; }
 		if(rec.key <= prev || rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
 		prev = rec.key;

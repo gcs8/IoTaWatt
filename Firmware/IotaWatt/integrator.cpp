@@ -57,6 +57,14 @@ integrator::~integrator(){
     delete _newRec;
 };
 
+// SdFat cannot distinguish a transient read error from a dead sector.
+// Give the same operation six short retries, then warn once and probe at
+// increasing intervals up to five minutes. Only real progress resets this.
+uint32_t integrator::ioFailed(){
+    if(_ioFailures == 6) log("%s: persistent integration log I/O failure, backing off", _id);
+    return UTCtime() + (_ioFailures < 9 ? 1u << _ioFailures++ : 300u);
+}
+
 uint32_t integrator::handle_initialize_s(){
     trace(T_integrator,10);
 
@@ -64,61 +72,62 @@ uint32_t integrator::handle_initialize_s(){
         return UTCtime() + 5;
     }
 
-    bool firstTry = !_starting;
+    if(!_starting) log("%s: Started", _id);
     _starting = true;
-    if(firstTry) log("%s: Started", _id);
 
-    // Insure /iotawatt/integrations exists.
-
-    if( ! SD.exists(FPSTR(intDirectory_P))){
-        if(!SD.mkdir(FPSTR(intDirectory_P))){
-            if(firstTry) log("%s: could not create integration directory.", _id);
-            return UTCtime() + 5;
-        } 
-    }
-
-    // Open the integration log
-
-    trace(T_integrator,10);
-    String filepath(FPSTR(intDirectory_P));
-    filepath += '/';
-    filepath += _name;
-    filepath += ".log";
-    if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
-    trace(T_integrator,10);
-    if(_log->begin(filepath.c_str())){
-        if(firstTry) log("%s: Couldn't open integration file %s.", _id, filepath.c_str());
-        delete _log;
-        _log = nullptr;
-        return UTCtime() + 5;
+    // Keep the known tail across read retries. Reopening and recovering
+    // the file is only necessary when we don't already have a handle.
+    if(!_log || !_log->isOpen()){
+        _baseline = -1;
+        if(!SD.exists(FPSTR(intDirectory_P)) && !SD.mkdir(FPSTR(intDirectory_P))) return ioFailed();
+        String filepath(FPSTR(intDirectory_P));
+        filepath += _name;
+        filepath += ".log";
+        if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
+        if(_log->begin(filepath.c_str())){
+            delete _log;
+            _log = nullptr;
+            return ioFailed();
+        }
     }
     trace(T_integrator,10);
 
     intRecord start;
     start.UNIXtime = _log->lastKey();
     if(start.UNIXtime){
-        // An unreadable tail must not reset cumulative totals. After the
-        // retry window, walk back to a readable baseline, one slot per tick.
-        if(_baseline < 0) _baseline = _log->lastSerial();
-        if(_log->readSerial((IotaLogRecord*)&start, _baseline) ||
-           !isfinite(start.sumNegative) || !isfinite(start.sumNet)){
-            if(uint32_t wait = _readRetry.delaySeconds(_log->lastKey())) return UTCtime() + wait;
-            // Probe the oldest readable key, not the failed tail or its sector.
+        // Only walk past an unreadable record once we know the true tail
+        // AND can prove an earlier baseline exists. A card outage is not a gap.
+        const int32_t tail = _log->lastSerial();
+        auto load = [&](int32_t serial){
+            return !_log->readSerial((IotaLogRecord*)&start, serial) &&
+                   isfinite(start.sumNegative) && isfinite(start.sumNet);
+        };
+        if(_baseline < 0) _baseline = tail;
+        if(!load(_baseline)){
+            uint32_t retry = ioFailed();
+            if(_ioFailures <= 6) return retry;
             intRecord probe;
             probe.UNIXtime = _log->firstKey();
-            if(!_log->isOpen() || _log->readKey((IotaLogRecord*)&probe)) return UTCtime() + 32;
-            if(probe.serial < _baseline){
-                if(!_gap) log("%s: unreadable integration tail at %u", _id, _log->lastKey());
-                _gap = true;
-                --_baseline;
-                return 10;
+            if(!_log->isOpen() || _log->readKey((IotaLogRecord*)&probe)){
+                // Both ends failed. Drop a potentially stale mount handle;
+                // initialization has not written anything to this file.
+                _log->end();
+                return retry;
             }
-            _baseline = -1; // no safe baseline: retry later, never invent a total
-            _readRetry.reset();
-            return UTCtime() + 60;
+            if(probe.serial >= _baseline){
+                _baseline = -1;
+                return retry;
+            }
+            --_baseline;
+            return 10; // one candidate per tick
+        }
+        // The card may have recovered while we walked back. Prefer the
+        // actual tail; a failed or non-finite reread must not spoil start.
+        if(_baseline != tail){
+            intRecord earlier = start;
+            if(!load(tail)) start = earlier;
         }
         start.UNIXtime = _log->lastKey();
-        _readRetry.reset();
         log("%s: Last log entry %s", _id, localDateString(start.UNIXtime).c_str());
     }
     else {
@@ -127,6 +136,7 @@ uint32_t integrator::handle_initialize_s(){
         start.UNIXtime = last - first > 86400 ? last - 86400 : first;
         log("%s: New log starting %s", _id, localDateString(start.UNIXtime).c_str());
     }
+    _ioFailures = 0;
     _intRec = start;
     _state = integrate_s;
     return 1;
@@ -145,25 +155,16 @@ uint32_t integrator::handle_integrate_s(){
         if(!_newRec->UNIXtime){
             uint32_t key = _intRec.UNIXtime + (_skipStart ? _interval : 0);
             key = MAX(key, Current_log.firstKey());
-            _newRec->UNIXtime = key;
-            if(Current_log.readKey(_newRec)){
-                _newRec->UNIXtime = 0;
-                return readFailed(key);
-            }
-            _skipStart = false;
+            if(!readBoundary(key)) return readFailed(key);
         }
 
         if(_newRec->UNIXtime < _intRec.UNIXtime + _interval){
-            // Keep the last good serial until readNext actually succeeds.
-            _oldRec->serial = _newRec->serial;
-            if(Current_log.readNext(_oldRec)) return readFailed(_intRec.UNIXtime + _interval);
-            IotaLogRecord *swapRec = _oldRec;
-            _oldRec = _newRec;
-            _newRec = swapRec;
+            uint32_t key = _intRec.UNIXtime + _interval;
+            if(!readBoundary(key)) return readFailed(key);
         }
 
         _readRetry.success(_id, _newRec->UNIXtime);
-        if(!append(_oldRec, _newRec)) return UTCtime() + 5;
+        if(!append(_oldRec, _newRec)) return ioFailed();
 
         if(int32_t((micros() + 2500u) - bingoTime) >= 0){
             return 10;
@@ -178,12 +179,35 @@ uint32_t integrator::handle_integrate_s(){
     return 0;
 }
 
+// Leave the same boundary pending on failure, including the last good serial.
+bool integrator::readBoundary(uint32_t key){
+    if(!_newRec->UNIXtime){
+        _newRec->UNIXtime = key;
+        if(Current_log.readKey(_newRec)){
+            _newRec->UNIXtime = 0;
+            return false;
+        }
+        _skipStart = false;
+    }
+    else {
+        _oldRec->serial = _newRec->serial;
+        if(Current_log.readNext(_oldRec)) return false;
+        IotaLogRecord *swapRec = _oldRec;
+        _oldRec = _newRec;
+        _newRec = swapRec;
+    }
+    return true;
+}
+
 uint32_t integrator::readFailed(uint32_t key){
     if(uint32_t wait = _readRetry.delaySeconds(key)) return UTCtime() + wait;
     bool local = _readRetry.canSkip(Current_log, UTCtime());
     if(local){
+        // The card could have come back between the failure and the tail
+        // health check. Confirm the same boundary before committing a gap.
+        if(readBoundary(key)) return 1;
         _readRetry.skip(_id, key);
-        if(!append(nullptr, nullptr)) return UTCtime() + 5;
+        if(!append(nullptr, nullptr)) return ioFailed();
         _skipStart = key == _intRec.UNIXtime; // don't use a failed end as the next baseline
     }
     delete _oldRec;
@@ -214,6 +238,7 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
         else _gap = false;
     }
     if(_log->write((IotaLogRecord*)&next)) return false;
+    _ioFailures = 0;
     _intRec = next;
     return true;
 }
