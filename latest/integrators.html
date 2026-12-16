@@ -56,6 +56,7 @@
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Integrators</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#what-are-integrators">What are integrators?</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#how-they-work">How they work</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#recovering-an-integration-log">Recovering an integration log</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#creating-an-integrator">Creating an Integrator</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#using-the-data">Using the data</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#tracking-grid-import-export-with-solar">Tracking Grid import/export with solar</a><ul>
@@ -147,6 +148,34 @@ datalog Service, which maintains the current log, takes on the task of updating
 the integration log as an atomic operation when writing new datalog entries.</p>
 <p>When the log is synchronized,
 the integrated results are available for use in output Scripts (calculator)</p>
+</section>
+<section id="recovering-an-integration-log">
+<h2>Recovering an integration log<a class="headerlink" href="#recovering-an-integration-log" title="Link to this heading"></a></h2>
+<p>If an integrated output stays unavailable, check <code class="docutils literal notranslate"><span class="pre">/status?integrations=yes</span></code>.
+<code class="docutils literal notranslate"><span class="pre">ok</span></code> means the log is current. <code class="docutils literal notranslate"><span class="pre">recovering</span></code> means it is catching up or
+confirming good writes after a fault. In <code class="docutils literal notranslate"><span class="pre">backoff</span></code> the device is retrying
+an integration log error. Watch <code class="docutils literal notranslate"><span class="pre">failures</span></code> and <code class="docutils literal notranslate"><span class="pre">last_error_age_s</span></code> to
+see whether the error keeps recurring. A failed read of the Current log
+is separate and does not count toward these failures.</p>
+<p>Wait for a transient error to clear. After 40 consecutive failed recovery
+scans of an open file, the device automatically saves the old log and starts
+over. If one integration stays in backoff but Current is recording normally,
+you can start that recovery yourself. <strong>This resets the active totals.</strong>
+Only the last 24 hours of available Current data are replayed, using the
+current script. Older totals remain in the backup, not in the new log.</p>
+<p>Set an admin password first. On a trusted network, replace <code class="docutils literal notranslate"><span class="pre">Net</span></code> with the
+exact integration name and run this command. Curl prompts for the password:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">curl</span> <span class="o">--</span><span class="n">digest</span> <span class="o">--</span><span class="n">user</span> <span class="n">admin</span> <span class="s1">'http://iotawatt.local/command?resetintegration=Net'</span>
+</pre></div>
+</div>
+<p>HTTP 200 means the device saved <code class="docutils literal notranslate"><span class="pre">/iotawatt/integrations/Net.log</span></code> as
+<code class="docutils literal notranslate"><span class="pre">Net.log.damaged-&lt;time&gt;</span></code> in the same directory and scheduled the rebuild.
+<code class="docutils literal notranslate"><span class="pre">quarantined</span></code> means the original is safe and the replacement has not yet
+caught up. An existing retry timer can delay the start by up to five minutes.
+Wait for <code class="docutils literal notranslate"><span class="pre">ok</span></code>. HTTP 409 means the device is not ready or the log is already
+rebuilding or rebuilt. Further requests in the same boot are refused until a
+new fault occurs. HTTP 500 means the backup failed. Check the SD card and
+message log rather than repeating the reset.</p>
 </section>
 <section id="creating-an-integrator">
 <h2>Creating an Integrator<a class="headerlink" href="#creating-an-integrator" title="Link to this heading"></a></h2>

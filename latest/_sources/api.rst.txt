@@ -64,6 +64,11 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   hotspot gateway IP), ``channel``, ``RSSI``, and ``mac``.
 * ``datalogs``. Array of ``id`` (``Current``, ``History``, integrators),
   ``firstkey``, ``lastkey``, ``size``, and ``interval``.
+* ``integrations``. Request ``/status?integrations=yes`` for the ``name``,
+  ``state`` (``ok``, ``backoff``, ``recovering``, or ``quarantined``),
+  consecutive integration log ``failures``, and ``last_error_age_s`` for each
+  integrator. The age is in seconds, or ``null`` before the first failure
+  since startup. See :doc:`integrators` for recovery instructions.
 * ``uploaders``. Array of ``id``, ``status`` (``running`` or ``stopped``),
   ``lastpost``, and optional ``message``.
 * ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
