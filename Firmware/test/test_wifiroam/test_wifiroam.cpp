@@ -140,6 +140,32 @@ static void test_hotspot_avoids_last_station_network(){
   TEST_ASSERT_EQUAL_UINT32(WiFi.softAPIP(), portalDNS->address);
 }
 
+static void test_lease_before_ap_start_cancels_setup(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart(); tick(0);
+  hostMillis = 60000; WiFiService(nullptr); // AP mode requested, not yet started
+  WiFi.available = true; WiFi.begin();
+  wifiPortalPoll();
+  TEST_ASSERT_FALSE(WiFi.apConfigured || wifiPortalActive());
+  TEST_ASSERT_EQUAL(WIFI_STA, WiFi.mode);
+}
+
+static void test_failed_listener_does_not_consume_only_boot_offer(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart(); tick(0);
+  hostListenOK = false; tick(60); hostListenOK = true;
+  TEST_ASSERT_FALSE(wifiPortalActive());
+  tick(61); TEST_ASSERT_FALSE(wifiPortalActive()); // no rapid mode cycling
+  tick(90); TEST_ASSERT_TRUE(wifiPortalActive());
+}
+
+static void test_failed_setup_keeps_retrying_station(){
+  Boot::ledger.reason = Boot::PowerOn; wifiStart(); tick(0);
+  hostListenOK = false; tick(60);
+  WiFi.available = true;
+  for(int t = 61; t <= 155; t++) tick(t);
+  hostListenOK = true;
+  TEST_ASSERT_TRUE(wifiConnectTime && !wifiPortalActive());
+}
+
 static void test_late_lease_cannot_share_the_setup_subnet(){
   Boot::ledger.reason = Boot::PowerOn; wifiStart(); tick(0); tick(60);
   TEST_ASSERT_TRUE(wifiPortalActive());
@@ -387,6 +413,9 @@ int main(int, char**){
   RUN_TEST(test_wifi_switch);
   RUN_TEST(test_hour_offline_then_ap_returns);
   RUN_TEST(test_hotspot_avoids_last_station_network);
+  RUN_TEST(test_lease_before_ap_start_cancels_setup);
+  RUN_TEST(test_failed_listener_does_not_consume_only_boot_offer);
+  RUN_TEST(test_failed_setup_keeps_retrying_station);
   RUN_TEST(test_late_lease_cannot_share_the_setup_subnet);
   RUN_TEST(test_hotspot_avoids_wide_station_network);
   RUN_TEST(test_portal_and_trial_rollback);

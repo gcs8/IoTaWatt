@@ -187,7 +187,7 @@ declare_uploaders();
 #ifdef CORE_3_0
   server.addHook(webRequestHook);       // S37: the login decided before any request body is read
 #endif
-  server.begin();
+  webStartStation();
   log("HTTP server started");
   
  //*************************************** Start the logging services *********************************

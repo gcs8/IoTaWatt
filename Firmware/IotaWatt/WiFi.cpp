@@ -17,7 +17,7 @@ static struct {
   uint16_t backoff, modeWait;
   uint8_t misses;
   bool configured, pending, portal, cycling, mdns, llmnr;
-  bool powerOffer, portalReady, probing;
+  bool powerOffer, portalReady, probing, retryPortal;
 } linkState;
 uint32_t wifiRestarts;
 static DNSServer* portalDNS;
@@ -41,6 +41,7 @@ static void resetGateway(uint32_t now){
 static void startStation(uint32_t now){
   auto& s = linkState;
   if(s.portal || portalDNS) closePortal(now);
+  s.retryPortal = false;
   s.pending = true;
   s.modeWait = 10;
   s.lastSTA = now;
@@ -165,6 +166,12 @@ static bool activeSetup(uint32_t now){
   return linkState.setupUsed && now + 1 - linkState.setupUsed < 60;
 }
 
+static void setupFailed(uint32_t now){
+  closePortal(now);
+  linkState.retryPortal = true;
+  linkState.portalSince = now;
+}
+
 void wifiPortalPoll(){
   webPollSetupNetwork();
   if(queuedKey){
@@ -180,14 +187,18 @@ void wifiPortalPoll(){
     closePortal(monotonicMillis() / 1000);
   if(portalDNS) portalDNS->processNextRequest();
   else if(linkState.portal && !wifiPortalActive() && WiFi.getMode() == WIFI_AP_STA){
+    // A lease can arrive while the asynchronous mode request is pending.
+    if(WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP())){
+      linkState.powerOffer = false;
+      return closePortal(monotonicMillis() / 1000);
+    }
     String ssid = String(F("iota")) + ESP.getChipId();
     size_t len = strlen(deviceName);
     const char* password = len >= 8 && len <= 63 ? deviceName : DEVICE_NAME;
-    const uint32_t sta = WiFi.status() == WL_CONNECTED ? uint32_t(WiFi.localIP()) : 0;
-    const IPAddress ap = sta ? wifiSetupAddress(sta, WiFi.subnetMask())
-                             : wifiSetupAddress(linkState.lastIP, subnetMask);
+    const IPAddress ap = wifiSetupAddress(linkState.lastIP, subnetMask);
     if(uint32_t(ap) && WiFi.softAPConfig(ap, ap, IPAddress(255,255,255,0)) &&
        WiFi.softAP(ssid.c_str(), password) && WiFi.softAPIP() == ap && webSetupNetwork()){
+      linkState.powerOffer = false; // consume the boot offer only once setup is usable
       linkState.portalReady = true;
       log("WiFi: setup hotspot open at %s.", ap.toString().c_str());
       portalDNS = new (std::nothrow) DNSServer;
@@ -196,7 +207,7 @@ void wifiPortalPoll(){
         portalDNS = nullptr;             // manual access by address still works
         log("WiFi: captive DNS unavailable.");
       }
-    } else closePortal(monotonicMillis() / 1000);
+    } else setupFailed(monotonicMillis() / 1000);
   }
 }
 
@@ -206,6 +217,7 @@ static void closePortal(uint32_t now){
     delete portalDNS;
     portalDNS = nullptr;
   }
+  webCloseSetupNetwork();
   if(wifiPortalActive()) log("WiFi: setup hotspot closed.");
   linkState.portalReady = linkState.portal = false;
   linkState.setupUsed = 0;
@@ -227,13 +239,17 @@ static void retryStation(uint32_t now){
   auto& s = linkState;
   // An outage alone must not expose an unprotected, configured unit.
   bool offer = (s.powerOffer && now - s.offline >= 60) ||
-               (adminH1 && now - s.portalSince >= portalWait);
-  if(!s.portal && (!s.configured || offer)){
-    s.powerOffer = false;
+               (adminH1 && (s.retryPortal || now - s.portalSince >= portalWait));
+  if(!s.portal && (!s.configured || offer) && (!s.retryPortal || now - s.portalSince >= 30)){
+    // Repeated listener failures must not keep postponing STA attempts.
+    if(!s.retryPortal){
+      s.attempted = now;
+      s.backoff = 30;
+    }
+    s.retryPortal = false;
     s.portal = true;
-    s.portalSince = s.attempted = now;
+    s.portalSince = now;
     radioMode(WIFI_AP_STA);
-    s.backoff = 30;
     return;
   }
   if(!s.configured || activeSetup(now)) return;
@@ -285,9 +301,10 @@ static void pollStation(uint32_t now){
     s.pending = true;
     return;
   }
-  if(s.portal && !s.configured && WiFi.getMode() == WIFI_STA && now - s.portalSince >= 10){
+  if(s.portal && WiFi.getMode() == WIFI_STA && now - s.portalSince >= 10){
     // The asynchronous AP mode request may have been ignored.
-    closePortal(now);
+    if(s.portalReady) closePortal(now);
+    else setupFailed(now);
   }
   if(s.portal && s.configured && now - s.portalSince >= portalDuration &&
      (now - s.portalSince >= portalCap || (!wifiSwitching() && !activeSetup(now) && !WiFi.softAPgetStationNum())))
@@ -354,7 +371,7 @@ static void pollStation(uint32_t now){
   // A lease acquired after setup started may reveal an unknown network.
   if(s.portal && (trial || !activeSetup(now) || setupOverlap(WiFi.softAPIP(), ip, WiFi.subnetMask())))
     closePortal(now);
-  s.powerOffer = false;
+  s.powerOffer = s.retryPortal = false;
   if(!wifiConnectTime || ip != localIP || gotIP){
     gotIP = false;
     if(!wifiConnectTime || ip != localIP) s.mdns = s.llmnr = false;
