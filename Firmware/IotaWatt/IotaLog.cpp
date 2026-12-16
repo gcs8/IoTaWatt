@@ -784,14 +784,27 @@ int IotaLog::reconcile(){
 	if(int rc = recover()){ invalidate(); return rc; }
 	for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
 	_ackRecovered = _lastKey > previous;
+	_verifyAck = false;
 	_syncedKey = _lastKey;
 	_resync = _partial = false;
 	return OK;
 }
 
 int IotaLog::write(IotaLogRecord* callerRecord){
-	if(int rc = reconcile()) return rc;
+	int status = reconcile();
+	if(_ackRecovered && callerRecord->UNIXtime != _lastKey) _verifyAck = true;
+	if(status) return status;
 	if(_ackRecovered && callerRecord->UNIXtime == _lastKey){
+		// An intervening rejected write must not cancel a genuine retry,
+		// or let different totals claim its acknowledgement. Only this
+		// delayed retry needs a read. The serial is assigned on success.
+		if(_verifyAck){
+			IotaLogRecord landed;
+			if(int rc = readRecord(&landed, _lastSerial)) return rc;
+			constexpr size_t payload = offsetof(IotaLogRecord, logHours);
+			if(landed.UNIXtime != _lastKey || memcmp((const uint8_t*)&landed + payload,
+			    (const uint8_t*)callerRecord + payload, _recordSize - payload)) return OUT_OF_RANGE;
+		}
 		_ackRecovered = false;
 		callerRecord->serial = _lastSerial;
 		return OK;

@@ -1379,6 +1379,31 @@ static void test_changed_endpoint_not_published(){
   }
 }
 
+static void test_delayed_ack_only_confirms_the_landed_sample(){
+  for(int size : {32, 256}){
+    SD.reset();
+    IotaLog log(size, 5, 1, 24);
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    for(int i = 0; i < 12; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+    auto file = SD.data(PATH);
+    IotaLogRecord r; r.UNIXtime = T0 + 60; r.serial = -1; r.logHours = r.UNIXtime / 5.0;
+    file->failSync = true;
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.write(&r));
+    file->failSync = false;
+    TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, put(log, T0));
+    r.accum1[0] = 42;
+    TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, log.write(&r));
+    TEST_ASSERT_EQUAL_INT(-1, r.serial);
+    r.accum1[0] = 0;
+    file->shortRead = true;
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.write(&r));
+    file->shortRead = false;
+    TEST_ASSERT_EQUAL_INT(0, log.write(&r));
+    TEST_ASSERT_EQUAL_INT(12, r.serial);
+    TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, log.write(&r));
+  }
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_new_log_is_empty);
@@ -1437,5 +1462,6 @@ int main(int, char**){
   RUN_TEST(test_one_bad_serial_is_not_an_upstream_origin);
   RUN_TEST(test_impossible_live_oldest_key);
   RUN_TEST(test_changed_endpoint_not_published);
+  RUN_TEST(test_delayed_ack_only_confirms_the_landed_sample);
   return UNITY_END();
 }
