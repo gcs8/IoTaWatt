@@ -131,6 +131,237 @@ static void test_integral_resumes_after_nonfinite_or_unreadable_sector(){
   inputChannel = nullptr; maxInputs = 0;
 }
 
+static const char* netPath = IOTA_INTEGRATIONS_DIR "Net.log";
+
+// Use different historical totals from the current script: replaying over
+// a good record after mistaking an I/O error for EOF must be visible.
+static void seedIntegration(int records){
+  SD.reset();
+  TEST_ASSERT_EQUAL_INT(0, Current_log.begin("/current.log"));
+  IotaLog history(32, 5, 366, 32);
+  TEST_ASSERT_EQUAL_INT(0, history.begin(netPath));
+  IotaLogRecord r;
+  for(int i = 0; i < records + 3; ++i){
+    r.UNIXtime = 1700000000 + i * 5; r.logHours = i * 0.001;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+    r.logHours = 100 + i;
+    if(i < records) TEST_ASSERT_EQUAL_INT(0, history.write(&r));
+  }
+}
+
+static void checkCatchup(integrator& in, serviceBlock* sb, int records){
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  IotaLogRecord r;
+  for(int i = 0; i <= 3; ++i){
+    TEST_ASSERT_EQUAL_INT(0, in.get_log()->readSerial(&r, records - 1 + i));
+    TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey() - (3 - i) * 5, r.UNIXtime);
+    TEST_ASSERT_EQUAL_DOUBLE(100 + records - 1 + 2 * i, r.logHours);
+  }
+  delete sb; hostServices.clear();
+}
+
+static void test_transient_tail_fault_does_not_replay_over_newest(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  file->badSectors.insert(1); // only the newest record and preformat, not the previous sector
+  unsigned writes = File::writes;
+  uint32_t next = sb->service(sb);
+  file->badSectors.clear();
+  TEST_ASSERT_EQUAL_UINT32(hostUTC + 1, next);
+  TEST_ASSERT_EQUAL_UINT(writes, File::writes);
+  TEST_ASSERT_EQUAL_UINT(1, hostLog.size()); // Started, no persistent fault
+  checkCatchup(in, sb, 17);
+}
+
+static void checkPersistentFault(serviceBlock* sb, unsigned started = 1){
+  unsigned writes = File::writes;
+  for(unsigned i = 0; i < 32; ++i){
+    uint32_t next = sb->service(sb);
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + (i < 9 ? 1u << i : 300u), next);
+    hostUTC = next;
+  }
+  TEST_ASSERT_EQUAL_UINT(writes, File::writes);
+  TEST_ASSERT_EQUAL_UINT(started + 1, hostLog.size()); // just one warning
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, hostLog.back().find("Net"));
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, hostLog.back().find("persistent"));
+}
+
+static void test_integration_open_fault_backs_off_until_remount(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  file->shortRead = true;
+  checkPersistentFault(sb);
+  TEST_ASSERT_TRUE(file == SD.data(netPath));
+  // Remount the same bytes via a fresh handle. The old one still fails.
+  auto mounted = SD.create(netPath);
+  mounted->size = file->size; mounted->pages = file->pages;
+  checkCatchup(in, sb, 17);
+}
+
+static void test_integration_no_baseline_reprobes_new_tail(){
+  seedIntegration(1);
+  struct OpenIntegrator : integrator {
+    OpenIntegrator(){ _log = new IotaLog(sizeof(intRecord), 5, 366, 32); }
+  } in;
+  Script s("Net", "Wh", "#2"); in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  auto log = in.get_log();
+  TEST_ASSERT_EQUAL_INT(0, log->begin(netPath));
+  file->badSectors.insert(0);
+  checkPersistentFault(sb);
+  // A remount replaces the stale handle and reveals a newer baseline.
+  auto mounted = SD.create(netPath);
+  mounted->size = file->size; mounted->pages = file->pages;
+  IotaLog other(32, 5, 366, 32);
+  TEST_ASSERT_EQUAL_INT(0, other.begin(netPath));
+  IotaLogRecord r; r.UNIXtime = 1700000005; r.logHours = 101;
+  TEST_ASSERT_EQUAL_INT(0, other.write(&r));
+  TEST_ASSERT_EQUAL_INT(0, other.end());
+  r.UNIXtime = 1700000020; r.logHours = 0.004;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  checkCatchup(in, sb, 2);
+}
+
+static void test_integration_append_fault_preserves_pending_delta(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  hostLog.clear();
+  file->failSeek = true;
+  checkPersistentFault(sb, 0);
+  file->failSeek = false;
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, in.get_log()->readSerial(&r, 19));
+  TEST_ASSERT_EQUAL_DOUBLE(122, r.logHours);
+  delete sb; hostServices.clear();
+}
+
+static void test_wrapped_integration_distinguishes_tail_from_older_hole(){
+  SD.reset();
+  IotaLog history(32, 5, 0, 0); // 720 slots
+  TEST_ASSERT_EQUAL_INT(0, history.begin(netPath));
+  IotaLogRecord r;
+  for(int i = 0; i <= 800; ++i){
+    r.UNIXtime = 1700000000 + i * 5; r.logHours = i;
+    TEST_ASSERT_EQUAL_INT(0, history.write(&r));
+  }
+  TEST_ASSERT_EQUAL_INT(0, history.end());
+  auto file = SD.data(netPath);
+  file->badSectors.insert(5); // slot 80, in the middle of the file
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, history.begin(netPath));
+  file->badSectors = {4}; // earlier hole with a readable, newer record
+  TEST_ASSERT_EQUAL_INT(0, history.begin(netPath));
+  TEST_ASSERT_EQUAL_INT(0, history.readSerial(&r, 800));
+  TEST_ASSERT_EQUAL_DOUBLE(800, r.logHours);
+  // A known short overwrite is not a read error on the newest record.
+  file->badSectors.clear();
+  r.UNIXtime += 5;
+  hostSDSpace = 0;
+  int rc = history.write(&r);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, rc);
+  TEST_ASSERT_EQUAL_INT(0, history.write(&r));
+}
+
+static void test_current_recovers_during_tail_health_check(){
+  seedIntegration(1);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  auto current = SD.data("/current.log");
+  current->shortRead = true;
+  for(int i = 0; i < 6; ++i) hostUTC = sb->service(sb);
+  current->shortRead = false;
+  FatFile::failNextBoundaryRead = true; // final failed slot zero, healthy tail probe
+  uint32_t next = sb->service(sb);
+  for(int i = 0; next && i < 4; ++i) next = sb->service(sb);
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, in.get_log()->readSerial(&r, 3));
+  TEST_ASSERT_EQUAL_DOUBLE(106, r.logHours); // all three intervals recovered
+  delete sb; hostServices.clear();
+}
+
+static unsigned messages(const char* text){
+  unsigned count = 0;
+  for(auto& line : hostLog) if(line.find(text) != std::string::npos) ++count;
+  return count;
+}
+
+static void test_flapping_integration_requires_six_good_appends(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); auto file = SD.data(netPath);
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  hostLog.clear();
+  file->failSeek = true;
+  checkPersistentFault(sb, 0);
+  file->failSeek = false;
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb)); // three good appends
+  IotaLogRecord r; r.UNIXtime = Current_log.lastKey();
+  TEST_ASSERT_EQUAL_INT(0, Current_log.readKey(&r));
+  for(int i = 0; i < 8; ++i){
+    auto old = r; r.UNIXtime += 5; r.logHours += 0.001;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+    file->failSeek = i == 0 || i == 7;
+    in.newLogEntry(&old, &r);
+    if(file->failSeek){
+      sb = hostServices.back();
+      for(int j = 0; j < 7; ++j) hostUTC = sb->service(sb);
+      file->failSeek = false;
+      TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+    }
+    TEST_ASSERT_EQUAL_UINT(i == 7 ? 2 : 1, messages("persistent"));
+    TEST_ASSERT_EQUAL_UINT(i >= 5 ? 1 : 0, messages("recovered"));
+  }
+  for(auto* b : hostServices) delete b;
+  hostServices.clear();
+}
+
+static void test_readd_during_integration_backoff(){
+  seedIntegration(17);
+  Script s("Net", "Wh", "#2"); auto old = new integrator(); old->config(&s);
+  auto retiring = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, retiring->service(retiring));
+  hostLog.clear(); auto file = SD.data(netPath);
+  file->failSeek = true;
+  checkPersistentFault(retiring, 0);
+  file->failSeek = false;
+  old->end();
+  integrator fresh; fresh.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  auto replacement = SD.data(netPath);
+  TEST_ASSERT_EQUAL_UINT32(0, retiring->service(retiring));
+  TEST_ASSERT_TRUE(replacement && replacement == SD.data(netPath));
+  TEST_ASSERT_TRUE(file != replacement);
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  delete retiring; delete sb; hostServices.clear();
+}
+
+static void test_nonfinite_integration_tail_reports_rebase(){
+  seedIntegration(16);
+  {
+    IotaLog history(32, 5, 366, 32);
+    TEST_ASSERT_EQUAL_INT(0, history.begin(netPath));
+    IotaLogRecord r; r.UNIXtime = 1700000080; r.logHours = 116; r.Export = NAN;
+    TEST_ASSERT_EQUAL_INT(0, history.write(&r));
+    TEST_ASSERT_EQUAL_INT(0, history.end());
+  }
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back(); uint32_t next = 1;
+  for(int i = 0; i < 12 && next; ++i) next = sb->service(sb);
+  delete sb; hostServices.clear();
+  TEST_ASSERT_EQUAL_UINT32(0, next);
+  TEST_ASSERT_EQUAL_UINT(0, messages("I/O failure"));
+  TEST_ASSERT_EQUAL_UINT(1, messages("non-finite integration tail at serial 16, totals resume from serial 15"));
+}
+
 static void test_recover_unreadable_integration_tail(){
   SD.reset(); Current_log.begin("/current.log");
   struct OpenIntegrator : integrator {
@@ -154,6 +385,7 @@ static void test_recover_unreadable_integration_tail(){
   TEST_ASSERT_EQUAL_UINT32(0, next);
   TEST_ASSERT_EQUAL_INT(0, log->readSerial(&r, 32));
   TEST_ASSERT_EQUAL_DOUBLE(117, r.logHours); // last readable sum (115) plus one interval
+  TEST_ASSERT_EQUAL_UINT(1, messages("unreadable integration tail at serial 31, totals resume from serial 15"));
 }
 
 static void test_integration_selected_in_write_window(){
@@ -210,7 +442,6 @@ static void test_rotate_future_integration(){
     TEST_ASSERT_EQUAL_INT(0,History_log.write(&r));
     auto saved = SD.data(path);
     TEST_ASSERT_TRUE(rotateLogs(1800000000));
-    // Check before destruction: removing a configured integrator normally unlinks its live name.
     TEST_ASSERT_FALSE(old.get_log()->isOpen());
     TEST_ASSERT_TRUE(saved && SD.data(backup)==saved && !SD.exists(path));
   }
@@ -263,7 +494,16 @@ int main(int, char**){
   RUN_TEST(test_integrator_waits_for_anchor);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
+  RUN_TEST(test_transient_tail_fault_does_not_replay_over_newest);
+  RUN_TEST(test_integration_open_fault_backs_off_until_remount);
+  RUN_TEST(test_integration_no_baseline_reprobes_new_tail);
+  RUN_TEST(test_integration_append_fault_preserves_pending_delta);
+  RUN_TEST(test_wrapped_integration_distinguishes_tail_from_older_hole);
+  RUN_TEST(test_current_recovers_during_tail_health_check);
   RUN_TEST(test_recover_unreadable_integration_tail);
+  RUN_TEST(test_nonfinite_integration_tail_reports_rebase);
+  RUN_TEST(test_flapping_integration_requires_six_good_appends);
+  RUN_TEST(test_readd_during_integration_backoff);
   RUN_TEST(test_integration_selected_in_write_window);
   RUN_TEST(test_rotate_future_integration);
   RUN_TEST(test_integrator_bingo_wrap);
