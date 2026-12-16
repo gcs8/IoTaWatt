@@ -60,13 +60,15 @@ uint32_t integrator::lastErrorAge() const {
 // SdFat cannot distinguish a transient read error from a dead sector.
 // Give the same operation six short retries, then warn once and probe at
 // increasing intervals up to five minutes. Only real progress resets this.
-uint32_t integrator::ioFailed(bool nonFinite){
+uint32_t integrator::ioFailed(bool nonFinite, bool alreadyLogged){
     _lastError = monotonicMillis() / 1000 + 1;
     _rebuilt = false;
     if(_goodAppendsNeeded) _goodAppendsNeeded = recoveryAppends;
     else if(_ioFailures == 6){
-        if(nonFinite) log("%s: persistent non-finite integration sums, backing off", _id);
-        else log("%s: persistent integration log I/O failure, backing off", _id);
+        if(!alreadyLogged){
+            if(nonFinite) log("%s: persistent non-finite integration sums, backing off", _id);
+            else log("%s: persistent integration log I/O failure, backing off", _id);
+        }
         _goodAppendsNeeded = recoveryAppends;
     }
     uint32_t delay = _ioFailures < 9 ? 1u << _ioFailures : 300u;
@@ -293,7 +295,10 @@ integrator::ResetResult integrator::resetLog(){
     if(_state == end_s || _quarantined || _rebuilt || (!_synchronized && !_ioFailures) ||
        !timeValid || !Current_log.isOpen() || !Current_log.lastKey()) return resetBusy;
     String path;
-    if(!integrationPath(path, _name) || !sdUnique(path, _log)) return resetFailed;
+    if(!integrationPath(path, _name) || !sdUnique(path, _log)){
+        log("%s: integration reset failed: unsafe or unreadable file chain", _name);
+        return resetFailed;
+    }
 
     // Closing invalidates the live writer even on error. Reopen through
     // initialize_s on either outcome, reusing a queued backoff service.
@@ -310,7 +315,9 @@ integrator::ResetResult integrator::resetLog(){
     if(_synchronized) NewService(integrator_dispatch, T_integrator, this);
     _synchronized = false;
     if(!closed || !IotaLog::saveDamaged(path.c_str(), true)){
-        ioFailed();
+        if(!closed) log("%s: integration reset failed: could not close log", _name);
+        else log("%s: integration reset failed: backup rename failed", _name);
+        ioFailed(false, true); // Keep backoff without a second message at the threshold.
         return resetFailed;
     }
     _quarantined = true;

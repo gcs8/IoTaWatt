@@ -78,7 +78,7 @@ class integrator {
         uint32_t _ioFailures = 0;        // integration file only, independent of Current reads
         uint8_t _goodAppendsNeeded = 0;  // nonzero while a persistent warning is active
         static constexpr uint8_t recoveryAppends = 6;
-        uint32_t ioFailed(bool nonFinite = false);
+        uint32_t ioFailed(bool nonFinite = false, bool alreadyLogged = false);
         bool readBoundary(uint32_t key);
         uint32_t readFailed(uint32_t key);
         bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);

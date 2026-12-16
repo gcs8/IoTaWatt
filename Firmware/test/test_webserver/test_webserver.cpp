@@ -320,6 +320,39 @@ static void test_admin_integration_reset(){
   delete integrations; integrations = new ScriptSet();
 }
 
+static void expectResetFailure(const char* message){
+  hostLog.clear();
+  TEST_ASSERT_EQUAL(500, resetNet());
+  TEST_ASSERT_EQUAL(1, hostLog.size());
+  TEST_ASSERT_EQUAL_STRING(message, hostLog.front().c_str());
+}
+
+static void test_reset_missing_file(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(SD.remove(netLog));
+  expectResetFailure("Net: integration reset failed: unsafe or unreadable file chain");
+  TEST_ASSERT_TRUE(in.get_log()->isOpen());
+  delete integrations; integrations = new ScriptSet();
+}
+
+static void test_reset_close_failure(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  adminH1 = new uint8_t[16]{};
+  failSyncAt = 2; // sdUnique closes the path and directory entry before the writer
+  expectResetFailure("Net: integration reset failed: could not close log");
+  sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  delete integrations; integrations = new ScriptSet();
+}
+
 static void test_failed_backup_resumes_original(){
   integrator in; startNet(in);
   auto sb = hostServices.back();
@@ -329,7 +362,7 @@ static void test_failed_backup_resumes_original(){
   auto backup = std::string(netLog) + ".damaged-" + std::to_string(localTime());
   auto existing = SD.create(backup.c_str());
   adminH1 = new uint8_t[16]{};
-  TEST_ASSERT_EQUAL(500, resetNet());
+  expectResetFailure("Net: integration reset failed: backup rename failed");
   TEST_ASSERT_TRUE(SD.data(netLog) == prior && SD.data(backup.c_str()) == existing);
   sb = hostServices.back();
   TEST_ASSERT_EQUAL(1, sb->service(sb));
@@ -345,13 +378,18 @@ static void test_reset_stalled_integration(){
   auto sb = hostServices.back(); auto prior = SD.data(netLog);
   prior->badSectors.insert(1);
   health("recovering", 0, -1);
-  for(int i=0; i<12; ++i) hostUTC = sb->service(sb);
+  for(int i=0; i<6; ++i) hostUTC = sb->service(sb);
+  adminH1 = new uint8_t[16]{};
+  SD.failRename = true;
+  expectResetFailure("Net: integration reset failed: backup rename failed"); // backoff threshold
+  SD.failRename = false;
+  health("backoff", 7, 0);
+  for(int i=7; i<12; ++i) hostUTC = sb->service(sb);
   hostMillis += 17000;
   health("backoff", 12, 17);
   wifiConnectTime = 0;
   request({{"wifi","yes"}}); handleStatus();
   TEST_ASSERT_EQUAL_STRING(R"({"wifi":{"connecttime":0}})", server.content.c_str());
-  adminH1 = new uint8_t[16]{};
   auto count = hostServices.size();
   TEST_ASSERT_EQUAL(200, resetNet());
   TEST_ASSERT_EQUAL(count, hostServices.size());
@@ -1959,6 +1997,8 @@ int main(int, char**){
   RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);
   RUN_TEST(test_admin_integration_reset);
+  RUN_TEST(test_reset_missing_file);
+  RUN_TEST(test_reset_close_failure);
   RUN_TEST(test_failed_backup_resumes_original);
   RUN_TEST(test_reset_stalled_integration);
   return UNITY_END();
