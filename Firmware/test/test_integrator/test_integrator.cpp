@@ -189,6 +189,8 @@ static void test_integration_persistent_tail_is_saved_then_rebuilt(){
   }
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   TEST_ASSERT_TRUE(SD.data((std::string(netPath) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
+  TEST_ASSERT_EQUAL_STRING("quarantined", in.health());
+  TEST_ASSERT_EQUAL(integrator::resetBusy, in.resetLog());
   TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
   TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), in.get_log()->lastKey());
   delete sb; hostServices.clear();

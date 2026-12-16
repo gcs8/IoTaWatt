@@ -22,7 +22,15 @@ class integrator {
         ~integrator();
        
         bool config(Script* script);
-        void getStatusJson(JsonObject&);
+        auto health() const {
+            if(_ioFailures) return F("backoff");
+            if(_quarantined) return F("quarantined");
+            return !_synchronized || _goodAppendsNeeded ? F("recovering") : F("ok");
+        }
+        uint32_t failures() const { return _ioFailures; }
+        uint32_t lastErrorAge() const; // UINT32_MAX until the first error
+        enum ResetResult { resetStarted, resetBusy, resetFailed };
+        ResetResult resetLog();
         uint32_t dispatch(struct serviceBlock *serviceBlock);
         double run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method);
         void newLogEntry(IotaLogRecord *oldRecord, IotaLogRecord *newRecord);
@@ -64,10 +72,13 @@ class integrator {
         bool _gap = false;
         bool _starting = false;
         bool _skipStart = false;
-        uint8_t _ioFailures = 0;         // integration file only, independent of Current reads
+        bool _quarantined = false;       // backup made, replacement not synchronized yet
+        bool _rebuilt = false;           // reject late duplicates until a new fault
+        uint32_t _lastError = 0;         // monotonic seconds + 1, zero means never
+        uint32_t _ioFailures = 0;        // integration file only, independent of Current reads
         uint8_t _goodAppendsNeeded = 0;  // nonzero while a persistent warning is active
         static constexpr uint8_t recoveryAppends = 6;
-        uint32_t ioFailed(bool nonFinite = false);
+        uint32_t ioFailed(bool nonFinite = false, bool alreadyLogged = false);
         bool readBoundary(uint32_t key);
         uint32_t readFailed(uint32_t key);
         bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);

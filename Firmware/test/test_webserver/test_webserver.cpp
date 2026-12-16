@@ -214,7 +214,10 @@ static void test_status_uploaders_and_datalogs(void){
   PVoutput_uploader pv; PVoutput = &pv;
   JsonDocument id; deserializeJson(id, "[{\"name\":\"solar\",\"units\":\"Wh\",\"script\":\"@1\"},{\"name\":\"nolog\",\"units\":\"Wh\",\"script\":\"@2\"}]");
   delete integrations; integrations = new ScriptSet(id.as<JsonArray>());
-  integrator withLog, noLog; withLog.log = &Current_log;
+  integrator withLog, noLog;
+  withLog.config(integrations->first());
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   integrations->first()->setParm(&withLog); integrations->first()->next()->setParm(&noLog);
   request({{"uploaders", ""}, {"datalogs", ""}});
   handleStatus();
@@ -229,6 +232,172 @@ static void test_status_uploaders_and_datalogs(void){
   hostWebUploaders.clear(); PVoutput = nullptr; delete u;
   for(auto* b : hostServices) delete b;                     // the device's scheduler owns these
   hostServices.clear();
+  delete integrations; integrations = new ScriptSet();
+}
+
+static const char* netLog = IOTA_INTEGRATIONS_DIR "Net.log";
+
+static void startNet(integrator& in){
+  Current_log.end(); History_log.end(); SD.reset(); webGuard = {};
+  timeValid = hasSD = true;
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLog prior(32, 5, 366, 32);
+  TEST_ASSERT_EQUAL(0, prior.begin(netLog));
+  for(unsigned i=0; i<20; ++i){
+    IotaLogRecord r; r.UNIXtime = T0 + i*5; r.logHours = i * .001;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+    r.logHours = 100 + i; // distinguish historical totals from a replay
+    if(i<17) TEST_ASSERT_EQUAL(0, prior.write(&r));
+  }
+  JsonDocument cfg; deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  delete integrations; integrations = new ScriptSet(cfg.as<JsonArray>());
+  integrations->first()->setParm(&in);
+  in.config(integrations->first());
+}
+
+static int resetNet(bool crossSite = false){
+  request({{"resetintegration","Net"}}); server._uri = "/command";
+  if(crossSite) server.reqHeaders["Sec-Fetch-Site"] = "cross-site";
+  handleRequest();
+  return server.responses.at(0).code;
+}
+
+static void health(const char* state, unsigned failures, int age){
+  request({{"integrations","yes"}});
+  unsigned before = hostFailedNothrowArrays;
+  hostFailNothrowArraySize = WebStream::maxFrameBytes;
+  handleStatus();
+  hostFailNothrowArraySize = 0;
+  TEST_ASSERT_EQUAL(before, hostFailedNothrowArrays); // only the stack frame for health
+  TEST_ASSERT_TRUE(server.client().finalChunk);
+  std::string want = std::string(R"({"integrations":[{"name":"Net","state":")") + state +
+    R"(","failures":)" + std::to_string(failures) + R"(,"last_error_age_s":)" +
+    (age < 0 ? "null" : std::to_string(age)) + "}]}";
+  TEST_ASSERT_EQUAL_STRING(want.c_str(), server.content.c_str());
+}
+
+static void finishNet(serviceBlock* sb){
+  TEST_ASSERT_EQUAL(0, sb->service(sb));
+  delete sb; hostServices.pop_back();
+}
+
+static void test_admin_integration_reset(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  auto prior = SD.data(netLog);
+  IotaLogRecord a, b;
+  a.UNIXtime = T0 + 5; b.UNIXtime = T0 + 10; b.logHours = 1;
+  TEST_ASSERT_EQUAL_DOUBLE(1, in.run(&a, &b, Wh, '+')); // warm both cached endpoints
+  health("ok", 0, -1);
+  TEST_ASSERT_EQUAL(403, resetNet()); // no admin password
+  adminH1 = new uint8_t[16]{};
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL(401, resetNet());
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL(403, resetNet(true));
+  TEST_ASSERT_TRUE(SD.data(netLog) == prior && in.get_log()->isOpen());
+  hostLog.clear();
+  TEST_ASSERT_EQUAL(200, resetNet());
+  TEST_ASSERT_EQUAL(409, resetNet());
+  TEST_ASSERT_EQUAL(1, hostLog.size());
+  TEST_ASSERT_TRUE(SD.data((std::string(netLog) + ".damaged-" + std::to_string(localTime())).c_str()) == prior);
+  health("quarantined", 0, -1);
+  sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  TEST_ASSERT_EQUAL(409, resetNet());
+  finishNet(sb);
+  health("ok", 0, -1);
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL(0, in.get_log()->readSerial(&r, 18));
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), r.UNIXtime);
+  TEST_ASSERT_EQUAL_DOUBLE(38, r.logHours);
+  TEST_ASSERT_EQUAL_DOUBLE(2, in.run(&a, &b, Wh, '+'));
+  TEST_ASSERT_EQUAL(1, hostLog.size());
+  ++hostUTC;
+  TEST_ASSERT_EQUAL(409, resetNet()); // late duplicate, even after the replay
+  delete integrations; integrations = new ScriptSet();
+}
+
+static void expectResetFailure(const char* message){
+  hostLog.clear();
+  TEST_ASSERT_EQUAL(500, resetNet());
+  TEST_ASSERT_EQUAL(1, hostLog.size());
+  TEST_ASSERT_EQUAL_STRING(message, hostLog.front().c_str());
+}
+
+static void test_reset_missing_file(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(SD.remove(netLog));
+  expectResetFailure("Net: integration reset failed: unsafe or unreadable file chain");
+  TEST_ASSERT_TRUE(in.get_log()->isOpen());
+  delete integrations; integrations = new ScriptSet();
+}
+
+static void test_reset_close_failure(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  adminH1 = new uint8_t[16]{};
+  failSyncAt = 2; // sdUnique closes the path and directory entry before the writer
+  expectResetFailure("Net: integration reset failed: could not close log");
+  sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  delete integrations; integrations = new ScriptSet();
+}
+
+static void test_failed_backup_resumes_original(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  auto prior = SD.data(netLog);
+  auto backup = std::string(netLog) + ".damaged-" + std::to_string(localTime());
+  auto existing = SD.create(backup.c_str());
+  adminH1 = new uint8_t[16]{};
+  expectResetFailure("Net: integration reset failed: backup rename failed");
+  TEST_ASSERT_TRUE(SD.data(netLog) == prior && SD.data(backup.c_str()) == existing);
+  sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  finishNet(sb);
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL(0, in.get_log()->readSerial(&r, 19));
+  TEST_ASSERT_EQUAL_DOUBLE(122, r.logHours);
+  delete integrations; integrations = new ScriptSet();
+}
+
+static void test_reset_stalled_integration(){
+  integrator in; startNet(in);
+  auto sb = hostServices.back(); auto prior = SD.data(netLog);
+  prior->badSectors.insert(1);
+  health("recovering", 0, -1);
+  for(int i=0; i<6; ++i) hostUTC = sb->service(sb);
+  adminH1 = new uint8_t[16]{};
+  SD.failRename = true;
+  expectResetFailure("Net: integration reset failed: backup rename failed"); // backoff threshold
+  SD.failRename = false;
+  health("backoff", 7, 0);
+  for(int i=7; i<12; ++i) hostUTC = sb->service(sb);
+  hostMillis += 17000;
+  health("backoff", 12, 17);
+  wifiConnectTime = 0;
+  request({{"wifi","yes"}}); handleStatus();
+  TEST_ASSERT_EQUAL_STRING(R"({"wifi":{"connecttime":0}})", server.content.c_str());
+  auto count = hostServices.size();
+  TEST_ASSERT_EQUAL(200, resetNet());
+  TEST_ASSERT_EQUAL(count, hostServices.size());
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  health("quarantined", 0, 17);
+  finishNet(sb);
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), in.get_log()->lastKey());
+  health("ok", 0, 17);
   delete integrations; integrations = new ScriptSet();
 }
 
@@ -1827,5 +1996,10 @@ int main(int, char**){
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);
+  RUN_TEST(test_admin_integration_reset);
+  RUN_TEST(test_reset_missing_file);
+  RUN_TEST(test_reset_close_failure);
+  RUN_TEST(test_failed_backup_resumes_original);
+  RUN_TEST(test_reset_stalled_integration);
   return UNITY_END();
 }

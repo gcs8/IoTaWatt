@@ -45,6 +45,37 @@ the integration log as an atomic operation when writing new datalog entries.
 When the log is synchronized, 
 the integrated results are available for use in output Scripts (calculator)
 
+Recovering an integration log
+-----------------------------
+
+If an integrated output stays unavailable, check ``/status?integrations=yes``.
+``ok`` means the log is current. ``recovering`` means it is catching up or
+confirming good writes after a fault. In ``backoff`` the device is retrying
+an integration log error. Watch ``failures`` and ``last_error_age_s`` to
+see whether the error keeps recurring. A failed read of the Current log
+is separate and does not count toward these failures.
+
+Wait for a transient error to clear. After 40 consecutive failed recovery
+scans of an open file, the device automatically saves the old log and starts
+over. If one integration stays in backoff but Current is recording normally,
+you can start that recovery yourself. **This resets the active totals.**
+Only the last 24 hours of available Current data are replayed, using the
+current script. Older totals remain in the backup, not in the new log.
+
+Set an admin password first. On a trusted network, replace ``Net`` with the
+exact integration name and run this command. Curl prompts for the password::
+
+    curl --digest --user admin 'http://iotawatt.local/command?resetintegration=Net'
+
+HTTP 200 means the device saved ``/iotawatt/integrations/Net.log`` as
+``Net.log.damaged-<time>`` in the same directory and scheduled the rebuild.
+``quarantined`` means the original is safe and the replacement has not yet
+caught up. An existing retry timer can delay the start by up to five minutes.
+Wait for ``ok``. HTTP 409 means the device is not ready or the log is already
+rebuilding or rebuilt. Further requests in the same boot are refused until a
+new fault occurs. HTTP 500 means the backup failed. Check the SD card and
+message log rather than repeating the reset.
+
 Creating an Integrator
 -----------------------
 

@@ -149,7 +149,17 @@ int IotaLog::begin(const __FlashStringHelper* path){
 	return begin(buf);
 }
 
-int IotaLog::begin(const char* path){
+bool IotaLog::saveDamaged(const char* path, bool operatorReset){
+	char suffix[21];
+	snprintf_P(suffix, sizeof suffix, PSTR(".damaged-%u"), unsigned(localTime()));
+	String backup;
+	if(!backup.concat(path) || !backup.concat(suffix) || !quarantine(path, backup.c_str())) return false;
+	if(operatorReset) log("Integration reset by admin: saved as %s", backup.c_str());
+	else log("IotaLog: damaged log saved as %s", backup.c_str());
+	return true;
+}
+
+int IotaLog::begin(const char* path, bool* quarantined){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
@@ -194,15 +204,15 @@ int IotaLog::begin(const char* path){
 		// transient fault the full backoff and 30 five-minute waits before
 		// preserving the old totals in quarantine and starting fresh.
 		if(rc == IO_ERROR && (_recordSize != 32 || ++_openFailures < 40)) return IO_ERROR;
-		String damaged = String(_path) + F(".damaged-") + String(localTime());
-		if(!quarantine(_path, damaged.c_str())){
+		if(!saveDamaged(_path)){
 			_degraded = true;
 			bool opened = IotaFile.open(_path, O_RDONLY);
 			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
 			else log("IotaLog: damaged %s, quarantine failed (closed)", _path);
 			return CORRUPT;
 		}
-		log("IotaLog: damaged log saved as %s", damaged.c_str());
+		// Latch the move even if creating the replacement needs another tick.
+		if(quarantined) *quarantined = true;
 		if(!IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL)) return IO_ERROR;
 		initCursor();
 		_physicalSize = 0;
