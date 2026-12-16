@@ -208,6 +208,13 @@ static void test_history_waits_for_current_resync(void){
   TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
   TEST_ASSERT_FALSE(synchronized);
   d->failSync = false;
+  // A failed whole-log scan is not a damaged minute to carry forward.
+  auto pages = d->pages;
+  d->pages.clear();
+  TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  d->pages = pages;
+  hostMillis += 60000;
   TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
   logtoHistory(&r);
   TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));

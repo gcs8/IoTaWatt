@@ -53,8 +53,9 @@ class IotaLog
       ,_firstSerial(0)
       ,_lastKey(0)
       ,_lastSerial(-1)
-      ,_preformat(preformat)
     {
+    // Recovery examines the last 64 slots, including the last real record.
+    _preformat = min(uint32_t(preformat), 63u);
     _cacheKey = new uint32_t[_cacheSize];
     _cacheSerial = new int32_t[_cacheSize];
     setDays(days);
@@ -136,6 +137,7 @@ class IotaLog
     bool     _ackRecovered = false;         // A reader may reconcile before the writer retries
     bool     _firstPending = false;         // Writer is still crossing a leading gap
 
+    uint8_t  _preformat;                   // Slots to zero ahead of the writer
     uint8_t  _cacheWrap = 0;
     uint8_t  _openFailures = 0;             // Consecutive integration recovery failures
     char*    _path;                         // file pathname
@@ -150,7 +152,7 @@ class IotaLog
     uint32_t _lastKey;                      // Key of last logical record
     int32_t  _lastSerial;                   // Serial of...
     int32_t  _firstGood = 0;                // First readable serial, or next slot to inspect
-    uint32_t _preformat;                    // Number of records to preformat (or 0)
+    uint32_t _serialBase = 0;              // Upstream could resume growth after a full lap
 
     int32_t   _retryFirst = -1;             // First unreadable serial before _firstGood
     static constexpr uint32_t _cacheSize = 10;
@@ -159,6 +161,7 @@ class IotaLog
     int32_t*  _cacheSerial;
   
     uint32_t position(uint32_t serial, uint32_t capacity) const {
+      serial -= _serialBase;
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
@@ -199,9 +202,9 @@ class IotaLog
     SeekStats _stats;
 #endif
     bool _writerSaved = false;
-    // The checkpoint count fits beside the two cursor flags on device.
-    static_assert(fullSlots <= UINT16_MAX, "checkpoint count must fit");
-    uint16_t _count = 0;
+    bool _corruptScan = false;
+    static_assert(fullSlots <= UINT8_MAX, "checkpoint count must fit");
+    uint8_t _count = 0;
     fspos_t _origin;  // zero cursor observed when opening this handle
 };
 

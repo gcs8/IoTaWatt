@@ -39,7 +39,9 @@ static int historySource(IotaLogRecord* record){
   static bool filling = false;
   uint32_t key = record->UNIXtime;
   int rc = Current_log.readKey(record);
-  if(rc == IotaLog::CORRUPT){
+  // A failed reconciliation invalidates the whole handle. Don't fill
+  // good minutes with the prior value while waiting for another scan.
+  if(rc == IotaLog::CORRUPT && Current_log.isOpen()){
     if(!filling) log("historyLog: damaged Current records, filling gap at %u", key);
     filling = true;
     if(History_log.fileSize()){
