@@ -1,4 +1,4 @@
-"""Both the build override and the signing CLI must admit only device keys."""
+"""Check release keys and images against the device constraints."""
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import runpy
 from unittest.mock import Mock, patch
+import struct
 import subprocess
 import tempfile
 import unittest
 
-from sign_release import public_key
+from sign_release import check_image, public_key
 
 
 class ReleaseKey(unittest.TestCase):
@@ -58,3 +59,33 @@ class ReleaseKey(unittest.TestCase):
                         else:
                             with self.assertRaises(ValueError):
                                 public_key(path, private=private)
+
+
+class ReleaseImage(unittest.TestCase):
+    @staticmethod
+    def image(size=0x1040, magic=0xe9, crc=0x60183af2):
+        # Reference CRCs from ESP8266 core 3.1.2 elf2bin.crc8266 before
+        # writing either header word, including for the malformed images.
+        data = bytearray(size)
+        data[0], data[2], data[0x1000] = 0xe9, 2, magic
+        struct.pack_into("<8sI12s", data, 0x1020, b"IWT1BID!", 123, b"abcd1234")
+        struct.pack_into("<II", data, 0x1010, size, crc)
+        return bytes(data)
+
+    def test_payload_limit_excludes_signature(self):
+        self.assertEqual(check_image(self.image(1044464, crc=0x5135e367)), 0x1020)
+        with self.assertRaises(ValueError):
+            check_image(self.image(1044465, crc=0x49b5d1b0))
+
+    def test_invalid_second_magic_with_valid_crc(self):
+        with self.assertRaises(ValueError):
+            check_image(self.image(magic=0, crc=0x38a9c047))
+
+    def test_elf2bin_crc_covers_bootloader_and_sketch(self):
+        image = self.image()
+        self.assertEqual(check_image(image), 0x1020)
+        for offset in (0x100, 0x1014, len(image) - 1):
+            corrupt = bytearray(image)
+            corrupt[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_image(bytes(corrupt))
