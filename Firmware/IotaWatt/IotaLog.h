@@ -165,9 +165,10 @@ class IotaLog
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
-                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
+                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr,
+                   bool fitMax = false);
     void retryFirst();
-    int recover();
+    int recover(bool legacy = false);
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);
