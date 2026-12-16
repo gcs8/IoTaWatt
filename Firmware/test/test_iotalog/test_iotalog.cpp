@@ -1356,6 +1356,29 @@ static void test_impossible_live_oldest_key(){
   }
 }
 
+static void test_changed_endpoint_not_published(){
+  IotaLog log(256, 5, 1, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  for(int i = 0; i < 3; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 60 * i));
+  auto file = SD.data(PATH);
+  for(int i : {0, 2}){
+    uint32_t actual = T0 + 60 * i, changed = i ? actual - 5 : actual + 5;
+    file->writeAt(i * 256, (uint8_t*)&changed, 4);
+    IotaLogRecord r; r.serial = -1;
+    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&r, i));
+    TEST_ASSERT_EQUAL_INT(-1, r.serial);
+    r.UNIXtime = actual;
+    unsigned reads = FatFile::reads;
+    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readKey(&r));
+    TEST_ASSERT_EQUAL_INT(-1, r.serial);
+    TEST_ASSERT_EQUAL_UINT(reads + 1, FatFile::reads);
+    TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 1));
+    file->writeAt(i * 256, (uint8_t*)&actual, 4);
+    TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, i));
+    TEST_ASSERT_EQUAL_UINT32(actual, r.UNIXtime);
+  }
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_new_log_is_empty);
@@ -1413,5 +1436,6 @@ int main(int, char**){
   RUN_TEST(test_duplicate_block_at_zero);
   RUN_TEST(test_one_bad_serial_is_not_an_upstream_origin);
   RUN_TEST(test_impossible_live_oldest_key);
+  RUN_TEST(test_changed_endpoint_not_published);
   return UNITY_END();
 }

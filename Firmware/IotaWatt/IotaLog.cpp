@@ -700,7 +700,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 		if(rc == CORRUPT && serial == _firstGood) rc = readThrough(&rec, serial, 1);
 		if(rc) return rc;
 	}
-	publish(callerRecord, rec);
+	if(int rc = publish(callerRecord, rec)) return rc;
 	callerRecord->UNIXtime = key;
 	return key > _lastKey || key < _firstKey ? OUT_OF_RANGE : OK;
 }
@@ -710,8 +710,7 @@ int IotaLog::readNext(IotaLogRecord* callerRecord){
 	if(callerRecord->serial >= _lastSerial) return OUT_OF_RANGE;
 	IotaLogRecord rec;
 	if(int rc = readThrough(&rec, callerRecord->serial + 1, 1)) return rc;
-	publish(callerRecord, rec);
-	return OK;
+	return publish(callerRecord, rec);
 }
 
 int IotaLog::end(){
@@ -754,18 +753,23 @@ int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
 	return OK;
 }
 
-void IotaLog::publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec){
+int IotaLog::publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec){
+	// An aligned key can still have changed since publication. Check here,
+	// after hole searches, so a conflict cannot silently substitute a
+	// neighbour. A pending gap has no established first endpoint yet.
+	if((rec.serial == _firstGood && !_firstPending && rec.UNIXtime != _firstKey) ||
+	   (rec.serial == _lastSerial && rec.UNIXtime != _lastKey)) return CORRUPT;
 	memcpy(callerRecord, &rec, _recordSize);
 	_cacheKey[_cacheWrap] = rec.UNIXtime;
 	_cacheSerial[_cacheWrap] = rec.serial;
 	_cacheWrap = (_cacheWrap + 1) % _cacheSize;
+	return OK;
 }
 
 int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 	IotaLogRecord rec;
 	if(int rc = readRecord(&rec, serial)) return rc;
-	publish(callerRecord, rec);
-	return OK;
+	return publish(callerRecord, rec);
 }
 
 // History may need a baseline read before retrying a failed write.
