@@ -45,7 +45,9 @@ class IotaLog
     enum Result { OK = 0, OUT_OF_RANGE = 1, CLOSED = 2, IO_ERROR = 3, CORRUPT = 4 };
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
-      :_path(0)
+      :_degraded(false), _resync(false), _partial(false), _ackRecovered(false)
+      ,_firstPending(false), _upstream(false)
+      ,_path(0)
       ,_interval(interval)
       ,_recordSize(recordSize)
       ,_physicalSize(0)
@@ -84,6 +86,8 @@ class IotaLog
     // isOpen() also tests logical health. Even a degraded reader may own a handle.
     bool closeForRotation(){ return !IotaFile || end() == OK; }
     static void maintenance();
+    static bool upstreamCard();
+    void upstreamUpgrade(){ _upstream = true; }
     static bool quarantine(const char* path, const char* backup);
     static bool saveDamaged(const char* path, bool operatorReset = false);
     // Also cover integrations and readers in degraded/recovery states.
@@ -130,14 +134,16 @@ class IotaLog
 #else
     FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
 #endif
-    bool     _degraded = false;
-    bool     _resync = false;
-    bool     _partial = false;              // Known short overwrite of the oldest slot
-    bool     _ackRecovered = false;         // A reader may reconcile before the writer retries
-    bool     _firstPending = false;         // Writer is still crossing a leading gap
+    // Pack the flags so the serial origin costs no extra static RAM.
+    bool     _degraded : 1;
+    bool     _resync : 1;
+    bool     _partial : 1;              // Known short overwrite of the oldest slot
+    bool     _ackRecovered : 1;         // A reader may reconcile before the writer retries
+    bool     _firstPending : 1;         // Writer is still crossing a leading gap
+    bool     _upstream : 1;             // One boot, consumed by begin()
 
     uint8_t  _cacheWrap = 0;
-    uint8_t  _openFailures = 0;             // Consecutive integration recovery failures
+    uint8_t  _openFailures = 0;             // Failed integration or upstream handoff scans
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
@@ -152,6 +158,7 @@ class IotaLog
     int32_t  _firstGood = 0;                // First readable serial, or next slot to inspect
     uint32_t _preformat;                    // Number of records to preformat (or 0)
 
+    uint32_t _serialBase = 0;               // Fixed origin of an imported Current log
     int32_t   _retryFirst = -1;             // First unreadable serial before _firstGood
     static constexpr uint32_t _cacheSize = 10;
     uint32_t  _lastRetryMs = 0;
@@ -159,12 +166,15 @@ class IotaLog
     int32_t*  _cacheSerial;
   
     uint32_t position(uint32_t serial, uint32_t capacity) const {
+      serial -= _serialBase;
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
                    uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
     void retryFirst();
     int recover();
+    int openCurrent();
+    int importCurrent(int ordinary);
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);

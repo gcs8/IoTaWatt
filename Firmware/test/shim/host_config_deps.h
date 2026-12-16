@@ -6,6 +6,7 @@
 #include "host_script_deps.h"
 #include "host_channel_deps.h"
 #include "IotaLog.h"
+bool loadConfig(bool upstream = false);
 #include "timeServices.h"
 
 #define IOTA_CONFIG_PATH      "/config.txt"

@@ -9,6 +9,7 @@ using std::isfinite;
 #else
 #include "IotaWatt.h"
 #endif
+#include "settings.h"
 
 // Both the 32-byte integration records and 256-byte datalog records start here.
 struct LogHeader {
@@ -159,6 +160,146 @@ bool IotaLog::saveDamaged(const char* path, bool operatorReset){
 	return true;
 }
 
+// Inspect the card *before* appending our own restart. A missing file is
+// never an upgrade signal. Require the last recorded boot to identify the
+// upstream 02 series and start dataLog. Bound the search even on old cards
+// whose message file never rotated. Unknown, partial or stale evidence loses
+// the import opportunity, not the normal recovery path.
+bool IotaLog::upstreamCard(){
+	if(SD.exists(F("/iotawatt/config.a")) || SD.exists(F("/iotawatt/config.b")) ||
+	   SD.exists(F("/iotawatt/config.log")) || !SD.exists(F(IOTA_CURRENT_LOG_PATH))) return false;
+	File file = SD.open(F(IOTA_MESSAGE_LOG_PATH));
+	if(!file || file.isDirectory()) return false;
+	uint32_t left = min(uint32_t(file.size()), 8192u);
+	if(!left || !file.seek(file.size() - left)) return false;
+	bool restart = false, upstream = false, started = false;
+	char line[112];
+	size_t len = 0;
+	while(left){
+		uint8_t buf[128];
+		size_t n = min(left, uint32_t(sizeof buf));
+		if(file.read(buf, n) != int(n)) return false;
+		left -= n;
+		for(size_t i = 0; i < n; ++i){
+			if(!buf[i]) return false;
+			if(buf[i] != '\n'){
+				if(len < sizeof line) line[len++] = buf[i];
+				continue;
+			}
+			if(len < sizeof line){
+				line[len] = 0;
+				if(!strcmp_P(line, PSTR("** Restart **\r"))){
+					restart = true;
+					upstream = started = false;
+				} else if(restart && !upstream && strstr_P(line, PSTR("IoTaWatt "))){
+					const char* v = strstr_P(line, PSTR(", Firmware version 02_"));
+					if(v) v += sizeof(", Firmware version 02_") - 1;
+					auto digit = [](char c){ return c >= '0' && c <= '9'; };
+					upstream = v && strlen(v) == 6 && digit(v[0]) && digit(v[1]) &&
+						v[2] == '_' && digit(v[3]) && digit(v[4]) && v[5] == '\r';
+					started = false;
+				} else if(upstream && strstr_P(line, PSTR("dataLog: service started.\r"))) started = true;
+			}
+			len = 0;
+		}
+		yield();
+	}
+	return !len && started;
+}
+
+// config.log is an immutable 8.3 file in the web-protected config.* namespace.
+// The config slots consume the upgrade even if this receipt is later lost.
+// A nonzero origin belongs only to the imported chain, never its replacement.
+struct CurrentFormat {
+	uint32_t magic, sector, base, crc;
+	uint32_t checksum() const { return ~Settings::crc32(~0u, this, offsetof(CurrentFormat, crc)); }
+};
+
+int IotaLog::openCurrent(){
+	int rc = recover();
+	if(rc == IO_ERROR) return rc;
+	// Only a failed initial scan can retry the handoff. Once we touch the
+	// receipt, even a failed write or verification must not rearm inference.
+	bool upstream = _upstream;
+	_upstream = false;
+	char path[24];
+	strcpy_P(path, PSTR("/iotawatt/config.log"));
+	FatFile file;
+	constexpr uint32_t magic = 0x314c5749; // IWL1
+	uint32_t sector = IotaFile.firstSector();
+	CurrentFormat fmt{};
+	if(file.open(path, O_RDONLY)){
+		// Ordinary recovery always wins, including after cluster reuse.
+		bool mapped = rc == CORRUPT && sector && !file.isDir() && file.fileSize() == sizeof fmt &&
+			file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt && fmt.magic == magic &&
+			fmt.crc == fmt.checksum() && fmt.sector == sector && fmt.base && fmt.base <= INT32_MAX;
+		if(!file.close() || !mapped) return rc;
+		_serialBase = fmt.base;
+		return recover(); // fixed coordinates, no inference
+	}
+	// A failed read/open is not permission to import. Exclusive create
+	// also rules out a marker that was present but could not be opened.
+	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return rc;
+	if(upstream && sector) rc = importCurrent(rc);
+	fmt = {magic, sector, rc == OK ? _serialBase : 0, 0};
+	fmt.crc = fmt.checksum();
+	bool saved = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
+	saved = file.close() && saved;
+	if(rc == OK && _serialBase){
+		// Never start writing in shifted coordinates without a durable map.
+		CurrentFormat check{};
+		if(!saved || !file.open(path, O_RDONLY)) return IO_ERROR;
+		bool match = file.fileSize() == sizeof check && file.read((uint8_t*)&check, sizeof check) == sizeof check &&
+		             !memcmp(&fmt, &check, sizeof fmt);
+		if(!file.close() || !match) return IO_ERROR;
+	}
+	return rc;
+}
+
+// Only on an upstream handoff. The ordinary scan has already had the
+// opportunity to salvage a duplicated prefix. Inspect both complete sample
+// windows and require zero preformat beyond the final upstream header.
+int IotaLog::importCurrent(int ordinary){
+	const uint32_t slots = _physicalSize / _recordSize, hour = 3600u / _interval;
+	if(slots <= hour || _physicalSize % _recordSize) return ordinary;
+	uint32_t high = 0, low = 0, end = 0;
+	for(uint32_t i = 0; i < slots; ++i){
+		if(i == 512u / _recordSize + 1) i = slots - 64;
+		if(i % 16 == 0) yield();
+		LogHeader rec;
+		if(!readAt(i * _recordSize, &rec, sizeof rec)) return ordinary;
+		if(!rec.key && !rec.serial && !rec.hours && i >= slots - 32) continue;
+		if(i > slots - 32 && end != i) return ordinary;
+		if(!rec.valid(_interval) || uint32_t(rec.serial) < i + hour) return ordinary;
+		uint32_t lap = rec.serial - i;
+		if(!i) high = low = lap;
+		if(lap != low){
+			if(lap > low || high != low) return ordinary;
+			low = lap;
+		}
+		end = i + 1;
+	}
+	if(end <= hour || slots - end > 32) return ordinary;
+	if(ordinary == OK){
+		// With proven upstream provenance, reject the multi-lap divisor
+		// ambiguity rather than silently shortening retention.
+		if(high == low && high >= 2 * hour && slots - end > 2 &&
+		   _capacity && _capacity < _maxFileSize / _recordSize) return CORRUPT;
+		return OK;
+	}
+	if(high != low){
+		if(high - low < end || high - low > slots) return CORRUPT;
+	} else if(low >= end){
+		// A stale truncated prefix is not a linear extension. Only the
+		// configured full re-wrap can lose the split at a sub-day offset.
+		if(end != slots || _physicalSize != _maxFileSize || end % (24 * hour)) return CORRUPT;
+		low %= end;
+		if(!low || low >= 24 * hour || low % hour) return CORRUPT;
+	}
+	_serialBase = low;
+	return recover();
+}
+
 int IotaLog::begin(const char* path, bool* quarantined){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
@@ -166,7 +307,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	if(!_path || strcmp(_path, path)) _openFailures = 0;
 	delete[] _path;
 	_path = charstar(path);
-	_capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
+	_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
 	_lastSerial = -1;
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
@@ -197,13 +338,19 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	initCursor();
 	_resync = _partial = _ackRecovered = _firstPending = false;
 	_retryFirst = -1;
-	int rc = recover();
+	bool current = _recordSize == sizeof(IotaLogRecord) && _interval == 5 &&
+	               !strcmp_P(path, PSTR(IOTA_CURRENT_LOG_PATH));
+	if(!current) _upstream = false;
+	int rc = current ? openCurrent() : recover();
 	if(rc){
+		// A rejected upstream divisor may have passed the ordinary scan.
+		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
+		_lastSerial = _retryFirst = -1;
 		if(end() != OK) return IO_ERROR;
-		// Only count failed scans of an opened integration file. Give a
-		// transient fault the full backoff and 30 five-minute waits before
-		// preserving the old totals in quarantine and starting fresh.
-		if(rc == IO_ERROR && (_recordSize != 32 || ++_openFailures < 40)) return IO_ERROR;
+		// Share the integration scan limit with the pending upstream handoff.
+		// Ordinary Current and History I/O failures still retry as before.
+		if(rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;
+		_upstream = false;
 		if(!saveDamaged(_path)){
 			_degraded = true;
 			bool opened = IotaFile.open(_path, O_RDONLY);
@@ -334,7 +481,7 @@ int IotaLog::recover(){
 			else head = min(probeLimit, head * 2);
 		}
 		if(i % 16 == 0) yield();
-		if(!readAt(position(i, 0), &rec, sizeof(rec))){
+		if(!readAt(i * _recordSize, &rec, sizeof(rec))){
 			if(i == partialSlot) continue;
 			if(!seen) prefixIO = true;
 			if(i >= tail) eofIO = true;
@@ -342,8 +489,8 @@ int IotaLog::recover(){
 			continue;
 		}
 		readable = true;
-		if(!rec.valid(_interval) || uint32_t(rec.serial) < i) continue;
-		uint32_t lap = rec.serial - i;
+		if(!rec.valid(_interval) || uint32_t(rec.serial) < _serialBase + i) continue;
+		uint32_t lap = rec.serial - _serialBase - i;
 		// A serial that cannot address this slot under any possible capacity
 		// is a hole, not evidence for a different lap.
 		if(lap && lap != low){
@@ -386,7 +533,7 @@ int IotaLog::recover(){
 		// Bound total lap probes, not each run: a long hole at the oldest
 		// end must not make an otherwise unambiguous ring unrecoverable.
 		uint32_t budget = 512;
-		uint32_t lo = newest.serial - high + 1;
+		uint32_t lo = newest.serial - _serialBase - high + 1;
 		while(lo < split){
 			uint32_t mid = lo + (split - lo) / 2, i = mid;
 			bool missed = false;
@@ -394,13 +541,14 @@ int IotaLog::recover(){
 				if(!budget) return integration && (missed || tailIO) ? IO_ERROR : CORRUPT;
 				budget--;
 				if(i % 16 == 0) yield();
-				if(!readAt(position(i, 0), &rec, sizeof(rec))){
+				if(!readAt(i * _recordSize, &rec, sizeof(rec))){
 					if(i != partialSlot) missed = true;
 					continue;
 				}
-				if(rec.valid(_interval) && (uint32_t(rec.serial) == high + i || uint32_t(rec.serial) == low + i)) break;
+				if(rec.valid(_interval) && (uint32_t(rec.serial) == _serialBase + high + i ||
+				                           uint32_t(rec.serial) == _serialBase + low + i)) break;
 			}
-			if(i == split || uint32_t(rec.serial) == low + i){
+			if(i == split || uint32_t(rec.serial) == _serialBase + low + i){
 				// A proven older header rules out any failures to its right.
 				tailIO = missed || (i == split && tailIO);
 				split = mid;
@@ -413,7 +561,7 @@ int IotaLog::recover(){
 	if(integration && tailIO) return IO_ERROR;
 	if(_capacity && _capacity != capacity) return CORRUPT; // resync cannot change the ring
 	uint32_t last = newest.serial;
-	uint32_t oldest = capacity ? last + 1 - capacity : 0;
+	uint32_t oldest = capacity ? last + 1 - capacity : _serialBase;
 	int32_t firstIO = -1;
 	if(int rc = firstValid(oldest, last, capacity, first, 1, newest.key - (oldest < last), probeLimit, &firstIO)) return rc;
 	if(!first.key){
@@ -457,7 +605,7 @@ int IotaLog::recover(){
 	_lastSerial = last;
 	_lastKey = newest.key;
 	// Count only sampled slots inside the log, never preformat beyond it.
-	uint32_t sampled = min(tail, sector + 1) + (capacity ? capacity : last + 1) - tail;
+	uint32_t sampled = min(tail, sector + 1) + (capacity ? capacity : last + 1 - _serialBase) - tail;
 	if(holes || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
 		log("IotaLog: salvaged %s through serial %d", _path, _lastSerial);
 	return OK;
@@ -577,7 +725,7 @@ uint32_t IotaLog::firstKey(){return _firstKey;}
 int32_t IotaLog::firstSerial(){return _firstSerial;}
 uint32_t IotaLog::lastKey(){return _lastKey;}
 int32_t IotaLog::lastSerial(){return _lastSerial;}
-uint32_t IotaLog::fileSize(){return position(_capacity ? _capacity : uint32_t(_lastSerial) + 1, 0);}
+uint32_t IotaLog::fileSize(){return _capacity ? _capacity * _recordSize : position(uint32_t(_lastSerial) + 1, 0);}
 uint32_t IotaLog::interval(){return _interval;}
 
 uint32_t IotaLog::setDays(uint32_t days){
@@ -644,7 +792,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 
 	uint32_t serial = _lastSerial + 1;
 	uint32_t capacity = _capacity;
-	if(!capacity && fileSize() >= _maxFileSize) capacity = serial;
+	if(!capacity && fileSize() >= _maxFileSize) capacity = serial - _serialBase;
 	uint32_t pos = position(serial, capacity);
 
 	IotaLogRecord rec;

@@ -11,6 +11,9 @@
 #include "Arduino.h"
 #include "host_string.h"
 #include "host_fs.h"
+#define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
+#define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
+#define IOTA_MESSAGE_LOG_PATH "/iotawatt/iotamsgs.txt"
 
 using std::max;
 using std::min;
