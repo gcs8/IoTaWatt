@@ -84,7 +84,10 @@ uint32_t integrator::handle_initialize_s(){
         filepath += _name;
         filepath += ".log";
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
-        if(_log->begin(filepath.c_str())){
+        if(int rc = _log->begin(filepath.c_str())){
+            // A failed scan closed the file. Keep its consecutive-open
+            // count across service ticks, not a stale SD handle.
+            if(rc == IotaLog::IO_ERROR) return ioFailed();
             delete _log;
             _log = nullptr;
             return ioFailed();

@@ -161,6 +161,39 @@ static void checkCatchup(integrator& in, serviceBlock* sb, int records){
   delete sb; hostServices.clear();
 }
 
+static void test_integration_rows_do_not_retry_oldest(){
+  seedIntegration(100);
+  SD.data(netPath)->badSectors = {0};
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  checkCatchup(in, hostServices.back(), 100);
+  IotaLogRecord a, b;
+  a.UNIXtime = Current_log.lastKey() - 5;
+  b.UNIXtime = Current_log.lastKey(); b.logHours = 1;
+  TEST_ASSERT_EQUAL_DOUBLE(2, in.run(&a, &b, Wh, '+')); // warm both endpoints
+  unsigned before = FatFile::reads;
+  for(int i = 0; i < 1000; ++i) TEST_ASSERT_EQUAL_DOUBLE(2, in.run(&a, &b, Wh, '+'));
+  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
+}
+
+static void test_integration_persistent_tail_is_saved_then_rebuilt(){
+  seedIntegration(17);
+  auto file = SD.data(netPath);
+  file->badSectors = {1};
+  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  for(int i = 1; i < 40; ++i){
+    uint32_t next = sb->service(sb);
+    TEST_ASSERT_TRUE(next > hostUTC);
+    hostUTC = next;
+    TEST_ASSERT_TRUE(SD.data(netPath) == file);
+  }
+  TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
+  TEST_ASSERT_TRUE(SD.data((std::string(netPath) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
+  TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), in.get_log()->lastKey());
+  delete sb; hostServices.clear();
+}
+
 static void test_transient_tail_fault_does_not_replay_over_newest(){
   seedIntegration(17);
   Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
@@ -494,6 +527,8 @@ int main(int, char**){
   RUN_TEST(test_integrator_waits_for_anchor);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
+  RUN_TEST(test_integration_rows_do_not_retry_oldest);
+  RUN_TEST(test_integration_persistent_tail_is_saved_then_rebuilt);
   RUN_TEST(test_transient_tail_fault_does_not_replay_over_newest);
   RUN_TEST(test_integration_open_fault_backs_off_until_remount);
   RUN_TEST(test_integration_no_baseline_reprobes_new_tail);
