@@ -148,7 +148,8 @@ class IotaLog
     int32_t  _firstGood = 0;                // First readable serial, or next slot to inspect
     uint32_t _preformat;                    // Number of records to preformat (or 0)
 
-    uint32_t  _cacheSize = 10;
+    int32_t   _retryFirst = -1;             // First unreadable serial before _firstGood
+    static constexpr uint32_t _cacheSize = 10;
     uint32_t  _cacheWrap = 0;  
     uint32_t* _cacheKey;
     int32_t*  _cacheSerial;
@@ -157,7 +158,8 @@ class IotaLog
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
-                   uint32_t minKey, uint32_t maxKey, uint32_t limit);
+                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
+    int retryFirst();
     int recover();
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);

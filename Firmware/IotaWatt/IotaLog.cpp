@@ -185,6 +185,7 @@ int IotaLog::begin(const char* path){
 	};
 	initCursor();
 	_resync = _partial = _ackRecovered = _firstPending = false;
+	_retryFirst = -1;
 	int rc = recover();
 	if(rc){
 		// An I/O error says nothing about the contents. Retry without moving the file.
@@ -217,13 +218,16 @@ static constexpr uint32_t probeLimit = 2048;
 
 // Holes keep their serials. Only the key bound moves to the first readable slot.
 int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHeader& rec,
-                        uint32_t minKey, uint32_t maxKey, uint32_t limit){
+                        uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO){
 	bool readable = false;
 	for(uint32_t s = first; s <= last && s - first <= limit; s++){
 		if(s > first && (s - first) % 16 == 0) yield();
 		// Don't permanently advance the oldest key past a transient error.
 		uint32_t pos = position(s, capacity);
-		if(!readAt(pos, &rec, sizeof(rec)) && !readAt(pos, &rec, sizeof(rec))) continue;
+		if(!readAt(pos, &rec, sizeof(rec)) && !readAt(pos, &rec, sizeof(rec))){
+			if(firstIO && *firstIO < 0 && !(_partial && pos == position(_firstSerial, _capacity))) *firstIO = s;
+			continue;
+		}
 		readable = true;
 		if(rec.valid(_interval) && uint32_t(rec.serial) == s && rec.key >= minKey && rec.key <= maxKey) return OK;
 	}
@@ -231,6 +235,26 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 	// Continue a long run on the next write. The old key is still a lower bound.
 	rec.serial = first + limit + 1;
 	rec.key = 0;
+	return OK;
+}
+
+// A persistent fault costs one read. Advance past proven damage in bounded
+// batches, never past an I/O failure. Check against the known good bound
+// before making older records visible to readers.
+int IotaLog::retryFirst(){
+	LogHeader first, bound;
+	for(unsigned i = 0; _retryFirst < _firstGood; ++i, ++_retryFirst){
+		if(i == 16) return IO_ERROR;
+		if(!readAt(position(_retryFirst, _capacity), &first, sizeof(first))) return IO_ERROR;
+		if(!first.valid(_interval) || first.serial != _retryFirst || first.key >= _firstKey) continue;
+		if(!readAt(position(_firstGood, _capacity), &bound, sizeof(bound))) return IO_ERROR;
+		if(!bound.valid(_interval) || bound.serial != _firstGood || bound.key != _firstKey ||
+		   first.hours > bound.hours) return CORRUPT;
+		_firstGood = _retryFirst;
+		_firstKey = first.key;
+		break;
+	}
+	_retryFirst = -1;
 	return OK;
 }
 
@@ -308,8 +332,9 @@ int IotaLog::recover(){
 		if(lap == high){ newest = rec; tailIO = false; }
 	}
 	if(slots && !readable) return IO_ERROR;
-	// On a full ring an unreadable prefix could be the start of a new lap.
-	if(integration && high == low && (tailIO || (prefixIO && slots >= minimum && end == slots))) return IO_ERROR;
+	// An unreadable prefix could hide a new lap. The ring may end before
+	// physical EOF if retention shrank after preformatting.
+	if(integration && high == low && (tailIO || (prefixIO && end >= minimum))) return IO_ERROR;
 	if(!seen || (end <= tail && high == low)) return CORRUPT;
 
 	// A displacement can span multiple laps. Require a unique capacity
@@ -356,7 +381,8 @@ int IotaLog::recover(){
 	if(_capacity && _capacity != capacity) return CORRUPT; // resync cannot change the ring
 	uint32_t last = newest.serial;
 	uint32_t oldest = capacity ? last + 1 - capacity : 0;
-	if(int rc = firstValid(oldest, last, capacity, first, 1, newest.key - (oldest < last), probeLimit)) return rc;
+	int32_t firstIO = -1;
+	if(int rc = firstValid(oldest, last, capacity, first, 1, newest.key - (oldest < last), probeLimit, &firstIO)) return rc;
 	if(!first.key){
 		if(uint32_t(first.serial) <= last) return CORRUPT;
 		first = newest; // only survivor
@@ -365,20 +391,32 @@ int IotaLog::recover(){
 		if(int rc = firstValid(first.serial + 1, last, capacity, rec, 1, newest.key, holeLimit)) return rc;
 		if(rec.key && first.hours > rec.hours) return CORRUPT;
 	}
-	uint32_t holes = 0, prev = 0;
+	uint32_t holes = 0, unreadable = 0, prev = 0;
 	double prevHours = first.hours;
 	for(uint32_t s = max(oldest, last > 63 ? last - 63 : 0u); s <= last; s++){
 		if(s % 16 == 0) yield();
 		bool ok = readAt(position(s, capacity), &rec, sizeof(rec));
-		if(!ok && integration && s == last) return IO_ERROR;
-		if(!ok || !rec.valid(_interval) ||
-		   uint32_t(rec.serial) != s || s < uint32_t(first.serial)){ holes++; continue; }
+		if(!ok){
+			if(s == last) return IO_ERROR;
+			unreadable++;
+			continue;
+		}
+		if(!rec.valid(_interval) || uint32_t(rec.serial) != s){ holes++; continue; }
+		if(s < uint32_t(first.serial)){
+			// A transient prefix failure may already have cleared.
+			if(firstIO >= 0 && rec.serial >= firstIO && rec.key < first.key) unreadable++;
+			else holes++;
+			continue;
+		}
 		if(rec.key <= prev || rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
 		prev = rec.key;
 		prevHours = rec.hours;
 	}
 	if(holes > sector || prev != newest.key) return CORRUPT;
+	// Beyond the torn-sector budget, only readable damage proves corruption.
+	if(holes + unreadable > sector) return IO_ERROR;
 	_capacity = capacity;
+	_retryFirst = firstIO;
 	_firstSerial = oldest;
 	_firstPending = false;
 	_firstGood = first.serial;
@@ -387,7 +425,7 @@ int IotaLog::recover(){
 	_lastKey = newest.key;
 	// Count only sampled slots inside the log, never preformat beyond it.
 	uint32_t sampled = min(tail, sector + 1) + (capacity ? capacity : last + 1) - tail;
-	if(holes || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
+	if(holes || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
 		log("IotaLog: salvaged %s through serial %d", _path, _lastSerial);
 	return OK;
 }
@@ -408,6 +446,9 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 	if(int rc = reconcile()) return rc;
 	if(_lastSerial < 0) return OUT_OF_RANGE;
 	uint32_t key = callerRecord->UNIXtime - callerRecord->UNIXtime % _interval;
+	if(_retryFirst >= 0 && key < _firstKey){
+		if(int rc = retryFirst()) return rc;
+	}
 	uint32_t lowKey = _firstKey, highKey = _lastKey;
 	int32_t lowSerial = _firstGood, highSerial = _lastSerial;
 	if(_firstPending){
@@ -502,7 +543,11 @@ boolean IotaLog::isOpen(){
 	return IotaFile && !_degraded && !_resync;
 }
 
-uint32_t IotaLog::firstKey(){return _firstKey;}
+uint32_t IotaLog::firstKey(){
+	// Some callers clamp their request to this key before calling readKey.
+	if(_retryFirst >= 0 && isOpen()) retryFirst();
+	return _firstKey;
+}
 int32_t IotaLog::firstSerial(){return _firstSerial;}
 uint32_t IotaLog::lastKey(){return _lastKey;}
 int32_t IotaLog::lastSerial(){return _lastSerial;}
@@ -523,6 +568,9 @@ uint32_t IotaLog::setDays(uint32_t days){
 int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
 	if(int rc = reconcile()) return rc;
 	if(serial < _firstSerial || serial > _lastSerial) return OUT_OF_RANGE;
+	if(_retryFirst >= 0 && serial < _firstGood){
+		if(int rc = retryFirst()) return rc;
+	}
 	if(serial < _firstGood) return CORRUPT;
 	if(!readAt(position(serial, _capacity), rec, _recordSize)) return IO_ERROR;
 	if(rec->serial != serial || rec->UNIXtime % _interval || rec->UNIXtime < _firstKey || rec->UNIXtime > _lastKey ||
@@ -607,13 +655,16 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		LogHeader oldest;
 		uint32_t start = max(first, uint32_t(_firstGood));
 		uint32_t minKey = _firstKey + (_firstPending || first > uint32_t(_firstGood));
-		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit);
+		int32_t firstIO = -1;
+		if(_retryFirst >= 0 && first < start) firstIO = max(int32_t(first), _retryFirst);
+		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit, &firstIO);
 		if(_writerSaved) IotaFile.fsetpos(&writer);
 		_writerSaved = false;
 		if(rc) return rc;
 		_capacity = capacity;
 		_firstSerial = first;
 		_firstPending = !oldest.key;
+		_retryFirst = _firstPending ? -1 : firstIO;
 		_firstGood = oldest.serial;
 		if(oldest.key) _firstKey = oldest.key;
 	}
