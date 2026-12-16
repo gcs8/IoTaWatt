@@ -143,7 +143,7 @@ class IotaLog
     bool     _upstream : 1;             // One boot, consumed by begin()
 
     uint8_t  _cacheWrap = 0;
-    uint8_t  _openFailures = 0;             // Consecutive integration recovery failures
+    uint8_t  _openFailures = 0;             // Failed integration or upstream handoff scans
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
@@ -173,7 +173,7 @@ class IotaLog
                    uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
     void retryFirst();
     int recover();
-    int openCurrent(bool upstream);
+    int openCurrent();
     int importCurrent(int ordinary);
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);

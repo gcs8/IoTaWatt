@@ -191,7 +191,7 @@ bool IotaLog::upstreamCard(){
 				if(!strcmp_P(line, PSTR("** Restart **\r"))){
 					restart = true;
 					upstream = started = false;
-				} else if(restart && strstr_P(line, PSTR("IoTaWatt "))){
+				} else if(restart && !upstream && strstr_P(line, PSTR("IoTaWatt "))){
 					const char* v = strstr_P(line, PSTR(", Firmware version 02_"));
 					if(v) v += sizeof(", Firmware version 02_") - 1;
 					auto digit = [](char c){ return c >= '0' && c <= '9'; };
@@ -215,9 +215,13 @@ struct CurrentFormat {
 	uint32_t checksum() const { return ~Settings::crc32(~0u, this, offsetof(CurrentFormat, crc)); }
 };
 
-int IotaLog::openCurrent(bool upstream){
+int IotaLog::openCurrent(){
 	int rc = recover();
 	if(rc == IO_ERROR) return rc;
+	// Only a failed initial scan can retry the handoff. Once we touch the
+	// receipt, even a failed write or verification must not rearm inference.
+	bool upstream = _upstream;
+	_upstream = false;
 	char path[24];
 	strcpy_P(path, PSTR("/iotawatt/config.log"));
 	FatFile file;
@@ -336,17 +340,17 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	_retryFirst = -1;
 	bool current = _recordSize == sizeof(IotaLogRecord) && _interval == 5 &&
 	               !strcmp_P(path, PSTR(IOTA_CURRENT_LOG_PATH));
-	int rc = current ? openCurrent(_upstream) : recover();
-	_upstream = false;
+	if(!current) _upstream = false;
+	int rc = current ? openCurrent() : recover();
 	if(rc){
 		// A rejected upstream divisor may have passed the ordinary scan.
 		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
 		_lastSerial = _retryFirst = -1;
 		if(end() != OK) return IO_ERROR;
-		// Only count failed scans of an opened integration file. Give a
-		// transient fault the full backoff and 30 five-minute waits before
-		// preserving the old totals in quarantine and starting fresh.
-		if(rc == IO_ERROR && (_recordSize != 32 || ++_openFailures < 40)) return IO_ERROR;
+		// Share the integration scan limit with the pending upstream handoff.
+		// Ordinary Current and History I/O failures still retry as before.
+		if(rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;
+		_upstream = false;
 		if(!saveDamaged(_path)){
 			_degraded = true;
 			bool opened = IotaFile.open(_path, O_RDONLY);
