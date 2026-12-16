@@ -14,7 +14,9 @@ extern const char txtJson_P[];
 
  typedef std::function<void(void)> genericHandler;
 
+void webStartStation();
 bool webSetupNetwork();
+void webCloseSetupNetwork();
 void webPollSetupNetwork();
 void handleRequest();
 bool authenticate(authLevel);

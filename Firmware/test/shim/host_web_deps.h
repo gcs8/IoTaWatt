@@ -40,6 +40,7 @@ struct ESP8266WebServer {
   using ContentTypeFunction = void*;
 };
 struct HostClient {
+  uint8_t netifIndex = 1; // STA, independent of the peer and local addresses
   IPAddress local = WiFi.localIP();
   IPAddress localIP(){ return local; }
   const char* peekBuffer(){ return received.data(); }
@@ -245,13 +246,10 @@ uint32_t getFeedData();
 #endif
 inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // wifiSwitchStart() calls (WiFi.cpp)
 inline uint32_t wifiRestarts = 3;
-constexpr int SOFTAP_IF = 1;
-struct ip_info { struct { uint32_t addr; } ip, netmask; };
-inline bool wifi_get_ip_info(int, ip_info* ap){
-  ap->ip.addr = WiFi.softAPIP();
-  ap->netmask.addr = IPAddress(255,255,255,0);
-  return true;
-}
+constexpr int STATION_IF = 0, SOFTAP_IF = 1;
+struct WebConnection {
+  static uint8_t index(WiFiClient& client){ return client.netifIndex; }
+};
 inline bool hostPortal = false;
 inline bool wifiPortalActive(){ return hostPortal; }
 inline int hostSetupUses = 0;

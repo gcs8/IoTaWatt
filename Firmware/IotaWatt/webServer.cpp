@@ -5,6 +5,8 @@
 #else
 #include "IotaWatt.h"
 #include "uploaders/Uploader_Registry.h"
+#include <lwip/tcp.h>
+#include <include/ClientContext.h>
 #endif
 #include "webGuard.h"
 #include "monotonic.h"
@@ -240,20 +242,61 @@ static void unavailable(){
   server.send(503, txtPlain_P, F("Unavailable during recovery"));
 }
 
-// A buffered request can outlive the AP, but its prefix may also be a
-// routed LAN. Reserve it only from successful setup through socket drain.
-static uint32_t setupIP = 0, setupMask = 0;
-static uint64_t setupDrainUntil = 0;
-bool webSetupNetwork(){
-  ip_info ap{};
-  if(wifi_get_ip_info(SOFTAP_IF, &ap) && ap.ip.addr && ap.netmask.addr){
-    setupIP = ap.ip.addr;
-    setupMask = ap.netmask.addr;
-    setupDrainUntil = 0;
-    return true;
+// A routed station peer can have the same address as a setup client, and
+// DHCP can hand the station the AP's old address. Bind *listeners* so lwIP
+// filters ingress and routes replies (including SYN-ACK) on the right netif.
+// Accepted sockets inherit this binding even after their listener closes.
+static uint32_t setupIP;
+#ifndef IOTAWATT_HOST_TEST
+// Core 3.1.2 exposes the server and client, but not their PCBs. Form typed
+// pointers to protected base members, without downcasting the core objects.
+struct WebListener : WiFiServer {
+  using WiFiServer::WiFiServer;
+  static tcp_pcb*& pcb(WiFiServer& s){ return s.*&WebListener::_listen_pcb; }
+};
+struct WebConnection : WiFiClient {
+  static uint8_t index(WiFiClient& c){
+    auto ctx = c.*&WebConnection::_client;
+    auto pcb = ctx ? ctx->getPCB() : nullptr;
+    return pcb ? pcb->netif_idx : NETIF_NO_INDEX;
   }
-  return false;
+};
+static tcp_pcb* setupListener;
+
+void webStartStation(){
+  server.begin();
+  // The station may still be coming up. lwIP 2 netif_get_index = num + 1;
+  // the ESP8266 glue uses STATION_IF and SOFTAP_IF as its netif numbers.
+  if(auto pcb = WebListener::pcb(server.getServer())) pcb->netif_idx = STATION_IF + 1;
 }
+
+void webCloseSetupNetwork(){
+  if(setupListener) tcp_close(setupListener);
+  setupListener = nullptr;
+  setupIP = 0;
+}
+
+bool webSetupNetwork(){
+  IPAddress ap = WiFi.softAPIP();
+  auto& http = server.getServer();
+  if(!uint32_t(ap) || !WebListener::pcb(http)) return false;
+  WebListener setup(ap, http.port());
+  setup.begin(http.port(), 2);
+  auto& pcb = WebListener::pcb(setup);
+  if(!pcb) return false;
+  pcb->netif_idx = SOFTAP_IF + 1;
+  // Keep WiFiServer's accept callback but enqueue on the same HTTP server.
+  // No yield between begin() and transfer; no reference to the temporary.
+  tcp_arg(pcb, &http);
+  setupListener = pcb;
+  pcb = nullptr;
+  setupIP = ap;
+  return true;
+}
+#else
+bool webSetupNetwork(){ setupIP = WiFi.softAPIP(); return setupIP != 0; }
+void webCloseSetupNetwork(){ setupIP = 0; }
+#endif
 
 void webPollSetupNetwork(){
   // Poll recovery between requests too: HA may only ask every 30 s.
@@ -264,24 +307,6 @@ void webPollSetupNetwork(){
     webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), now);
   }
   OTA::expire();
-  if(!setupIP) return;
-  if(WiFi.getMode() & WIFI_AP) setupDrainUntil = 0;
-  else if(!setupDrainUntil) setupDrainUntil = monotonicMillis() + 10000;
-  else if(monotonicMillis() >= setupDrainUntil) setupIP = setupMask = 0;
-}
-
-static bool setupClient(WiFiClient& client){
-  if(!setupIP || !setupMask) return false;
-  // lwIP may accept the station address on the AP interface. A new STA
-  // lease can also reuse the former AP address while sockets drain.
-  const uint32_t sta = WiFi.isConnected() ? uint32_t(WiFi.localIP()) : 0;
-  if(uint32_t(client.localIP()) == setupIP && setupIP != sta) return true;
-  const uint32_t peer = client.remoteIP();
-  if((peer ^ setupIP) & setupMask) return false;
-  // The cached AP subnet can be today's LAN. If both match, the local
-  // address decides; the hook still requires a live station socket.
-  const uint32_t mask = WiFi.subnetMask();
-  return !sta || !mask || ((peer ^ sta) & mask);
 }
 
 // Keep credential entry on the AP's own origin, never a captive probe URL.
@@ -318,7 +343,9 @@ void handleRequest(){
   String uri = server.uri();
   HTTPMethod method = server.method();
   if(webGuardRefuse(uri, false)) return;                            // B142: heap only
-  if(setupClient(server.client())){
+  // The PCB can disappear while the core reads headers after the hook.
+  const uint8_t ingress = WebConnection::index(server.client());
+  if(ingress == SOFTAP_IF + 1){
     if(!wifiPortalActive()) return server.client().stop();
     if(method == HTTP_GET) return setupPage();
     const String host = IPAddress(setupIP).toString();
@@ -328,7 +355,7 @@ void handleRequest(){
       server.send(403, txtPlain_P, F("Use the setup page."));
       return;
     }
-  }
+  } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
   if(!hasSD){
     // The password file is on the card. Only public, embedded assets and diagnostics are available.
@@ -517,10 +544,12 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   authRequestReset();                                   // a new request: nothing of the last one carries over
   // Upload handlers bypass handleRequest(). Do not expose them (or other
   // maintenance routes) on the setup network, even during mode changes.
-  if(setupClient(*client)){
+  const uint8_t ingress = WebConnection::index(*client);
+  if(ingress == SOFTAP_IF + 1){
     if(!wifiPortalActive() || !(method == F("GET") || (method == F("POST") && url == F("/wifi"))))
       return ESP8266WebServer::CLIENT_MUST_STOP;
-  } else if(!WiFi.isConnected() || !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
+  } else if(ingress != STATION_IF + 1 || !WiFi.isConnected() ||
+            !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
     return ESP8266WebServer::CLIENT_MUST_STOP;
   }
   size_t headerLength = 0;
@@ -1829,7 +1858,7 @@ void handleQuery(){
         // connect (wifiSwitch.h). Only acknowledge an accepted trial.
 
 void handleWifiChange(){
-  const bool setup = setupClient(server.client());
+  const bool setup = WebConnection::index(server.client()) == SOFTAP_IF + 1;
   if(setup) wifiPortalUsed();
   String ssid = server.arg(F("ssid"));
   String psk = server.arg(F("psk"));

@@ -71,9 +71,7 @@ void setUp(void){
 }
 void tearDown(void){
   hostPortal = false; WiFi = {};
-  const auto saved = hostMillis;
-  webPollSetupNetwork(); hostMillis += 10000; webPollSetupNetwork();
-  hostMillis = saved;
+  webCloseSetupNetwork();
 }
 
 static void test_status_stats_wifi_passwords_device(void){
@@ -732,6 +730,11 @@ static void test_wifi_change_and_scan(void){
   hostAdminResult = true;
 }
 
+static void useSetupSocket(){
+  server.client().netifIndex = SOFTAP_IF + 1;
+  server.client().local = WiFi.softAPIP();
+}
+
 static void checkLanStatus(){
   request({{"stats", ""}}); server._uri = "/status";
   server.client().ip = IPAddress(192,168,4,20);
@@ -746,24 +749,60 @@ static void test_routed_peer_before_setup(){
   checkLanStatus();
 }
 
+static void test_buffered_ap_socket_when_station_reuses_address(){
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
+  request({});
+  auto& client = server.client();
+  client.netifIndex = SOFTAP_IF + 1;
+  client.ip = IPAddress(192,168,4,20);
+  client.local = WiFi.softAPIP();
+  hostPortal = false; WiFi.mode = 1; WiFi.staIP = client.local;
+  webCloseSetupNetwork();
+  webPollSetupNetwork();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &client, nullptr));
+  handleRequest();
+  TEST_ASSERT_TRUE(client.stopped && server.responses.empty());
+  checkLanStatus(); // same addresses, new connection on STA
+}
+
+static void test_lost_socket_binding_never_reaches_lan(){
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
+  request({{"stats", ""}}); server._uri = "/status";
+  auto& client = server.client();
+  client.netifIndex = SOFTAP_IF + 1; client.local = WiFi.softAPIP();
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &client, nullptr));
+  client.netifIndex = 0; client.local = IPAddress(); // PCB lost while parsing headers
+  handleRequest();
+  TEST_ASSERT_TRUE(client.stopped && server.responses.empty());
+}
+
+static void test_routed_peer_during_setup(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
+  checkLanStatus();
+}
+
+static void test_routed_peer_immediately_after_close(){
+  WiFi.staIP = IPAddress(10,20,0,5);
+  WiFi.mode |= WIFI_AP; webSetupNetwork();
+  WiFi.mode = 1; webCloseSetupNetwork();
+  checkLanStatus();
+}
+
 static void test_station_leased_setup_address(){
   WiFi.staIP = WiFi.softAPIP();
   checkLanStatus();
-  webSetupNetwork(); webPollSetupNetwork(); // even during the drain, this is a live STA socket
+  webSetupNetwork(); webCloseSetupNetwork(); // a new STA socket is usable immediately
   checkLanStatus();
 }
 
 static void test_routed_peer_after_setup_drain(){
   WiFi.staIP = IPAddress(10,20,0,5);
   WiFi.mode |= WIFI_AP; webSetupNetwork();
-  hostMillis = UINT32_MAX - 5000ULL;
-  webPollSetupNetwork();
-  hostMillis += 12000;                 // mode change hasn't completed yet
-  WiFi.mode = 1; webPollSetupNetwork();
-  hostMillis += 9999; webPollSetupNetwork();
-  request({}); server.client().ip = IPAddress(192,168,4,20);
+  WiFi.mode = 1; webCloseSetupNetwork();
+  request({}); server.client().netifIndex = SOFTAP_IF + 1; server.client().ip = IPAddress(192,168,4,20);
+  hostMillis += 15000; webPollSetupNetwork(); // even beyond the former drain deadline
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
-  hostMillis += 5001; webPollSetupNetwork();
   checkLanStatus();
 }
 
@@ -780,21 +819,21 @@ static void test_station_lan_overlaps_default_setup_subnet(){
     TEST_ASSERT_TRUE(status["stats"].is<JsonObject>());
     TEST_ASSERT_EQUAL_STRING("192.168.244.1", status["wifi"]["setupIP"].as<const char*>());
   }
-  server.client().ip = IPAddress(192,168,244,50);
+  server.client().netifIndex = SOFTAP_IF + 1; server.client().ip = IPAddress(192,168,244,50);
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, webRequestHook("POST", "/edit", &server.client(), nullptr));
 }
 
 static void test_fallback_setup_origin(){
   hostPortal = true; WiFi.apIP = IPAddress(192,168,244,1); webSetupNetwork();
   auto submit = [](const char* host, const char* origin){
-    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
+    request({{"ssid", "test"}}); useSetupSocket(); server._uri = "/wifi"; server._method = HTTP_POST;
     server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
     handleRequest(); return server.responses.back().code;
   };
   TEST_ASSERT_EQUAL(202, submit("192.168.244.1", "http://192.168.244.1"));
   TEST_ASSERT_EQUAL(403, submit("192.168.4.1", "http://192.168.244.1"));
   TEST_ASSERT_EQUAL(403, submit("192.168.244.1", "http://192.168.4.1"));
-  request({}); server.client().local = WiFi.softAPIP(); handleRequest();
+  request({}); useSetupSocket(); handleRequest();
   TEST_ASSERT_EQUAL_STRING("http://192.168.244.1/", server.sentHeaders["Location"].c_str());
 }
 
@@ -802,7 +841,7 @@ static void test_setup_peer_on_station_address(){
   hostPortal = true; WiFi.mode |= WIFI_AP; webSetupNetwork();
   request({{"stats", ""}}); server._uri = "/status";
   auto& client = server.client();
-  client.ip = IPAddress(192,168,4,73); // local address is still the station's
+  client.netifIndex = SOFTAP_IF + 1; client.ip = IPAddress(192,168,4,73); // local address is still the station's
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, webRequestHook("GET", "/status", &client, nullptr));
   handleRequest();
   TEST_ASSERT_EQUAL(302, server.responses.back().code); // captive redirect, not LAN data
@@ -818,11 +857,11 @@ static void test_buffered_setup_socket_after_close(){
   auto& client = server.client();
   auto hook = [&](){ return webRequestHook("GET", "/", &client, nullptr); };
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook()); // live LAN
-  client.local = WiFi.softAPIP();
+  client.netifIndex = SOFTAP_IF + 1; client.local = WiFi.softAPIP();
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
   client.local = WiFi.localIP(); client.ip = IPAddress(192,168,4,254);
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook());
-  client.ip = IPAddress(192,168,5,1);
+  client.netifIndex = STATION_IF + 1; client.ip = IPAddress(192,168,5,1);
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook());
 }
 
@@ -838,7 +877,7 @@ static void test_ap_hook_preserves_lan_polling(){
   TEST_ASSERT_EQUAL(0, hostSetupUses);
   server.client().local = IPAddress(); // not a valid STA endpoint during a mode change
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("GET", "/status"));
-  request({}); server.client().local = WiFi.softAPIP();
+  request({}); useSetupSocket();
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/update/upload"));
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, hook("POST", "/edit"));
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE, hook("GET", "/"));
@@ -853,15 +892,15 @@ static void test_ap_hook_preserves_lan_polling(){
 static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
   hostPortal = true; webSetupNetwork();
   hostWifiSwitches.clear();
-  request({}); server.client().local = WiFi.softAPIP(); server._uri = "/command"; server.argv["restart"] = "yes";
+  request({}); useSetupSocket(); server._uri = "/command"; server.argv["restart"] = "yes";
   handleRequest();
   TEST_ASSERT_EQUAL(302, server.responses.back().code);
   TEST_ASSERT_EQUAL(0, ESP.restarts);
-  request({}); server.client().local = WiFi.softAPIP(); server.reqHeaders["Host"] = "192.168.4.1";
+  request({}); useSetupSocket(); server.reqHeaders["Host"] = "192.168.4.1";
   hostAdminResult = false; handleRequest(); hostAdminResult = true;
   TEST_ASSERT_EQUAL(401, server.responses.back().code);
   auto submit = [](const char* origin, const char* host = "192.168.4.1"){
-    request({{"ssid", "test"}}); server.client().local = WiFi.softAPIP(); server._uri = "/wifi"; server._method = HTTP_POST;
+    request({{"ssid", "test"}}); useSetupSocket(); server._uri = "/wifi"; server._method = HTTP_POST;
     server.reqHeaders["Host"] = host; server.reqHeaders["Origin"] = origin;
     handleRequest();
     return server.responses.back().code;
@@ -1932,7 +1971,7 @@ int main(int, char**){
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
   RUN_TEST(test_status_stream_matches_arduinojson);
-  RUN_TEST(test_routed_peer_before_setup); // before any teardown can drain a snapshot
+  RUN_TEST(test_routed_peer_before_setup);
   RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_graph_progress_and_continuation);
   RUN_TEST(test_slow_query_setup);
@@ -1965,6 +2004,10 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
+  RUN_TEST(test_buffered_ap_socket_when_station_reuses_address);
+  RUN_TEST(test_lost_socket_binding_never_reaches_lan);
+  RUN_TEST(test_routed_peer_during_setup);
+  RUN_TEST(test_routed_peer_immediately_after_close);
   RUN_TEST(test_station_leased_setup_address);
   RUN_TEST(test_routed_peer_after_setup_drain);
   RUN_TEST(test_station_lan_overlaps_default_setup_subnet);
