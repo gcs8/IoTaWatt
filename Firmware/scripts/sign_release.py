@@ -18,6 +18,7 @@ def check_stamp(data):
     if len(offsets) != 1:
         raise ValueError(f"expected one aligned build stamp, found {len(offsets)}")
     print(f"stamp_check: one aligned build stamp at {offsets[0]}")
+    return offsets[0]
 
 
 def public_key(path, *, private=False):
@@ -43,12 +44,34 @@ def public_key(path, *, private=False):
     return pem
 
 
-def sign(image, key):
-    data = image.read_bytes()
+def check_image(data):
     if (len(data) < 0x1020 or data[0] != 0xe9 or data[2] != 2 or
             struct.unpack_from("<I", data, 0x1010)[0] != len(data)):
         raise ValueError("expected raw, unsigned esp12e dio firmware.bin")
-    check_stamp(data)
+    return check_stamp(data)
+
+
+def verify(signed, key):
+    # Core 3.1.2 appends the PKCS#1 signature and its little-endian byte count.
+    size = int.from_bytes(signed[-4:], "little")
+    if not 256 <= size <= 512:
+        raise ValueError("invalid core signing trailer")
+    data = signed[:-size-4]
+    check_image(data)
+    with tempfile.TemporaryDirectory() as tmp:
+        pub = Path(tmp) / "public.pem"
+        pub.write_bytes(public_key(key))
+        sig = Path(tmp) / "signature"
+        sig.write_bytes(signed[-size-4:-4])
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub),
+                        "-sigopt", "rsa_padding_mode:pkcs1", "-signature", str(sig)],
+                       input=data, check=True)
+    return data
+
+
+def sign(image, key):
+    data = image.read_bytes()
+    check_image(data)
     home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
     signer = home / "packages/framework-arduinoespressif8266/tools/signing.py"
     # The offline signer is handed the private key path. Pin its code too.
@@ -63,16 +86,8 @@ def sign(image, key):
                         "--privatekey", str(key), "--out", str(staged)], check=True, stderr=subprocess.DEVNULL)
         # signing.py can return zero without producing output. Never fall
         # back to a stale result or publish anything until OpenSSL verifies.
-        signed = staged.read_bytes()
-        signature = signed[len(data):-4]
-        if (not signed.startswith(data) or not 256 <= len(signature) <= 512 or
-                signed[-4:] != struct.pack("<I", len(signature))):
-            raise ValueError("invalid core signing trailer")
-        sig = Path(tmp) / "signature"
-        sig.write_bytes(signature)
-        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub),
-                        "-sigopt", "rsa_padding_mode:pkcs1", "-signature", str(sig)],
-                       input=data, check=True)
+        if verify(staged.read_bytes(), pub) != data:
+            raise ValueError("signed payload differs from input")
         os.link(staged, output)  # publish atomically, never overwrite another file
     print("Signed and verified:", output)
 
@@ -82,11 +97,14 @@ if __name__ == "__main__":
     parser.add_argument("--bin", type=Path, default=Path(".pio/build/core3/firmware.bin"))
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--key", type=Path, help="offline private RSA key path")
+    action.add_argument("--verify", type=Path, metavar="PUBLIC_PEM", help="verify a signed image")
     action.add_argument("--check", action="store_true", help="only check the build stamp")
     args = parser.parse_args()
     try:
         if args.check:
             check_stamp(args.bin.read_bytes())
+        elif args.verify:
+            verify(args.bin.read_bytes(), args.verify)
         else:
             sign(args.bin, args.key)
     except FileExistsError:

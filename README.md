@@ -115,6 +115,23 @@ To roll back to previous firmware, write `iotawatt-backup.bin` over USB the same
 
 ## Updating and signing
 
+See the [26.12.00 draft release notes](releases/26.12.00.md) for clock selection, download checks and the first USB install. Use the **80 MHz** image unless you are testing 160 MHz.
+
+### Reproduce a release
+
+Use a clean Git checkout of the tag commit, Linux, Python 3.12, OpenSSL and PlatformIO from `Firmware/requirements-ci.txt`. From the repository root, choose an output path that doesn't exist:
+
+```sh
+python3 -B Firmware/scripts/make_release.py --commit "$(git rev-parse HEAD)" \
+    --tag v26.12.00 --output ../steadfast-unsigned
+```
+
+`SOURCE_DATE_EPOCH` is the commit's **committer timestamp** in Unix seconds (`git show -s --format=%ct HEAD`), never the tag date, author date or wall clock. The script sets it for both clocks, builds twice in separate clean worktrees and compares every byte. It checks the version, build stamp and embedded public key. CI saves the two `.unsigned.bin` files, `manifest.json` and `SHA256SUMS` on pushes for seven days. The clock is in both the filename and manifest because the two images share a build ID.
+
+Signing happens locally, outside CI. The maintainer rebuilds the exact commit, compares available CI artifacts and verifies both signed files against the release public key before staging them. To compare a verified signed download to a local unsigned build, remove the final 388 bytes (384-byte RSA signature and four-byte length) **for comparison only**. Keep the signed file intact for installation.
+
+### Update trust
+
 After the first USB install, update through **Tools -> Firmware update** (browser upload or absolute SD `.bin` path). Both paths require an admin password and verify the staged image on inactive flash before eboot copies it. Full instructions and API endpoints are in [Docs/firmwareUpdate.rst](Docs/firmwareUpdate.rst).
 
 - **Signed (default).** Accepts only images signed by the built-in RSA-3072 release key at [`Firmware/keys/release-public.pem`](Firmware/keys/release-public.pem). The maintainer keeps the private key in a secret store. It is never stored in this repository, in CI or on the device. Verify the embedded public key SHA-256 (DER) fingerprint against `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`:
