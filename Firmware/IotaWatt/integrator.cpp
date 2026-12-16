@@ -4,6 +4,7 @@
 #include "IotaWatt.h"
 #endif
 #include "sdDelete.h"
+#include "monotonic.h"
  
     // The integrator Service is created at startup to synchronize the 
     // integration log with the datalog, including [re]creating.
@@ -52,17 +53,30 @@ integrator::~integrator(){
     delete _newRec;
 };
 
+uint32_t integrator::lastErrorAge() const {
+    return _lastError ? uint32_t(monotonicMillis() / 1000 + 1) - _lastError : UINT32_MAX;
+}
+
 // SdFat cannot distinguish a transient read error from a dead sector.
 // Give the same operation six short retries, then warn once and probe at
 // increasing intervals up to five minutes. Only real progress resets this.
 uint32_t integrator::ioFailed(bool nonFinite){
+    _lastError = monotonicMillis() / 1000 + 1;
+    _rebuilt = false;
     if(_goodAppendsNeeded) _goodAppendsNeeded = recoveryAppends;
     else if(_ioFailures == 6){
         if(nonFinite) log("%s: persistent non-finite integration sums, backing off", _id);
         else log("%s: persistent integration log I/O failure, backing off", _id);
         _goodAppendsNeeded = recoveryAppends;
     }
-    return UTCtime() + (_ioFailures < 9 ? 1u << _ioFailures++ : 300u);
+    uint32_t delay = _ioFailures < 9 ? 1u << _ioFailures : 300u;
+    if(_ioFailures < UINT32_MAX) ++_ioFailures;
+    return UTCtime() + delay;
+}
+
+// Fail before opening a truncated path if a String allocation fails.
+static bool integrationPath(String& path, const char* name){
+    return path.concat(FPSTR(intDirectory_P)) && path.concat(name) && path.concat(F(".log"));
 }
 
 uint32_t integrator::handle_initialize_s(){
@@ -80,11 +94,10 @@ uint32_t integrator::handle_initialize_s(){
     if(!_log || !_log->isOpen()){
         _baseline = -1;
         if(!SD.exists(FPSTR(intDirectory_P)) && !SD.mkdir(FPSTR(intDirectory_P))) return ioFailed();
-        String filepath(FPSTR(intDirectory_P));
-        filepath += _name;
-        filepath += ".log";
+        String filepath;
+        if(!integrationPath(filepath, _name)) return ioFailed();
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
-        if(int rc = _log->begin(filepath.c_str())){
+        if(int rc = _log->begin(filepath.c_str(), &_quarantined)){
             // A failed scan closed the file. Keep its consecutive-open
             // count across service ticks, not a stale SD handle.
             if(rc == IotaLog::IO_ERROR) return ioFailed();
@@ -143,7 +156,7 @@ uint32_t integrator::handle_initialize_s(){
         uint32_t first = Current_log.firstKey();
         uint32_t last = Current_log.lastKey();
         start.UNIXtime = last - first > 86400 ? last - 86400 : first;
-        log("%s: New log starting %s", _id, localDateString(start.UNIXtime).c_str());
+        if(!_quarantined) log("%s: New log starting %s", _id, localDateString(start.UNIXtime).c_str());
     }
     _ioFailures = 0;
     _intRec = start;
@@ -184,6 +197,10 @@ uint32_t integrator::handle_integrate_s(){
     _oldRec = nullptr;
     delete _newRec;
     _newRec = nullptr;
+    if(_quarantined){
+        _rebuilt = true;
+        _quarantined = false;
+    }
     _synchronized = true;
     return 0;
 }
@@ -247,8 +264,8 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
         else _gap = false;
     }
     if(_log->write((IotaLogRecord*)&next)){
-        // Live writes hand off to catch-up without calling ioFailed().
-        if(_goodAppendsNeeded) _goodAppendsNeeded = recoveryAppends;
+        // Catch-up counts its own failures. A live write hands off immediately.
+        if(_synchronized) ioFailed();
         return false;
     }
     _ioFailures = 0;
@@ -270,15 +287,45 @@ IotaLog* integrator::get_log(){
     return _log;
 }
 
+integrator::ResetResult integrator::resetLog(){
+    // A stalled open or append is resettable. Never rotate a replacement
+    // again while it is being built, even if its own writes are failing.
+    if(_state == end_s || _quarantined || _rebuilt || (!_synchronized && !_ioFailures) ||
+       !timeValid || !Current_log.isOpen() || !Current_log.lastKey()) return resetBusy;
+    String path;
+    if(!integrationPath(path, _name) || !sdUnique(path, _log)) return resetFailed;
+
+    // Closing invalidates the live writer even on error. Reopen through
+    // initialize_s on either outcome, reusing a queued backoff service.
+    bool closed = !_log || _log->closeForRotation();
+    delete _log;
+    _log = nullptr;
+    delete _oldRec;
+    delete _newRec;
+    _oldRec = _newRec = nullptr;
+    _readRetry.reset();
+    _gap = _skipStart = false;
+    _cache1 = _cache2 = intRecord();
+    _state = initialize_s;
+    if(_synchronized) NewService(integrator_dispatch, T_integrator, this);
+    _synchronized = false;
+    if(!closed || !IotaLog::saveDamaged(path.c_str(), true)){
+        ioFailed();
+        return resetFailed;
+    }
+    _quarantined = true;
+    _ioFailures = _goodAppendsNeeded = 0;
+    return resetStarted;
+}
+
 void integrator::end(){
     // A queued service may outlive this configuration by five minutes.
     // Relinquish the path now, before another integration can reuse it.
     if(_state == end_s) return;
     bool closed = !_log || _log->closeForRotation();
-    String filepath(FPSTR(intDirectory_P)); // includes trailing slash
-    filepath += _name;
-    filepath += ".log";
-    if(closed && sdRemove(filepath)) log("%s: Integration log %s deleted.", _id, _name);
+    String filepath;
+    if(closed && integrationPath(filepath, _name) && sdRemove(filepath))
+        log("%s: Integration log %s deleted.", _id, _name);
     delete _log;
     _log = nullptr;
     if(_synchronized){

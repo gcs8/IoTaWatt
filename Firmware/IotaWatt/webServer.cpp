@@ -127,6 +127,12 @@ static bool webGuardRefuse(const String& uri, bool charge = true){
  * Browsers too old to send Sec-Fetch-Site (before 2023) aren't protected: an admin password is.
  ****************************************************************************************************/
 
+// hasArg takes a String: long keys would allocate even on unrelated HA polls.
+static bool hasFlashArg(PGM_P key){
+  for(int i = 0; i < server.args(); ++i) if(!strcmp_P(server.argName(i).c_str(), key)) return true;
+  return false;
+}
+
 bool requestChangesState(const String& uri){
   if(server.method() == HTTP_POST){
     return uri == F("/auth") || uri == F("/edit") || uri == F("/wifi");
@@ -134,7 +140,8 @@ bool requestChangesState(const String& uri){
   if(server.method() == HTTP_GET){
     if(uri == F("/command")){
       return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
-             server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode"));
+             server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode")) ||
+             hasFlashArg(PSTR("resetintegration"));
     }
   }
   return false;
@@ -1326,7 +1333,8 @@ static void formatIPv4(IPAddress ip, char out[16]){
 void handleStatus(){
   trace(T_WEB,0);
   StatusStream out;
-  if(!out.begin(appJson_P)) return;
+  const bool wantIntegrations = hasSD && hasFlashArg(PSTR("integrations"));
+  if(!out.begin(appJson_P, !wantIntegrations)) return;
   out.write('{');
   if(!server.args() || server.hasArg(F("stats")) || server.hasArg(F("update"))) OTA::emitStatus(out);
   if(server.hasArg(F("device"))){
@@ -1486,6 +1494,23 @@ void handleStatus(){
     out.close(']');
   }
 
+  if(wantIntegrations){
+    out.array(F("integrations"));
+    for(auto s = integrations->first(); s; s = s->next()){
+      auto in = static_cast<integrator*>(s->getParm());
+      if(!in) continue;
+      if(!out.object()) return;
+      out.field(F("name"), s->name());
+      out.field(F("state"), in->health());
+      out.field(F("failures"), in->failures());
+      uint32_t age = in->lastErrorAge();
+      if(age == UINT32_MAX) out.field(F("last_error_age_s"), nullptr);
+      else out.field(F("last_error_age_s"), age);
+      out.close('}');
+    }
+    out.close(']');
+  }
+
   if(server.hasArg(F("datalogs"))){
     out.array(F("datalogs"));
     auto emit = [&](auto id, IotaLog& data){
@@ -1562,6 +1587,26 @@ void handleVcal(){
 }
 
 void handleCommand(){
+  if(hasFlashArg(PSTR("resetintegration"))){
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    const String& name = server.arg(0);
+    if(server.args() != 1 || !name.length()) return returnFail(F("Expected one integration"), 400);
+    for(unsigned i = 0; i < name.length(); ++i){
+      if(!isalnum((unsigned char)name[i]) && name[i] != '_') return returnFail(F("Invalid name"), 400);
+    }
+    // Select an exact configured name, and reject ambiguous FAT case aliases.
+    integrator* in = nullptr;
+    for(auto s = integrations->first(); s; s = s->next()){
+      if(strcasecmp(s->name(), name.c_str())) continue;
+      if(in || strcmp(s->name(), name.c_str())) return returnFail(F("No unique integration"), 404);
+      in = static_cast<integrator*>(s->getParm());
+    }
+    if(!in) return returnFail(F("No such integration"), 404);
+    auto result = in->resetLog();
+    if(result == integrator::resetBusy) return returnFail(F("Integration not ready or already rebuilt"), 409);
+    if(result != integrator::resetStarted) return returnFail(F("Integration backup failed"), 500);
+    return returnOK();
+  }
   if(server.arg(F("rotatelogs")) == F("yes")){
     if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
     if(!timeValid || !timeStatus().ahead) return returnFail(F("No log ahead"), 409);

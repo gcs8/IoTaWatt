@@ -5,6 +5,10 @@
 #ifndef MAX_SAMPLES
 #define MAX_SAMPLES 1000                           // as IotaWatt.h
 #endif
+#if defined(IOTAWATT_HOST_WEB) && !defined(IOTAWATT_HOST_INTEGRATOR)
+#define IOTAWATT_WEB_BUILD_INTEGRATOR
+#define IOTAWATT_HOST_INTEGRATOR
+#endif
 #include "host_uploader_deps.h"
 #include "host_xbuf.h"
 #include "host_channel_deps.h"
@@ -21,6 +25,10 @@
 #define IOTA_CONFIG_OLD_PATH  "/config-1.txt"
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
+
+#ifdef IOTAWATT_WEB_BUILD_INTEGRATOR
+#include "integrator.cpp"  // exercise real integration log transitions through /command and /status
+#endif
 
 // ---- fake web server ----
 enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH, HTTP_DELETE, HTTP_OPTIONS };
@@ -153,6 +161,7 @@ class HostWebServer {
   String arg(const char* k) { auto it = argv.find(k); return it == argv.end() ? String() : String(it->second); }
   String arg(const String& k) { return arg(k.c_str()); }
   int args() { return (int)argv.size(); }
+  String argName(int i) { auto it = argv.begin(); std::advance(it, i); return String(it->first); }
   String arg(int i) { if(i < 0 || i >= (int)argv.size()) return String(); auto it = argv.begin(); std::advance(it, i); return String(it->second); }
   String uri() { return String(_uri); }
   String hostHeader() { return header("Host"); }

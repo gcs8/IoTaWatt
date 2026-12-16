@@ -78,11 +78,11 @@ public:
     return false;
   }
 
-  bool begin(const char* type){
+  bool begin(const char* type, bool allowHeapFrame = true){
     String header;
     chunked = server.streamHeader(header, type);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
-    if(ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
+    if(allowHeapFrame && ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
       heapBuf.reset(new (std::nothrow) uint8_t[heapCap]);
       if(heapBuf){
         buf = heapBuf.get();

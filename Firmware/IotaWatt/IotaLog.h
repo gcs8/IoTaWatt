@@ -74,7 +74,7 @@ class IotaLog
     delete[] _cacheSerial;
   }
 	      
-    int begin (const char* /* filepath */);
+    int begin(const char* path, bool* quarantined = nullptr);
     int begin (const __FlashStringHelper* /* filepath */);
     int write (IotaLogRecord* /* pointer to record to be written*/);
     int readKey (IotaLogRecord* /* pointer to caller's buffer */);
@@ -85,6 +85,7 @@ class IotaLog
     bool closeForRotation(){ return !IotaFile || end() == OK; }
     static void maintenance();
     static bool quarantine(const char* path, const char* backup);
+    static bool saveDamaged(const char* path, bool operatorReset = false);
     // Also cover integrations and readers in degraded/recovery states.
     static bool ownsSector(uint32_t sector, const IotaLog* except){
       for(auto p = _logs; p; p = p->_next){
