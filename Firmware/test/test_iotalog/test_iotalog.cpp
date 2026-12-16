@@ -848,6 +848,20 @@ static void test_unreadable_new_lap_with_padding(){
   TEST_ASSERT_EQUAL_INT(720, log.lastSerial());
 }
 
+static void test_unreadable_eof_window(){
+  IotaLog log(RS, 5, 0, 0);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  for(int i = 0; i < 1440; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
+  log.end();
+  auto file = SD.data(PATH);
+  file->badSectors = {41, 42, 43, 44}; // older probes cannot disprove a missed tail
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == file);
+  file->badSectors.clear();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(1439, log.lastSerial());
+}
+
 static void test_transient_oldest_probe(){
   SD.clusterBytes = 1024;
   IotaLog log(256, 5, 0, 0);
@@ -1027,6 +1041,7 @@ int main(int, char**){
   RUN_TEST(test_setDays_clamps);
   RUN_TEST(test_reopen_does_not_leak_path);
   RUN_TEST(test_half_advanced_cursor);
+  RUN_TEST(test_unreadable_eof_window);
   RUN_TEST(test_transient_oldest_probe);
   RUN_TEST(test_fat_seek_budget);
   RUN_TEST(test_checkpoint_lifetime);

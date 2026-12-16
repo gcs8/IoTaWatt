@@ -279,7 +279,7 @@ int IotaLog::recover(){
 	// beyond the newest confirmed header could hide a *later* total. Don't
 	// turn it into free space or quarantine the file. Older holes are OK.
 	const bool integration = _recordSize == 32;
-	bool tailIO = false, prefixIO = false;
+	bool tailIO = false, prefixIO = false, eofIO = false;
 	// readAt deliberately rejects a known short overwrite of the oldest
 	// slot. That hole must not prevent the pending writer from reconciling.
 	const uint32_t partialSlot = _partial ? position(_firstSerial, _capacity) / _recordSize : slots;
@@ -308,6 +308,7 @@ int IotaLog::recover(){
 		if(!readAt(position(i, 0), &rec, sizeof(rec))){
 			if(i == partialSlot) continue;
 			if(!seen) prefixIO = true;
+			if(i >= tail) eofIO = true;
 			if(high == low) tailIO = true;
 			continue;
 		}
@@ -335,7 +336,9 @@ int IotaLog::recover(){
 	// An unreadable prefix could hide a new lap. The ring may end before
 	// physical EOF if retention shrank after preformatting.
 	if(integration && high == low && (tailIO || (prefixIO && end >= minimum))) return IO_ERROR;
-	if(!seen || (end <= tail && high == low)) return CORRUPT;
+	// An earlier probe can find a high-lap header and clear tailIO, but
+	// it cannot prove the unreadable EOF window was empty.
+	if(!seen || (end <= tail && high == low)) return eofIO ? IO_ERROR : CORRUPT;
 
 	// A displacement can span multiple laps. Require a unique capacity
 	// consistent with both runs and physical EOF, including any torn slots.
