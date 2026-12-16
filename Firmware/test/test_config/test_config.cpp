@@ -656,12 +656,57 @@ static void test_invalid_detail_and_fallback_order(){
   TEST_ASSERT_EQUAL_FLOAT(2.47f, VrefVolts);
 }
 
+// The same log bytes on an unknown card must NOT take the upgrade path.
+static void test_current_upgrade_is_one_shot(){
+  const char* marker = "/iotawatt/config.log";
+  const char* prior = "\r\n** Restart **\r\n\nIoTaWatt 5.0, Firmware version 02_08_04\r\n"
+                      "1/10/26 12:00:00z dataLog: service started.\r\n";
+  for(int fault = 0; fault < 6; ++fault){
+    SD.reset();
+    putFile("/config.txt", FULL);
+    putFile(IOTA_MESSAGE_LOG_PATH, prior);
+    auto data = SD.create(IOTA_CURRENT_LOG_PATH);
+    for(int i = 0; i < 800; ++i){
+      IotaLogRecord rec;
+      rec.serial = 720 + i;
+      rec.UNIXtime = 1795560000 + 5 * i;
+      data->writeAt(i * 256, (uint8_t*)&rec, sizeof rec);
+    }
+    data->size = 800 * 256;
+    if(fault == 3) SD.remove(IOTA_MESSAGE_LOG_PATH);
+    if(fault == 4) putFile(IOTA_MESSAGE_LOG_PATH, std::string(prior) + "\r\n** Restart **\r\n\n");
+    if(fault == 5) SD.data(IOTA_MESSAGE_LOG_PATH)->shortRead = true;
+    bool upstream = IotaLog::upstreamCard();
+    TEST_ASSERT_EQUAL_INT(fault < 3, upstream);
+    TEST_ASSERT_TRUE(loadConfig(upstream));
+    bool moved = false;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+    TEST_ASSERT_EQUAL_INT(fault >= 3, moved);
+    TEST_ASSERT_EQUAL_INT(0, Current_log.end());
+    auto receipt = SD.data(marker);
+    TEST_ASSERT_NOT_NULL(receipt.get());
+    if(moved) continue;
+    auto bytes = receipt->pages;
+    if(fault == 1) SD.remove(marker);
+    if(fault == 2) receipt->badSectors.insert(0);
+    // Even if the old upstream banner remains, migration is spent.
+    TEST_ASSERT_FALSE(IotaLog::upstreamCard());
+    TEST_ASSERT_TRUE(loadConfig(false));
+    TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+    TEST_ASSERT_EQUAL_INT(fault != 0, moved);
+    TEST_ASSERT_EQUAL_INT(fault ? -1 : 1519, Current_log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(0, Current_log.end());
+    if(fault != 1) TEST_ASSERT_TRUE(receipt == SD.data(marker) && bytes == receipt->pages);
+  }
+}
+
 int main(int, char**){
   for(const char* p : {"../SD/tables.txt", "SD/tables.txt", "../../SD/tables.txt"}){
     std::ifstream f(p); if(f){ std::stringstream ss; ss << f.rdbuf(); tablesText = ss.str(); break; }
   }
   if(tablesText.empty()){ printf("tables.txt not found\n"); return 1; }
   UNITY_BEGIN();
+  RUN_TEST(test_current_upgrade_is_one_shot);
   RUN_TEST(test_config_commit_cuts);
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
   RUN_TEST(test_invalid_detail_and_fallback_order);

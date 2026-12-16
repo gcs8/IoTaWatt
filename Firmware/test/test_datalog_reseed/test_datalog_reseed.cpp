@@ -33,6 +33,9 @@ static void test_truncated_current_reseeds_from_history(){
   History_log.end();
   auto stale = SD.data(IOTA_CURRENT_LOG_PATH);
   stale->size = 4000 * 256;
+  // Present the damaged file on the first upgrade, not just a normal reboot.
+  SD.remove("/iotawatt/config.log");
+  Current_log.upstreamUpgrade();
   hostUTC = start + 5 * (17280 + 5000);
   auto backup = std::string(IOTA_CURRENT_LOG_PATH) + ".damaged-" + std::to_string(localTime());
   serviceBlock service;

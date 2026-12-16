@@ -87,7 +87,7 @@ bool updateConfig(){
   return !slots.ioError && current >= 0 && activate(current, false, true);
 }
 
-bool loadConfig(){
+bool loadConfig(bool upstream){
   factoryVref = VrefVolts; // Setup has just loaded the EEPROM reference
   Settings::Slots slots(Settings::Config);
   if(slots.ioError) slots = Settings::Slots(Settings::Config);
@@ -103,6 +103,9 @@ bool loadConfig(){
     }
   } else if(!slots.hasRecord && !slots.ioError){
     if(activate(Legacy, true, false)){
+      // Only the boot that actually published the legacy SD config may
+      // import Current. Read-only fallbacks and flash restores never arm it.
+      if(upstream && configSource() >= 0) Current_log.upstreamUpgrade();
       log("Config: using config.txt");
       return true;
     }

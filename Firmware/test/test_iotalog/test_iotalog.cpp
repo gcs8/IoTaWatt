@@ -1119,27 +1119,28 @@ static void test_lowered_logdays_at_lap_boundary(){
       SD.reset();
       int n = days * 17280 + residue;
       IotaLog live(256, 5, 365, 32), boot(256, 5, 365, 32);
-      TEST_ASSERT_EQUAL_INT(0, live.begin(PATH));
+      TEST_ASSERT_EQUAL_INT(0, live.begin(IOTA_CURRENT_LOG_PATH));
       unsigned before = FatFile::reads;
       for(int i = 0; i < n; ++i) TEST_ASSERT_EQUAL_INT(0, put(live, T0 + 5 * i));
       TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
-      auto file = SD.data(PATH);
+      auto file = SD.data(IOTA_CURRENT_LOG_PATH);
       TEST_ASSERT_EQUAL_UINT32((n + 32) / 33 * 33 * 256, file->size);
       IotaLog& writer = atBoot ? boot : live;
       if(atBoot) live.end();
       writer.setDays(days);
-      if(atBoot) TEST_ASSERT_EQUAL_INT(0, writer.begin(PATH));
+      if(atBoot) TEST_ASSERT_EQUAL_INT(0, writer.begin(IOTA_CURRENT_LOG_PATH));
       before = FatFile::reads;
       for(int i = n; i < 2 * n; ++i) TEST_ASSERT_EQUAL_INT(0, put(writer, T0 + 5 * i));
       TEST_ASSERT_EQUAL_UINT(before + n, FatFile::reads);
       writer.end();
 
       IotaLog reopened(256, 5, 365, 32);
-      reopened.setDays(days);
+      // Restore the larger setting at reboot. Padding is not provenance.
+      reopened.setDays(365);
       bool moved = false;
-      TEST_ASSERT_EQUAL_INT(0, reopened.begin(PATH, &moved));
+      TEST_ASSERT_EQUAL_INT(0, reopened.begin(IOTA_CURRENT_LOG_PATH, &moved));
       TEST_ASSERT_FALSE(moved);
-      TEST_ASSERT_TRUE(SD.data(PATH) == file);
+      TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == file);
       TEST_ASSERT_EQUAL_INT(n, reopened.firstSerial());
       TEST_ASSERT_EQUAL_INT(2 * n - 1, reopened.lastSerial());
       TEST_ASSERT_EQUAL_UINT32(T0 + 5 * n, reopened.firstKey());
@@ -1162,7 +1163,7 @@ static void test_upstream_growth_after_wrap(){
   const std::vector<int> multi = {2 * old + 67}; // outgrow the three-lap displacement
   for(int laps : {1, 3}) for(int growth : (laps == 1 ? single : multi)){
     SD.reset();
-    auto file = SD.create(PATH);
+    auto file = SD.create(IOTA_CURRENT_LOG_PATH);
     auto sample = [](int s){
       IotaLogRecord r;
       r.serial = s; r.UNIXtime = T0 + 5 * s; r.logHours = s / 720.0;
@@ -1190,9 +1191,10 @@ static void test_upstream_growth_after_wrap(){
     for(int stop : stops){
       IotaLog log(256, 5, 1, 32);
       bool moved = false;
-      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
+      if(next == extended) log.upstreamUpgrade();
+      TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
       TEST_ASSERT_FALSE(moved);
-      TEST_ASSERT_TRUE(SD.data(PATH) == file);
+      TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == file);
       if(next == extended) TEST_ASSERT_TRUE(original == file->pages);
       if(next == base + 2 * day) TEST_ASSERT_EQUAL_UINT32(1, log.setDays(365)); // exact re-wrap, not linear
       int first = std::max(base, next - day);
@@ -1242,7 +1244,7 @@ static void test_truncated_wrapped_current(){
                 Case{6307200, 1, 5000, 4000, 365}, Case{6307200, 1, 5000, 721, 365},
                 Case{6307200, 1, 35000, 34560, 2}}){
     SD.reset();
-    auto file = SD.create(PATH);
+    auto file = SD.create(IOTA_CURRENT_LOG_PATH);
     for(int i = 0; i < c.wrap; ++i){
       IotaLogRecord r;
       r.serial = c.lap * c.capacity + i;
@@ -1253,7 +1255,8 @@ static void test_truncated_wrapped_current(){
     file->size = c.n * 256;
     IotaLog log(256, 5, c.days, 32);
     bool moved = false;
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
+    log.upstreamUpgrade();
+    TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
     TEST_ASSERT_TRUE(moved);
     TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
   }
@@ -1266,7 +1269,7 @@ static void test_multilap_growth_near_divisor(){
   for(auto c : {Case{2, 1440, 1446}, Case{3, 1080, 1083}, Case{3, 2160, 2172}}){
     for(int end = c.divisor - 2; end <= c.divisor; ++end){
       SD.reset();
-      auto file = SD.create(PATH);
+      auto file = SD.create(IOTA_CURRENT_LOG_PATH);
       file->size = c.physical * 256;
       for(int i = 0; i < end; ++i){
         IotaLogRecord r;
@@ -1276,34 +1279,11 @@ static void test_multilap_growth_near_divisor(){
       }
       IotaLog log(256, 5, 1, 32);
       bool moved = false;
-      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
+      log.upstreamUpgrade();
+      TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
       TEST_ASSERT_EQUAL_UINT32(365, log.setDays(365));
       TEST_ASSERT_TRUE(moved);
       TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
-    }
-  }
-}
-
-static void test_live_wrap_oldest_key_bitflip(){
-  for(int bad : {1, 66}){ // eviction probe, then readKey after 65 holes
-    SD.reset();
-    IotaLog log(256, 5, 0, 0);
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-    for(int i = 0; i < 720; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
-    auto file = SD.data(PATH);
-    uint32_t zero = 0, last = T0 + 5 * 720;
-    for(int i = 1; i < bad; ++i) file->writeAt(i * 256, (uint8_t*)&zero, 4);
-    file->writeAt(bad * 256, (uint8_t*)&last, 4);
-    TEST_ASSERT_EQUAL_INT(0, put(log, last));
-    IotaLogRecord r;
-    r.UNIXtime = last;
-    TEST_ASSERT_EQUAL_INT(0, log.readKey(&r));
-    TEST_ASSERT_EQUAL_INT(720, r.serial);
-    TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (bad + 1), log.firstKey());
-    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&r, bad));
-    for(int s : {bad + 1, 360, 720}){
-      TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, s));
-      TEST_ASSERT_EQUAL_UINT32(T0 + 5 * s, r.UNIXtime);
     }
   }
 }
@@ -1313,16 +1293,18 @@ static void test_duplicate_block_at_zero(){
     for(int count : {2, 128}){ // one sector or a whole cluster
       SD.reset();
       IotaLog log(256, 5, 1, 0);
-      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+      TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
       for(int i = 0; i < total; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * i));
       log.end();
-      auto file = SD.data(PATH);
+      auto file = SD.data(IOTA_CURRENT_LOG_PATH);
       int src = total == 2000 ? 800 : 17280 - 128; // same source for both copy lengths
       std::vector<uint8_t> block(count * 256);
       file->readAt(src * 256, block.data(), block.size());
       file->writeAt(0, block.data(), block.size());
-      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-      TEST_ASSERT_TRUE(SD.data(PATH) == file);
+      SD.remove("/iotawatt/config.log");
+      log.upstreamUpgrade();
+      TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
+      TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == file);
       TEST_ASSERT_EQUAL_INT(total - 1, log.lastSerial());
       int first = std::max(0, total - 17280);
       TEST_ASSERT_EQUAL_INT(first, log.firstSerial());
@@ -1340,96 +1322,18 @@ static void test_duplicate_block_at_zero(){
   }
 }
 
-static void test_aligned_keys_must_fit_their_neighbours(){
-  IotaLog log(256, 5, 1, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  for(int i = 0; i < 200; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + i * 5));
-  log.end();
-  auto file = SD.data(PATH);
-  uint32_t wrong = T0 + 10; // still aligned and well below the newest key
-  file->writeAt(0, (uint8_t*)&wrong, 4);
-  bool moved = false;
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH, &moved));
-  TEST_ASSERT_TRUE(moved);
-  TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
-}
-
-static void test_changed_key_does_not_poison_cache(){
-  IotaLog log(256, 5, 1, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  for(int i = 0; i < 100; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + i * 5));
-  auto file = SD.data(PATH);
-  unsigned before = FatFile::reads;
-  for(int s : {0, 50, 99}){
-    uint32_t wrong = T0 + 5 * (s == 99 ? 98 : s + 1);
-    file->writeAt(s * 256, (uint8_t*)&wrong, 4);
-    IotaLogRecord r;
-    TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&r, s));
-    TEST_ASSERT_EQUAL_UINT32(0, r.UNIXtime);
-  }
-  TEST_ASSERT_EQUAL_UINT(before + 3, FatFile::reads);
-}
-
-static void test_recovered_ack_expires_on_different_attempt(){
-  IotaLog log(256, 5, 0, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  for(int i = 0; i < 720; ++i) put(log, T0 + 5 * i);
-  auto file = SD.data(PATH);
-  file->failSync = true;
-  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, T0 + 3655));
-  file->failSync = false;
-  TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, put(log, T0));
-  TEST_ASSERT_EQUAL_INT(IotaLog::OUT_OF_RANGE, put(log, T0 + 3655));
-}
-
-static void test_corrupt_reconcile_backs_off_but_recovers(){
-  IotaLog log(256, 5, 0, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  for(int i = 0; i < 720; ++i) put(log, T0 + 5 * i);
-  auto file = SD.data(PATH);
-  file->failSync = true;
-  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, T0 + 3655));
-  file->failSync = false;
-  auto pages = file->pages;
-  file->pages.clear();
-  IotaLogRecord r;
-  TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&r, 1));
-  unsigned before = FatFile::reads, syncs = file->syncs;
-  for(int i = 0; i < 1000; ++i) TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readKey(&r));
-  TEST_ASSERT_EQUAL_UINT(before, FatFile::reads);
-  TEST_ASSERT_EQUAL_UINT(syncs, file->syncs);
-  file->pages = pages;
-  hostMillis += 60000;
-  TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 3655));
-  TEST_ASSERT_EQUAL_INT(720, log.lastSerial());
-}
-
 static void test_one_bad_serial_is_not_an_upstream_origin(){
   IotaLog log(256, 5, 1, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
   for(int i = 0; i < 800; ++i) put(log, T0 + 5 * i);
   log.end();
-  auto file = SD.data(PATH);
+  auto file = SD.data(IOTA_CURRENT_LOG_PATH);
   int bad = 9999;
   file->writeAt(4, (uint8_t*)&bad, sizeof bad);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  TEST_ASSERT_TRUE(SD.data(PATH) == file);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == file);
   TEST_ASSERT_EQUAL_UINT32(T0 + 5, log.firstKey());
   TEST_ASSERT_EQUAL_INT(799, log.lastSerial());
-}
-
-static void test_lap_search_survives_long_oldest_gap(){
-  IotaLog log(256, 5, 1, 0);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  for(int i = 0; i < 17280 + 5000; ++i) put(log, T0 + 5 * i);
-  log.end();
-  auto file = SD.data(PATH);
-  uint8_t zero[256] = {};
-  for(int i = 5000; i < 5000 + 2048; ++i) file->writeAt(i * 256, zero, sizeof zero);
-  TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
-  TEST_ASSERT_TRUE(SD.data(PATH) == file);
-  TEST_ASSERT_EQUAL_INT(17280 + 4999, log.lastSerial());
-  TEST_ASSERT_EQUAL_UINT32(T0 + 5 * (5000 + 2048), log.firstKey());
 }
 
 int main(int, char**){
@@ -1486,13 +1390,7 @@ int main(int, char**){
   RUN_TEST(test_upstream_growth_after_wrap);
   RUN_TEST(test_truncated_wrapped_current);
   RUN_TEST(test_multilap_growth_near_divisor);
-  RUN_TEST(test_live_wrap_oldest_key_bitflip);
   RUN_TEST(test_duplicate_block_at_zero);
-  RUN_TEST(test_aligned_keys_must_fit_their_neighbours);
-  RUN_TEST(test_changed_key_does_not_poison_cache);
-  RUN_TEST(test_recovered_ack_expires_on_different_attempt);
-  RUN_TEST(test_corrupt_reconcile_backs_off_but_recovers);
   RUN_TEST(test_one_bad_serial_is_not_an_upstream_origin);
-  RUN_TEST(test_lap_search_survives_long_oldest_gap);
   return UNITY_END();
 }

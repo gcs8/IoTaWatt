@@ -287,6 +287,9 @@ static void test_admin_integration_reset(){
   TEST_ASSERT_EQUAL(1, sb->service(sb));
   finishNet(sb);
   auto prior = SD.data(netLog);
+  auto marker = SD.data("/iotawatt/config.log");
+  TEST_ASSERT_NOT_NULL(marker.get());
+  auto bytes = marker->pages;
   IotaLogRecord a, b;
   a.UNIXtime = T0 + 5; b.UNIXtime = T0 + 10; b.logHours = 1;
   TEST_ASSERT_EQUAL_DOUBLE(1, in.run(&a, &b, Wh, '+')); // warm both cached endpoints
@@ -317,6 +320,7 @@ static void test_admin_integration_reset(){
   TEST_ASSERT_EQUAL(1, hostLog.size());
   ++hostUTC;
   TEST_ASSERT_EQUAL(409, resetNet()); // late duplicate, even after the replay
+  TEST_ASSERT_TRUE(marker == SD.data("/iotawatt/config.log") && marker->pages == bytes);
   delete integrations; integrations = new ScriptSet();
 }
 

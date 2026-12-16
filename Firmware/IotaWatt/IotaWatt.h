@@ -318,7 +318,7 @@ void      ledBlink();
 void      setLedState();
 
 
-bool      loadConfig();
+bool      loadConfig(bool upstream = false);
 bool      updateConfig();
 
 size_t    sendChunk(char* buf, size_t bufPos);

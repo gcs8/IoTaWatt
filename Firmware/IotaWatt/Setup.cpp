@@ -28,7 +28,7 @@ static bool mountSD(){
   return false;
 }
 
-static void startSDServices();
+static void startSDServices(bool upstream);
 static uint32_t probeSD(serviceBlock*);
 
 void setup()
@@ -68,6 +68,7 @@ void setup()
   //*************************************** Initialize the SD card ************************************
 
   hasSD = mountSD();
+  const bool upstream = hasSD && IotaLog::upstreamCard(); // before our first message
   if(hasSD) log("SD initialized.");
   else log("SD unavailable. Retrying once a minute.");
   
@@ -160,7 +161,7 @@ declare_uploaders();
 //************************************* Process Config file *****************************************
   deviceName = charstar(F(DEVICE_NAME));
 
-  if(hasSD) startSDServices();
+  if(hasSD) startSDServices(upstream);
   else authNoCard();                    // a unit that had a password stays locked until the card mounts
 
 #ifdef IOTAWATT_EMBED_WEBUI
@@ -209,7 +210,7 @@ declare_uploaders();
 }  // setup()
 /***************************************** End of Setup **********************************************/
 
-static void startSDServices(){
+static void startSDServices(bool upstream){
   // This runs once, whether the card mounted at boot or during a later probe.
   const auto& boot = Boot::ledger;
   char tagNote[16];
@@ -235,7 +236,7 @@ static void startSDServices(){
     delete[] deviceName;
     deviceName = charstar(authRealm);
   }
-  validConfig = loadConfig();
+  validConfig = loadConfig(upstream);
 
   if(timezoneRule){
     log("Local time zone: %+d:%02d, using DST/BST when in effect.", (int)localTimeDiff/60, (int)localTimeDiff%60);
@@ -261,7 +262,7 @@ static uint32_t probeSD(serviceBlock*){
     return 1000;
   }
   hasSD = true;
-  startSDServices();
+  startSDServices(IotaLog::upstreamCard());
   wifiRefreshName();
   endLedCycle();
   if(!validConfig) setLedCycle(LED_BAD_CONFIG);
