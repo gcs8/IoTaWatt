@@ -44,10 +44,23 @@ def public_key(path, *, private=False):
     return pem
 
 
+def image_crc(data):
+    # elf2bin and OTA::ImageHash use a non-reflected CRC, unlike zlib.
+    # Include both header words as zeros, not as the stored size and CRC.
+    crc = 0xffffffff
+    for byte in data[:0x1010] + bytes(8) + data[0x1018:]:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) & 0xffffffff) ^ (0x04c11db7 if crc & 0x80000000 else 0)
+    return crc
+
+
 def check_image(data):
-    if (len(data) < 0x1020 or data[0] != 0xe9 or data[2] != 2 or
-            struct.unpack_from("<I", data, 0x1010)[0] != len(data)):
+    if (not 0x1020 <= len(data) <= 1044464 or data[0] != 0xe9 or data[2] != 2 or
+            data[0x1000] != 0xe9 or struct.unpack_from("<I", data, 0x1010)[0] != len(data)):
         raise ValueError("expected raw, unsigned esp12e dio firmware.bin")
+    if image_crc(data) != struct.unpack_from("<I", data, 0x1014)[0]:
+        raise ValueError("invalid elf2bin CRC32")
     return check_stamp(data)
 
 
