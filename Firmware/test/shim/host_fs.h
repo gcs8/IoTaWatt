@@ -297,7 +297,17 @@ class Dir {                                      // SDFS.openDir(): iterate a di
 };
 namespace fs { struct FSInfo64 { uint64_t totalBytes = 0, usedBytes = 0; size_t blockSize = 512, pageSize = 0, maxOpenFiles = 0, maxPathLength = 0; }; }
 using fs::FSInfo64;
+constexpr uint32_t SD_SCK_MHZ(unsigned mhz) { return mhz * 1000000u; }
+struct SDFSConfig {
+  uint8_t cs;
+  uint32_t hz;
+  SDFSConfig(uint8_t pin, uint32_t speed) : cs(pin), hz(speed) {}
+};
 struct HostSDFS {
+  SDFSConfig config{0, 0};
+  bool (*onBegin)(SDFSConfig) = nullptr;
+  void setConfig(SDFSConfig cfg) { config = cfg; }
+  bool begin() { return onBegin && onBegin(config); }
   bool info64(FSInfo64& i) {                     // free space = hostSDSpace (unlimited: plenty)
     i.totalBytes = 16000000000ULL; i.usedBytes = hostSDSpace < 0 ? 1000000000ULL : i.totalBytes - (uint64_t)hostSDSpace; return true;
   }

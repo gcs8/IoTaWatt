@@ -90,6 +90,89 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
 void setUp(){ hostMillis=spiSkips=sampleSkips=pendingFaults=0; hostLog.clear(); wave(); }
 void tearDown(){ TEST_ASSERT_EQUAL(0,transactions); }
 
+// Exercise the mount service on the same bus as the real acquisition loop.
+namespace sdRecovery {
+struct serviceBlock;
+constexpr int HIGH=1;
+static void digitalWrite(int pin, int value){ if(value) GPOS=1u<<pin; else GPOC=1u<<pin; }
+static void delay(unsigned long ms){ hostMillis+=ms; }
+static bool hasSD, validConfig=true;
+static unsigned starts, refreshes;
+namespace IotaLog { static bool upstreamCard(){ return false; } }
+static void startSDServices(bool){ ++starts; }
+static void wifiRefreshName(){ ++refreshes; }
+enum Pattern { Off, LED_SD_INIT_FAILURE, LED_BAD_CONFIG };
+static Pattern led=LED_SD_INIT_FAILURE;
+static struct { void detach(){ led=Off; } } Led_timer;
+static void setLedCycle(Pattern p){ led=p; }
+static void endLedCycle(){ led=Off; }
+#include "sdMount.h"
+
+static void missing_card_yields_between_rates(){
+  static std::vector<uint32_t> rates;
+  SDFS.onBegin=[](SDFSConfig cfg){
+    TEST_ASSERT_EQUAL(pin_CS_SDcard,cfg.cs);
+    TEST_ASSERT_TRUE(AdcBus::idle());
+    rates.push_back(cfg.hz);
+    hostMillis+=5;                       // simulated cost of one synchronous begin
+    if(rates.size()==5) return true;
+    GPOC=1u<<cfg.cs;                     // even a failed driver leaving SD selected
+    return false;
+  };
+  GPO=0;                                 // start with every chip selected
+  TEST_ASSERT_FALSE(mountSD());          // boot still waits after each miss
+  TEST_ASSERT_EQUAL(315,hostMillis);
+  TEST_ASSERT_EQUAL(3,rates.size());
+  TEST_ASSERT_TRUE(AdcBus::idle());
+  rates.clear();
+  hostMillis=UINT32_MAX-30000u;
+  auto dispatch=[](){
+    const auto before=hostMillis;
+    const auto next=probeSD(nullptr);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(5,hostMillis-before);
+    TEST_ASSERT_TRUE(AdcBus::idle());
+    hostMillis+=next;
+    return next;
+  };
+  auto waitForProbe=[&](uint64_t due){
+    const auto attempts=rates.size();
+    while(hostMillis<due){
+      const auto next=dispatch();
+      TEST_ASSERT_TRUE(next>=2 && next<=1000);
+      TEST_ASSERT_EQUAL(attempts,rates.size());
+      TEST_ASSERT_EQUAL(LED_SD_INIT_FAILURE,led);
+    }
+    TEST_ASSERT_EQUAL_UINT64(due,hostMillis);
+  };
+  waitForProbe(hostMillis+60000);         // first minute spans millis() wrap
+  const auto first=hostMillis;
+  const unsigned expected[]={25000000,8000000,4000000,25000000,8000000};
+  for(unsigned i=0;i<5;++i){
+    auto next=dispatch();
+    TEST_ASSERT_EQUAL(i+1,rates.size());
+    TEST_ASSERT_EQUAL(expected[i],rates.back());
+    if(i==4){ TEST_ASSERT_EQUAL(0,next); break; }
+    TEST_ASSERT_FALSE(hasSD);
+    TEST_ASSERT_EQUAL(0,starts);
+    TEST_ASSERT_EQUAL(SampleOK,sampleCycle(&vt,&ct));
+    TEST_ASSERT_EQUAL(0,transactions);
+    if(i==2){
+      TEST_ASSERT_EQUAL(LED_SD_INIT_FAILURE,led);
+      TEST_ASSERT_TRUE(next>=2 && next<=1000);
+      waitForProbe(first+60000);
+    } else {
+      TEST_ASSERT_EQUAL(Off,led);         // one pause per sweep, not three resets
+      TEST_ASSERT_EQUAL(100,next);
+    }
+  }
+  TEST_ASSERT_TRUE(hasSD);
+  TEST_ASSERT_EQUAL(1,starts);
+  TEST_ASSERT_EQUAL(1,refreshes);
+  TEST_ASSERT_EQUAL(Off,led);
+  SDFS.onBegin=nullptr;
+}
+} // namespace sdRecovery
+
 static void bus_exclusion_and_timeout(){
   for(unsigned mask : {1u, 4u, 1u<<15}){
     GPO=idle^mask;
@@ -553,6 +636,7 @@ static void phase_accumulate_fullscale_no_overflow(){
 
 int main(){
   UNITY_BEGIN();
+  RUN_TEST(sdRecovery::missing_card_yields_between_rates);
   RUN_TEST(bus_exclusion_and_timeout);
 #if F_CPU > 80000000L
   RUN_TEST(completed_spi_survives_a_late_deadline_check);
