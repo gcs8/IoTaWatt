@@ -1236,6 +1236,52 @@ static void test_upstream_growth_after_wrap(){
   }
 }
 
+// A receipt that cannot be retired must never authorize shifted coordinates.
+enum class ReceiptCase { Empty, Existing, Retire };
+static void unusableReceipt(bool directory, ReceiptCase action){
+  SD.reset();
+  const char* marker = "/iotawatt/config.log";
+  auto file = SD.create(IOTA_CURRENT_LOG_PATH);
+  for(int i = 0; i < 800; ++i){
+    IotaLogRecord r;
+    r.serial = 720 + i;
+    r.UNIXtime = T0 + 5 * i;
+    file->writeAt(i * 256, (uint8_t*)&r, sizeof r);
+  }
+  file->size = 800 * 256;
+  IotaLog log;
+  log.upstreamUpgrade();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(720, log.firstSerial());
+  log.end();
+  if(directory){
+    SD.remove(marker);
+    SD.mkdir(marker);
+  } else SD.data(marker)->readOnly = true;
+  if(action == ReceiptCase::Retire){
+    SD.remove(IOTA_CURRENT_LOG_PATH);
+    TEST_ASSERT_TRUE(IotaLog::retireCurrent());
+    return;
+  }
+  if(action == ReceiptCase::Empty) SD.create(IOTA_CURRENT_LOG_PATH);
+  bool moved = false;
+  log.upstreamUpgrade();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+  TEST_ASSERT_EQUAL(action == ReceiptCase::Existing, moved);
+  TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
+  TEST_ASSERT_EQUAL_INT(0, put(log, T0));
+  log.end();
+  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL_INT(0, log.lastSerial());
+}
+
+static void test_directory_receipt_empty(){ unusableReceipt(true, ReceiptCase::Empty); }
+static void test_directory_receipt_existing(){ unusableReceipt(true, ReceiptCase::Existing); }
+static void test_directory_receipt_retire(){ unusableReceipt(true, ReceiptCase::Retire); }
+static void test_readonly_receipt_empty(){ unusableReceipt(false, ReceiptCase::Empty); }
+static void test_readonly_receipt_existing(){ unusableReceipt(false, ReceiptCase::Existing); }
+static void test_readonly_receipt_retire(){ unusableReceipt(false, ReceiptCase::Retire); }
+
 // Truncating before the wrap pointer leaves a contiguous but stale prefix.
 // Even an exact match for a reduced logdays setting isn't proof of a re-wrap.
 static void test_truncated_wrapped_current(){
@@ -1456,6 +1502,12 @@ int main(int, char**){
   RUN_TEST(test_unreadable_new_lap_with_padding);
   RUN_TEST(test_lowered_logdays_at_lap_boundary);
   RUN_TEST(test_upstream_growth_after_wrap);
+  RUN_TEST(test_directory_receipt_empty);
+  RUN_TEST(test_directory_receipt_existing);
+  RUN_TEST(test_directory_receipt_retire);
+  RUN_TEST(test_readonly_receipt_empty);
+  RUN_TEST(test_readonly_receipt_existing);
+  RUN_TEST(test_readonly_receipt_retire);
   RUN_TEST(test_truncated_wrapped_current);
   RUN_TEST(test_multilap_growth_near_divisor);
   RUN_TEST(test_duplicate_block_at_zero);

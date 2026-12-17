@@ -10,6 +10,7 @@ struct fspos_t { uint64_t position; uint32_t cluster; };
 class FatFile : public File {
  public:
   uint32_t firstSector() const { return fileSector(); }
+  bool isReadOnly() const { return fileReadOnly(); }
   bool isDir() const { return isDirectory(); }
   bool getError() const { return hostReadFail; }
   bool openNext(FatFile* parent) {

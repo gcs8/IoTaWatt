@@ -216,18 +216,25 @@ struct CurrentFormat {
 	uint32_t checksum() const { return ~Settings::crc32(~0u, this, offsetof(CurrentFormat, crc)); }
 };
 
+static bool usableReceipt(FatFile& file){
+	// SdFat denies write access to directories and FAT read-only files.
+	// Never trust an origin we cannot retire, even with a matching sector.
+	return !file.isDir() && !file.isReadOnly() && file.fileSize() == sizeof(CurrentFormat);
+}
+
 // Only retire after a successful move or unlink: a failed rotation must
 // leave the imported log readable. Keep the marker in place so its name
 // still blocks another import, even if the first cluster is reused.
-static bool clearOrigin(FatFile& file){
+static bool clearOrigin(FatFile& file, const char* path){
 	CurrentFormat fmt{};
-	if(file.isDir() || file.fileSize() != sizeof fmt) return file.close();
+	if(!usableReceipt(file)) return file.close();
 	bool ok = file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt;
 	if(ok && fmt.magic == CurrentFormat::Magic && fmt.base && fmt.crc == fmt.checksum()){
+		if(!file.close() || !file.open(path, O_RDWR)) return false;
 		Settings::NoTimestamp guard;
 		fmt.base = 0;
 		fmt.crc = fmt.checksum();
-		ok = file.seekSet(0) && file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
+		ok = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
 	}
 	return file.close() && ok;
 }
@@ -236,7 +243,8 @@ bool IotaLog::retireCurrent(){
 	char path[24];
 	strcpy_P(path, PSTR("/iotawatt/config.log"));
 	FatFile file;
-	return file.open(path, O_RDWR | O_CREAT) && clearOrigin(file);
+	if(file.open(path, O_RDONLY)) return clearOrigin(file, path);
+	return file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
 }
 
 int IotaLog::openCurrent(){
@@ -251,12 +259,12 @@ int IotaLog::openCurrent(){
 	FatFile file;
 	uint32_t sector = IotaFile.firstSector();
 	CurrentFormat fmt{};
-	if(file.open(path, _physicalSize ? O_RDONLY : O_RDWR)){
+	if(file.open(path, O_RDONLY)){
 		// Also cover a cut after removal or creation but before retirement.
 		// No replacement may receive its first write with a live old map.
-		if(!_physicalSize) return clearOrigin(file) ? OK : IO_ERROR;
+		if(!_physicalSize) return clearOrigin(file, path) ? OK : IO_ERROR;
 		// Ordinary recovery always wins, including after cluster reuse.
-		bool mapped = rc == CORRUPT && sector && !file.isDir() && file.fileSize() == sizeof fmt &&
+		bool mapped = rc == CORRUPT && sector && usableReceipt(file) &&
 			file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt && fmt.magic == CurrentFormat::Magic &&
 			fmt.crc == fmt.checksum() && fmt.sector == sector && fmt.base && fmt.base <= INT32_MAX;
 		if(!file.close() || !mapped) return rc;
