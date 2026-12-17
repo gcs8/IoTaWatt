@@ -200,20 +200,32 @@ static void test_history_waits_for_current_resync(void){
   Current_log.begin("/iotawatt/resync.log");
   synchronized = false; // catch-up still owes the first minute
   IotaLogRecord r;
-  for(r.UNIXtime = last; r.UNIXtime < last + 120; r.UNIXtime += 5)
+  for(r.UNIXtime = last; r.UNIXtime < last + 120; r.UNIXtime += 5){
+    r.accum1[0] = r.UNIXtime - last;
     TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  }
   auto d = SD.data("/iotawatt/resync.log");
   d->failSync = true;
   TEST_ASSERT_EQUAL_INT(3, Current_log.write(&r));
   TEST_ASSERT_TRUE(historyLog(nullptr) > hostUTC);
   TEST_ASSERT_FALSE(synchronized);
   d->failSync = false;
+  // Sync now succeeds, but no header is readable as a valid record. This
+  // is a failed rescan, not evidence that the owed minute is a local hole.
+  auto pages = d->pages;
+  d->pages.clear();
+  uint32_t retry = historyLog(nullptr);
+  d->pages = pages;
+  TEST_ASSERT_EQUAL_UINT32(last, History_log.lastKey());
+  TEST_ASSERT_TRUE(retry > hostUTC);
+  TEST_ASSERT_FALSE(synchronized);
   TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
   logtoHistory(&r);
   TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
   TEST_ASSERT_EQUAL_UINT32(last + 120, History_log.lastKey());
   TEST_ASSERT_EQUAL_INT(0, History_log.readSerial(&r, next));
   TEST_ASSERT_EQUAL_UINT32(last + 60, r.UNIXtime);
+  TEST_ASSERT_EQUAL_DOUBLE(60, r.accum1[0]);
 }
 
 static void test_history_passes_torn_minute(void){

@@ -381,7 +381,7 @@ static constexpr uint32_t probeLimit = 2048;
 
 // Holes keep their serials. Only the key bound moves to the first readable slot.
 int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHeader& rec,
-                        uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO){
+                        uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO, bool live){
 	bool readable = false;
 	for(uint32_t s = first; s <= last && s - first <= limit; s++){
 		if(s > first && (s - first) % 16 == 0) yield();
@@ -392,7 +392,12 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 			continue;
 		}
 		readable = true;
-		if(rec.valid(_interval) && uint32_t(rec.serial) == s && rec.key >= minKey && rec.key <= maxKey) return OK;
+		if(!rec.valid(_interval) || uint32_t(rec.serial) != s || rec.key < minKey || rec.key > maxKey) continue;
+		// A live writer requires strictly increasing integer seconds. Even
+		// without assuming aligned writes, each later serial needs a second.
+		// Recovery has no independently known tail key.
+		if(live && maxKey - rec.key < last - s) continue;
+		return OK;
 	}
 	if(!readable) return IO_ERROR;
 	// Continue a long run on the next write. The old key is still a lower bound.
@@ -631,7 +636,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 	int32_t lowSerial = _firstGood, highSerial = _lastSerial;
 	if(_firstPending){
 		LogHeader first;
-		if(int rc = firstValid(lowSerial, highSerial, _capacity, first, lowKey + 1, highKey, probeLimit, &_retryFirst)) return rc;
+		if(int rc = firstValid(lowSerial, highSerial, _capacity, first, lowKey + 1, highKey, probeLimit, &_retryFirst, true)) return rc;
 		if(!first.key) return CORRUPT;
 		_firstPending = false;
 		_firstGood = lowSerial = first.serial;
@@ -695,7 +700,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 		if(rc == CORRUPT && serial == _firstGood) rc = readThrough(&rec, serial, 1);
 		if(rc) return rc;
 	}
-	publish(callerRecord, rec);
+	if(int rc = publish(callerRecord, rec)) return rc;
 	callerRecord->UNIXtime = key;
 	return key > _lastKey || key < _firstKey ? OUT_OF_RANGE : OK;
 }
@@ -705,8 +710,7 @@ int IotaLog::readNext(IotaLogRecord* callerRecord){
 	if(callerRecord->serial >= _lastSerial) return OUT_OF_RANGE;
 	IotaLogRecord rec;
 	if(int rc = readThrough(&rec, callerRecord->serial + 1, 1)) return rc;
-	publish(callerRecord, rec);
-	return OK;
+	return publish(callerRecord, rec);
 }
 
 int IotaLog::end(){
@@ -749,18 +753,23 @@ int IotaLog::readRecord(IotaLogRecord* rec, int32_t serial){
 	return OK;
 }
 
-void IotaLog::publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec){
+int IotaLog::publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec){
+	// An aligned key can still have changed since publication. Check here,
+	// after hole searches, so a conflict cannot silently substitute a
+	// neighbour. A pending gap has no established first endpoint yet.
+	if((rec.serial == _firstGood && !_firstPending && rec.UNIXtime != _firstKey) ||
+	   (rec.serial == _lastSerial && rec.UNIXtime != _lastKey)) return CORRUPT;
 	memcpy(callerRecord, &rec, _recordSize);
 	_cacheKey[_cacheWrap] = rec.UNIXtime;
 	_cacheSerial[_cacheWrap] = rec.serial;
 	_cacheWrap = (_cacheWrap + 1) % _cacheSize;
+	return OK;
 }
 
 int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 	IotaLogRecord rec;
 	if(int rc = readRecord(&rec, serial)) return rc;
-	publish(callerRecord, rec);
-	return OK;
+	return publish(callerRecord, rec);
 }
 
 // History may need a baseline read before retrying a failed write.
@@ -775,14 +784,27 @@ int IotaLog::reconcile(){
 	if(int rc = recover()){ invalidate(); return rc; }
 	for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
 	_ackRecovered = _lastKey > previous;
+	_verifyAck = false;
 	_syncedKey = _lastKey;
 	_resync = _partial = false;
 	return OK;
 }
 
 int IotaLog::write(IotaLogRecord* callerRecord){
-	if(int rc = reconcile()) return rc;
+	int status = reconcile();
+	if(_ackRecovered && callerRecord->UNIXtime != _lastKey) _verifyAck = true;
+	if(status) return status;
 	if(_ackRecovered && callerRecord->UNIXtime == _lastKey){
+		// An intervening rejected write must not cancel a genuine retry,
+		// or let different totals claim its acknowledgement. Only this
+		// delayed retry needs a read. The serial is assigned on success.
+		if(_verifyAck){
+			IotaLogRecord landed;
+			if(int rc = readRecord(&landed, _lastSerial)) return rc;
+			constexpr size_t payload = offsetof(IotaLogRecord, logHours);
+			if(landed.UNIXtime != _lastKey || memcmp((const uint8_t*)&landed + payload,
+			    (const uint8_t*)callerRecord + payload, _recordSize - payload)) return OUT_OF_RANGE;
+		}
 		_ackRecovered = false;
 		callerRecord->serial = _lastSerial;
 		return OK;
@@ -828,7 +850,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		uint32_t minKey = _firstKey + (_firstPending || first > uint32_t(_firstGood));
 		int32_t firstIO = -1;
 		if(_retryFirst >= 0 && first < start) firstIO = max(int32_t(first), _retryFirst);
-		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit, &firstIO);
+		int rc = firstValid(start, serial, capacity, oldest, minKey, callerRecord->UNIXtime, holeLimit, &firstIO, true);
 		if(_writerSaved) IotaFile.fsetpos(&writer);
 		_writerSaved = false;
 		if(rc) return rc;

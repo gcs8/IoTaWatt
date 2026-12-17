@@ -45,7 +45,7 @@ class IotaLog
     enum Result { OK = 0, OUT_OF_RANGE = 1, CLOSED = 2, IO_ERROR = 3, CORRUPT = 4 };
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
-      :_degraded(false), _resync(false), _partial(false), _ackRecovered(false)
+      :_degraded(false), _resync(false), _partial(false), _ackRecovered(false), _verifyAck(false)
       ,_firstPending(false), _upstream(false)
       ,_path(0)
       ,_interval(interval)
@@ -139,6 +139,7 @@ class IotaLog
     bool     _resync : 1;
     bool     _partial : 1;              // Known short overwrite of the oldest slot
     bool     _ackRecovered : 1;         // A reader may reconcile before the writer retries
+    bool     _verifyAck : 1;            // A different write intervened before the retry
     bool     _firstPending : 1;         // Writer is still crossing a leading gap
     bool     _upstream : 1;             // One boot, consumed by begin()
 
@@ -170,7 +171,8 @@ class IotaLog
       return (capacity ? serial % capacity : serial) * _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
-                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr);
+                   uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr,
+                   bool live = false);
     void retryFirst();
     int recover();
     int openCurrent();
@@ -178,7 +180,7 @@ class IotaLog
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
     bool readAt(uint32_t pos, void* data, uint16_t size);
     int readRecord(IotaLogRecord* rec, int32_t serial);
-    void publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);
+    int publish(IotaLogRecord* callerRecord, const IotaLogRecord& rec);
 
   private:
     static inline IotaLog* _logs = nullptr;
