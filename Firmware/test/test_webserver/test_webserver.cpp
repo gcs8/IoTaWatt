@@ -462,6 +462,71 @@ static void test_shared_chain_delete(){
   TEST_ASSERT_TRUE(History_log.isOpen() && SD.exists("/alias"));
 }
 
+// A FAT allocation is not a file identity. Reuse an imported chain's first
+// sector, wrap at one day, then cut at (17280 - 720) / 2 on the newer lap.
+static void test_current_replacement_does_not_inherit_origin(){
+  for(auto action : {"current", "both", "rotate", "damage", "missing"}){
+    Current_log.end(); History_log.end(); SD.reset();
+    Boot::begin(Boot::PowerOn, "reuse");
+    auto old = SD.create(IOTA_CURRENT_LOG_PATH);
+    for(int i = 0; i < 800; ++i){
+      IotaLogRecord r; r.serial = 720 + i; r.UNIXtime = T0 + 5 * i;
+      old->writeAt(i * 256, (uint8_t*)&r, sizeof r);
+    }
+    old->size = 800 * 256;
+    Current_log.upstreamUpgrade();
+    TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    TEST_ASSERT_EQUAL_INT(720, Current_log.firstSerial());
+    auto receipt = SD.data("/iotawatt/config.log");
+    TEST_ASSERT_NOT_NULL(receipt.get());
+    auto imported = receipt->pages;
+    if(!strcmp(action, "rotate")){
+      SD.failRename = true;
+      TEST_ASSERT_FALSE(rotateLogs(hostUTC));
+      SD.failRename = false;
+      TEST_ASSERT_TRUE(receipt->pages == imported);
+      TEST_ASSERT_TRUE(rotateLogs(hostUTC));
+    } else if(!strcmp(action, "damage")){
+      Current_log.end();
+      old->pages.clear();
+      bool moved = false;
+      TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+      TEST_ASSERT_TRUE(moved);
+      ++hostLocalTime; // distinct quarantine names
+    } else if(!strcmp(action, "missing")){
+      Current_log.end();
+      SD.remove(IOTA_CURRENT_LOG_PATH); // interruption before receipt retirement
+    } else {
+      request({{"deletelog",action}}); handleCommand();
+      TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+    }
+    bool retired = receipt->pages != imported;
+    auto& log = Current_log;
+    TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
+    log.setDays(1);
+    auto fresh = SD.data(IOTA_CURRENT_LOG_PATH);
+    TEST_ASSERT_TRUE(fresh && fresh != old);
+    fresh->sector = old->sector;
+    for(int i = 0; i < 17280 + 9000; ++i){
+      IotaLogRecord r; r.UNIXtime = T0 + 5 * i;
+      TEST_ASSERT_EQUAL_INT(0, log.write(&r));
+    }
+    log.end();
+    bool moved = false;
+    TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+    TEST_ASSERT_FALSE(moved);
+    TEST_ASSERT_EQUAL_INT(9000, log.firstSerial());
+    TEST_ASSERT_EQUAL_INT(26279, log.lastSerial());
+    log.end();
+    fresh->size = 8280 * 256;
+    TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+    TEST_ASSERT_TRUE_MESSAGE(moved, action);
+    if(strcmp(action, "missing")) TEST_ASSERT_TRUE_MESSAGE(retired, action);
+    TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
+    log.end();
+  }
+}
+
 static void test_delete_both_with_one_log(){
   for(auto path : {IOTA_CURRENT_LOG_PATH,IOTA_HISTORY_LOG_PATH}){
     Current_log.end(); History_log.end(); SD.reset();
@@ -2041,6 +2106,7 @@ int main(int, char**){
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
   RUN_TEST(test_shared_chain_delete);
+  RUN_TEST(test_current_replacement_does_not_inherit_origin);
   RUN_TEST(test_delete_both_with_one_log);
   RUN_TEST(test_time_status_and_rotation);
   RUN_TEST(test_admin_integration_reset);

@@ -45,6 +45,7 @@ inline bool rotateLogs(uint32_t utc){
     }
     return false;
   }
+  if(moves[last].present && !IotaLog::retireCurrent()) return false;
   log("Clock recovery: logs quarantined with suffix .ahead-%u", unsigned(utc));
   return true;
 }

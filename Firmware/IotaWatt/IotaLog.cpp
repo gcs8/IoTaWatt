@@ -207,13 +207,45 @@ bool IotaLog::upstreamCard(){
 	return !len && started;
 }
 
-// config.log is an immutable 8.3 file in the web-protected config.* namespace.
+// Keep config.log in the web-protected config.* namespace, even when spent.
 // The config slots consume the upgrade even if this receipt is later lost.
 // A nonzero origin belongs only to the imported chain, never its replacement.
 struct CurrentFormat {
+	static constexpr uint32_t Magic = 0x314c5749; // IWL1
 	uint32_t magic, sector, base, crc;
 	uint32_t checksum() const { return ~Settings::crc32(~0u, this, offsetof(CurrentFormat, crc)); }
 };
+
+static bool usableReceipt(FatFile& file){
+	// SdFat denies write access to directories and FAT read-only files.
+	// Never trust an origin we cannot retire, even with a matching sector.
+	return !file.isDir() && !file.isReadOnly() && file.fileSize() == sizeof(CurrentFormat);
+}
+
+// Only retire after a successful move or unlink: a failed rotation must
+// leave the imported log readable. Keep the marker in place so its name
+// still blocks another import, even if the first cluster is reused.
+static bool clearOrigin(FatFile& file, const char* path){
+	CurrentFormat fmt{};
+	if(!usableReceipt(file)) return file.close();
+	bool ok = file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt;
+	if(ok && fmt.magic == CurrentFormat::Magic && fmt.base && fmt.crc == fmt.checksum()){
+		if(!file.close() || !file.open(path, O_RDWR)) return false;
+		Settings::NoTimestamp guard;
+		fmt.base = 0;
+		fmt.crc = fmt.checksum();
+		ok = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
+	}
+	return file.close() && ok;
+}
+
+bool IotaLog::retireCurrent(){
+	char path[24];
+	strcpy_P(path, PSTR("/iotawatt/config.log"));
+	FatFile file;
+	if(file.open(path, O_RDONLY)) return clearOrigin(file, path);
+	return file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
+}
 
 int IotaLog::openCurrent(){
 	int rc = recover();
@@ -225,13 +257,15 @@ int IotaLog::openCurrent(){
 	char path[24];
 	strcpy_P(path, PSTR("/iotawatt/config.log"));
 	FatFile file;
-	constexpr uint32_t magic = 0x314c5749; // IWL1
 	uint32_t sector = IotaFile.firstSector();
 	CurrentFormat fmt{};
 	if(file.open(path, O_RDONLY)){
+		// Also cover a cut after removal or creation but before retirement.
+		// No replacement may receive its first write with a live old map.
+		if(!_physicalSize) return clearOrigin(file, path) ? OK : IO_ERROR;
 		// Ordinary recovery always wins, including after cluster reuse.
-		bool mapped = rc == CORRUPT && sector && !file.isDir() && file.fileSize() == sizeof fmt &&
-			file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt && fmt.magic == magic &&
+		bool mapped = rc == CORRUPT && sector && usableReceipt(file) &&
+			file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt && fmt.magic == CurrentFormat::Magic &&
 			fmt.crc == fmt.checksum() && fmt.sector == sector && fmt.base && fmt.base <= INT32_MAX;
 		if(!file.close() || !mapped) return rc;
 		_serialBase = fmt.base;
@@ -239,9 +273,9 @@ int IotaLog::openCurrent(){
 	}
 	// A failed read/open is not permission to import. Exclusive create
 	// also rules out a marker that was present but could not be opened.
-	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return rc;
+	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return _physicalSize ? rc : IO_ERROR;
 	if(upstream && sector) rc = importCurrent(rc);
-	fmt = {magic, sector, rc == OK ? _serialBase : 0, 0};
+	fmt = {CurrentFormat::Magic, sector, rc == OK ? _serialBase : 0, 0};
 	fmt.crc = fmt.checksum();
 	bool saved = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
 	saved = file.close() && saved;
@@ -360,6 +394,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		}
 		// Latch the move even if creating the replacement needs another tick.
 		if(quarantined) *quarantined = true;
+		if(current && !retireCurrent()) return IO_ERROR;
 		if(!IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL)) return IO_ERROR;
 		initCursor();
 		_physicalSize = 0;

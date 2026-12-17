@@ -87,6 +87,7 @@ class IotaLog
     bool closeForRotation(){ return !IotaFile || end() == OK; }
     static void maintenance();
     static bool upstreamCard();
+    static bool retireCurrent();
     void upstreamUpgrade(){ _upstream = true; }
     static bool quarantine(const char* path, const char* backup);
     static bool saveDamaged(const char* path, bool operatorReset = false);

@@ -1725,7 +1725,8 @@ void handleCommand(){
        (history && !sdCanRemove(IOTA_HISTORY_LOG_PATH, &History_log)))
       return returnFail(F("Unsafe SD delete"), 409);
     bool ok = (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
-              (!current || sdRemove(IOTA_CURRENT_LOG_PATH)) && (!history || sdRemove(IOTA_HISTORY_LOG_PATH));
+              (!current || (sdCanRemove(IOTA_CURRENT_LOG_PATH) && SD.remove(IOTA_CURRENT_LOG_PATH) &&
+                            IotaLog::retireCurrent())) && (!history || sdRemove(IOTA_HISTORY_LOG_PATH));
     if(ok) server.send(200, txtPlain_P, F("ok"));
     else returnFail(F("SD delete failed"), 409);
     delay(1000);

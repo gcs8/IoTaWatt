@@ -25,6 +25,7 @@
 #define FILE_WRITE 1
 
 struct HostFileData {
+  bool readOnly = false;
   static const uint64_t PAGE = 4096;
   static inline uint32_t nextSector = 1;
   uint32_t sector = nextSector++;
@@ -168,6 +169,7 @@ class File {
   }
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
  protected:
+  bool fileReadOnly() const { return _d && _d->readOnly; }
   uint32_t fileSector() const { return _d && _d->size ? _d->sector : 0; }
   void restorePosition(uint32_t pos) { _pos = pos; }
  private:
@@ -186,8 +188,9 @@ class SDClass {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
     ++opens;
     std::string p = norm(path);
-    if (isDir(p)) return File::directory(p);
+    if (isDir(p)) return mode == FILE_WRITE ? File() : File::directory(p);
     auto it = _files.find(p);
+    if (mode == FILE_WRITE && it != _files.end() && it->second->readOnly) return File();
     if (it == _files.end()) {
       if (mode != FILE_WRITE || failCreate) return File();
       it = _files.emplace(p, std::make_shared<HostFileData>()).first;

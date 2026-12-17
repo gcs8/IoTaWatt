@@ -741,11 +741,23 @@ static void test_current_upgrade_is_one_shot(){
     // Even if the old upstream banner remains, migration is spent.
     TEST_ASSERT_FALSE(IotaLog::upstreamCard());
     TEST_ASSERT_TRUE(loadConfig(false));
+    if(fault == 2){
+      // The old chain is safe in quarantine, but a transient read error
+      // cannot prove that the receipt is spent. Retry before logging.
+      TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, Current_log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+      TEST_ASSERT_TRUE(moved);
+      TEST_ASSERT_FALSE(Current_log.isOpen());
+      TEST_ASSERT_TRUE(receipt == SD.data(marker) && bytes == receipt->pages);
+      receipt->badSectors.clear();
+    }
     TEST_ASSERT_EQUAL_INT(0, Current_log.begin(IOTA_CURRENT_LOG_PATH, &moved));
     TEST_ASSERT_EQUAL_INT(fault != 0, moved);
     TEST_ASSERT_EQUAL_INT(fault ? -1 : 1519, Current_log.lastSerial());
     TEST_ASSERT_EQUAL_INT(0, Current_log.end());
-    if(fault != 1) TEST_ASSERT_TRUE(receipt == SD.data(marker) && bytes == receipt->pages);
+    if(fault != 1){
+      TEST_ASSERT_TRUE(receipt == SD.data(marker));
+      TEST_ASSERT_EQUAL_INT(fault == 0, bytes == receipt->pages);
+    }
   }
 }
 
