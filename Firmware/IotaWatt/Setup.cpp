@@ -12,24 +12,8 @@
 
 static Ticker supervisor;
 
-static bool mountSD(){
-#ifdef IOTAWATT_BENCH
-  return false; // never mount real storage for synthetic readings
-#endif
-  for(uint32_t hz : {SD_SCK_MHZ(25), SD_SCK_MHZ(8), SD_SCK_MHZ(4)}){
-    digitalWrite(pin_CS_ADC0, HIGH);     // shared with greenLed during recovery
-    digitalWrite(pin_CS_ADC1, HIGH);
-    digitalWrite(pin_CS_SDcard, HIGH);
-    SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
-    if(SDFS.begin()) return true;
-    digitalWrite(pin_CS_SDcard, HIGH);
-    delay(100);
-  }
-  return false;
-}
-
 static void startSDServices(bool upstream);
-static uint32_t probeSD(serviceBlock*);
+#include "sdMount.h"
 
 void setup()
 {
@@ -250,23 +234,6 @@ static void startSDServices(bool upstream){
   server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
   NewService(dataLog, T_datalog);
   NewService(historyLog, T_history);
-}
-
-static uint32_t probeSD(serviceBlock*){
-  static uint32_t last = millis();
-  if(millis() - last < 60000) return 1000;
-  last = millis();
-  Led_timer.detach();
-  if(!mountSD()){
-    setLedCycle(LED_SD_INIT_FAILURE);
-    return 1000;
-  }
-  hasSD = true;
-  startSDServices(IotaLog::upstreamCard());
-  wifiRefreshName();
-  endLedCycle();
-  if(!validConfig) setLedCycle(LED_BAD_CONFIG);
-  return 0;
 }
 
 void setLedCycle(const char* pattern){
