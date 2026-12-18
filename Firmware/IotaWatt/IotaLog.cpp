@@ -556,23 +556,26 @@ int IotaLog::recover(){
 			if(r > slots) continue;
 		}
 		if(current && (!seen || lap != low)){
-			if(lap % slots){
-				// A foreign serial may fit a *shorter* padded ring. Reject
-				// that interpretation only with contrary physical evidence.
-				uint32_t next = lapAt(i + 1);
-				if(next != UINT32_MAX && next % slots == 0){
-					// A genuine drop must itself be a possible capacity.
-					if(next >= lap) continue;
+			// Even a padded ring drops by at most slots. Repeated misses
+			// can leave any older lap, including at the first readable slot.
+			if(seen && high > slots && lap < high - slots) continue;
+			uint32_t next = lapAt(i + 1);
+			if(next != UINT32_MAX && next % slots == 0){
+				if(next > lap) continue; // physical laps cannot rise
+				if(lap % slots){
+					// A foreign serial may fit a shorter padded ring. A genuine
+					// drop must be a possible capacity with no data in padding.
 					uint32_t drop = lap - next;
 					if(drop < minimum || drop > slots || lap % drop) continue;
-					// A one-record new lap over a linear run is legal,
-					// unless a real record occupies its alleged padding.
 					uint32_t eof = lapAt(slots - 1);
 					if(eof != UINT32_MAX && eof % slots == 0) continue;
 				}
-			} else {
-				if(seen && high == lap + 2 * slots) continue; // stale even for the older run
-				if(lapAt(i + 1) == lap + slots) continue;
+			} else if(next != UINT32_MAX && next > lap){
+				// In a padded ring require a common capacity before trusting
+				// a rise: an arbitrary displaced neighbour is not proof.
+				uint32_t r = max(minimum, i + 2);
+				while(r < slots && (lap % r || next % r)) r++;
+				if(r < slots) continue;
 			}
 		}
 		end = i + 1;
@@ -657,7 +660,7 @@ int IotaLog::recover(){
 		if(int rc = firstValid(first.serial + 1, last, capacity, rec, 1, newest.key, holeLimit)) return rc;
 		if(rec.key && first.hours > rec.hours) return CORRUPT;
 	}
-	uint32_t holes = 0, unreadable = 0, prev = 0;
+	uint32_t holes = 0, foreign = 0, unreadable = 0, prev = 0;
 	bool previousGood = false, isolated = false;
 	double prevHours = first.hours;
 	for(uint32_t s = max(oldest, last > 63 ? last - 63 : 0u); s <= last; s++){
@@ -672,6 +675,11 @@ int IotaLog::recover(){
 		if(!valid || uint32_t(rec.serial) != s){
 			// A well-formed foreign header bracketed by the expected serials
 			// is an isolated gap, not evidence of a torn tail sector.
+			// At the left edge, verify the missing neighbour only on demand.
+			if(current && capacity && valid && last - s == 63 && s > uint32_t(first.serial)){
+				uint32_t slot = (s - 1) % capacity;
+				previousGood = lapAt(slot) == s - 1 - slot;
+			}
 			isolated = current && capacity && previousGood && valid;
 			previousGood = false;
 			holes++;
@@ -684,7 +692,11 @@ int IotaLog::recover(){
 			continue;
 		}
 		if(rec.key <= prev || rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
-		if(isolated) --holes;
+		if(isolated){
+			// Alternating foreign and good records must not evade the budget.
+			if(++foreign > 8) return CORRUPT;
+			--holes;
+		}
 		isolated = false;
 		previousGood = true;
 		prev = rec.key;
@@ -703,8 +715,8 @@ int IotaLog::recover(){
 	_lastKey = newest.key;
 	// Count only sampled slots inside the log, never preformat beyond it.
 	uint32_t sampled = min(tail, sector + 1) + (capacity ? capacity : last + 1 - _serialBase) - tail;
-	if(holes || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
-		log("IotaLog: salvaged %s through serial %d", _path, _lastSerial);
+	if(holes || foreign || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
+		log("IotaLog: salvaged %s through serial %d (foreign: %u)", _path, _lastSerial, foreign);
 	return OK;
 }
 
