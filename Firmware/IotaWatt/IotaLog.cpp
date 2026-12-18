@@ -1,3 +1,4 @@
+#include "liveLogs.h"
 /*
   IotaLog - Library for IoTaLog energy monitor
   Created by Bob Lemaire
@@ -171,6 +172,9 @@ bool IotaLog::saveDamaged(const char* path, bool operatorReset){
 // whose message file never rotated. Unknown, partial or stale evidence loses
 // the import opportunity, not the normal recovery path.
 bool IotaLog::upstreamCard(){
+#ifdef IOTAWATT_XFER
+	if(Xfer::imported) return false;
+#endif
 	if(SD.exists(F("/iotawatt/config.a")) || SD.exists(F("/iotawatt/config.b")) ||
 	   SD.exists(F("/iotawatt/config.log")) || !SD.exists(F(IOTA_CURRENT_LOG_PATH))) return false;
 	File file = SD.open(F(IOTA_MESSAGE_LOG_PATH));
@@ -244,9 +248,19 @@ static bool clearOrigin(FatFile& file, const char* path){
 	return file.close() && ok;
 }
 
+// Opening, quarantining, rotating and deleting Current must all address
+// the receipt belonging to the selected pair, even before the log opens.
+#ifdef IOTAWATT_XFER
+static constexpr size_t receiptBytes = sizeof(IMPORT_RECEIPT);
+#define LIVE_RECEIPT_P (Xfer::imported ? PSTR(IMPORT_RECEIPT) : PSTR("/iotawatt/config.log"))
+#else
+static constexpr size_t receiptBytes = 24;
+#define LIVE_RECEIPT_P PSTR("/iotawatt/config.log")
+#endif
+
 bool IotaLog::retireCurrent(){
-	char path[24];
-	strcpy_P(path, PSTR("/iotawatt/config.log"));
+	char path[receiptBytes];
+	strcpy_P(path, LIVE_RECEIPT_P);
 	FatFile file;
 	if(file.open(path, O_RDONLY)) return clearOrigin(file, path);
 	return file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
@@ -259,8 +273,8 @@ int IotaLog::openCurrent(){
 	// receipt, even a failed write or verification must not rearm inference.
 	bool upstream = _upstream;
 	_upstream = false;
-	char path[24];
-	strcpy_P(path, PSTR("/iotawatt/config.log"));
+	char path[receiptBytes];
+	strcpy_P(path, LIVE_RECEIPT_P);
 	FatFile file;
 	uint32_t sector = IotaFile.firstSector();
 	CurrentFormat fmt{};
@@ -279,6 +293,11 @@ int IotaLog::openCurrent(){
 	// A failed read/open is not permission to import. Exclusive create
 	// also rules out a marker that was present but could not be opened.
 	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return _physicalSize ? rc : IO_ERROR;
+#ifdef IOTAWATT_XFER
+	// Explicit activation is the one-time handoff for a staged upstream
+	// pair. Only an exclusive create of its own receipt may arm inference.
+	upstream |= Xfer::imported;
+#endif
 	if(upstream && sector) rc = importCurrent(rc);
 	fmt = {CurrentFormat::Magic, sector, rc == OK ? _serialBase : 0, 0};
 	fmt.crc = fmt.checksum();
@@ -378,7 +397,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	_resync = _partial = _ackRecovered = _firstPending = false;
 	_retryFirst = -1;
 	bool current = _recordSize == sizeof(IotaLogRecord) && _interval == 5 &&
-	               !strcmp_P(path, PSTR(IOTA_CURRENT_LOG_PATH));
+	               !strcmp_P(path, reinterpret_cast<PGM_P>(LIVE_CURRENT_F));
 	if(!current) _upstream = false;
 	int rc = current ? openCurrent() : recover();
 	if(rc){

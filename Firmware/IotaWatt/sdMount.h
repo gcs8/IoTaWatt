@@ -13,7 +13,13 @@ static bool mountSDAt(uint8_t rate){
   digitalWrite(pin_CS_SDcard, HIGH);
   const uint32_t hz = SD_SCK_MHZ(pgm_read_byte(sdRatesMHz + rate));
   SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
-  const bool mounted = SDFS.begin();
+  bool mounted = SDFS.begin();
+#ifdef IOTAWATT_XFER
+  if(mounted && !Xfer::boot()){
+    SDFS.end();
+    mounted = false; // unknown selection: don't open either pair
+  }
+#endif
   digitalWrite(pin_CS_SDcard, HIGH);
   return mounted;
 #endif

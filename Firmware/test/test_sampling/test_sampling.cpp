@@ -106,7 +106,21 @@ static Pattern led=LED_SD_INIT_FAILURE;
 static struct { void detach(){ led=Off; } } Led_timer;
 static void setLedCycle(Pattern p){ led=p; }
 static void endLedCycle(){ led=Off; }
+#if F_CPU == 80000000L
+#define IOTAWATT_XFER
+namespace Xfer { static bool selectorOK = true; static bool boot(){ return selectorOK; } }
+#endif
 #include "sdMount.h"
+#ifdef IOTAWATT_XFER
+#undef IOTAWATT_XFER
+static void bad_selector_unmounts(){
+  SDFS.onBegin=[](SDFSConfig){ return true; };
+  Xfer::selectorOK = false;
+  TEST_ASSERT_FALSE(mountSDAt(0));
+  TEST_ASSERT_EQUAL(1,SDFS.ends);
+  Xfer::selectorOK = true;
+}
+#endif
 
 static void missing_card_yields_between_rates(){
   static std::vector<uint32_t> rates;
@@ -637,6 +651,9 @@ static void phase_accumulate_fullscale_no_overflow(){
 int main(){
   UNITY_BEGIN();
   RUN_TEST(sdRecovery::missing_card_yields_between_rates);
+#if F_CPU == 80000000L
+  RUN_TEST(sdRecovery::bad_selector_unmounts);
+#endif
   RUN_TEST(bus_exclusion_and_timeout);
 #if F_CPU > 80000000L
   RUN_TEST(completed_spi_survives_a_late_deadline_check);

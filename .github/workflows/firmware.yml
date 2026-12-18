@@ -48,6 +48,8 @@ jobs:
             pio run -e "$target" 2>&1 | tee "$log"
             python3 scripts/device_check.py "$target" "$log"
           done
+      - name: Compile SD import builds (no artifacts)
+        run: pio run -e core3_xfer -e core3_xfer_160
       - name: Compile bare-board benchmarks (build only, no artifacts)
         run: pio run -e core3_bench -e core3_bench_160
       - name: Compile time-warp firmware (build only, no artifacts)

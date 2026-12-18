@@ -5,7 +5,7 @@
 #include "host_iotawatt.h"
 #include "host_recovery.h"
 #define IotaWatt_h
-struct Channel { bool isActive() { return false; } } inactive;
+struct Channel { bool active = false; bool isActive() { return active; } } inactive;
 static Channel* inputChannel[] = {&inactive, &inactive};
 static uint8_t maxInputs;
 static uint32_t lastCrossUs, bingoTime;
@@ -13,18 +13,39 @@ static bool sampling, serverAvailable, getNewConfig;
 static float frequency;
 static unsigned samples, calls;
 static void setLedState() {}
-static void samplePower(int, int) { samples++; }
+static void samplePower(int, int) { ++samples; lastCrossUs = micros(); hostMicros += 2300; }
 static void authRequestReset() {}
 static void authConsole() {}
 static void wifiPortalPoll() {}
 static void wifiRefreshName() {}
-static struct { void handleClient() {} } server;
+static struct { unsigned visits = 0; void handleClient() { ++visits; } } server;
 static bool updateConfig() { return false; }
 static uint32_t UTCtime() { return 1700000000 + micros64() / 1000000; }
 static uint64_t millisAtUTCTime(uint32_t t) { return uint64_t(t - 1700000000) * 1000; }
 
 static serviceBlock* serviceQueue;
+#define IOTAWATT_XFER
+namespace Xfer {
+  static unsigned slices;
+  bool probing(){ return false; }
+  bool busy(){ return true; }
+  void poll(uint32_t, const serviceBlock*){ ++slices; }
+}
 #include "Loop.cpp"
+
+static void test_live_dispatch_priority(){
+  maxInputs = 2; inactive.active = serverAvailable = true; frequency = 60;
+  Xfer::slices = server.visits = 0;
+  NewService([](serviceBlock*){ calls = samples; return 0; },T_datalog);
+  loop();
+  TEST_ASSERT_EQUAL(1,calls); // acquisition preceded the due logger
+  TEST_ASSERT_EQUAL(0,Xfer::slices);
+  loop();
+  TEST_ASSERT_EQUAL(1,Xfer::slices);
+  TEST_ASSERT_EQUAL(2,server.visits);
+  inactive.active = serverAvailable = false;
+  hostMicros = maxInputs = 0;
+}
 
 void setUp() {
   hostMillis = 1;
@@ -390,6 +411,7 @@ static void test_progress_and_trials(){
 
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_live_dispatch_priority);
   RUN_TEST(test_no_input_dispatch);
   RUN_TEST(test_absolute_deadline_waits_for_clock);
   RUN_TEST(test_dispatch_across_wrap);

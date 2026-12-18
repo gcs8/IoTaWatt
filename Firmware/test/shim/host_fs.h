@@ -227,6 +227,7 @@ class File {
   }
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
  protected:
+  const std::string& fullPath() const { return _name; }
   bool fileReadOnly() const { return _d && _d->readOnly; }
   void release() { _d.reset(); _isDir = false; }      // drop the handle without File::close()'s sync
   // FatFile::firstSector() is clusterStart(m_firstCluster): set by the first allocation, whatever the size.
@@ -424,6 +425,8 @@ struct HostSDFS {
   bool (*onBegin)(SDFSConfig) = nullptr;
   void setConfig(SDFSConfig cfg) { config = cfg; }
   bool begin() { return onBegin && onBegin(config); }
+  unsigned ends = 0;
+  void end() { ++ends; }
   bool info64(FSInfo64& i) {                     // free space = hostSDSpace (unlimited: plenty)
     i.totalBytes = 16000000000ULL; i.usedBytes = hostSDSpace < 0 ? 1000000000ULL : i.totalBytes - (uint64_t)hostSDSpace; return true;
   }
