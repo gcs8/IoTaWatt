@@ -128,6 +128,14 @@ inline bool receive(const std::string& bytes, size_t split = 0){
   callback(p, [p, b]{ return p->recv(p->callback_arg, p, b, ERR_OK); });
   return true;
 }
+// The peer acknowledges everything written so far; the sender may then write more.
+inline void ack(){
+  tcp_pcb* p = pcb;
+  if(!p || !unacked || !p->sent) return;
+  u16_t n = unacked;
+  unacked = 0;
+  callback(p, [p, n]{ return p->sent(p->callback_arg, p, n); });
+}
 inline void fin(){
   tcp_pcb* p = pcb;
   if(p && p->recv) callback(p, [p]{ return p->recv(p->callback_arg, p, nullptr, ERR_OK); });

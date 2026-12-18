@@ -657,7 +657,7 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
         char postBuf[5];
         strcpy_P(postBuf, PSTR("POST"));
         if( ! request->open(postBuf, URL.c_str())){
-            HTTPrelease(_HTTPtoken);
+            releaseHTTP();
             return UTCtime() + 10;
         }
     }
@@ -675,7 +675,7 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
         // P0-6: the result was ignored and the wait went on holding the only HTTP token. Fail it like a
         // lost connection: the completion state rebuilds and resends (send() consumed reqData).
         request->abort();
-        HTTPrelease(_HTTPtoken);
+        releaseHTTP();
         _HTTPresponse = HTTP_FAILURE;
         _state = _POSTrequest->completionState;
         delete _POSTrequest;
@@ -698,7 +698,7 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
         log("%s: no HTTP reply in %lu s, abandoned", _id, HTTP_REQUEST_DEADLINE_MS / 1000);
         request->abort();
     }
-    HTTPrelease(_HTTPtoken);
+    releaseHTTP();
     _state = _POSTrequest->completionState;
     delete _POSTrequest;
     _POSTrequest = nullptr;

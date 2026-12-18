@@ -203,6 +203,13 @@ void    asyncHTTPrequest::setRxLimit(size_t bytes){
 }
 
 //**************************************************************************************************************
+size_t  asyncHTTPrequest::_rxHeld(){
+    // STEADFAST P0-6: what this response holds now: its parsed headers, the body not yet read by the
+    // caller, and chunked data not yet unframed. A caller that reads from onData() keeps this small.
+    return _rxHeaderBytes + (_response ? _response->available() : 0) + (_chunks ? _chunks->available() : 0);
+}
+
+//**************************************************************************************************************
 void    asyncHTTPrequest::_releaseClient(){
     _client->release();
     _client = nullptr;
@@ -489,36 +496,58 @@ void  asyncHTTPrequest::_setReadyState(readyStates newState){
 void  asyncHTTPrequest::_processChunks(){
     while(_chunks->available()){
         DEBUG_HTTP("_processChunks() %.16s... (%d)\r\n", _chunks->peekString(16).c_str(), _chunks->available());
-        size_t _chunkRemaining = _contentLength - _contentRead - _response->available();
-        _chunkRemaining -= _response->write(_chunks, _chunkRemaining);
+        if( ! _chunkTrailer){
+            size_t _chunkRemaining = _contentLength - _contentRead - _response->available();
+            _chunkRemaining -= _response->write(_chunks, _chunkRemaining);
+        }
         if(_chunks->indexOf("\r\n") == -1){
             return;
         }
         String chunkHeader = _chunks->readStringUntil("\r\n");
         DEBUG_HTTP("*getChunkHeader %.16s... (%d)\r\n", chunkHeader.c_str(), chunkHeader.length());
-        if(chunkHeader.length() == 2) continue;     // STEADFAST P0-6: the CRLF ending the last chunk's
+        if(chunkHeader.length() == 2){
+            if(_chunkTrailer){                      // STEADFAST P0-6: the blank line after the last chunk
+                _chunksComplete();                  // (and any trailer): only now is the body complete
+                return;
+            }
+            continue;                               // STEADFAST P0-6: the CRLF ending the last chunk's
                                                     // data. Read as a size, 0, it ended a multi-chunk
                                                     // reply after its first chunk.
+        }
+        if(_chunkTrailer) continue;                 // STEADFAST P0-6: a trailer field, not used
+        if( ! isxdigit((unsigned char)chunkHeader[0])){
+            // STEADFAST P0-6: not a chunk size. strtol read it as 0, the last chunk, and the reply
+            // was accepted as complete.
+            DEBUG_HTTP("*bad chunk size - closing\r\n");
+            _HTTPcode = HTTPCODE_ENCODING;
+            _client->close(true);                   // _onDisconnect: done, client freed
+            return;
+        }
         size_t chunkLength = strtol(chunkHeader.c_str(),nullptr,16);
         _contentLength += chunkLength;
         if(chunkLength == 0){
-            char* connectionHdr = respHeaderValue("connection");
-            // STEADFAST P0-6: the header is "close"; nothing sends "disconnect". Close now, so the
-            // next request can't pick up a connection the server is closing.
-            if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("close")) == 0)){
-                DEBUG_HTTP("*all chunks received - closing TCP\r\n");
-                _client->close(true);
-            }
-            else {
-                DEBUG_HTTP("*all chunks received - no disconnect\r\n"); 
-            }
-            _requestEndTime = millis();
-            _lastActivity = 0;
-            _timeout = 0;
-            _setReadyState(readyStateDone);
-            return;
-        }
+            _chunkTrailer = true;                   // STEADFAST P0-6: wait for the final CRLF. Done here
+        }                                           // let an early FIN pass as a complete reply.
     }
+}
+
+//**************************************************************************************************************
+void  asyncHTTPrequest::_chunksComplete(){
+    _chunksDone = true;
+    char* connectionHdr = respHeaderValue("connection");
+    // STEADFAST P0-6: the header is "close"; nothing sends "disconnect". Close now, so the
+    // next request can't pick up a connection the server is closing.
+    if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("close")) == 0)){
+        DEBUG_HTTP("*all chunks received - closing TCP\r\n");
+        _client->close(true);
+    }
+    else {
+        DEBUG_HTTP("*all chunks received - no disconnect\r\n");
+    }
+    _requestEndTime = millis();
+    _lastActivity = 0;
+    _timeout = 0;
+    _setReadyState(readyStateDone);
 }
 
 /*______________________________________________________________________________________________________________
@@ -539,7 +568,10 @@ void  asyncHTTPrequest::_onConnect(AsyncClient* client){
     _response = new xbuf;
     _contentLength = 0;
     _contentRead = 0;
-    _rxBytes = 0;
+    _rxHeaderBytes = 0;
+    _lengthKnown = true;
+    _chunkTrailer = false;
+    _chunksDone = false;
     _chunked = false;
     _client->onAck([](void* obj, AsyncClient* client, size_t len, uint32_t time){((asyncHTTPrequest*)(obj))->_send();}, this);
     _client->onData([](void* obj, AsyncClient* client, void* data, size_t len){((asyncHTTPrequest*)(obj))->_onData(data, len);}, this);
@@ -584,8 +616,9 @@ void  asyncHTTPrequest::_onDisconnect(AsyncClient* client){
     if(_readyState < readyStateOpened){
         _HTTPcode = HTTPCODE_NOT_CONNECTED;
     }
-    else if (_HTTPcode > 0 && 
-            (_readyState < readyStateHdrsRecvd || (_contentRead + _response->available()) < _contentLength)) {
+    else if (_HTTPcode > 0 &&           // STEADFAST P0-6: a chunked body is complete only at its final CRLF
+            (_readyState < readyStateHdrsRecvd ||
+             (_chunked ? ! _chunksDone : (_contentRead + _response->available()) < _contentLength))) {
         _HTTPcode = HTTPCODE_CONNECTION_LOST;
     }
     delete _client;
@@ -607,12 +640,14 @@ void  asyncHTTPrequest::_onData(void* Vbuf, size_t len){
 
                 // STEADFAST P0-6 (F-H10): every byte was buffered, inside the lwIP callback, before the
                 // caller could apply a limit; a captive portal or proxy error page could take the heap.
-                // Past the limit, close (lwIP resets the unread connection) and finish the request.
+                // The limit is on what the response holds unread (_rxHeld), so a caller that reads from
+                // onData() can stream a longer body. Past it, close (lwIP resets the unread connection)
+                // and finish the request.
 
-    if(_rxLimit && len > _rxLimit - _rxBytes){
+    size_t held = _rxHeld();
+    if(_rxLimit && (held >= _rxLimit || len > _rxLimit - held)){
         DEBUG_HTTP("*response over %d bytes - closing\r\n", _rxLimit);
         if(_readyState != readyStateDone) _HTTPcode = HTTPCODE_TOO_LESS_RAM;  // a finished reply keeps its code
-        _rxBytes = _rxLimit;
         _client->close(true);           // _onDisconnect: done, client freed
         if(_readyState != readyStateDone){
             _requestEndTime = millis();
@@ -622,8 +657,6 @@ void  asyncHTTPrequest::_onData(void* Vbuf, size_t len){
         _release;
         return;
     }
-    _rxBytes += len;
-    
                 // Transfer data to xbuf
 
     if(_chunks){
@@ -649,8 +682,10 @@ void  asyncHTTPrequest::_onData(void* Vbuf, size_t len){
     }
 
                 // If not chunked and all data read, close it up.
+                // STEADFAST P0-6: without a length the body ends at the server's FIN (_onDisconnect).
+                // _contentLength 0 closed it on the header packet and returned an empty 200.
 
-    if( ! _chunked && (_response->available() + _contentRead) >= _contentLength){
+    if( ! _chunked && _lengthKnown && (_response->available() + _contentRead) >= _contentLength){
         char* connectionHdr = respHeaderValue("connection");
         if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("close")) == 0)){    // STEADFAST P0-6: as above
             DEBUG_HTTP("*all data received - closing TCP\r\n");
@@ -689,6 +724,7 @@ bool  asyncHTTPrequest::_collectHeaders(){
         if( ! headerLine.length()){
             return false;
         }  
+        _rxHeaderBytes += headerLine.length();      // STEADFAST P0-6: still held, now in _headers
 
             // If empty line, all headers are in, advance readyState.
            
@@ -721,6 +757,10 @@ bool  asyncHTTPrequest::_collectHeaders(){
     header *hdr = _getHeader("Content-Length");
     if(hdr){
         _contentLength = strtol(hdr->value,nullptr,10);
+    }
+    else {
+        // STEADFAST P0-6: no length. 1xx, 204 and 304 have no body; any other body runs to the FIN.
+        _lengthKnown = _HTTPcode < 200 || _HTTPcode == 204 || _HTTPcode == 304;
     }
 
             // If chunked specified, try to set _contentLength to size of first chunk

@@ -80,6 +80,7 @@ class Uploader
         virtual void stop();
         virtual void end();
         virtual void setRequestHeaders();
+        virtual void setResponseReader(){}  // P0-6: an onData() reader for this request (Emoncms query)
         virtual char *id() { return _id; };
 
         virtual uint32_t handle_initialize_s();

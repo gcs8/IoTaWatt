@@ -102,6 +102,10 @@ class asyncHTTPrequest {
   bool open(const char* method, const char* url) { _cur = HostHttpRequest(); _cur.method = method; _cur.url = url; _state = 1; return true; }
   void setReqHeader(const char* n, const char* v) { _cur.headers[n] = v ? v : ""; }
   void setTimeout(int) {}
+  void setRxLimit(size_t = 0) {}
+  // The whole reply is ready at once here, so a reader set with onData() is never called: the
+  // uploader reads it all at completion. test/alloc/test_transport covers the real callback.
+  void onData(std::function<void(void*, asyncHTTPrequest*, size_t)>, void* = nullptr) {}
   void setDebug(bool) {}
   bool debug() { return false; }
   bool send() { return finish(); }

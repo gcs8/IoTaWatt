@@ -268,6 +268,9 @@ uint32_t Uploader::handle_HTTPpost_s(){
     if(_useProxyServer){
         _request->setReqHeader(F("X-proxypass"),  _url->build().c_str());
     }
+    _request->setRxLimit();             // P0-6: each request starts bounded and without a reader;
+    _request->onData(nullptr);          // the request object is reused for every query and write
+    setResponseReader();
     bool sent = true;
     if(_POSTrequest->method == method_GET){
         trace(T_uploader,124,1);

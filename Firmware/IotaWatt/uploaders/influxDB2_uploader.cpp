@@ -68,7 +68,10 @@ uint32_t influxDB2_uploader::handle_query_s(){
     _script = script;  // resume the same range with the next bounded filter
     trace(T_influx2,20);
     reqData.print(F(")\n  |> last()\n  |> map(fn: (r) => ({_measurement: r._measurement, _time: (uint(v:r._time)) / uint(v:1000000000)}))\n"));
-    reqData.print(F("  |> sort (columns: [\"_time\"], desc: true)\n"));
+            // P0-6: last() gives a row per table, and every tag the filter doesn't name splits a
+            // series into more tables; the reply could outgrow the transport's limit. Only the newest
+            // time is used: merge the tables and send that one row.
+    reqData.print(F("  |> group()\n  |> sort(columns: [\"_time\"], desc: true)\n  |> limit(n: 1)\n"));
 
     // Initiate the HTTP request.
 

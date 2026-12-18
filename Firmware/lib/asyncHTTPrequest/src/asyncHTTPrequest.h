@@ -47,7 +47,7 @@
                                     DEBUG_IOTA_PORT.printf_P(PSTR(format),##__VA_ARGS__);}
 
 #define DEFAULT_RX_TIMEOUT 3                    // Seconds for timeout
-#define HTTP_DEFAULT_RX_LIMIT 4096              // STEADFAST P0-6: bytes buffered per response (setRxLimit)
+#define HTTP_DEFAULT_RX_LIMIT 4096              // STEADFAST P0-6: bytes a response may hold unread (setRxLimit)
 
 #define HTTPCODE_CONNECTION_REFUSED  (-1)
 #define HTTPCODE_SEND_HEADER_FAILED  (-2)
@@ -132,7 +132,7 @@ class asyncHTTPrequest {
     bool    send(const uint8_t* buffer, size_t len);                // Send the request (POST) (binary data?)
     bool    send(xbuf* body, size_t len);                            // Send the request (POST) data in an xbuf
     void    abort();                                                // Abort the current operation
-    void    setRxLimit(size_t bytes);                               // STEADFAST P0-6: most bytes received per response
+    void    setRxLimit(size_t bytes = HTTP_DEFAULT_RX_LIMIT);       // STEADFAST P0-6: most bytes a response may hold unread
     
     int     readyState();                                           // Return the ready state
 
@@ -179,8 +179,11 @@ class asyncHTTPrequest {
     AsyncClient*    _client;                    // ESPAsyncTCP AsyncClient instance
     size_t          _contentLength;             // content-length header value or sum of chunk headers  
     size_t          _contentRead;               // number of bytes retrieved by user since last open()
-    size_t          _rxLimit = HTTP_DEFAULT_RX_LIMIT;  // STEADFAST P0-6: bytes the response may take
-    size_t          _rxBytes = 0;               // bytes received since the connection (re)opened
+    size_t          _rxLimit = HTTP_DEFAULT_RX_LIMIT;  // STEADFAST P0-6: bytes the response may hold unread
+    size_t          _rxHeaderBytes = 0;         // STEADFAST P0-6: response header lines parsed (held in _headers)
+    bool            _lengthKnown = true;        // STEADFAST P0-6: false: no length, the body ends at the server's FIN
+    bool            _chunkTrailer = false;      // STEADFAST P0-6: zero-size chunk read, trailer section pending
+    bool            _chunksDone = false;        // STEADFAST P0-6: chunked body complete through its final CRLF
     readyStateChangeCB  _readyStateChangeCB;    // optional callback for readyState change
     void*           _readyStateChangeCBarg;     // associated user argument
     onDataCB        _onDataCB;                  // optional callback when data received
@@ -206,6 +209,8 @@ class asyncHTTPrequest {
     bool        _parseURL(const char*);
     bool        _parseURL(String);
     void        _processChunks();
+    void        _chunksComplete();
+    size_t      _rxHeld();
     bool        _connect();
     void        _releaseClient();
     size_t      _send();

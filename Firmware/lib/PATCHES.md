@@ -54,8 +54,10 @@ Findings are from `research/remediation-plan-20261218.md`.
 | A2 | `_connect()`: release a client that isn't connected before reusing it. | A client still resolving or connecting belongs to an abandoned attempt; its answer must not reach the next one. Keep-alive reuse is unchanged. | `test_reopen_during_lookup`, `test_keep_alive_is_reused` |
 | A3 | `_onError()`: finish the request when the client has no PCB. Keeps the error code (`-55` for a failed lookup). | F-H9: don't depend on a disconnect callback to follow. | `test_dns_failure_finishes_request` |
 | A4 | `available()`: 0 when there is no response buffer. | A request finished without connecting dereferenced a null buffer (UBSan). | `test_dns_failure_finishes_request` |
-| A5 | `_onData()`: at most `HTTP_DEFAULT_RX_LIMIT` (4096) bytes per response, headers included, `setRxLimit()` per protocol. Past it: `HTTPCODE_TOO_LESS_RAM`, close at once (lwIP resets the unread connection), done. A reply that already finished keeps its code. | F-H10: every byte was buffered inside the lwIP callback before the caller could apply a limit; a 64 KiB page ended in the core's OOM panic. Estimated from the request shapes, not measured against live servers: the largest expected reply is InfluxDB 2's batched last-time query, whose 768-byte filter covers about 15 measurements (roughly 1 KiB of CSV). | `test_error_body_is_capped` (64 KiB page, 30 KiB UMM arena), `test_rx_limit_boundary_and_override` |
-| A6 | Match `Connection: close` (was `disconnect`, which no server sends) and close at once. | The connection a server was closing could be reused by the next request. | `test_chunked_body_and_connection_close` |
+| A5 | `_onData()`: a response may hold at most `HTTP_DEFAULT_RX_LIMIT` (4096) bytes unread: its parsed headers, the body the caller hasn't read, and chunked data not yet unframed (`_rxHeld()`). `setRxLimit()` changes it per request; with no argument it restores the default. Past it: `HTTPCODE_TOO_LESS_RAM`, close at once (lwIP resets the unread connection), done. A reply that already finished keeps its code. A caller that reads from `onData()` can therefore stream a longer body (Emoncms, below); one that doesn't is bounded as before. | F-H10: every byte was buffered inside the lwIP callback before the caller could apply a limit; a 64 KiB page ended in the core's OOM panic. Sizes: see *Reply sizes* below. | `test_error_body_is_capped` (64 KiB page, 30 KiB UMM arena), `test_rx_limit_boundary_and_override`, `test_emoncms_resumes_from_a_large_node` |
+| A6 | Match `Connection: close` (was `disconnect`, which no server sends) and close at once, once a body with a length (or chunked) is complete. | The connection a server was closing could be reused by the next request. | `test_chunked_body_and_connection_close` |
+| A11 | `_collectHeaders()`, `_onData()`: a response with neither `Content-Length` nor chunked encoding is close-delimited (RFC 9112 6.3): done on the server's FIN (`_onDisconnect`), under the same limit and the uploaders' deadline. 1xx, 204 and 304 have no body and are done at once. A reset before the FIN is an error, as before. | `_contentLength` defaulted to 0, so such a reply was done on its header packet: an empty 200, the rest refused. Behind an HTTP/1.0 proxy InfluxDB 1's query came back empty and the uploader skipped its backlog. | `test_close_delimited_body`, `test_influx1_close_delimited_query` |
+| A12 | `_processChunks()`: a chunked body is complete only after the zero-size chunk and the blank line that ends it (trailer fields are skipped); `_onDisconnect()` reports a FIN before that as `HTTPCODE_CONNECTION_LOST`. A size line that isn't hex is `HTTPCODE_ENCODING`. | The disconnect check compared bytes only with the chunk sizes seen so far, so a FIN after any whole chunk passed as a complete 200; `strtol` read a non-hex size as 0, the last chunk. A keep-alive connection could be reused before its terminator was read. | `test_chunked_framing` |
 | A7 | `delete[]` for the `new[]` send buffer. | Mismatched delete. | all sending tests (ASan) |
 | A8 | `abort()`: finish the request in any state; detach a client still resolving; `HTTPCODE_TIMEOUT` if nothing else reported. | The uploaders' deadline (`IotaWatt/uploaders/httpDeadline.h`) uses it. `abort()` did nothing during a lookup. | `test_reopen_during_lookup`, `test_pvoutput_deadline_releases_token` |
 | A9 | `_processChunks()`: skip the CRLF that ends a chunk's data. | It was read as a chunk size of 0, so a multi-chunk reply ended after its first chunk. | `test_chunked_body_and_connection_close` |
@@ -65,6 +67,26 @@ Findings are from `research/remediation-plan-20261218.md`.
 Uploader-side changes (first-party, in `IotaWatt/uploaders/`) are in the same PR: an absolute
 60 s deadline per transaction in `Uploader` and `PVoutput_uploader` that aborts the request and
 releases the HTTP token, PVOutput's 10 ms wait poll, its checked `send()` and `nothrow` reply copy.
+`Uploader::handle_HTTPpost_s()` restores the default limit and removes any `onData()` reader before
+every request (the request object is reused for queries and writes). Emoncms reads its query reply as
+it arrives (`emoncmsResume.h`); InfluxDB 2's query returns one row; PVOutput holds `_HTTPtoken` only
+while it owns the token and gives it back if deleted while waiting.
+
+### Reply sizes
+
+The limit is on unread bytes, so it has to cover the largest reply a protocol reads whole, headers
+included. Sizes from the protocols' documentation and source, and from a local InfluxDB 2.7.11; no
+live servers of the users'.
+
+| Reply | Largest | Handling |
+|---|---|---|
+| Emoncms `/input/get?node=` (resume) | No bound: [every input on the node](https://github.com/emoncms/emoncms/blob/652b685bdffab1e4098d0dd898bf0b5c4b921276/Modules/input/input_controller.php#L189-L203), with description and process list; 60 plain inputs are 4.7 KB | Read from `onData()` as it arrives; it holds headers plus one segment (at most one TCP MSS, 1460 B). |
+| Emoncms `/input/bulk` | `ok`, or a 44-character HMAC (encrypted) | default |
+| InfluxDB 1 `/query` (`SELECT LAST`) | One series, one row: about 150 B plus the names | default |
+| InfluxDB 2 `/api/v2/query` | One row: `last()`, then `group()`, `sort()`, `limit(n: 1)`. 64 B on 2.7.11 where the previous query returned 4,265 B (151 rows) for 150 tag values in one measurement | default |
+| InfluxDB 1 and 2 writes | 204, or a short JSON error | default |
+| PVOutput | `addbatchstatus` for 100 entries is 1,699 B ([API](https://pvoutput.org/help/api_specification.html#add-batch-status-service)); `getsystem`, `getstatus` under 200 B | default |
+| Error pages, captive portals | Any | capped at the default |
 
 **Not changed.** Everything else, including the 3 s inactivity timeout (it still needs a PCB) and the
 throwing allocations inside the libraries: an allocation failure there is still the core's OOM panic.
