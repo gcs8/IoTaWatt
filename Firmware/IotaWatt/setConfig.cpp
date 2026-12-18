@@ -82,6 +82,7 @@ static bool activate(int source, bool migrate, bool mirror){
 // The web handler has already committed the new generation before HTTP
 // success. Apply outside the request, after the upload buffer is released.
 bool updateConfig(){
+  metricsAccess() = MetricsAccess::Off;
   Settings::Slots slots(Settings::Config);
   int current = slots.newest();
   return !slots.ioError && current >= 0 && activate(current, false, true);
@@ -292,6 +293,8 @@ static bool applyConfig(ConfigFile& config){
 
 
 
+  MetricsAccess mode = config.readMetrics();
+  metricsAccess() = mode == MetricsAccess::Invalid ? MetricsAccess::Off : mode;
   if(RemoteLog::sender.target.port) log("Config: syslog enabled.");
   trace(T_CONFIG,70);
   return true;

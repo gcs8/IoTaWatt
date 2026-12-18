@@ -40,7 +40,7 @@ void  operator delete[](void* p, size_t) noexcept { free(p); }
 void authRequestReset(){}
 String authChallenge(){ return "challenge"; }
 static bool hostAdminResult = true;                     // auth.cpp isn't under test here: logged in, at
-bool auth(authLevel l) { return l == authAdmin ? hostAuthResult && hostAdminResult : hostAuthResult; }   // which level
+bool auth(authLevel l) { return l == authAdmin ? hostAuthResult && hostAdminResult : l == authOpenMetrics || hostAuthResult; }   // which level
 
 static uint32_t T0;
 static IotaInputChannel* chans[3];
@@ -73,6 +73,117 @@ void setUp(void){
 void tearDown(void){
   hostPortal = false; WiFi = {};
   webCloseSetupNetwork();
+}
+
+// Validate the wire subset we emit: one HELP/TYPE pair per contiguous
+// family, quoted labels, numeric samples, no duplicate series or extra lines.
+static bool validMetrics(const std::string& body){
+  std::istringstream input(body);
+  std::map<std::string,bool> families, series;
+  std::string line, name;
+  bool needSample = false;
+  while(std::getline(input,line)){
+    if(line.rfind("# HELP steadfast_",0) == 0){
+      auto end = line.find(' ',7);
+      if(needSample || end == std::string::npos || end+1 == line.size()) return false;
+      name = line.substr(7,end-7);
+      if(!families.emplace(name,true).second || !std::getline(input,line)) return false;
+      if(line != "# TYPE " + name + " gauge" && line != "# TYPE " + name + " counter") return false;
+      needSample = true;
+      continue;
+    }
+    if(name.empty() || line.rfind(name,0)) return false;
+    size_t i = name.size();
+    if(line[i] == '{'){
+      do {
+        auto key = ++i;
+        i = line.find_first_not_of("abcdefghijklmnopqrstuvwxyz_",i);
+        if(i == key || i == std::string::npos || line.compare(i,2,"=\"")) return false;
+        for(i += 2; i < line.size() && line[i] != '"'; ++i){
+          if(line[i] == '\\' && (++i == line.size() || !strchr("n\"\\",line[i]))) return false;
+        }
+        if(i == line.size()) return false;
+        ++i;
+      } while(line[i] == ',');
+      if(line[i++] != '}') return false;
+    }
+    if(line[i] != ' ' || !series.emplace(line.substr(0,i),true).second) return false;
+    char* end;
+    const char* number = line.c_str()+i+1;
+    strtod(number,&end);
+    if(end == number || *end) return false;
+    needSample = false;
+  }
+  return !needSample && !series.empty() && body.back() == '\n';
+}
+
+static void test_metrics_slow_reader(){
+  webGuard = {};
+  metricsAccess() = MetricsAccess::Open;
+  request({}); server._uri = "/metrics";
+  hostFailNothrowArraySize = WebStream::maxFrameBytes;
+  server.millisPerChunk = 2900; // each frame fits the 3 s budget, not the whole scrape
+  uint32_t start = hostMillis;
+  handleRequest();
+  hostFailNothrowArraySize = 0;
+  metricsAccess() = MetricsAccess::Off;
+  webGuard = {};
+  TEST_ASSERT_EQUAL(200,server.responses.back().code);
+  TEST_ASSERT_EQUAL_UINT32(15000,uint32_t(hostMillis - start));
+  TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+}
+
+static void test_metrics_stream_and_access(){
+  auto get = [](unsigned shortAt = 0){
+    request({}); server._uri = "/metrics"; server.client().shortAt = shortAt;
+    handleRequest(); return server.responses.back().code;
+  };
+  webGuard = {};
+  TEST_ASSERT_EQUAL(404,get());
+  metricsAccess() = MetricsAccess::User;
+  hostAuthResult = false;
+  TEST_ASSERT_EQUAL(401,get());
+  metricsAccess() = MetricsAccess::Open;
+  TEST_ASSERT_EQUAL(200,get());
+  TEST_ASSERT_EQUAL(authUser,webLevel("/status",HTTP_GET));
+  TEST_ASSERT_EQUAL(authUser,webLevel("/metrics",HTTP_POST));
+  hasSD = false;
+  auto noCardLevel = webLevel("/metrics",HTTP_GET);
+  int anonymous = get();
+  hostAuthResult = true; hostAdminResult = false;
+  int authenticated = get();
+  hasSD = true;
+  TEST_ASSERT_EQUAL(authUser,noCardLevel);
+  TEST_ASSERT_EQUAL(401,anonymous);
+  TEST_ASSERT_EQUAL(503,authenticated);
+  metricsAccess() = MetricsAccess::User;
+  ESP.freeHeap = WEB_GUARD_HEAVY_HEAP-1;
+  TEST_ASSERT_EQUAL(503,get());
+  TEST_ASSERT_TRUE(server.content.empty());
+  ESP.freeHeap = WEB_GUARD_HEAVY_HEAP;
+  webGuard = {};
+  hostFailNothrowArraySize = WebStream::maxFrameBytes;
+  char* old = chans[1]->_name;
+  std::string label = std::string(1050,'x') + "\"\\\nload\xff\xe9";
+  chans[1]->_name = label.data();
+  sampleAttempts = uint64_t(UINT32_MAX) + 1;
+  statRecord.accum1[0] = 120.5; statRecord.accum1[1] = 912; statRecord.accum1[2] = 1.4;
+  TEST_ASSERT_EQUAL(200,get());
+  sampleAttempts = 0;
+  chans[1]->_name = old;
+  hostFailNothrowArraySize = 0;
+  TEST_ASSERT_TRUE(server.client().writes > server.content.size()/256 && server.client().finalChunk);
+  TEST_ASSERT_TRUE(server.responses.back().type == "text/plain; version=0.0.4; charset=utf-8");
+  TEST_ASSERT_TRUE(validMetrics(server.content));
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sample_attempts_total 4294967296\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_log_age_seconds NaN\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find(R"(steadfast_input_power_watts{channel="2",name="Spare"} 0)") != std::string::npos);
+  TEST_ASSERT_TRUE(statRecord.accum1[2] == 1.4);
+  TEST_ASSERT_EQUAL(200,get(2));
+  TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+  ESP.freeHeap = 40000; hostAdminResult = true; webGuard = {};
+  metricsAccess() = MetricsAccess::Off;
 }
 
 static void test_status_stats_wifi_passwords_device(void){
@@ -1531,7 +1642,7 @@ static void test_upload_without_file_challenges_first(void){
   TEST_ASSERT_EQUAL_INT_MESSAGE(400, server.responses.back().code, "a logged-in POST without a file");
 }
 
-static void test_syslog_upload(){
+static void test_syslog_and_metrics_upload(){
   SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
   const char* good = R"({"syslog":{"host":"192.0.2.4","port":5514}})";
   auto post = [](const char* json){
@@ -1542,6 +1653,9 @@ static void test_syslog_upload(){
   };
   TEST_ASSERT_EQUAL(200,post(good));
   getNewConfig = false;
+  TEST_ASSERT_EQUAL(400,post(R"({"metrics":"public"})"));
+  TEST_ASSERT_FALSE(getNewConfig);
+  TEST_ASSERT_EQUAL(0,Settings::Slots(Settings::Config).newest());
   for(const char* s : {R"({"host":"splunk.local"})", R"({"host":"192.0.2.4","port":"514"})",
                        R"({"enabled":false})", R"({"host":"192.0.2.4","enabled":false})", R"({"host":"2001:db8::1"})",
                        R"({"host":"127.4.5.6"})", R"({"host":"192.0.2.256"})", R"({"host":"192.0.2.4\u0000extra"})",
@@ -2171,6 +2285,8 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_metrics_slow_reader);
+  RUN_TEST(test_metrics_stream_and_access);
   RUN_TEST(test_status_stream_matches_arduinojson);
   RUN_TEST(test_routed_peer_before_setup);
   RUN_TEST(test_ha_with_influx);
@@ -2195,7 +2311,7 @@ int main(int, char**){
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
   RUN_TEST(test_config_upload_needs_the_hash);
-  RUN_TEST(test_syslog_upload);
+  RUN_TEST(test_syslog_and_metrics_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
   RUN_TEST(test_upload_answers);

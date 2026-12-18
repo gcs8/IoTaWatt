@@ -11,6 +11,9 @@ bool validSection(File& file, size_t start, size_t n, bool array, bool object);
 enum ConfigSource { Legacy = -1, Older = -2, Flash = -3, FlashPrev = -4 };
 inline int& configSource(){ static int source = Legacy; return source; }
 
+enum class MetricsAccess : uint8_t { Off, User, Open, Invalid };
+inline MetricsAccess& metricsAccess(){ static MetricsAccess mode = MetricsAccess::Off; return mode; }
+
 // Logical view of a legacy file, a flash backup or one bounded slot.
 // Zero stagedLength means the header must already be committed.
 class ConfigFile {
@@ -76,6 +79,14 @@ public:
          !validSection(file,start,n,array,object)) return false;
     }
     return true;
+  }
+  MetricsAccess readMetrics() const {
+    JsonVariantConst value = top[F("metrics")];
+    if(value.isNull()) return MetricsAccess::Off;
+    if(value.is<bool>()) return value.as<bool>() ? MetricsAccess::User : MetricsAccess::Off;
+    JsonString mode = value.as<JsonString>();
+    if(mode.size() == 4 && !strcmp_P(mode.c_str(),PSTR("open"))) return MetricsAccess::Open;
+    return MetricsAccess::Invalid;
   }
   // Field errors are fatal to a web restore, never to boot-time metering.
   bool readSyslog(RemoteLog::Target& target){

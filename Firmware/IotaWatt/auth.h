@@ -16,7 +16,7 @@ struct authSession {
     ~authSession(){}
 };
 
-enum authLevel {authAdmin, authUser, authNone};
+enum authLevel {authAdmin, authUser, authNone, authOpenMetrics};
 
 bool auth(authLevel);                 // is this request allowed at this level? (decided once per request, S37)
 void requestAuth();                   // answer 401 with a challenge

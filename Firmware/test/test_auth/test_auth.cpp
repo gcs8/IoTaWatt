@@ -249,6 +249,10 @@ static void test_lan_access_reads_only(void){
   TEST_ASSERT_FALSE_MESSAGE(auth(authAdmin), "LAN access opened the admin level");
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 5, 77);
   TEST_ASSERT_FALSE_MESSAGE(auth(authUser), "LAN access opened reads to another subnet");
+  TEST_ASSERT_TRUE(auth(authOpenMetrics));
+  authUnavailable = true;
+  TEST_ASSERT_FALSE(auth(authOpenMetrics));
+  authUnavailable = false;
   localAccess = false;
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_FALSE(auth(authUser));

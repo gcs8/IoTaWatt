@@ -2,6 +2,7 @@
 #include "monotonic.h"
 
 static serviceBlock* waitingForUTC;
+uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
  
 void loop()
 {
@@ -41,6 +42,7 @@ void loop()
     else {
       trace(T_LOOP,2,nextChannel);
       ESP.wdtFeed();
+      ++sampleAttempts;
       samplePower(nextChannel, 0);
       ESP.wdtFeed();
       bingoTime = lastCrossUs + (int(frequency) > 25 ? 500000 / int(frequency) - 2000 : 6333);
