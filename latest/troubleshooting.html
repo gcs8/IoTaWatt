@@ -187,16 +187,35 @@ No log files are deleted.</p>
 <h2>Safe mode after recurring resets<a class="headerlink" href="#safe-mode-after-recurring-resets" title="Link to this heading"></a></h2>
 <p>Watchdog and exception resets log the reset reason and trace and resume booting
 instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
-failed boots and recovery tiers:</p>
+crash streaks and recovery tiers. Exceptions, hardware and software watchdog
+resets, supervisor restarts and unplanned software restarts count as crashes.
+A stalled data log, sustained heap pressure and stuck HTTP requests have
+separate restart counts. They neither add to the streak nor fail a trial.</p>
+<p>The web server sheds load before a low-memory restart. Free heap below 6,000
+bytes or a largest free block below 2,048 bytes must persist for 30 seconds
+(restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
+the unit can instead restart after a data log write to restore update headroom
+(tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
+wait for a failed sync, for up to 60 seconds while pressure persists. Other
+planned restarts proceed even if the last record cannot be saved. Watchdog
+and supervisor resets never access the card.</p>
+<p>After a restart, the same policy requires ten minutes of healthy dispatch and
+logging plus continuous recovery above its floor (ten minutes for heap,
+30 minutes for update headroom). Three restarts for either cause disable that
+policy. The unit keeps running and reports <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> in status
+and metrics. A full day of good samples for that cause resets its budget once
+dispatch and logging are healthy. Power-on or a replacement image starts a
+fresh budget. These limits do not disable the supervisor or watchdogs.</p>
 <ul class="simple">
 <li><p><strong>Tier 0 (Normal).</strong> All services enabled. Ten minutes of continuous healthy
 progress clears the crash streak.</p></li>
-<li><p><strong>Tier 1 (Restricted).</strong> Entered after three consecutive failed boots.
+<li><p><strong>Tier 1 (Restricted).</strong> Entered after three crashes without recovery.
 Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
 pages, and signed firmware updates stay available. Uploaders pause (still
 honoring stop/remove), <code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code> return HTTP 503 with
-<code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>, and <code class="docutils literal notranslate"><span class="pre">/status?outputs</span></code> retains output names and units with
-<code class="docutils literal notranslate"><span class="pre">null</span></code> values.</p></li>
+<code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>, and <code class="docutils literal notranslate"><span class="pre">/status?outputs</span></code> continues to report values unless
+the reset trace points to a script fault. In that case only the values
+become <code class="docutils literal notranslate"><span class="pre">null</span></code> until the query trial.</p></li>
 <li><p><strong>Tier 2 (Query trial).</strong> Entered automatically after 30 healthy minutes in
 Restricted mode. Re-enables queries for a 10-minute trial.</p></li>
 <li><p><strong>Tier 3 (Uploader trial).</strong> Entered after 10 healthy minutes in tier 2.
@@ -252,11 +271,14 @@ turn the SD override off.</p>
 <p>The firmware answers HTTP 503 with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> instead of exhausting heap
 or returning corrupted data:</p>
 <ul class="simple">
-<li><p><strong>Memory admission.</strong> Above the 6,000 B absolute heap floor, light
+<li><p><strong>Memory admission.</strong> Above the 6,000 B heap floor, light
 <code class="docutils literal notranslate"><span class="pre">/status</span></code> (without <code class="docutils literal notranslate"><span class="pre">stats</span></code>) and <code class="docutils literal notranslate"><span class="pre">/query</span></code> require at least a 2,048 B
 largest free block. Heavy routes (<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>, directory
 listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-block. Admission reopens after 3 seconds above those thresholds.</p></li>
+block. Admission reopens after 3 seconds above those thresholds. If either
+restart cap is reached, bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> and <code class="docutils literal notranslate"><span class="pre">/status?stats=yes</span></code> still
+return just <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code> during memory refusal. Login and
+rate limits still apply.</p></li>
 <li><p><strong>Per-client rate limit.</strong> Each caller IP gets a burst of 10 heavy requests,
 refilling 1 per 400 ms (401 Digest challenges do not consume tokens).</p></li>
 <li><p><strong>Safe mode or unreadable log bounds.</strong> <code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code> return 503

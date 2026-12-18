@@ -60,6 +60,8 @@ scrape. It reports the boot mount, not write health. The meter aborts an
 unfinished stream after 15 seconds.
 
 All families start with ``steadfast_``. HELP and TYPE describe each reading.
+``pressure_degraded`` matches ``stats.pressure_degraded``: 0 means neither
+restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
 ``build_info`` reports version, build and clock, and ``time_source`` labels the
 current source. ``min_heap_bytes`` is the boot low watermark. The legacy
 ``stats.stack`` means free heap, not the stack: ``stack_free_bytes`` measures
@@ -88,7 +90,8 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
-  ``safe_mode``, ``tier``, ``crash_streak``, ``uptime_ms``, ``min_heap``,
+  ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
+  ``uptime_ms``, ``min_heap``,
   ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and
   ``previous_boot`` (when a valid warm-boot snapshot exists). Requesting
   ``stats``, ``update``, or bare ``/status`` also includes top-level update
@@ -100,8 +103,8 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
   ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
   healthy channels.
-* ``outputs``. Array of ``name``, ``units``, and ``value`` (``null`` in safe
-  mode tier 1).
+* ``outputs``. Array of ``name``, ``units``, and ``value``. Restricted mode
+  suppresses evaluation (``null``) only after a script fault.
 * ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
   hotspot gateway IP), ``channel``, ``RSSI``, and ``mac``.
 * ``datalogs``. Array of ``id`` (``Current``, ``History``, integrators),

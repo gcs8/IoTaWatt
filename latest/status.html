@@ -126,8 +126,9 @@ the right.</p>
 <li><p>Power inputs report damped <code class="docutils literal notranslate"><span class="pre">Watts</span></code> and power factor (<code class="docutils literal notranslate"><span class="pre">Pf</span></code>) when power is
 sufficient.</p></li>
 <li><p>Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
-Hz, PF). In safe mode tier 1 (Restricted), output names and units remain
-present with <code class="docutils literal notranslate"><span class="pre">null</span></code> values so integrations keep their entity definitions.</p></li>
+Hz, PF). Tier 1 (Restricted) keeps reporting output values unless the reset
+trace indicates a script fault. In that case names and units remain present
+with <code class="docutils literal notranslate"><span class="pre">null</span></code> values until the query trial.</p></li>
 </ul>
 <p>If an input has an active sampling fault, <code class="docutils literal notranslate"><span class="pre">/status?inputs</span></code> includes
 <code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (omitted when healthy):</p>
@@ -164,7 +165,8 @@ timeouts), and <code class="docutils literal notranslate"><span class="pre">samp
 awaiting retry), and <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code> (seconds since last successful log write).</p></li>
 <li><p><strong>Network.</strong> <code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code> (radio restart attempts since boot).</p></li>
 <li><p><strong>Reset recovery.</strong> <code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code> (0 Normal, 1 Restricted, 2 Query
-trial, 3 Uploader trial), <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>,
+trial, 3 Uploader trial), <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> (restart
+limit reached: 0 neither, 1 heap, 2 fragmentation, 3 both), <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>,
 <code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>, <code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>, and <code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> (present after a
 valid warm boot).</p></li>
 <li><p><strong>Update trust.</strong> <code class="docutils literal notranslate"><span class="pre">update_mode</span></code> (<code class="docutils literal notranslate"><span class="pre">signed</span></code>, <code class="docutils literal notranslate"><span class="pre">pinned</span></code>, <code class="docutils literal notranslate"><span class="pre">unsigned</span></code>, or
