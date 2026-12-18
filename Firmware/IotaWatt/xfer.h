@@ -25,7 +25,7 @@ struct Cursor {
 };
 static Cursor slots[3];
 static const char choice[] = IMPORT_DIR "/active";
-bool boot(){
+static bool readSelector(){
   imported = sealed = false;
   for(auto& slot : slots) slot = Cursor{};
   // SD.exists() folds read errors into "missing". Open each component
@@ -52,8 +52,24 @@ bool boot(){
   imported = sealed = n == 1;
   return true;
 }
+static bool selectorError;
+bool boot(){
+  const bool ok = readSelector();
+  if(!ok && !selectorError) log("SD mount blocked: invalid or unreadable " IMPORT_DIR "/active");
+  selectorError = !ok;
+  return ok;
+}
 static bool ensureDir(){
   return SD.exists(IMPORT_DIR) || SD.mkdir(IMPORT_DIR);
+}
+// SD.exists() cannot distinguish a missing entry from a failed lookup.
+// Require a clean directory read before accepting absence.
+static bool absent(const char* name){
+  FatFile dir, entry;
+  if(!dir.open(IMPORT_DIR,O_RDONLY)) return false;
+  bool missing = dir.isDir() && !entry.open(&dir,name,O_RDONLY) && !dir.getError();
+  if(entry) entry.close();
+  return dir.close() && missing;
 }
 static int activate(){
   if(sealed) return 409;
@@ -64,6 +80,12 @@ static int activate(){
     if(!f.close()) return 500;
     if(!match) return 409;
   }
+  // Never resume totals from another import. Keep any old integration
+  // directory intact for the operator to move off the card.
+  if(!absent("integrations")) return 409;
+  // Only a fresh receipt lets openCurrent infer a shifted upstream map.
+  // The import is not live yet; never touch the original pair's receipt.
+  if(!sdRemove(IMPORT_RECEIPT) || !absent("config.log")) return 500;
   // Even an unacknowledged write might have committed on the card. Freeze
   // both files first; only boot() may decide which pair can be written.
   sealed = true;
@@ -90,6 +112,7 @@ static int admit(const String& method, const String& url, const webHeaders& h, u
   if(!h.complete || h.length > 1024 || h.ambiguous || h.chunked ||
      url.length() > 64 || url.length() != strlen(url.c_str()) || !url.startsWith(F("/xfer/")) ||
      !(method == F("PUT") || method == F("GET") || method == F("POST"))) return 400;
+  if(!adminH1) return 403; // unlike Files, never allow passwordless transfers
   authDecide(method.c_str(),url,h.authorization,peer);
   if(!auth(authAdmin)) return 401;
   if(!h.confirmed) return 403;
@@ -258,7 +281,7 @@ static bool noSignal(){
   return true;
 }
 
-// A single small copied reply. Core 3's WiFiClient treats CLOSE_WAIT as
+// Copy header and body separately. Core 3's WiFiClient treats CLOSE_WAIT as
 // CLOSED even when the peer only shut down its write side. Use the same
 // PCB as the station ingress check, without replacing any core callbacks.
 static void reply(WiFiClient& client, int code, const char* body = "{}\n"){
@@ -268,18 +291,22 @@ static void reply(WiFiClient& client, int code, const char* body = "{}\n"){
     challenge += authChallenge();
     challenge += F("\r\n");
   } else if(code == 503) challenge = F("Retry-After: 1\r\n");
-  char response[512];
+  // Include room for the full 127-byte Digest challenge from authChallenge().
+  char response[272];
+  unsigned length = strlen(body);
   int n = snprintf_P(response,sizeof response,
     PSTR("HTTP/1.1 %d %s\r\n%sConnection: close\r\nCache-Control: no-store\r\n"
-         "Content-Type: application/json\r\nContent-Length: %u\r\n\r\n%s"),
-    code,code == 200 ? "OK" : "Error",challenge.c_str(),unsigned(strlen(body)),body);
+         "Content-Type: application/json\r\nContent-Length: %u\r\n\r\n"),
+    code,code == 200 ? "OK" : "Error",challenge.c_str(),length);
   if(n > 0 && size_t(n) < sizeof response){
 #ifdef IOTAWATT_HOST_TEST
     client.write(response,n);
+    client.write(body,length);
 #else
     auto pcb = WebConnection::pcb(client);
     if(pcb && (pcb->state == ESTABLISHED || pcb->state == CLOSE_WAIT) &&
-       tcp_write(pcb,response,n,TCP_WRITE_FLAG_COPY) == ERR_OK) tcp_output(pcb);
+       tcp_write(pcb,response,n,TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE) == ERR_OK &&
+       tcp_write(pcb,body,length,TCP_WRITE_FLAG_COPY) == ERR_OK) tcp_output(pcb);
 #endif
   }
   // Do not wait for a body or a slow peer's ACK on rejection.

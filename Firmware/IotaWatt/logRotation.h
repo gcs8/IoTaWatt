@@ -24,7 +24,7 @@ inline bool rotateLogs(uint32_t utc){
     auto& m = moves[index++];
     auto in = static_cast<integrator*>(s->getParm());
     m.file = in ? in->get_log() : nullptr;
-    if(!m.live.concat(F(IOTA_INTEGRATIONS_DIR)) || !m.live.concat(s->name()) || !m.live.concat(F(".log"))) return false;
+    if(!m.live.concat(LIVE_INTEGRATIONS_F) || !m.live.concat(s->name()) || !m.live.concat(F(".log"))) return false;
   }
   for(size_t i=0; i<=last; ++i){
     auto& m = moves[i];

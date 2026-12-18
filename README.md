@@ -214,9 +214,10 @@ python3 -m venv .venv-docs
 `pio run -e core3_xfer` (80 MHz) and `pio run -e core3_xfer_160` (160 MHz) are
 **lab-only builds**. They require a real SD card. Do not distribute or sign them.
 The release builds have no transfer handler and always use the original logs.
-Use an isolated, trusted network. Like Files, the station-only HTTP endpoint
-uses admin Digest if configured, **allows access without a password if none
-is configured**, and does not encrypt the data. Set an admin password first.
+**Set an admin password first.** The station-only `/xfer/*` routes require
+admin Digest authentication, including status and activation. Without a
+configured admin password they refuse access (403), even if Files is open.
+Use an isolated, trusted network. Digest does not encrypt the data.
 
 Use one connection per request. Send the request line and complete headers
 (up to 1024 bytes after the line) together, including `X-IotaWatt-Request: 1`.
@@ -265,10 +266,18 @@ Activation changes one selector, not four FAT directory entries. On boot the
 normal `IotaLog::begin` path opens both `iotalog.log` and `histlog.log` under
 `/iotawatt` (absent or empty `/iotawatt/xfer/active`) or both under
 `/iotawatt/xfer` (one byte, `0x01`). Mounting does not create the selector.
-Each pair owns its own `config.log` receipt in its directory. An activated
-Current copy can infer a shifted upstream origin on first receipt creation;
-retiring it leaves the original map intact. A power cut during commit can
-leave either selection. An unreadable or invalid selector blocks mounting.
+Each pair has its own `config.log` receipt and `integrations/` directory.
+Before sealing, activation removes the inactive import receipt so a new
+shifted upstream Current can infer its origin. It refuses activation (409)
+if `/iotawatt/xfer/integrations` remains from a previous import. Archive that
+directory off the card before reusing the slots. The original receipt and
+integration logs stay in place, including during imported log rotation.
+
+A power cut during commit can leave either selection. An unreadable or invalid
+selector blocks mounting. The serial log names `/iotawatt/xfer/active` once
+per failure episode. When HTTP access is available, `/status?stats=1` shows
+`stats.xfer_selector_error` until a successful selector read. If locked out,
+inspect the card offline with the board powered down.
 This does not protect against FAT or media damage. If the activation response
 is lost, reboot to resolve it.
 Sealed log slots cannot be discarded or appended through the transfer API.

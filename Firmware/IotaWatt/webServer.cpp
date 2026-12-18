@@ -538,7 +538,11 @@ webHeaders webPeekHeaders(const char* block, size_t len){
       else if(nameLen == 17 && !strncasecmp_P(name, PSTR("X-IotaWatt-SHA256"), 17)){
         if(h.expected.length()) h.ambiguous = true;
         h.expected = webHeaderValue(block, colon + 1, eol);
-        if(h.expected.length() != 64 || strlen(h.expected.c_str()) != 64) h.ambiguous = true;
+        if(h.expected.length() != 64) h.ambiguous = true;
+        for(unsigned i=0; i<h.expected.length(); ++i){
+          char c = h.expected[i];
+          if(!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) h.ambiguous = true;
+        }
 #endif
       }
     }
@@ -1621,6 +1625,9 @@ void handleStatus(){
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
     out.field(F("sd_ok"), hasSD);
+#ifdef IOTAWATT_XFER
+    out.field(F("xfer_selector_error"), Xfer::selectorError);
+#endif
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);

@@ -385,7 +385,7 @@ static const char* netLog = IOTA_INTEGRATIONS_DIR "Net.log";
 static void startNet(integrator& in){
   Current_log.end(); History_log.end(); SD.reset(); webGuard = {};
   timeValid = hasSD = true;
-  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL(0, Current_log.begin(LIVE_CURRENT));
   IotaLog prior(32, 5, 366, 32);
   TEST_ASSERT_EQUAL(0, prior.begin(netLog));
   for(unsigned i=0; i<20; ++i){
@@ -2350,8 +2350,32 @@ static int transfer(const char* method, const char* url, const char* headers = "
   }
   return session->tx.close(rc,session->start);
 }
+static void startXfer(){
+  SD.reset(); webGuard = {}; hasSD = validConfig = true;
+  hostAdminResult = hostAuthResult = true;
+  adminH1 = new uint8_t[16]{};
+  TEST_ASSERT_TRUE(Xfer::boot());
+}
+static void test_xfer_no_password(){
+  SD.reset(); webGuard = {}; hasSD = validConfig = true;
+  hostAdminResult = hostAuthResult = true; // normal Files policy would admit
+  TEST_ASSERT_NULL(adminH1);
+  TEST_ASSERT_EQUAL(403,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_EQUAL(403,transfer("GET","/xfer/test"));
+  TEST_ASSERT_EQUAL(403,transfer("PUT","/xfer/current/0","Content-Length: 512\r\n"));
+  TEST_ASSERT_FALSE(SD.exists(IMPORT_DIR));
+}
+static void test_xfer_headers(){
+  startXfer();
+  for(auto bad : {"X-IotaWatt-Request: 1", "X-IotaWatt-SHA256: short",
+                   "X-IotaWatt-SHA256: z000000000000000000000000000000000000000000000000000000000000000"}){
+    std::string headers = std::string("Content-Length: 512\r\n") + bad + "\r\n";
+    TEST_ASSERT_EQUAL(400,transfer("PUT","/xfer/current/0",headers.c_str()));
+    TEST_ASSERT_FALSE(SD.exists(IMPORT_CURRENT));
+  }
+}
 static void test_xfer_resume(){
-  Current_log.end(); History_log.end(); SD.reset(); webGuard = {};
+  Current_log.end(); History_log.end(); startXfer();
   for(auto* ch : chans) ch->_sampleFault = NoVoltage;
   TEST_ASSERT_TRUE(Xfer::noSignal());
   chans[1]->_sampleFault = SampleOK;
@@ -2359,7 +2383,6 @@ static void test_xfer_resume(){
   chans[1]->_sampleFault = SpiBusy;
   TEST_ASSERT_FALSE(Xfer::noSignal());
   for(auto* ch : chans) ch->_sampleFault = SampleOK;
-  TEST_ASSERT_TRUE(Xfer::boot());
   const char* len = "Content-Length: 512\r\n";
   hostAdminResult = false;
   TEST_ASSERT_EQUAL(401,transfer("PUT","/xfer/current/0",len));
@@ -2384,8 +2407,7 @@ static void test_xfer_resume(){
   TEST_ASSERT_EQUAL(500,transfer("GET","/xfer/current"));
 }
 static void test_xfer_admission(){
-  SD.reset(); webGuard = {}; hasSD = validConfig = true;
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   auto denied = [](const char* headers, const char* expected){
     HostClient c;
     c.received = headers;
@@ -2414,12 +2436,28 @@ static void test_xfer_admission(){
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_FALSE(Xfer::busy());
   c.gone = true; // no more inbound bytes; a half-closed peer can still read
-  Xfer::reply(c,200);
+  std::string body(287,'x');
+  Xfer::reply(c,200,body.c_str());
   TEST_ASSERT_TRUE(c.written.find("200 OK") != std::string::npos);
+  TEST_ASSERT_TRUE(c.written.find("Content-Length: 287\r\n\r\n" + body) != std::string::npos);
+}
+static void test_xfer_voltage_returns(){
+  startXfer();
+  Xfer::Session s;
+  s.method = "PUT"; s.url = "/xfer/test/0"; s.length = 4096;
+  s.client.received.assign(s.length,'x');
+  bool moved;
+  TEST_ASSERT_EQUAL(0,s.step(true,moved)); // open
+  TEST_ASSERT_EQUAL(0,s.step(true,moved)); // fill the whole quiet buffer
+  TEST_ASSERT_EQUAL(0,s.client.available());
+  TEST_ASSERT_EQUAL(0,s.step(false,moved)); // signal returned before write
+  TEST_ASSERT_EQUAL(512,s.tx.file.fileSize());
+  for(int i=1; i<8; ++i) TEST_ASSERT_EQUAL(0,s.step(false,moved));
+  TEST_ASSERT_EQUAL(4096,s.tx.file.fileSize());
+  TEST_ASSERT_EQUAL(200,s.tx.close(s.step(false,moved),0));
 }
 static void test_xfer_partial_progress(){
-  SD.reset(); webGuard = {};
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   HostClient c;
   c.received = "X-IotaWatt-Request: 1\r\nContent-Length: 4096\r\n\r\n";
   TEST_ASSERT_EQUAL(0,Xfer::take("PUT","/xfer/test/0",c));
@@ -2435,8 +2473,7 @@ static void test_xfer_partial_progress(){
   TEST_ASSERT_EQUAL(4096,SD.data(Xfer::path(Xfer::Test))->size);
 }
 static void test_xfer_put_sync(){
-  SD.reset(); webGuard = {};
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   Xfer::Transfer t;
   TEST_ASSERT_EQUAL(0,t.begin("PUT","/xfer/test/0",512));
   uint8_t buf[512]{};
@@ -2446,8 +2483,7 @@ static void test_xfer_put_sync(){
   TEST_ASSERT_TRUE(t.file.close());
 }
 static void test_xfer_live_resume(){
-  SD.reset(); webGuard = {};
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   constexpr uint32_t end = 1536u * 1024 * 1024;
   SD.create(Xfer::path(Xfer::Test))->size = end;
   HostClient c;
@@ -2483,8 +2519,7 @@ static void test_xfer_live_resume(){
   TEST_ASSERT_LESS_THAN(3,FatFile::links);
 }
 static void test_xfer_odd_tail(){
-  SD.reset(); webGuard = {};
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   const char* len = "Content-Length: 256\r\n";
   TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/history/0",len));
   TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/history/256",len));
@@ -2497,34 +2532,72 @@ static void test_xfer_odd_tail(){
   TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/current/0",headers.c_str()));
   TEST_ASSERT_EQUAL(0,Xfer::slots[Xfer::Current].checked); // a stream hash isn't SD readback
 }
+static void test_xfer_integrations(){
+  Xfer::imported = true;
+  integrator in; startNet(in);
+  auto original = SD.data(netLog);
+  auto bytes = original->pages;
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1,sb->service(sb));
+  finishNet(sb);
+  auto derived = SD.data(IMPORT_DIR "/integrations/Net.log");
+  TEST_ASSERT_TRUE(derived && derived->size);
+  TEST_ASSERT_TRUE(rotateLogs(hostUTC));
+  TEST_ASSERT_TRUE(SD.data((std::string(IMPORT_DIR "/integrations/Net.log.ahead-") + std::to_string(hostUTC)).c_str()) == derived);
+  TEST_ASSERT_TRUE(SD.data(netLog) == original && original->pages == bytes);
+  delete integrations; integrations = new ScriptSet();
+  Xfer::imported = false;
+}
 static void test_xfer_receipts(){
-  SD.reset();
-  TEST_ASSERT_TRUE(Xfer::boot());
+  startXfer();
   IotaLog log;
-  for(bool importing : {false,true}){
-    Xfer::imported = importing;
-    auto data = SD.create(LIVE_CURRENT);
+  for(int round=0; round<3; ++round){ // original, then two distinct imported chains
+    const char* path = round ? IMPORT_CURRENT : IOTA_CURRENT_LOG_PATH;
+    auto data = SD.create(path);
+    SHA256 hash;
+    hash.reset();
     for(int i=0; i<800; ++i){
       IotaLogRecord r{};
       r.serial = 720+i;
       r.UNIXtime = T0+5*i;
       data->writeAt(i*256,(uint8_t*)&r,sizeof r);
+      hash.update(&r,sizeof r);
     }
     data->size = 800*256;
-    if(!importing) log.upstreamUpgrade();
-    TEST_ASSERT_EQUAL(0,log.begin(LIVE_CURRENT));
+    if(!round) log.upstreamUpgrade();
+    else {
+      uint8_t digest[32]; hash.finalize(digest,sizeof digest);
+      String h = String("X-IotaWatt-SHA256: ") + bin2hex(digest,sizeof digest) + "\r\n";
+      TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/history/0","Content-Length: 512\r\n"));
+      TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/204800",h.c_str()));
+      TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/history/0/512",zeroSector));
+      TEST_ASSERT_EQUAL(200,transfer("POST","/xfer/activate"));
+      TEST_ASSERT_TRUE(Xfer::boot() && Xfer::imported);
+    }
+    bool quarantined = false;
+    TEST_ASSERT_EQUAL(0,log.begin(LIVE_CURRENT,&quarantined));
+    TEST_ASSERT_FALSE(quarantined);
     TEST_ASSERT_EQUAL(720,log.firstSerial());
     log.end();
+    if(round){
+      TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
+      if(round == 2){
+        TEST_ASSERT_TRUE(SD.remove(IMPORT_CURRENT));
+        TEST_ASSERT_TRUE(IotaLog::retireCurrent());
+      }
+      TEST_ASSERT_TRUE(SD.remove(Xfer::choice));
+      TEST_ASSERT_TRUE(Xfer::boot() && !Xfer::imported);
+      webGuard = {}; // fresh boot, fresh rate limit
+      TEST_ASSERT_EQUAL(200,transfer("POST","/xfer/current/discard"));
+      TEST_ASSERT_EQUAL(200,transfer("POST","/xfer/history/discard"));
+    }
   }
-  TEST_ASSERT_TRUE(SD.remove(IMPORT_CURRENT));
-  TEST_ASSERT_TRUE(IotaLog::retireCurrent());
-  Xfer::imported = false; // reverted firmware must recover without inference
-  TEST_ASSERT_EQUAL(0,log.begin(LIVE_CURRENT));
+  TEST_ASSERT_EQUAL(0,log.begin(LIVE_CURRENT)); // reverted, no inference
   TEST_ASSERT_EQUAL(720,log.firstSerial());
   log.end();
 }
 static void test_xfer_readonly_boot(){
-  SD.reset(); SD.failCreate = true; webGuard = {};
+  startXfer(); SD.failCreate = true;
   TEST_ASSERT_TRUE(Xfer::boot());
   TEST_ASSERT_FALSE(SD.exists(IMPORT_DIR));
   SD.failCreate = false;
@@ -2532,18 +2605,44 @@ static void test_xfer_readonly_boot(){
   hostReadFail = true;
   TEST_ASSERT_FALSE(Xfer::boot()); // failed directory lookup is not absence
   hostReadFail = false;
+  TEST_ASSERT_TRUE(Xfer::boot());
+  hostLog.clear();
   SD.create(Xfer::choice)->size = 2;
   TEST_ASSERT_FALSE(Xfer::boot());
+  TEST_ASSERT_FALSE(Xfer::boot());
+  TEST_ASSERT_EQUAL(1,hostLog.size());
+  TEST_ASSERT_TRUE(hostLog.front().find(Xfer::choice) != std::string::npos);
+  hasSD = false;
+  request({{"stats","1"}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["xfer_selector_error"] == true);
+  TEST_ASSERT_TRUE(SD.remove(Xfer::choice) && Xfer::boot());
+  request({{"stats","1"}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["xfer_selector_error"] == false);
+  hasSD = true;
 }
 static void test_xfer_boot_commit(){
-  SD.reset(); webGuard = {};
+  startXfer();
   const char* len = "Content-Length: 512\r\n";
-  TEST_ASSERT_TRUE(Xfer::boot());
   TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/current/0",len));
+  TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/current/512",len));
   TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/history/0",len));
   TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
-  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/history/0/512",zeroSector));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/512/512",zeroSector));
+  TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/512/512",zeroSector));
+  hostMillis += 5000; // replenish the heavy-request bucket
+  SD.mkdir(IMPORT_DIR "/integrations");
+  TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_TRUE(SD.rmdir(IMPORT_DIR "/integrations"));
+  SD.create(IMPORT_RECEIPT)->size = 16;
+  SD.renameAcrossSectors(IMPORT_RECEIPT,IMPORT_DIR "/alias",1); // shared receipt chain
+  TEST_ASSERT_EQUAL(500,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
+  TEST_ASSERT_TRUE(SD.remove(IMPORT_DIR "/alias"));
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
   cutBytes = 0; // lost power before the selector byte reached the card
   try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
   catch(const PowerCut&) {}
@@ -2553,6 +2652,7 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_EQUAL_STRING(IOTA_HISTORY_LOG_PATH,LIVE_HISTORY);
   webGuard = {};
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/512/512",zeroSector));
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/history/0/512",zeroSector));
   cutBytes = 1; // byte persisted but acknowledgement lost
   try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
@@ -2560,7 +2660,7 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_TRUE(Xfer::boot());
   TEST_ASSERT_EQUAL_STRING(IMPORT_CURRENT,LIVE_CURRENT);
   TEST_ASSERT_EQUAL_STRING(IMPORT_HISTORY,LIVE_HISTORY);
-  TEST_ASSERT_EQUAL(409,transfer("PUT","/xfer/current/512",len));
+  TEST_ASSERT_EQUAL(409,transfer("PUT","/xfer/current/1024",len));
   TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/history/discard"));
   TEST_ASSERT_TRUE(protectedSettings(IMPORT_DIR));
   TEST_ASSERT_TRUE(protectedSettings(IMPORT_CURRENT));
@@ -2675,6 +2775,9 @@ int main(int, char**){
 #ifndef IOTAWATT_XFER
   RUN_TEST(test_release_import_paths);
 #else
+  RUN_TEST(test_xfer_no_password);
+  RUN_TEST(test_xfer_headers);
+  RUN_TEST(test_xfer_voltage_returns);
   RUN_TEST(test_xfer_resume);
   RUN_TEST(test_xfer_admission);
   RUN_TEST(test_xfer_partial_progress);
@@ -2682,6 +2785,7 @@ int main(int, char**){
   RUN_TEST(test_xfer_live_resume);
   RUN_TEST(test_xfer_odd_tail);
   RUN_TEST(test_xfer_receipts);
+  RUN_TEST(test_xfer_integrations);
   RUN_TEST(test_xfer_readonly_boot);
   RUN_TEST(test_xfer_boot_commit);
 #endif
