@@ -131,6 +131,23 @@ struct Diff {
     eq(s + " (size)", x.m->size(), r.fileSize(x.r));
     eq(s + " (position)", x.m->position(), r.curPosition(x.r));
   }
+  // FatFile::fgetpos on both: the same position and the same cluster cursor.
+  struct Pos { fspos_t m; uint32_t rPos, rCluster; };
+  Pos fgetpos(int i) {
+    auto& x = h.at(i); Pos p{};
+    x.m->fgetpos(&p.m); r.fgetpos(x.r, &p.rPos, &p.rCluster);
+    std::string s = "fgetpos handle " + std::to_string(i);
+    eq(s + " (position)", (uint32_t)p.m.position, p.rPos);
+    eq(s + " (cluster)", p.m.cluster, p.rCluster);
+    same(s);
+    return p;
+  }
+  void fsetpos(int i, const Pos& p) {
+    auto& x = h.at(i);
+    x.m->fsetpos(&p.m); r.fsetpos(x.r, p.rPos, p.rCluster);
+    std::string s = "fsetpos handle " + std::to_string(i);
+    same(s); position(i, s);
+  }
   void firstSector(int i) {
     auto& x = h.at(i);
     eq("firstSector handle " + std::to_string(i), x.m->firstSector(), r.firstSector(x.r));
@@ -346,6 +363,50 @@ static void test_failed_write_progress(void){
   d.close(f);
   f = d.open("/p.log", O_RDONLY); d.read(f, 20000); d.close(f);
 }
+
+// Review #70 (3) Codex P2: a read that completes a chunk and then fails keeps the completed chunk's
+// progress (FatFile.cpp:824-835 advance m_curPosition per chunk; fail: does not restore it). Here the
+// dirty first sector is served from the cache, then the next sector needs an eviction the card refuses.
+// The retry continues from 512, through FatFile and through fs::File.
+static void test_failed_read_keeps_chunk_progress(void){
+  Diff d;
+  int f = d.open("/r.log", O_RDWR | O_CREAT | O_EXCL);
+  d.write(f, 1, 1024); d.sync(f);
+  d.seek(f, 0); d.write(f, 2, 256);              // dirty in the cache, unsynced
+  d.seek(f, 0);
+  d.readOnly(true);
+  TEST_ASSERT_EQUAL_INT(-1, d.read(f, 513));    // position(): 512 on both
+  d.readOnly(false);
+  d.read(f, 16);                                 // the retry reads from 512
+  d.close(f);
+  int s = d.sdOpen("/r.log", true);
+  d.seek(s, 0); d.write(s, 3, 256);
+  d.seek(s, 0);
+  d.readOnly(true);
+  TEST_ASSERT_EQUAL_INT(-1, d.read(s, 513));
+  d.readOnly(false);
+  d.read(s, 16);
+  d.close(s);
+}
+
+// Review #70 (3) Codex P2: a boundary read that fails after stepping the cluster cursor, with no bytes
+// read, leaves the cursor on the next cluster; fsetpos() restores both position and cursor (FatFile.cpp:
+// 254-257), so the retry reads the second cluster, not the third.
+static void test_fsetpos_restores_cluster_cursor(void){
+  Diff d;
+  uint32_t cb = d.m.clusterBytes();
+  int f = d.open("/c.log", O_RDWR | O_CREAT | O_EXCL);
+  d.write(f, 1, cb); d.write(f, 2, cb); d.write(f, 3, cb); d.sync(f);
+  d.seek(f, 0); d.write(f, 4, 256);              // a dirty cached sector
+  d.seek(f, cb);
+  Diff::Pos saved = d.fgetpos(f);
+  d.failWriteAfter(0);
+  TEST_ASSERT_EQUAL_INT(-1, d.read(f, 1));      // steps to the second cluster, then the eviction fails
+  d.fsetpos(f, saved);
+  TEST_ASSERT_EQUAL_INT(1, d.read(f, 1));       // the second cluster's byte
+  d.fgetpos(f);
+  d.close(f);
+}
 #else
 static void test_sdfat_sources_missing(void){
   TEST_IGNORE_MESSAGE("ESP8266SdFat 3.1.2 sources not installed (build core3 first)");
@@ -364,6 +425,8 @@ int main(int, char**){
   RUN_TEST(test_bulk_write_then_continue);
   RUN_TEST(test_read_only_card);
   RUN_TEST(test_failed_write_progress);
+  RUN_TEST(test_failed_read_keeps_chunk_progress);
+  RUN_TEST(test_fsetpos_restores_cluster_cursor);
 #else
   RUN_TEST(test_sdfat_sources_missing);
 #endif

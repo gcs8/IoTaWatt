@@ -280,6 +280,9 @@ class HostSdCard : public HostCardHooks {
     return cacheSync();
   }
   uint32_t firstSector(const HostHandle& h) override { return h.first ? clusterStart(h.first) : 0; }
+  uint32_t cursor(HostHandle& h, uint64_t pos) override { live(h); reposition(h, pos); return h.cur; }
+  // FatFile::fsetpos sets m_curPosition and m_curCluster as saved: a cursor a failed read stepped is undone.
+  void setCursor(HostHandle& h, uint64_t pos, uint32_t cluster) override { live(h); h.pos = pos; h.cur = cluster; }
   // FatVolume::remove (FatVolume.h:159-162): open O_WRONLY (a walk; directories refuse), then remove().
   bool remove(const std::string& path) override {
     HostHandle h; bool created;
@@ -478,8 +481,9 @@ class HostSdCard : public HostCardHooks {
     }
     return chain;
   }
-  // fsetpos() and the shim's position restores move a handle without I/O: put its cursor where SdFat's
-  // would be (the cluster holding byte pos - 1), from the chain as the cache shows it.
+  // The shim's position restores (a File copy, or fgetpos, at a position the handle is not at) move a
+  // handle without I/O: put its cursor where SdFat's would be (the cluster holding byte pos - 1), from the
+  // chain as the cache shows it. fsetpos() restores the saved cursor itself (setCursor).
   void reposition(HostHandle& h, uint64_t pos) {
     if (pos == h.pos) return;
     h.pos = pos;

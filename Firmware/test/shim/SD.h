@@ -78,7 +78,8 @@ class FatFile : public File {
     uint32_t at = physical(pos);
     restorePosition(at);
     int n = File::read(buf, len);
-    uint32_t end = pos + (n > 0 ? n : 0);
+    // SdFat advances per completed chunk: a failed read keeps its progress (on a HostSdCard).
+    uint32_t end = pos + (position() - at);
     links += advance(pos, end);
     restorePosition(end);
     return n;
@@ -96,11 +97,18 @@ class FatFile : public File {
     staleAfterWrite = false;
     return n;
   }
-  void fgetpos(fspos_t* p) const { p->position = position(); p->cluster = _cluster; }
+  // On a HostSdCard these save and restore the handle's real cursor (m_curCluster), as FatFile's do.
+  void fgetpos(fspos_t* p) const {
+    p->position = position();
+    p->cluster = onCard() ? hostCard->cursor(*handle(), position()) : _cluster;
+  }
   void fsetpos(const fspos_t* p) {
     if (staleRestore) { staleRestore = false; return; }
-    if (p->position > size() || p->cluster != (p->position ? first + step * index(p->position) : 0)) ++stale;
-    _cluster = p->cluster;
+    if (onCard()) hostCard->setCursor(*handle(), p->position, p->cluster);
+    else {
+      if (p->position > size() || p->cluster != (p->position ? first + step * index(p->position) : 0)) ++stale;
+      _cluster = p->cluster;
+    }
     restorePosition(p->position);
   }
   uint32_t fileSize() const { return size(); }

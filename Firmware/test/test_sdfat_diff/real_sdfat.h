@@ -54,6 +54,8 @@ class Card {
   uint32_t fileSize(int h);
   uint32_t curPosition(int h);
   uint32_t firstSector(int h);
+  void fgetpos(int h, uint32_t* position, uint32_t* cluster);   // FatFile::fgetpos / fsetpos
+  void fsetpos(int h, uint32_t position, uint32_t cluster);
 
  private:
   struct Impl;

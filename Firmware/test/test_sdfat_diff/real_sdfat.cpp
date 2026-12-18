@@ -167,5 +167,13 @@ bool Card::close(int h) { auto f = _i->at(h); return f && f->close(); }
 uint32_t Card::fileSize(int h) { auto f = _i->at(h); return f ? f->fileSize() : 0; }
 uint32_t Card::curPosition(int h) { auto f = _i->at(h); return f ? f->curPosition() : 0; }
 uint32_t Card::firstSector(int h) { auto f = _i->at(h); return f ? f->firstSector() : 0; }
+void Card::fgetpos(int h, uint32_t* position, uint32_t* cluster) {
+  fspos_t p{}; if (auto f = _i->at(h)) f->fgetpos(&p);
+  *position = p.position; *cluster = p.cluster;
+}
+void Card::fsetpos(int h, uint32_t position, uint32_t cluster) {
+  fspos_t p{}; p.position = position; p.cluster = cluster;
+  if (auto f = _i->at(h)) f->fsetpos(&p);
+}
 }  // namespace RealSd
 #endif

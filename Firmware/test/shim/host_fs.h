@@ -113,6 +113,9 @@ struct HostCardHooks {
   virtual bool seek(HostHandle& h, uint64_t from, uint64_t to) = 0;
   virtual bool sync(HostHandle& h) = 0;                 // FatFile::sync; close() of a directory too
   virtual uint32_t firstSector(const HostHandle& h) = 0;
+  // FatFile::fgetpos / fsetpos (FatFile.cpp:245-257): the cursor for pos, and both restored, without I/O.
+  virtual uint32_t cursor(HostHandle& h, uint64_t pos) = 0;
+  virtual void setCursor(HostHandle& h, uint64_t pos, uint32_t cluster) = 0;
   // FatVolume: each walks the path first, so even a refused call reads (and may evict) sectors.
   virtual bool remove(const std::string& path) = 0;
   virtual bool rename(const std::string& from, const std::string& to) = 0;
@@ -145,7 +148,8 @@ class File {
     ++_d->reads;
     if (_d->failRead && _d->reads == _d->failRead) return -1;
     if (_d->shortRead && n) n--;
-    if (onCard() && n) { int r = hostCard->read(*_h, _pos, buf, n); if (r > 0) _pos += r; return r; }
+    // SdFat advances per completed chunk: a failed read returns -1 but keeps its progress (FatFile.cpp:824-835).
+    if (onCard() && n) { int r = hostCard->read(*_h, _pos, buf, n); _pos = _h->pos; return r; }
     _d->readAt(_pos, buf, n); _pos += n; return (int)n;
   }
   size_t write(const uint8_t* buf, size_t len) {
