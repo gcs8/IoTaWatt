@@ -55,8 +55,8 @@
   "vendored": {
     "bootstrap.min.css": "60a6897ad1b20346a586d8c8edcc29d4b209d01f02dd96bd58a7488b3c2adcb7",
     "bootstrap.min.js": "77e663c6ce109efc8c496c456705ef06bd645ee913de3a4ce58b0b8649c8e454",
-    "lib/ESPAsyncTCP": "76a9077eb73cf788fbd71aa70148e195e0a6deb06527afceea9ff840c8222427",
-    "lib/asyncHTTPrequest": "d2c21929b5ab64cbd773cae16ced99fc9814f8a7826de26f34c1cc8e1dfbf4ae",
+    "lib/ESPAsyncTCP": "ddf63bdfa3ffbacb943ab598587e07694998b686d1f8330aa5a55eedde8d0604",
+    "lib/asyncHTTPrequest": "d7e58effb9e7427fdb78edc6f3272c6eaa24a3fd665e61d5dbb666b8f9654bff",
     "prism.min.js": "250987c409670b7ec33d956b1180cd1111c3d0e886774f4c69865dbc25d495fa"
   }
 }

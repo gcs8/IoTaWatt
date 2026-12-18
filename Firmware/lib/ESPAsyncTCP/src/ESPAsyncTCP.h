@@ -142,6 +142,10 @@ class AsyncClient {
     uint32_t _ack_timeout;
     uint16_t _connect_port;
     u8_t _recv_pbuf_flags;
+    // STEADFAST P0-6: a DNS lookup holds a pointer to this client until it returns (release()).
+    bool _dns_pending = false;
+    bool _dns_released = false;
+    static uint8_t _s_dns_released;
     std::shared_ptr<ACErrorTracker> _errorTracker;
 
     void _close();
@@ -205,6 +209,11 @@ class AsyncClient {
     void stop();
     void abort();
     bool free();
+    // STEADFAST P0-6: the owner is done with this client. Drop every callback and delete it: now, or,
+    // while a DNS lookup still points at it, when the lookup returns. Never call it from one of this
+    // client's own callbacks.
+    void release();
+    static uint8_t dnsOrphans(){ return _s_dns_released; }   // released clients waiting for their lookup
 
     bool canSend();//ack is not pending
     size_t space();

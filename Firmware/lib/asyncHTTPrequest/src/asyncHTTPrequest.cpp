@@ -33,7 +33,9 @@ asyncHTTPrequest::asyncHTTPrequest()
 
 //**************************************************************************************************************
 asyncHTTPrequest::~asyncHTTPrequest(){
-    if(_client) _client->close(true);
+    // STEADFAST P0-6 (F-H8): close(true) did nothing without a PCB (DNS pending), leaving a client whose
+    // callbacks pointed at this freed request. Release it instead.
+    if(_client) _client->release();
     delete _URL;
     delete _headers;
     delete _request;
@@ -182,9 +184,31 @@ bool	asyncHTTPrequest::send(xbuf* body, size_t len){
 void    asyncHTTPrequest::abort(){
     DEBUG_HTTP("abort()\r\n");
     _seize;
-    if(! _client) return;
-    _client->abort();
+    // STEADFAST P0-6: give up on the request, whatever state it is in (the uploaders' deadline).
+    // With a PCB, lwIP reports the abort: _onError, then _onDisconnect frees the client.
+    if(_client) _client->abort();
+    if(_client) _releaseClient();       // no PCB (resolving): nothing reports it
+    if(_readyState != readyStateDone){
+        _HTTPcode = HTTPCODE_TIMEOUT;
+        _requestEndTime = millis();
+        _lastActivity = 0;
+        _setReadyState(readyStateDone);
+    }
     _release;
+}
+
+//**************************************************************************************************************
+void    asyncHTTPrequest::setRxLimit(size_t bytes){
+    _rxLimit = bytes;
+}
+
+//**************************************************************************************************************
+void    asyncHTTPrequest::_releaseClient(){
+    _client->release();
+    _client = nullptr;
+    delete[] _connectedHost;
+    _connectedHost = nullptr;
+    _connectedPort = -1;
 }
 //**************************************************************************************************************
 int		asyncHTTPrequest::readyState(){
@@ -210,7 +234,7 @@ String	asyncHTTPrequest::responseText(){
     if(localString.length() < avail) {
         DEBUG_HTTP("!responseText() no buffer\r\n")
         _HTTPcode = HTTPCODE_TOO_LESS_RAM;
-        _client->abort();
+        if(_client) _client->abort();   // STEADFAST P0-6: a closed connection has no client
         _release;
         return String();
     }
@@ -238,6 +262,7 @@ size_t  asyncHTTPrequest::responseRead(uint8_t* buf, size_t len){
 //**************************************************************************************************************
 size_t	asyncHTTPrequest::available(){
     if(_readyState < readyStateLoading) return 0;
+    if( ! _response) return 0;          // STEADFAST P0-6: finished without connecting (DNS, abort)
     if(_chunked && (_contentLength - _contentRead) < _response->available()){
         return _contentLength - _contentRead;
     }
@@ -363,6 +388,9 @@ bool  asyncHTTPrequest::_parseURL(const char* url){
 //**************************************************************************************************************
 bool  asyncHTTPrequest::_connect(){
     DEBUG_HTTP("_connect()\r\n");
+    // STEADFAST P0-6: only an open connection is reused. A client still resolving or connecting
+    // belongs to an attempt that was given up on; its lookup must not reach this request.
+    if(_client && ! _client->connected()) _releaseClient();
     if( ! _client){
         _client = new AsyncClient();
     }
@@ -435,7 +463,7 @@ size_t  asyncHTTPrequest::_send(){
         supply -= _request->read(temp, chunk);
         sent += _client->add((char*)temp, chunk);
     }
-    delete temp;
+    delete[] temp;                      // STEADFAST P0-6: allocated with new[]
     if(_request->available() == 0){
         delete _request;
         _request = nullptr;
@@ -468,13 +496,18 @@ void  asyncHTTPrequest::_processChunks(){
         }
         String chunkHeader = _chunks->readStringUntil("\r\n");
         DEBUG_HTTP("*getChunkHeader %.16s... (%d)\r\n", chunkHeader.c_str(), chunkHeader.length());
+        if(chunkHeader.length() == 2) continue;     // STEADFAST P0-6: the CRLF ending the last chunk's
+                                                    // data. Read as a size, 0, it ended a multi-chunk
+                                                    // reply after its first chunk.
         size_t chunkLength = strtol(chunkHeader.c_str(),nullptr,16);
         _contentLength += chunkLength;
         if(chunkLength == 0){
             char* connectionHdr = respHeaderValue("connection");
-            if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("disconnect")) == 0)){
+            // STEADFAST P0-6: the header is "close"; nothing sends "disconnect". Close now, so the
+            // next request can't pick up a connection the server is closing.
+            if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("close")) == 0)){
                 DEBUG_HTTP("*all chunks received - closing TCP\r\n");
-                _client->close();
+                _client->close(true);
             }
             else {
                 DEBUG_HTTP("*all chunks received - no disconnect\r\n"); 
@@ -506,6 +539,7 @@ void  asyncHTTPrequest::_onConnect(AsyncClient* client){
     _response = new xbuf;
     _contentLength = 0;
     _contentRead = 0;
+    _rxBytes = 0;
     _chunked = false;
     _client->onAck([](void* obj, AsyncClient* client, size_t len, uint32_t time){((asyncHTTPrequest*)(obj))->_send();}, this);
     _client->onData([](void* obj, AsyncClient* client, void* data, size_t len){((asyncHTTPrequest*)(obj))->_onData(data, len);}, this);
@@ -534,6 +568,13 @@ void  asyncHTTPrequest::_onPoll(AsyncClient* client){
 void  asyncHTTPrequest::_onError(AsyncClient* client, int8_t error){
     DEBUG_HTTP("_onError handler error=%d\r\n", error);
     _HTTPcode = error;
+    // STEADFAST P0-6 (F-H9): without a PCB there is no poll, so no timeout: finish the request here
+    // rather than rely on a disconnect callback to follow.
+    if( ! client->connected() && _readyState != readyStateDone){
+        _requestEndTime = millis();
+        _lastActivity = 0;
+        _setReadyState(readyStateDone);
+    }
 }
 
 //**************************************************************************************************************
@@ -563,6 +604,25 @@ void  asyncHTTPrequest::_onData(void* Vbuf, size_t len){
     DEBUG_HTTP("_onData handler %.16s... (%d)\r\n",(char*) Vbuf, len);
     _seize;
     _lastActivity = millis();
+
+                // STEADFAST P0-6 (F-H10): every byte was buffered, inside the lwIP callback, before the
+                // caller could apply a limit; a captive portal or proxy error page could take the heap.
+                // Past the limit, close (lwIP resets the unread connection) and finish the request.
+
+    if(_rxLimit && len > _rxLimit - _rxBytes){
+        DEBUG_HTTP("*response over %d bytes - closing\r\n", _rxLimit);
+        if(_readyState != readyStateDone) _HTTPcode = HTTPCODE_TOO_LESS_RAM;  // a finished reply keeps its code
+        _rxBytes = _rxLimit;
+        _client->close(true);           // _onDisconnect: done, client freed
+        if(_readyState != readyStateDone){
+            _requestEndTime = millis();
+            _lastActivity = 0;
+            _setReadyState(readyStateDone);
+        }
+        _release;
+        return;
+    }
+    _rxBytes += len;
     
                 // Transfer data to xbuf
 
@@ -592,9 +652,9 @@ void  asyncHTTPrequest::_onData(void* Vbuf, size_t len){
 
     if( ! _chunked && (_response->available() + _contentRead) >= _contentLength){
         char* connectionHdr = respHeaderValue("connection");
-        if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("disconnect")) == 0)){
+        if(connectionHdr && (strcasecmp_P(connectionHdr,PSTR("close")) == 0)){    // STEADFAST P0-6: as above
             DEBUG_HTTP("*all data received - closing TCP\r\n");
-            _client->close();
+            _client->close(true);
         }
         else {
             DEBUG_HTTP("*all data received - no disconnect\r\n");

@@ -265,7 +265,18 @@ bool AsyncClient::connect(IPAddress ip, uint16_t port){
   tcp_arg(pcb, this);
   tcp_err(pcb, &_s_error);
   size_t err = tcp_connect(pcb, addr, port,(tcp_connected_fn)&_s_connected);
-  return (ERR_OK == err);
+  if(ERR_OK != err){
+    // STEADFAST P0-6: a refused connect (no route while Wi-Fi reconnects, no memory) leaves the PCB
+    // CLOSED and ours. It leaked from lwIP's small PCB pool; closing a CLOSED PCB frees it.
+    clearTcpCallbacks(pcb);
+    tcp_close(pcb);
+    return false;
+  }
+  // STEADFAST P0-6 (F-H8): keep the connecting PCB. It was only recorded in _connected(), so close(),
+  // abort() and the destructor missed a connection in SYN_SENT, and lwIP called back into a deleted
+  // client when the SYN was answered or timed out.
+  _pcb = pcb;
+  return true;
 }
 
 #if ASYNC_TCP_SSL_ENABLED
@@ -273,6 +284,8 @@ bool AsyncClient::connect(const char* host, uint16_t port, bool secure){
 #else
 bool AsyncClient::connect(const char* host, uint16_t port){
 #endif
+  if(_pcb || _dns_pending)  // STEADFAST P0-6: one connection, and one lookup, per client
+    return false;
   IPAddress addr;
   err_t err = dns_gethostbyname(host, addr, (dns_found_callback)&_s_dns_found, this);
   if(err == ERR_OK) {
@@ -287,6 +300,7 @@ bool AsyncClient::connect(const char* host, uint16_t port){
     _handshake_done = !secure;
 #endif
     _connect_port = port;
+    _dns_pending = true;    // STEADFAST P0-6: lwIP now holds this pointer until _s_dns_found
     return true;
   }
   return false;
@@ -345,11 +359,35 @@ void AsyncClient::abort(){
   // 6) Callbacks to _recv() or _connected() with err set, will result in _pcb
   //    set to NULL. Thus, preventing possible calls later to tcp_abort().
   if(_pcb) {
-    tcp_abort(_pcb);
+    // STEADFAST P0-6: tcp_abort() calls the error callback, and an owner may delete this client
+    // there (asyncHTTPrequest does). Finish with the members first.
+    tcp_pcb* pcb = _pcb;
     _pcb = NULL;
     setCloseError(ERR_ABRT);
+    tcp_abort(pcb);
   }
   return;
+}
+
+uint8_t AsyncClient::_s_dns_released = 0;
+
+void AsyncClient::release(){
+  // STEADFAST P0-6 (F-H8): a client deleted, or merely abandoned, during a lookup used to stay wired
+  // to its freed owner; when DNS answered it connected and called into freed memory.
+  _connect_cb = 0;
+  _discard_cb = 0;
+  _sent_cb = 0;
+  _error_cb = 0;
+  _recv_cb = 0;
+  _pb_cb = 0;
+  _timeout_cb = 0;
+  _poll_cb = 0;
+  if(_dns_pending){
+    if(!_dns_released) ++_s_dns_released;
+    _dns_released = true;
+    return;
+  }
+  delete this;              // the destructor closes a PCB; no callback is left to report it
 }
 
 void AsyncClient::close(bool now){
@@ -703,18 +741,26 @@ void AsyncClient::_dns_found(struct ip_addr *ipaddr){
 #else
 void AsyncClient::_dns_found(const ip_addr *ipaddr){
 #endif
+  _dns_pending = false;
+  if(_dns_released){        // STEADFAST P0-6: released during the lookup (release())
+    --_s_dns_released;
+    delete this;
+    return;
+  }
   if(ipaddr){
 #if ASYNC_TCP_SSL_ENABLED
-    connect(ipaddr, _connect_port, _pcb_secure);
+    if(connect(ipaddr, _connect_port, _pcb_secure))
 #else
-    connect(ipaddr, _connect_port);
+    if(connect(ipaddr, _connect_port))
 #endif
-  } else {
-    if(_error_cb)
-      _error_cb(_error_cb_arg, this, -55);
-    if(_discard_cb)
-      _discard_cb(_discard_cb_arg, this);
+      return;
+    // STEADFAST P0-6 (F-H9): connect() failed (no free PCB, no route) and nothing reported it. The
+    // owner waited for ever: no PCB, so no poll and no timeout. Report it like a failed lookup.
   }
+  if(_error_cb)
+    _error_cb(_error_cb_arg, this, ipaddr ? ERR_CONN : -55);
+  if(_discard_cb)
+    _discard_cb(_discard_cb_arg, this);
 }
 
 // lwIP Callbacks

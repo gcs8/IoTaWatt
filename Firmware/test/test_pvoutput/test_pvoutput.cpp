@@ -14,6 +14,7 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "uploaders/PVoutput_uploader.cpp"
 static long hostArrayNews = 0;                 // live new[] allocations (B110: peek() leaked one per call)
 void* operator new[](size_t n){ hostArrayNews++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { void* p = malloc(n ? n : 1); if(p) hostArrayNews++; return p; }   // PVresponse
 void  operator delete[](void* p) noexcept { if(p){ hostArrayNews--; free(p); } }
 void  operator delete[](void* p, size_t) noexcept { if(p){ hostArrayNews--; free(p); } }
 int hostDeleteUploaderCalls = 0;
@@ -279,6 +280,16 @@ static void test_bad_configs(void){
   }
 }
 
+// P0-6: a garbled PVOutput date with month 0 read kMonth2Date[-1]; day 0 gave the previous day.
+static void test_unixtime_rejects_month_or_day_zero(void){
+  TEST_ASSERT_EQUAL_UINT32(0, YYYYMMDD2Unixtime("20260015"));
+  TEST_ASSERT_EQUAL_UINT32(0, YYYYMMDD2Unixtime("20261100"));
+  TEST_ASSERT_EQUAL_UINT32(0, Unixtime(2026, 0, 15));
+  TEST_ASSERT_EQUAL_UINT32(1767225600u, YYYYMMDD2Unixtime("20260101"));
+  TEST_ASSERT_EQUAL_UINT32(1798675200u, YYYYMMDD2Unixtime("20261231"));
+  TEST_ASSERT_EQUAL_UINT32(1835395200u, YYYYMMDD2Unixtime("20280229"));
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -302,5 +313,6 @@ int main(int, char**){
   RUN_TEST(test_lookback_limit);
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
+  RUN_TEST(test_unixtime_rejects_month_or_day_zero);
   return UNITY_END();
 }

@@ -240,12 +240,15 @@ void        xbuf::flush(){
 
 //*******************************************************************************************************************
 void        xbuf::addSeg(){
+    // STEADFAST P0-6: room for the header pointer at its real size (the same 4 bytes on the ESP8266,
+    // 8 in the 64-bit host tests, where "+ 1" word overflowed).
+    const size_t words = (sizeof(xseg) + _segSize + 3) / 4;
     if(_tail){
-        _tail->next = (xseg*) new uint32_t[_segSize / 4 + 1];
+        _tail->next = (xseg*) new uint32_t[words];
         _tail = _tail->next;
     }
     else {
-        _tail = _head = (xseg*) new uint32_t[_segSize / 4 + 1];
+        _tail = _head = (xseg*) new uint32_t[words];
     }
     _tail->next = nullptr;
     _free += _segSize;

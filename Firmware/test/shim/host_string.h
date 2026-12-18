@@ -10,6 +10,7 @@
 class String {
  public:
   String() {}
+  bool reserve(size_t n) { _s.reserve(n); return true; }    // xbuf (the vendored uploader transport)
   String(const char* s) : _s(s ? s : "") {}
   String(const class __FlashStringHelper* s) : String(reinterpret_cast<const char*>(s)) {}   // FPSTR(): flash is plain memory on the host
   String(const std::string& s) : _s(s) {}

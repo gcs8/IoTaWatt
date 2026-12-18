@@ -30,3 +30,9 @@ nothrow. Avoid other allocator overrides in the same program.
   placement, resizing, failure and coalescing; ASan owns a matching, aligned
   host payload. Host object sizes can differ from Xtensa. Free all outstanding
   reservations before starting another arena (even if the scope has ended).
+
+`test_transport` builds the vendored uploader transport (`lib/ESPAsyncTCP`,
+`lib/asyncHTTPrequest`, see `lib/PATCHES.md`) and the PVOutput uploader over a
+fake raw lwIP in `test_transport/fake/`: heap PCBs and pbufs, `tcp_abort()`
+calling the error callback, deferred frees inside callbacks, and DNS answered
+when the test says. `scripts/alloc_test.py` adds the include paths.

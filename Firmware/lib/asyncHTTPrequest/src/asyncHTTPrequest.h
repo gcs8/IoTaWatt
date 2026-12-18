@@ -47,6 +47,7 @@
                                     DEBUG_IOTA_PORT.printf_P(PSTR(format),##__VA_ARGS__);}
 
 #define DEFAULT_RX_TIMEOUT 3                    // Seconds for timeout
+#define HTTP_DEFAULT_RX_LIMIT 4096              // STEADFAST P0-6: bytes buffered per response (setRxLimit)
 
 #define HTTPCODE_CONNECTION_REFUSED  (-1)
 #define HTTPCODE_SEND_HEADER_FAILED  (-2)
@@ -131,6 +132,7 @@ class asyncHTTPrequest {
     bool    send(const uint8_t* buffer, size_t len);                // Send the request (POST) (binary data?)
     bool    send(xbuf* body, size_t len);                            // Send the request (POST) data in an xbuf
     void    abort();                                                // Abort the current operation
+    void    setRxLimit(size_t bytes);                               // STEADFAST P0-6: most bytes received per response
     
     int     readyState();                                           // Return the ready state
 
@@ -177,6 +179,8 @@ class asyncHTTPrequest {
     AsyncClient*    _client;                    // ESPAsyncTCP AsyncClient instance
     size_t          _contentLength;             // content-length header value or sum of chunk headers  
     size_t          _contentRead;               // number of bytes retrieved by user since last open()
+    size_t          _rxLimit = HTTP_DEFAULT_RX_LIMIT;  // STEADFAST P0-6: bytes the response may take
+    size_t          _rxBytes = 0;               // bytes received since the connection (re)opened
     readyStateChangeCB  _readyStateChangeCB;    // optional callback for readyState change
     void*           _readyStateChangeCBarg;     // associated user argument
     onDataCB        _onDataCB;                  // optional callback when data received
@@ -203,6 +207,7 @@ class asyncHTTPrequest {
     bool        _parseURL(String);
     void        _processChunks();
     bool        _connect();
+    void        _releaseClient();
     size_t      _send();
     void        _setReadyState(readyStates);
     char*       _charstar(const __FlashStringHelper *str);

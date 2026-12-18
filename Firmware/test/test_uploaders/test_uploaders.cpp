@@ -233,6 +233,38 @@ static void test_influxdb_v1_failures_and_retry(void){
   delete u;
 }
 
+// P0-6 (F-H9): a request that is never answered (an unanswered lookup or SYN) held the uploaders' only
+// HTTP token until WiFiService restarted the unit at 900 s. At the deadline it is abandoned (abort()),
+// the token released, and the query retried after the usual backoff.
+static void test_http_deadline_releases_token(void){
+  influxDB_uploader* u = new influxDB_uploader;
+  TEST_ASSERT_TRUE(u->config(influxV1Config().c_str()));
+  serviceBlock* sb = hostServices.back();
+  hostHttpHeld = hostHttpAborts = 0;
+  hostMillis = 5000;
+  hostHttpReplies.push_back({0, ""});
+  runUntil(sb, 1);
+  TEST_ASSERT_EQUAL(1, hostHttpHeld);
+  uint64_t begin = hostMillis;
+  while(hostHttpHeld && hostMillis - begin < 2 * HTTP_REQUEST_DEADLINE_MS){ hostMillis += 10; sb->service(sb); }
+  TEST_ASSERT_EQUAL(0, hostHttpHeld);
+  TEST_ASSERT_EQUAL(1, hostHttpAborts);
+  TEST_ASSERT_UINT64_WITHIN(10, HTTP_REQUEST_DEADLINE_MS, hostMillis - begin);
+  TEST_ASSERT_TRUE(std::any_of(hostLog.begin(), hostLog.end(), [](const std::string& l){
+    return l.find("no HTTP reply in 60 s, abandoned") != std::string::npos; }));
+  for(int i = 0; i < 20; i++) sb->service(sb);
+  TEST_ASSERT_EQUAL_INT(1, hostHttpLog.size());               // backing off
+  hostUTC += 10;
+  hostHttpReplies.push_back({200, influxSeries("Main", T0 + 3600)});
+  runUntil(sb, 2);
+  TEST_ASSERT_EQUAL_INT(2, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING(hostHttpLog[0].body.c_str(), hostHttpLog[1].body.c_str());   // the same query again
+  sb->service(sb);
+  TEST_ASSERT_EQUAL(0, hostHttpHeld);
+  hostMillis = 0;
+  delete u;
+}
+
 static void test_influxdb_v1_auth_failure_stops(void){
   influxDB_uploader* u = new influxDB_uploader;
   TEST_ASSERT_TRUE(u->config(influxV1Config().c_str()));
@@ -1372,6 +1404,7 @@ int main(int, char**){
   RUN_TEST(test_influx2_urls_encoded);
   RUN_TEST(test_influx_escape_helpers);
   RUN_TEST(test_influxdb_v1_failures_and_retry);
+  RUN_TEST(test_http_deadline_releases_token);
   RUN_TEST(test_influxdb_v1_auth_failure_stops);
   RUN_TEST(test_credentials_not_logged);
   RUN_TEST(test_influxdb_v1_reconfigured_after_auth_failure);
