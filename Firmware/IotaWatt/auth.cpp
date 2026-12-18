@@ -10,9 +10,11 @@
 #include "authMarker.h"
 
 static bool authUnavailable = false;
-enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authSlotUnreadable, authNoSD };
+enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable, authNoSD };
 static authLoad authLogged = authLoaded;
-static bool authRetrying(){ return authLogged == authUnreadable || authLogged == authSlotUnreadable; }
+static bool authRetrying(){
+  return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
+}
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
 static bool       authDebug = false;
@@ -261,11 +263,7 @@ String authChallenge(){
 
 void requestAuth() {
   server.sendHeader(String(F("WWW-Authenticate")), authChallenge());
-  // /status is itself protected. Keep the challenge and disclose only the
-  // retry state, never the authenticated status payload, while locked.
-  if(authRetrying() && server.method() == HTTP_GET && server.uri() == F("/status"))
-    server.send(401, F("application/json"), F("{\"auth\":\"retrying\"}"));
-  else server.send(401, F("text/html"), F("IoTaWatt-Login"));
+  server.send(401, F("text/html"), F("IoTaWatt-Login"));
 }
 
         // extract a parameter from authorization header String
@@ -437,6 +435,9 @@ static authLoad readPasswords(){
   // A lookup error counts as a legacy file: it can only lead to a lock.
   bool legacy = file || !noLegacyPassword();
   Choice choice = Settings::decide(slots.slot(0), slots.slot(1), AuthMarker::isSet(), legacy);
+  // Keep evidence of a real file across subsequent lookup failures. A
+  // failed lookup alone says nothing about whether a password was set.
+  const authLoad lookupFailure = authRetrying() ? authLogged : authUnreadable;
   String contents;
   switch(choice){
     case Choice::Locked:
@@ -446,24 +447,26 @@ static authLoad readPasswords(){
           State state = slots.slot(i).state;
           if(state == State::Valid || state == State::Unreadable) return authSlotUnreadable;
         }
-        return authLogged == authSlotUnreadable ? authSlotUnreadable : authUnreadable;
+        return lookupFailure;
       }
       return authLost;
-    // A retry must recover a password, never infer permission to open.
-    case Choice::Fresh: return authRetrying() ? authLost : authLoaded;
+    case Choice::Fresh:
+      // A vanished auth.txt that we actually opened is evidence of loss.
+      if(authLogged == authLegacyUnreadable) return authDamaged;
+      return authLogged == authSlotUnreadable ? authLost : authLoaded;
     case Choice::A: case Choice::B:
       if(!slots.read(choice == Choice::A ? 0 : 1, contents))
         return slots.ioError ? authSlotUnreadable : authDamaged;
       authMarkConfigured();                       // self-heal: a record exists
-      if(contents == F("disabled\n")) return authRetrying() ? authLost : authLoaded;
+      if(contents == F("disabled\n")) return authLogged == authSlotUnreadable ? authLost : authLoaded;
       break;
     case Choice::Migrate:
       // Never revive a stale auth.txt if the previously seen slots disappear.
       if(authLogged == authSlotUnreadable) return authLost;
-      if(!file) return authUnreadable;
+      if(!file) return lookupFailure;
       if(file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return authDamaged;
       contents = file.readString();
-      if(contents.length() != file.size()) return authUnreadable;
+      if(contents.length() != file.size()) return authLegacyUnreadable;
       file.close();
       break;
   }
@@ -537,7 +540,7 @@ void authLoadPwds(){
     if(!retry) log("Auth: credentials unreadable, access locked. Retrying.");
   }
   if(result == authDamaged) log("Auth: credential file damaged or missing, access locked. See README: locked credentials.");
-  if(result == authLost) log("Auth: a password was set but its record is gone, access locked. See README: locked credentials.");
+  if(result == authLost) log("Auth: cannot verify the current credential record, access locked. See README: locked credentials.");
   // B144: config may already have changed the Digest realm during the outage.
   if(result == authLoaded && retry && authRealm && authRealm[0] && strcmp(authRealm, deviceName)){
     delete[] deviceName;
@@ -556,17 +559,14 @@ void authNoCard(){
   log("Auth: no SD card and a password was set on this unit, access locked.");
 }
 
-        // USB serial console (physical access only): the exact line "auth clear" clears the
-        // flash "auth configured" marker and reloads. It is refused while a committed record
-        // is on the card (the marker would only come straight back), so it can reopen only a
-        // unit whose credential files are gone. See README: locked credentials.
-
+// USB serial console (physical access only): do not clear the marker if
+// a committed record exists or an SD error prevents ruling one out.
 static void authClearMarker(){
   if(hasSD){
     Settings::Slots slots(Settings::Auth);
-    for(int i : {0,1}) if(slots.slot(i).state == Settings::State::Valid){
-      Serial.println(F("auth marker kept: a credential record is on the SD card"));
-      log("Auth: serial clear refused: a credential record is on the SD card.");
+    if(slots.ioError || slots.newest() >= 0){
+      Serial.println(F("auth marker kept: credential slot valid or unreadable"));
+      log("Auth: serial clear refused: credential slot valid or unreadable.");
       return;
     }
   }

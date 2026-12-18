@@ -32,6 +32,7 @@ struct HostFileData {
   uint64_t size = 0;
   bool shortRead = false, failSeek = false, failSync = false;
   unsigned reads = 0, syncs = 0, backwardSeeks = 0;
+  unsigned failRead = 0;                          // one-based read to fail, including across reopens
   std::set<uint64_t> badSectors;                  // 512 B sectors that fail to read
   std::map<uint64_t, std::vector<uint8_t>> pages;
   std::function<void(uint64_t pos, uint8_t* out, size_t len)> generator;   // fills unwritten bytes
@@ -104,7 +105,8 @@ class File {
     if (!_d || _pos >= _d->size) return 0;
     size_t n = std::min<uint64_t>(len, _d->size - _pos);
     for (uint64_t s = _pos / 512; s * 512 < _pos + n; s++) if (_d->badSectors.count(s)) return -1;
-    _d->reads++;
+    ++_d->reads;
+    if (_d->failRead && _d->reads == _d->failRead) return -1;
     if (_d->shortRead && n) n--;
     _d->readAt(_pos, buf, n); _pos += n; return (int)n;
   }

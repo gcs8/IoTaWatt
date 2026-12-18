@@ -200,22 +200,60 @@ static uint32_t dispatchRetry(){
 
 static void test_transient_decision_table(){
   for(int a=0; a<NCASES; ++a) for(int b=0; b<NCASES; ++b)
-    for(int marker : {MErased, MSet}) for(bool legacy : {false, true}){
+    for(int marker=0; marker<NMARKERS; ++marker) for(bool legacy : {false, true})
+    for(bool slotFault : {false, true}){
       fresh(); putSlot(A, a); putSlot(B, b); putMarker(marker);
       if(legacy) legacyFile();
       auto want = oracle(a, b, marker, legacy).outcome;
-      // No proof that a now blank card or a disabled record is the same
-      // card we couldn't read. Only credentials can restore access.
-      if(want == "open") want = "locked";
-      hostReadFail = true;
+      if(slotFault){
+        // Zero-length and oversized files are classified without a read.
+        // A known oversize is terminal damage even if its peer fails I/O.
+        bool canRead = false, oversized = false;
+        for(auto d : {SD.data(A), SD.data(B)}) if(d && d->size){
+          d->badSectors.insert(0);
+          if(d->size > 1040) oversized = true;
+          else canRead = true;
+        }
+        if(!canRead) continue;
+        if(oversized){
+          TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+          TEST_ASSERT_TRUE(hostServices.empty());
+          continue;
+        }
+        // A slot was seen. Never reopen or migrate legacy credentials.
+        if(want == "open" || want == "PL") want = "locked";
+      } else hostReadFail = true;                  // lookup failed before seeing a slot
       auto first = boot();
       hostReadFail = false;
+      for(auto d : {SD.data(A), SD.data(B)}) if(d) d->badSectors.clear();
       TEST_ASSERT_EQUAL_STRING("locked", first.c_str());
       hostMillis += 5000;
       TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
       TEST_ASSERT_EQUAL_STRING(want.c_str(), outcome().c_str());
       TEST_ASSERT_FALSE(authRetrying());
     }
+}
+
+// With no flash marker, the failed slot read is the only evidence that
+// auth.txt has been superseded. Losing that slot must not revive PL.
+static void test_only_committed_slot_vanishes(){
+  for(bool reread : {false, true}){
+    fresh(); legacyFile(); putSlot(A, 8);
+    if(reread){
+      putSlot(B, 5);                              // staging peer permits selection of A
+      SD.data(A)->failRead = 3;                   // header + payload pass, slots.read fails
+    } else SD.data(A)->badSectors.insert(0);      // only slot, failed classification
+    unsigned writes = File::writes;
+    TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+    TEST_ASSERT_TRUE(authRetrying());
+    if(reread) TEST_ASSERT_EQUAL_UINT(3, SD.data(A)->reads);
+    TEST_ASSERT_FALSE(AuthMarker::isSet());
+    SD.remove(A);
+    hostMillis += 5000;
+    TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+    TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+    TEST_ASSERT_EQUAL_UINT(writes, File::writes);
+  }
 }
 
 static void test_retry_backoff_and_reboots(){
@@ -541,6 +579,25 @@ static void test_console_clear(){
   TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
 }
 
+static void test_console_clear_during_io_error(){
+  for(bool lookup : {false, true}){
+    fresh(); putMarker(MSet); putSlot(B, 8);
+    if(lookup) hostReadFail = true;
+    else SD.data(B)->badSectors.insert(0);        // no Valid peer to mask the failure
+    auto first = boot();
+    unsigned writes = hostFlashWrites;
+    Serial.input = "auth clear\n"; authConsole();
+    hostReadFail = false;
+    TEST_ASSERT_EQUAL_STRING("locked", first.c_str());
+    TEST_ASSERT_TRUE(AuthMarker::isSet());
+    TEST_ASSERT_EQUAL_UINT(writes, hostFlashWrites);
+    SD.remove(B);
+    hostMillis += 5000;
+    TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+    TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  }
+}
+
 // Neon r5 low: without a mounted card the command updates the cardless
 // state and never reads the (unmounted, here unreadable) volume.
 static void test_console_clear_without_card(){
@@ -583,12 +640,14 @@ int main(int, char**){
   RUN_TEST(test_decision_table);
   RUN_TEST(test_transient_decision_table);
   RUN_TEST(test_retry_backoff_and_reboots);
+  RUN_TEST(test_only_committed_slot_vanishes);
   RUN_TEST(test_unreadable_record_disappears);
   RUN_TEST(test_marker_records);
   RUN_TEST(test_marker_torn_writes_and_compaction);
   RUN_TEST(test_marker_damage_fails_closed);
   RUN_TEST(test_compaction_restores_calibration_on_write_failure);
   RUN_TEST(test_console_clear);
+  RUN_TEST(test_console_clear_during_io_error);
   RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);
   RUN_TEST(test_power_cuts);

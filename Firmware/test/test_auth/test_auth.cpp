@@ -115,7 +115,7 @@ static void test_retry_restores_digest_levels(void){
   TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
   requestAuth();
   TEST_ASSERT_EQUAL(401, server.responses.back().code);
-  TEST_ASSERT_EQUAL_STRING("{\"auth\":\"retrying\"}", server.responses.back().body.c_str());
+  TEST_ASSERT_EQUAL_STRING("IoTaWatt-Login", server.responses.back().body.c_str());
   TEST_ASSERT_FALSE(server.sentHeaders["WWW-Authenticate"].empty());
   server.reset(); server._uri = "/command"; requestAuth();
   TEST_ASSERT_EQUAL_STRING("IoTaWatt-Login", server.responses.back().body.c_str());
