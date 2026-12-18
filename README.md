@@ -230,7 +230,7 @@ Sampling and due services run first. With a signal, the loop checks the next
 crossing before each step and processes at most one sector per I/O or hash
 step. A single synchronous SD operation can still overrun the sampling window.
 Only when all active inputs report no voltage does the loop use up to 4096 bytes
-per step and space its probes 75 ms apart. Other results restore normal cadence.
+per step and space its probes 200 ms apart. Other results restore normal cadence.
 
 1. Choose `test` (scratch), `current` or `history`. No user-supplied SD paths.
    `GET /xfer/test` opens or creates the slot and returns JSON including `size`

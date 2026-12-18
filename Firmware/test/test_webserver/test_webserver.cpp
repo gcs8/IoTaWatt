@@ -2417,6 +2417,23 @@ static void test_xfer_admission(){
   Xfer::reply(c,200);
   TEST_ASSERT_TRUE(c.written.find("200 OK") != std::string::npos);
 }
+static void test_xfer_partial_progress(){
+  SD.reset(); webGuard = {};
+  TEST_ASSERT_TRUE(Xfer::boot());
+  HostClient c;
+  c.received = "X-IotaWatt-Request: 1\r\nContent-Length: 4096\r\n\r\n";
+  TEST_ASSERT_EQUAL(0,Xfer::take("PUT","/xfer/test/0",c));
+  for(auto* ch : chans) ch->_sampleFault = NoVoltage;
+  for(unsigned i=0; i<8; ++i){
+    TEST_ASSERT_TRUE(Xfer::probing());
+    Xfer::session->client.received.assign(512,'\0');
+    hostMillis += 1000;
+    Xfer::poll(micros()+5000,nullptr);
+  }
+  for(auto* ch : chans) ch->_sampleFault = SampleOK;
+  TEST_ASSERT_FALSE(Xfer::busy());
+  TEST_ASSERT_EQUAL(4096,SD.data(Xfer::path(Xfer::Test))->size);
+}
 static void test_xfer_put_sync(){
   SD.reset(); webGuard = {};
   TEST_ASSERT_TRUE(Xfer::boot());
@@ -2660,6 +2677,7 @@ int main(int, char**){
 #else
   RUN_TEST(test_xfer_resume);
   RUN_TEST(test_xfer_admission);
+  RUN_TEST(test_xfer_partial_progress);
   RUN_TEST(test_xfer_put_sync);
   RUN_TEST(test_xfer_live_resume);
   RUN_TEST(test_xfer_odd_tail);

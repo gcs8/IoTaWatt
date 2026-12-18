@@ -399,7 +399,7 @@ void poll(uint32_t deadline, const serviceBlock* queue){
       return;
     }
     if(!moved) return;
-    if(!session->used || session->phase != Session::Data) session->progress = millis();
+    session->progress = millis(); // including a partial read into the current block
     // Give the core a chance to advertise the newly freed RX window before
     // blocking on SPI. Keep even a continuously readable socket cooperative.
     yield();

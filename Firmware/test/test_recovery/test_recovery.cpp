@@ -27,7 +27,8 @@ static serviceBlock* serviceQueue;
 #define IOTAWATT_XFER
 namespace Xfer {
   static unsigned slices;
-  bool probing(){ return false; }
+  static bool quiet;
+  bool probing(){ return quiet; }
   bool busy(){ return true; }
   void poll(uint32_t, const serviceBlock*){ ++slices; }
 }
@@ -43,6 +44,14 @@ static void test_live_dispatch_priority(){
   loop();
   TEST_ASSERT_EQUAL(1,Xfer::slices);
   TEST_ASSERT_EQUAL(2,server.visits);
+  Xfer::quiet = true;
+  hostMicros = bingoTime;
+  loop();
+  TEST_ASSERT_EQUAL(200000,bingoTime-micros());
+  Xfer::quiet = false;
+  hostMicros = bingoTime;
+  loop();
+  TEST_ASSERT_LESS_THAN(5000,bingoTime-micros());
   inactive.active = serverAvailable = false;
   hostMicros = maxInputs = 0;
 }

@@ -51,7 +51,7 @@ void loop()
       // A missing VT costs a full crossing timeout on every visit. Only
       // slow the probes while *all* active inputs report NoVoltage. A
       // good reading or any other fault restores normal cadence at once.
-      if(Xfer::probing()) bingoTime = micros() + 75000;
+      if(Xfer::probing()) bingoTime = micros() + 200000;
 #endif
       if(nextChannel <= lastChannel) sampling = true;
       lastChannel = nextChannel;
