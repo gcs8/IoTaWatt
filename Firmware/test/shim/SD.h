@@ -23,16 +23,18 @@ class FatFile : public File {
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {
-    if (hostCard) {                       // a HostSdCard: one path walk, as SdFat's open does
-      bool stored = SD.data(path) || SD.isDir(path);
-      if (stored ? (flags & O_EXCL) : !(flags & O_CREAT)) { SD.exists(path); return false; }
-    } else {
-      if ((flags & O_EXCL) && SD.exists(path)) return false;
-      // SD.open(FILE_READ) also resolves root and implicit parent directories.
-      if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
+    if (hostCard) {                       // a HostSdCard: FatFile::open, one path walk with these flags
+      int oflag = (flags & O_ACCMODE) == O_RDWR ? HOST_O_RDWR : (flags & O_ACCMODE) == O_WRONLY ? HOST_O_WRONLY : HOST_O_RDONLY;
+      if (flags & O_CREAT) oflag |= HOST_O_CREAT;
+      if (flags & O_EXCL) oflag |= HOST_O_EXCL;
+      static_cast<File&>(*this) = SD.openCard(path, oflag, false);
+      _cluster = 0;
+      return bool(*this);
     }
-    // No O_AT_END: FatFile::open(O_RDWR) starts at 0 without walking the FAT.
-    static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ, false);
+    if ((flags & O_EXCL) && SD.exists(path)) return false;
+    // SD.open(FILE_READ) also resolves root and implicit parent directories.
+    if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
+    static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
     _cluster = 0;
     if (*this && (isDir() || seek(0))) return true;
     File::close();
@@ -73,9 +75,12 @@ class FatFile : public File {
       // FatFile.cpp:726 advances the cluster before the sector I/O.
       if (failNextBoundaryRead) { failNextBoundaryRead = false; return -1; }
     }
-    restorePosition(physical(pos));
+    uint32_t at = physical(pos);
+    restorePosition(at);
     int n = File::read(buf, len);
-    restorePosition(pos + (n > 0 ? n : 0));
+    uint32_t end = pos + (n > 0 ? n : 0);
+    links += advance(pos, end);
+    restorePosition(end);
     return n;
   }
   size_t write(const uint8_t* buf, size_t len) {
@@ -85,7 +90,9 @@ class FatFile : public File {
     restorePosition(at);
     size_t n = File::write(buf, len);
     // SdFat advances per completed chunk: a failed write returns 0 but keeps its progress.
-    restorePosition(staleAfterWrite ? pos : pos + (position() - at));
+    uint32_t end = pos + (position() - at);
+    if (staleAfterWrite) end = pos; else advance(pos, end);
+    restorePosition(end);
     staleAfterWrite = false;
     return n;
   }
@@ -97,12 +104,27 @@ class FatFile : public File {
     restorePosition(p->position);
   }
   uint32_t fileSize() const { return size(); }
-  // FatFile::close() is exactly one sync(): a failure leaves the dirty sector in the volume cache.
-  bool close() { bool ok = !*this || isDir() || sync(); release(); return ok; }
+  // FatFile::close() is exactly one sync(): a failure leaves the dirty sector in the volume cache. On a
+  // HostSdCard a directory's close() syncs the volume cache too (FatFile.cpp:104-109, :1228).
+  bool close() {
+    bool ok = !*this || (isDir() ? !hostCard || !handle() || !handle()->card || hostCard->sync(*handle()) : sync());
+    release();
+    return ok;
+  }
  private:
+  // Move the cursor across every cluster boundary a transfer from pos to end crossed: the boundary
+  // step above covers the first cluster only (a 64 KiB write crosses two). Returns the links stepped.
+  uint32_t advance(uint32_t pos, uint32_t end) {
+    if (end <= pos) return 0;
+    uint32_t n = (end - 1) / SD.clusterSize() - pos / SD.clusterSize();
+    _cluster += n * step;
+    return n;
+  }
   // IotaLog transfers one aligned record or header at a time. A bad cursor
   // must actually read or overwrite the wrong slot, not just increment stats.
+  // A HostSdCard handle has its own cluster cursor, as FatFile does: no second translation.
   uint32_t physical(uint32_t pos) const {
+    if (onCard()) return pos;
     return ((_cluster - first) / step) * SD.clusterSize() + pos % SD.clusterSize();
   }
   uint32_t _cluster = 0;

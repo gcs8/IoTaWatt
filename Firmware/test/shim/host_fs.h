@@ -92,19 +92,32 @@ std::vector<HostDirEntry> hostListDir(const std::string& path);
 
 // Opt-in SdFat-faithful card (host_sdfat.h). While hostCard is null every hook below is skipped and the
 // byte store above behaves exactly as before. A handle's state is shared by its copies, as fs::File's is.
-struct HostHandle { bool dirDirty = false, contiguous = false; uint32_t volume = 0; };
+// On a card the handle holds what FatFile holds: the size and first cluster it loaded from the directory
+// entry when it opened, its own position and cluster cursor, and where its entry lives.
+struct HostHandle {
+  bool card = false, dir = false, writable = false, dirDirty = false, contiguous = false;
+  uint32_t volume = 0, epoch = 0;
+  uint32_t dirCluster = 0, index = 0; uint8_t lfn = 0;  // m_dirCluster (and so m_dirSector), m_dirIndex, m_lfnOrd
+  uint32_t first = 0, cur = 0;                          // m_firstCluster, m_curCluster
+  uint64_t size = 0, pos = 0;                           // m_fileSize, m_curPosition
+};
+// SdFat's open flags (FsApiConstants.h with USE_FCNTL_H 0, as on the ESP8266).
+enum : int { HOST_O_RDONLY = 0x00, HOST_O_WRONLY = 0x01, HOST_O_RDWR = 0x02, HOST_O_AT_END = 0x04,
+             HOST_O_CREAT = 0x10, HOST_O_EXCL = 0x40 };
 struct HostCardHooks {
   virtual ~HostCardHooks() = default;
-  // atEnd: SDFS FILE_WRITE (O_AT_END) seeks to the end on open; FatFile::open(O_RDWR) does not.
-  virtual bool opened(HostFileData& d, HostHandle& h, bool created, bool atEnd, const std::string& path) = 0;
+  // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
+  virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created) = 0;
   virtual size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* buf, size_t len, bool& ok) = 0;
-  virtual int read(HostFileData& d, HostHandle& h, uint64_t pos, uint8_t* buf, size_t len) = 0;
-  virtual bool seek(HostFileData& d, HostHandle& h, uint64_t from, uint64_t to) = 0;
-  virtual bool sync(HostFileData& d, HostHandle& h) = 0;
-  virtual bool remove(HostFileData& d) = 0;
-  virtual bool rename(HostFileData& d, const std::string& to) = 0;
-  virtual bool mkdir(const std::string& path) = 0;
-  virtual bool exists(const std::string& path) = 0;     // FatVolume::exists: a path walk (reads, may evict)
+  virtual int read(HostHandle& h, uint64_t pos, uint8_t* buf, size_t len) = 0;
+  virtual bool seek(HostHandle& h, uint64_t from, uint64_t to) = 0;
+  virtual bool sync(HostHandle& h) = 0;                 // FatFile::sync; close() of a directory too
+  virtual uint32_t firstSector(const HostHandle& h) = 0;
+  // FatVolume: each walks the path first, so even a refused call reads (and may evict) sectors.
+  virtual bool remove(const std::string& path) = 0;
+  virtual bool rename(const std::string& from, const std::string& to) = 0;
+  virtual bool mkdir(const std::string& path) = 0;      // pFlag true, as SDFS calls it
+  virtual bool exists(const std::string& path) = 0;
   virtual bool rmdir(const std::string& path) = 0;
 };
 inline HostCardHooks* hostCard = nullptr;
@@ -114,21 +127,25 @@ class File {
  public:
   File() {}
   template<class Client> size_t sendAll(Client& client){ return client.write(*this); }
-  static File directory(const std::string& path) { File f; f._isDir = true; f._name = path; f._entries = hostListDir(path); return f; }
-  File(std::shared_ptr<HostFileData> d, bool writable, std::string name)
-    : _d(d), _writable(writable), _name(name), _pos(writable ? d->size : 0), _h(std::make_shared<HostHandle>()) {}
+  static File directory(const std::string& path, std::shared_ptr<HostHandle> h = nullptr) {
+    File f; f._isDir = true; f._name = path; f._entries = hostListDir(path); f._h = h; return f;
+  }
+  File(std::shared_ptr<HostFileData> d, bool writable, std::string name, std::shared_ptr<HostHandle> h = nullptr)
+    : _d(d), _writable(writable), _name(name), _pos(writable ? d->size : 0), _h(h ? h : std::make_shared<HostHandle>()) {
+    if (_h->card) _pos = _h->pos;
+  }
   HostHandle* handle() const { return _h.get(); }
   explicit operator bool() const { return (bool)_d || _isDir; }
   int read() { uint8_t b; return read(&b, 1) == 1 ? b : -1; }
   int read(uint8_t* buf, size_t len) {
     if (hostReadFail) return -1;                    // a card read error, as SDFS reports it
-    if (!_d || _pos >= _d->size) return 0;
-    size_t n = std::min<uint64_t>(len, _d->size - _pos);
+    if (!_d || _pos >= fileBytes()) return 0;
+    size_t n = std::min<uint64_t>(len, fileBytes() - _pos);
     for (uint64_t s = _pos / 512; s * 512 < _pos + n; s++) if (_d->badSectors.count(s)) return -1;
     ++_d->reads;
     if (_d->failRead && _d->reads == _d->failRead) return -1;
     if (_d->shortRead && n) n--;
-    if (hostCard && n) { int r = hostCard->read(*_d, *_h, _pos, buf, n); if (r > 0) _pos += r; return r; }
+    if (onCard() && n) { int r = hostCard->read(*_h, _pos, buf, n); if (r > 0) _pos += r; return r; }
     _d->readAt(_pos, buf, n); _pos += n; return (int)n;
   }
   size_t write(const uint8_t* buf, size_t len) {
@@ -141,7 +158,7 @@ class File {
     if (cutBytes >= 0) cutBytes -= len;
     if (hostSDSpace >= 0) { if ((int64_t)len > hostSDSpace) len = (size_t)hostSDSpace; hostSDSpace -= len; }
     if (len == 0) return 0;
-    if (hostCard) {                                 // SdFat: a failed write returns 0 but keeps its progress
+    if (onCard()) {                                 // SdFat: a failed write returns 0 but keeps its progress
       bool ok = false; _pos += hostCard->write(*_d, *_h, _pos, buf, len, ok);
       if (!ok) return 0;
       writes++; return len;
@@ -154,23 +171,23 @@ class File {
   bool seek(uint32_t pos) {
     if (!_d || _d->failSeek) return false;
     if (pos && pos < _pos) _d->backwardSeeks++;
-    if (hostCard && !hostCard->seek(*_d, *_h, _pos, pos)) return false;
+    if (onCard() && !hostCard->seek(*_h, _pos, pos)) return false;
     _pos = pos;
     return true;
   }
   uint32_t position() const { return (uint32_t)_pos; }
-  uint32_t size() const { return _d ? (uint32_t)_d->size : 0; }     // 32-bit, as on the device
-  int available() const { return _d && _pos < _d->size ? (int)std::min<uint64_t>(_d->size - _pos, 0x7fffffff) : 0; }
+  uint32_t size() const { return _d ? (uint32_t)fileBytes() : 0; }     // 32-bit, as on the device
+  int available() const { return _d && _pos < fileBytes() ? (int)std::min<uint64_t>(fileBytes() - _pos, 0x7fffffff) : 0; }
   String readString() { String s; int c; while((c = read()) >= 0) s += (char)c; return s; }   // Stream::readString
-  void flush() {}
+  void flush() { if (onCard() && _d) sync(); }     // SDFSFileImpl::flush() is FatFile::sync(), result dropped
   bool sync() {
     if (!_d) return false;
     _d->syncs++;
     if (_d->failSync || (failSyncAt >= 0 && failSyncAt-- == 0)) return false;
-    return !hostCard || hostCard->sync(*_d, *_h);
+    return !onCard() || hostCard->sync(*_h);
   }
-  void close() {                                    // SdFat close() is sync(), even on a read handle
-    if (hostCard && _d) hostCard->sync(*_d, *_h);
+  void close() {                                    // SdFat close() is sync(), even on a read handle or a directory
+    if (onCard() && (_d || _isDir)) hostCard->sync(*_h);
     _d.reset(); _isDir = false;
   }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
@@ -208,8 +225,16 @@ class File {
  protected:
   bool fileReadOnly() const { return _d && _d->readOnly; }
   void release() { _d.reset(); _isDir = false; }      // drop the handle without File::close()'s sync
-  uint32_t fileSector() const { return _d && _d->size ? _d->sector : 0; }
+  // FatFile::firstSector() is clusterStart(m_firstCluster): set by the first allocation, whatever the size.
+  uint32_t fileSector() const {
+    if (onCard()) return _d ? hostCard->firstSector(*_h) : 0;
+    return _d && _d->size ? _d->sector : 0;
+  }
   void restorePosition(uint32_t pos) { _pos = pos; }
+  // A HostSdCard handle sees the size its FatFile holds, not the byte store's (other handles' growth
+  // is not visible until it reopens).
+  bool onCard() const { return hostCard && _h && _h->card; }
+  uint64_t fileBytes() const { return onCard() ? _h->size : _d->size; }
  private:
   std::shared_ptr<HostFileData> _d;
   bool _isDir = false; std::vector<HostDirEntry> _entries; size_t _next = 0;
@@ -223,46 +248,60 @@ class SDClass {
  public:
   unsigned opens = 0;
   void (*onOpen)() = nullptr;
-  // atEnd = false is FatFile::open(O_RDWR): no O_AT_END seek (only the HostSdCard model can tell).
-  File open(const char* path, int mode = FILE_READ, bool atEnd = true) {
+  File open(const char* path, int mode = FILE_READ) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
     ++opens;
+    // SDFS "r" / "a+" (SDFS.h:234-253): O_RDONLY, or O_RDWR | O_CREAT | O_AT_END.
+    if (hostCard) return openCard(path, mode == FILE_WRITE ? HOST_O_RDWR | HOST_O_CREAT | HOST_O_AT_END : HOST_O_RDONLY, true);
     std::string p = norm(path);
-    if (isDir(p)) {
-      if (mode == FILE_WRITE || (hostCard && !hostCard->exists(p))) return File();
-      return File::directory(p);
-    }
+    if (isDir(p)) return mode == FILE_WRITE ? File() : File::directory(p);
     auto it = _files.find(p);
     if (mode == FILE_WRITE && it != _files.end() && it->second->readOnly) return File();
-    bool created = it == _files.end();
-    if (created) {
-      if (hostCard && mode != FILE_WRITE) hostCard->exists(p);   // the failed lookup still reads the card
+    if (it == _files.end()) {
       if (mode != FILE_WRITE || failCreate) return File();
       it = _files.emplace(p, std::make_shared<HostFileData>()).first;
     }
-    File f(it->second, mode == FILE_WRITE, p);
-    if (hostCard && !hostCard->opened(*it->second, *f.handle(), created, mode == FILE_WRITE && atEnd, p)) {
-      if (created) _files.erase(it);
-      return File();
-    }
-    return f;
+    return File(it->second, mode == FILE_WRITE, p);
   }
   File open(const String& path, int mode = FILE_READ) { return open(path.c_str(), mode); }
+  // Open through the HostSdCard: oflag is SdFat's (HOST_O_*). sdfs adds what SDFSImpl::open does first
+  // when creating (SDFS.cpp:53-66): mkdir of the parent directories, its result ignored.
+  File openCard(const char* path, int oflag, bool sdfs) {
+    std::string p = norm(path);
+    if (sdfs && (oflag & HOST_O_CREAT)) {
+      size_t slash = p.rfind('/');
+      if (slash != std::string::npos && slash != 0) mkdir(p.substr(0, slash).c_str());
+    }
+    auto it = _files.find(p);
+    bool writable = (oflag & 3) != HOST_O_RDONLY;
+    if (writable && it != _files.end() && it->second->readOnly) return File();
+    if (it == _files.end() && (oflag & HOST_O_CREAT) && failCreate) return File();
+    auto h = std::make_shared<HostHandle>();
+    bool created = false;
+    if (!hostCard->open(*h, p, oflag, created)) return File();
+    if (h->dir) return File::directory(p, h);
+    if (it == _files.end()) it = _files.emplace(p, std::make_shared<HostFileData>()).first;
+    return File(it->second, writable, p, h);
+  }
   bool exists(const char* path) {
-    std::string p = norm(path); bool known = _files.count(p) || _dirs.count(p);
-    if (hostCard) return hostCard->exists(p) && (known || p == "/");
-    return known;
+    std::string p = norm(path);
+    if (hostCard) return hostCard->exists(p);
+    return _files.count(p) || _dirs.count(p);
   }
   bool exists(const String& path) { return exists(path.c_str()); }
   bool mkdir(const char* path) {
     std::string p = norm(path);
-    if (hostCard && (isDir(p) || _files.count(p) || !hostCard->mkdir(p))) return false;
+    if (hostCard) {                               // SDFS mkdir is pFlag: missing parents are made too
+      if (!hostCard->mkdir(p)) return false;
+      for (std::string d = p; d.size() > 1; d = d.substr(0, d.rfind('/'))) _dirs.insert(d);
+      return true;
+    }
     _dirs.insert(p); return true;
   }
   bool rmdir(const char* path) {
     std::string p = norm(path);
-    if (hostCard && (!_dirs.count(p) || !list(p).empty() || !hostCard->rmdir(p))) return false;
-    return _dirs.erase(p) > 0;
+    if (hostCard && !hostCard->rmdir(p)) return false;
+    return _dirs.erase(p) > 0 || hostCard;
   }
   bool rmdir(const String& path) { return rmdir(path.c_str()); }
   bool isDir(const std::string& p) {
@@ -279,17 +318,22 @@ class SDClass {
   }
   bool mkdir(const String& path) { return mkdir(path.c_str()); }
   bool remove(const char* path) {
-    auto it = _files.find(norm(path));
-    if (hostCard && it != _files.end() && !hostCard->remove(*it->second)) return false;
-    return it != _files.end() && (_files.erase(it), true);
+    std::string p = norm(path);
+    if (hostCard) { if (!hostCard->remove(p)) return false; _files.erase(p); return true; }
+    return _files.erase(p) > 0;
   }
   bool remove(const String& path) { return remove(path.c_str()); }
   bool rename(const char* from, const char* to) {
     if (failRename) return false;
+    if (hostCard) {
+      std::string a = norm(from), b = norm(to);
+      if (!hostCard->rename(a, b)) return false;
+      auto it = _files.find(a);
+      if (it != _files.end()) { auto d = it->second; _files.erase(it); _files[b] = d; }
+      return true;
+    }
     auto it = _files.find(norm(from)); if (it == _files.end()) return false;
-    std::string target = norm(to);
-    if (hostCard && (_files.count(target) || isDir(target) || !hostCard->rename(*it->second, target))) return false;
-    auto d = it->second; _files.erase(it); _files[target] = d; return true;
+    auto d = it->second; _files.erase(it); _files[norm(to)] = d; return true;
   }
   void removePrefix(const char* prefix) {
     for (auto it = _files.begin(); it != _files.end();) it = it->first.rfind(prefix, 0) == 0 ? _files.erase(it) : std::next(it);

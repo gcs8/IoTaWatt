@@ -1,6 +1,6 @@
 // T3a: the SdFat-faithful card model (test/shim/host_sdfat.h), and IotaLog on it.
 // The model tests pin each SdFat rule the harness claims; the IotaLog tests are the scenarios that
-// P0-2, P0-5 and P1-1 build on.
+// P0-2, P0-5 and P1-1 build on. test_sdfat_diff checks the model against the real ESP8266SdFat.
 #include <unity.h>
 #include "host_iotawatt.h"
 #include "IotaLog.cpp"
@@ -151,7 +151,7 @@ static void test_full_and_read_only_cards(void){
 }
 
 // A card swapped under the running firmware: open handles keep the old card's geometry and write it
-// onto the new volume until something remounts.
+// onto the new volume, before a remount and after one (FatVolume::begin does not touch a FatFile).
 static void test_card_replaced_under_open_handle(void){
   HostSdCard card;
   TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
@@ -169,11 +169,14 @@ static void test_card_replaced_under_open_handle(void){
   TEST_ASSERT_EQUAL_UINT(2, card.counts.crossVolume);
   card.remount();
   TEST_ASSERT_FALSE(SD.exists("/iotawatt/a.log"));
+  putAt(f, 0, 3, 512);                           // the handle outlives the remount and still writes
+  TEST_ASSERT_TRUE(f.sync());
+  TEST_ASSERT_EQUAL_UINT(4, card.counts.crossVolume);
   card.replaceCard(old);
   card.remount();
   uint8_t b[1];
   SD.data("/iotawatt/a.log")->readAt(0, b, 1);
-  TEST_ASSERT_EQUAL_UINT8(1, b[0]);              // the original card never saw the second write
+  TEST_ASSERT_EQUAL_UINT8(1, b[0]);              // the original card never saw the later writes
 }
 
 // F-H15 / P0-2: once Current has wrapped it never grows, so its per-minute sync should not rewrite the
@@ -245,6 +248,8 @@ static void test_power_cut_between_data_and_directory(void){
       j = card.journal;
     }
     TEST_ASSERT_TRUE(j.size() >= 2);
+    // P0-2 must update the wrapped case: once wrapped puts hold Settings::NoTimestamp, the journal of
+    // a wrapped minute is data only (no trailing directory write). Keep the growth case as it is.
     TEST_ASSERT_EQUAL(HostSdCard::Dir, j.back().kind);
     TEST_ASSERT_EQUAL(HostSdCard::Data, j[j.size() - 2].kind);
     for(size_t k = 0; k <= j.size(); k++){
@@ -491,6 +496,35 @@ static void test_mkdir_lfn_and_cache_fill(void){
   TEST_ASSERT_EQUAL_UINT8(7, r[0]);
 }
 
+// Review #70 round 2, item 6: without a card a case-only rename keeps the new spelling, as before
+// the card hooks (erase the source, then resolve the target name).
+static void test_case_only_rename_without_card(void){
+  File f = SD.open("/File.log", FILE_WRITE);
+  f.write((const uint8_t*)"x", 1);
+  f.close();
+  TEST_ASSERT_TRUE(SD.rename("/File.log", "/FILE.LOG"));
+  std::vector<HostDirEntry> root = SD.list("/");
+  TEST_ASSERT_EQUAL_UINT(1, root.size());
+  TEST_ASSERT_EQUAL_STRING("FILE.LOG", root[0].name.c_str());
+}
+
+// Item 5 without a card: the shim's own FatFile cluster cursor follows a write across two clusters, so
+// the next write continues at the end instead of overwriting the second cluster.
+static void test_bulk_write_cursor_without_card(void){
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/bulk.log", O_RDWR | O_CREAT | O_EXCL));
+  std::vector<uint8_t> b(2 * SD.clusterSize(), 1);
+  TEST_ASSERT_EQUAL_UINT32(b.size(), f.write(b.data(), b.size()));
+  uint8_t m[256]; memset(m, 0x91, sizeof m);
+  TEST_ASSERT_EQUAL_UINT32(sizeof m, f.write(m, sizeof m));
+  TEST_ASSERT_EQUAL_UINT32(b.size() + sizeof m, f.fileSize());
+  uint8_t r[1];
+  SD.data("/bulk.log")->readAt(SD.clusterSize(), r, 1);
+  TEST_ASSERT_EQUAL_UINT8(1, r[0]);
+  SD.data("/bulk.log")->readAt(b.size(), r, 1);
+  TEST_ASSERT_EQUAL_UINT8(0x91, r[0]);
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_dirty_rules_and_sector_cache);
@@ -507,5 +541,7 @@ int main(int, char**){
   RUN_TEST(test_contiguous_handle_and_failed_allocation);
   RUN_TEST(test_write_progress_and_open_rdwr);
   RUN_TEST(test_mkdir_lfn_and_cache_fill);
+  RUN_TEST(test_case_only_rename_without_card);
+  RUN_TEST(test_bulk_write_cursor_without_card);
   return UNITY_END();
 }
