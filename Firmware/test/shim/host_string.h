@@ -3,6 +3,7 @@
 #include <string>
 #include <cstring>
 #include <cstdlib>
+#include <cstdint>
 #include <cstdio>
 #include <cctype>
 
@@ -45,7 +46,10 @@ class String {
   bool equalsIgnoreCase(const String& o) const { return strcasecmp(_s.c_str(), o._s.c_str()) == 0; }
   bool startsWith(const String& p) const { return _s.compare(0, p._s.size(), p._s) == 0; }
   bool endsWith(const String& p) const { return _s.size() >= p._s.size() && _s.compare(_s.size() - p._s.size(), p._s.size(), p._s) == 0; }
-  long toInt() const { return atol(_s.c_str()); }
+  long toInt() const { // ESP8266 atol saturates at signed 32-bit limits, even on an LP64 test host.
+    long v = strtol(_s.c_str(), nullptr, 10);
+    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : int32_t(v);
+  }
   float toFloat() const { return (float)atof(_s.c_str()); }
   String& operator+=(const String& o) { _s += o._s; return *this; }
   String& operator+=(const char* o) { if (o) _s += o; return *this; }

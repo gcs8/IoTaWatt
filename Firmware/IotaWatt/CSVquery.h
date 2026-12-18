@@ -114,8 +114,8 @@ class  CSVquery {
         void        buildField();
         bool        readEndpoint(IotaLogRecord* record, uint32_t key);
         void        printValue(const double value, const int8_t decimals);
-        time_t      nextGroup(time_t time, tUnits units, int32_t mult);
-        time_t      parseTimeArg(const String& timeArg);
+        uint32_t    nextGroup(uint32_t time, tUnits units, uint32_t mult);
+        uint32_t    parseTimeArg(const String& timeArg);
         int         parseInt(char** ptr);
 
 };

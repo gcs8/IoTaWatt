@@ -838,6 +838,24 @@ static void test_query_streaming_and_timeout_abort(void){
   TEST_ASSERT_TRUE(logged);
 }
 
+static void test_dst_unsigned_range(void){
+  for(uint32_t begin : {2147483647u, 2147483648u, 2208988800u, UINT32_MAX - 60}){
+    request({{"begin", std::to_string(begin)}, {"end", std::to_string(begin + 60)}});
+    handleDSTtest();
+    auto& r = server.responses.back();
+    TEST_ASSERT_EQUAL_INT(200, r.code);
+    TEST_ASSERT_TRUE(r.body.rfind("UTC " + std::to_string(begin) + ",", 0) == 0);
+    TEST_ASSERT_TRUE(r.body.find("\r\nUTC " + std::to_string(begin + 60) + ",") != std::string::npos);
+    TEST_ASSERT_EQUAL_INT(2, std::count(r.body.begin(), r.body.end(), '\n'));
+  }
+  for(const char* bad : {"", "-1", "+1", "42x", "4294967296", "9"}){
+    request({{"begin", bad}, {"end", "8"}}); handleDSTtest();
+    TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+    request({{"begin", "10"}, {"end", bad}}); handleDSTtest();
+    TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
+  }
+}
+
 // ---- InfluxDB v1 reconfiguration (here, not in test_uploaders: that suite replaces operator
 // new/delete to count heap use, which hides allocation mismatches from AddressSanitizer) ----
 // B63: a new configuration with a retention policy freed the old one with delete instead of
@@ -2319,6 +2337,7 @@ int main(int, char**){
   RUN_TEST(test_password_not_string);
   RUN_TEST(test_directory_listing);
   RUN_TEST(test_query_streaming_and_timeout_abort);
+  RUN_TEST(test_dst_unsigned_range);
   RUN_TEST(test_influxdb_v1_reconfig_retention);
   RUN_TEST(test_user_login_gets_data_only);
   RUN_TEST(test_wifi_change_and_scan);
