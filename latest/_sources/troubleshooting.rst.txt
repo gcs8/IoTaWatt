@@ -107,7 +107,13 @@ slot next to a missing or unfinished peer, or missing slots while the flash
 marker is set locks every authenticated route (including the password page) so
 SD damage never fails open.
 
-Recovery requires physical access:
+If the log says ``Auth: credentials unreadable, access locked. Retrying.``,
+leave the files in place. The unit retries after 5 seconds, then 30 seconds,
+then every 5 minutes. Protected routes still return HTTP 401 during retries.
+If an unreadable slot disappears, the unit stays locked rather than opening
+access or importing an older ``auth.txt``.
+
+Recovery from damaged or missing credentials requires physical access:
 
 1. Power off the unit and put the SD card in a computer. Image the card first
    if you need its data.
@@ -121,8 +127,8 @@ Recovery requires physical access:
    credentials. With no auth files present it opens like a new unit. Set an
    admin password immediately.
 
-``auth clear`` refuses to clear the marker while a valid auth slot exists on
-the card (replying ``auth marker kept``) and cannot unlock damaged slots.
+``auth clear`` replies ``auth marker kept`` if a slot is valid or an I/O error
+prevents checking the mounted card. Clearing the marker cannot unlock damaged slots.
 
 Web pages and HTTP errors
 -------------------------

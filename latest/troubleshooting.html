@@ -216,7 +216,12 @@ ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
 slot next to a missing or unfinished peer, or missing slots while the flash
 marker is set locks every authenticated route (including the password page) so
 SD damage never fails open.</p>
-<p>Recovery requires physical access:</p>
+<p>If the log says <code class="docutils literal notranslate"><span class="pre">Auth:</span> <span class="pre">credentials</span> <span class="pre">unreadable,</span> <span class="pre">access</span> <span class="pre">locked.</span> <span class="pre">Retrying.</span></code>,
+leave the files in place. The unit retries after 5 seconds, then 30 seconds,
+then every 5 minutes. Protected routes still return HTTP 401 during retries.
+If an unreadable slot disappears, the unit stays locked rather than opening
+access or importing an older <code class="docutils literal notranslate"><span class="pre">auth.txt</span></code>.</p>
+<p>Recovery from damaged or missing credentials requires physical access:</p>
 <ol class="arabic simple">
 <li><p>Power off the unit and put the SD card in a computer. Image the card first
 if you need its data.</p></li>
@@ -230,8 +235,8 @@ Enter once and type it again).</p></li>
 credentials. With no auth files present it opens like a new unit. Set an
 admin password immediately.</p></li>
 </ol>
-<p><code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> refuses to clear the marker while a valid auth slot exists on
-the card (replying <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">kept</span></code>) and cannot unlock damaged slots.</p>
+<p><code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> replies <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">kept</span></code> if a slot is valid or an I/O error
+prevents checking the mounted card. Clearing the marker cannot unlock damaged slots.</p>
 </section>
 <section id="web-pages-and-http-errors">
 <h2>Web pages and HTTP errors<a class="headerlink" href="#web-pages-and-http-errors" title="Link to this heading"></a></h2>
