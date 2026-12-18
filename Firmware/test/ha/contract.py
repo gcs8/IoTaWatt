@@ -1,0 +1,131 @@
+"""Replay the native capture over loopback, never against a configured device."""
+
+from base64 import urlsafe_b64encode
+from collections import defaultdict, deque
+from datetime import UTC, datetime
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import sys
+from threading import Thread
+import unittest
+from unittest.mock import patch
+from urllib.parse import unquote
+from urllib.request import parse_http_list, parse_keqv_list
+
+import httpx
+from iotawattpy import Connection, Iotawatt
+
+
+class CaptureServer(HTTPServer):
+    def __init__(self, path):
+        self.rows = defaultdict(deque)
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            self.rows[row["url"]].append(row)
+        super().__init__(("127.0.0.1", 0), Replay)
+
+
+class Replay(BaseHTTPRequestHandler):
+    server: CaptureServer
+
+    def do_GET(self):
+        url = unquote(self.path)
+        rows = self.server.rows[url]
+        if not rows:
+            self.send_error(404)
+            return
+        row = rows[0]
+        if row["status"] == 401 and "Authorization" in self.headers:
+            # 0.3.0 starts a fresh Digest exchange per request. Verify that
+            # httpx used this route's challenge, not just any auth header.
+            scheme, _, fields = self.headers["Authorization"].partition(" ")
+            auth = parse_keqv_list(parse_http_list(fields))
+            challenge = parse_keqv_list(parse_http_list(row["challenge"].removeprefix("Digest ")))
+            if (scheme != "Digest" or auth.get("uri") != self.path or
+                    any(auth.get(k) != challenge[k] for k in ("nonce", "realm", "qop"))):
+                self.send_error(403)
+                return
+            row = rows[1]
+        elif row["status"] == 200 and len(rows) > 1:
+            rows.popleft()  # the next poll sees the next device clock
+        self.send_response(row["status"])
+        self.send_header("Content-Type", row["type"])
+        if row["challenge"]:
+            self.send_header("WWW-Authenticate", row["challenge"])
+        if "hash" in row:
+            self.send_header("X-configSHA256", row["hash"])
+        self.end_headers()
+        self.wfile.write(row["body"].encode())
+
+
+class Contract(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        server = CaptureServer(capture)
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.host = f"127.0.0.1:{server.server_port}"
+        self.http = await self.enterAsyncContext(httpx.AsyncClient(trust_env=False))
+
+    async def test_midnight(self):
+        # The library exposes config only via its general Digest transport.
+        config = await Connection(self.http, self.host).get(
+            f"http://{self.host}/config.txt", "admin", "fixture")
+        config.raise_for_status()
+        self.assertEqual([r.status_code for r in config.history], [401])
+        self.assertEqual(config.headers["X-configSHA256"],
+                         urlsafe_b64encode(sha256(config.content).digest()).decode())
+        hub = Iotawatt("fixture", self.host, self.http, "admin", "fixture",
+                       integratedInterval="d", includeLifetimeSensors=True)
+        self.assertTrue(await hub.connect())
+        for now, daily, lifetime, interval, since in (
+            ("2026-11-22T23:59:30", 595, 595, 5, "2026-11-22T23:59:00"),
+            ("2026-11-23T00:00:30", 5, 605, 10, "2026-11-22T23:59:30"),
+        ):
+            with patch("iotawattpy.iotawatt.datetime") as clock:
+                clock.now.return_value = datetime.fromisoformat(now).replace(tzinfo=UTC)
+                await hub.update()
+            # A constant 600 W load and a doubled output. Only the daily
+            # accumulator resets; the last interval spans midnight.
+            expected = {"input_0": ("Input_Volts", "Volts", 120, None, False, False)}
+            for key, name, scale in (("input_1", "Input_Main", 1),
+                                     ("output_Double", "Output_Double", 2)):
+                expected[key] = (name, "Watts", 600 * scale, None, False, False)
+                expected[key + "_total_energy"] = (
+                    name + ".wh", "WattHours", daily * scale, now[:10] + "T00:00:00", True, False)
+                expected[key + "_lifetime_energy"] = (
+                    name + ".wh_lifetime", "WattHours", lifetime * scale, "2026-11-22T23:00:00", False, True)
+                expected[key + "_energy"] = (
+                    name + ".wh_last", "WattHours", interval * scale, since, False, False)
+            sensors = hub.getSensors()["sensors"]
+            self.assertEqual(sensors.keys(), expected.keys())
+            for key, (identity, *state) in expected.items():
+                sensor = sensors[key]
+                self.assertEqual(sensor.getSensorID(), "AABBCCDDEEFF_" + identity)
+                self.assertEqual([sensor.getUnit(), sensor.getValue(), sensor.getBegin(),
+                                  sensor.getFromStart(), sensor.getLifetime()], state, key)
+
+    async def test_missing_group(self):
+        # The client has no missing option. Point only its current select at
+        # two groups straddling log start; it consumes the first returned row.
+        async def window(request):
+            if "select" in request.url.params:
+                request.url = request.url.copy_merge_params(
+                    {"begin": "1795388370", "end": "1795388430", "missing": policy})
+
+        self.http.event_hooks["request"].append(window)
+        for policy, values in (("zero", [0, 0, 0]), ("skip", [120, 600, 1200])):
+            hub = Iotawatt("fixture", self.host, self.http, "admin", "fixture",
+                           includeTotalSensors=False, includeNonTotalSensors=False)
+            await hub.update()
+            sensors = hub.getSensors()["sensors"]
+            self.assertEqual([sensors[k].getValue() for k in ("input_0", "input_1", "output_Double")], values)
+
+
+if __name__ == "__main__":
+    capture = Path(sys.argv.pop(1))
+    unittest.main()

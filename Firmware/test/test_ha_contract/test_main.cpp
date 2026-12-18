@@ -1,0 +1,135 @@
+// Record the real routes, including CSVquery, SD file serving and Digest challenges.
+#include <unity.h>
+#include <fstream>
+#define CORE_3_0                             // exercise the real request hook
+#define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
+#include "host_auth_deps.h"
+#include "IotaLog.cpp"
+#include "IotaScript.cpp"
+#include "timeRules.cpp"
+#include "utilities.cpp"
+#include "jsonSplit.cpp"                       // JsonSummary: the config+1 upload reads the device name
+#include "xurl.cpp"
+#include "splitstr.cpp"
+#include "iotaInputChannel.cpp"
+#include "uploaders/Uploader.cpp"
+#include "uploaders/influxBase.cpp"
+#include "uploaders/influxDB_uploader.cpp"
+#include "CSVquery.cpp"
+#include "webGuard.cpp"
+#include "auth.cpp"
+#include "webServer.cpp"
+#include "messageFile.h"
+#include "webui.cpp"
+
+void setUp() {}
+void tearDown() {}
+static std::ofstream capture;
+
+static void get(std::string url, int expected = 200){
+  server.reset();
+  webGuard = {};
+  auto split = url.find('?');
+  server._uri = url.substr(0, split).c_str();
+  while(split != std::string::npos){
+    auto eq = url.find('=', split + 1);
+    auto next = url.find('&', eq);
+    server.argv[url.substr(split + 1, eq - split - 1)] = url.substr(eq + 1, next - eq - 1);
+    split = next;
+  }
+  handleRequest();
+  TEST_ASSERT_EQUAL_MESSAGE(1, server.responses.size(), url.c_str());
+  const auto& r = server.responses.front();
+  TEST_ASSERT_EQUAL_MESSAGE(expected, r.code, url.c_str());
+  const auto& body = !r.body.empty() ? r.body : !server.content.empty() ? server.content : server.client().written;
+  TEST_ASSERT_FALSE_MESSAGE(body.empty(), url.c_str());
+  if(server.client().headerDone) TEST_ASSERT_TRUE(server.client().finalChunk);
+  if(capture.is_open()){
+    JsonDocument row;
+    row["url"] = url;
+    row["status"] = r.code;
+    row["type"] = r.type;
+    row["challenge"] = server.sentHeaders["WWW-Authenticate"];
+    if(url == "/config.txt" && expected == 200)
+      row["hash"] = server.sentHeaders["X-configSHA256"];
+    row["body"] = body;
+    serializeJson(row, capture);
+    capture << '\n';
+  }
+}
+
+static void record_poll(){
+  static IotaInputChannel* channels[2];
+  inputChannel = channels;
+  maxInputs = 2;
+  for(int i = 0; i < 2; ++i){
+    channels[i] = new IotaInputChannel(i);
+    channels[i]->_vmult = 1;
+    channels[i]->_type = i ? channelTypePower : channelTypeVoltage;
+    channels[i]->_name = charstar(i ? "Main" : "Volts");
+    channels[i]->active(true);
+  }
+  const char config[] = R"({"device":{"name":"IotaWatt"},"outputs":[{"name":"Double","units":"Watts","script":"@1+@1"}]})";
+  auto file = SD.create(IOTA_CONFIG_PATH);
+  file->size = sizeof(config)-1;
+  file->writeAt(0, (const uint8_t*)config, file->size);
+  ConfigFile active;
+  TEST_ASSERT_TRUE(active.open(configSource()));
+  memcpy(configSHA256, active.hash, sizeof configSHA256);
+  JsonDocument doc;
+  TEST_ASSERT_FALSE(deserializeJson(doc, config));
+  delete outputs;
+  outputs = new ScriptSet(doc["outputs"].as<JsonArray>());
+  integrations = new ScriptSet();
+  Current_log.begin(IOTA_CURRENT_LOG_PATH);
+  constexpr uint32_t start = 1795388400; // 2026-11-22 23:00 UTC
+  IotaLogRecord r;
+  for(unsigned sec = 0; sec <= 3630; sec += 5){
+    r.UNIXtime = start + sec;
+    r.logHours = sec / 3600.0;
+    r.accum1[0] = 120 * r.logHours;
+    r.accum1[1] = r.accum2[1] = 600 * r.logHours;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+  }
+  hostUTC = hostLocalTime = start + 3570;
+  wifiConnectTime = start;
+  channels[1]->_lastPhase = 0;
+  statRecord.accum1[0] = 120;
+  statRecord.accum2[0] = 60;
+  statRecord.accum1[1] = statRecord.accum2[1] = 600;
+  adminH1 = new uint8_t[16]{};
+  get("/config.txt", 401);
+  get("/status?wifi=yes", 401);
+  delete[] adminH1;
+  adminH1 = nullptr;
+  get("/config.txt");
+  get("/status?wifi=yes");
+  get("/status?inputs=yes&outputs=yes");
+  get("/query?show=series");
+  get("/status?datalogs=yes");
+  const std::string wh = "/query?select=[time.iso,Main.wh.d3,Double.wh.d3]&begin=";
+  const std::string current = "/query?select=[Volts.volts,Main.watts,Double.watts]";
+  for(int day = 0; day < 2; ++day){
+    hostUTC = hostLocalTime = start + 3570 + day * 60;
+    get(current + "&begin=s-30s&end=s&group=30s");
+    get("/query?select=[time.iso,Main.wh,Double.wh]&begin=d&end=s&group=all");
+    get(wh + "1795388400&end=s&group=all");
+    get(wh + (day ? "2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z" :
+                    "2026-11-22T23:59:00Z&end=2026-11-22T23:59:30Z") + "&group=all");
+  }
+  for(auto policy : {"zero", "skip"})
+    get(current + "&begin=1795388370&end=1795388430&group=30s&missing=" + policy);
+}
+
+int main(){
+  setenv("TZ", "UTC", 1);
+  tzset();
+  UNITY_BEGIN();
+  if(auto path = getenv("IOTA_HA_CAPTURE")){
+    capture.exceptions(std::ios::badbit | std::ios::failbit);
+    capture.open(path);
+  }
+  RUN_TEST(record_poll);
+  if(capture.is_open()) capture.close();
+  return UNITY_END();
+}
