@@ -50,6 +50,8 @@ jobs:
           done
       - name: Compile bare-board benchmarks (build only, no artifacts)
         run: pio run -e core3_bench -e core3_bench_160
+      - name: Compile time-warp firmware (build only, no artifacts)
+        run: pio run --project-conf test/timewarp.ini -e core3_timewarp
       - name: Host unit tests (sanitizers, real core OTA finalization)
         run: |
           # The host OTA suite signs this image with a disposable test key.

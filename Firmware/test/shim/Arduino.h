@@ -10,7 +10,8 @@
 typedef uint8_t byte;
 typedef bool boolean;
 inline uint64_t hostMillis = 0;                    // tests advance this
-inline uint32_t millis() { return hostMillis; }
+inline uint32_t hostMillisOffset = 0;              // same clock in tests and linked libraries
+inline uint32_t millis() { return hostMillis + hostMillisOffset; }
 inline uint64_t micros64() { return hostMillis * 1000; }
 inline uint32_t hostMicros = 0;                    // tests advance this across the 71.58-min wrap
 inline uint32_t micros() { return hostMicros; }
