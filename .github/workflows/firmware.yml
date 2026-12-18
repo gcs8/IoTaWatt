@@ -37,6 +37,17 @@ jobs:
             args+=(--tag "$GITHUB_REF_NAME")
           fi
           python3 -B scripts/make_release.py --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/unsigned" "${args[@]}"
+      - name: Check device stack, recursion and compiler warnings
+        shell: bash
+        env:
+          PLATFORMIO_BUILD_FLAGS: -fstack-usage -fcallgraph-info
+          LC_ALL: C
+        run: |
+          for target in core3 core3_160; do
+            log="$RUNNER_TEMP/$target.log"
+            pio run -e "$target" 2>&1 | tee "$log"
+            python3 scripts/device_check.py "$target" "$log"
+          done
       - name: Compile bare-board benchmarks (build only, no artifacts)
         run: pio run -e core3_bench -e core3_bench_160
       - name: Host unit tests (sanitizers, real core OTA finalization)
