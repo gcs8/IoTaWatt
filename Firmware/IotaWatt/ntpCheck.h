@@ -5,8 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define NTP_UNIX_OFFSET 2208988800UL        // NTP epoch (1900) to UNIX epoch (1970), = SECONDS_PER_SEVENTY_YEARS
-
 /*******************************************************************************************************
  * ntpServerName(index, configured, dhcp, nDhcp, out, outLen) - which time server to ask this time
  *

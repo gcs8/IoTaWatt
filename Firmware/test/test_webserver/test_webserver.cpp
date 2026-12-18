@@ -656,7 +656,7 @@ static void test_time_status_and_rotation(){
   webGuard = {};
   hostTime.source = TimePolicy::Ntp2;
   hostTime.ahead = true;
-  hostTime.step = {hostUTC, -3600, TimePolicy::Ntp2, hostMillis + TimePolicy::week};
+  hostTime.step = {hostUTC, TimePolicy::Ntp2, -3600, hostMillis + TimePolicy::week};
   request({{"stats", ""}}); handleStatus();
   auto data = lastJson();
   auto stats = data["stats"];

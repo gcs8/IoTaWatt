@@ -68,13 +68,12 @@ static void udp_recv(udp_pcb*, decltype(onPacket) cb, void*){ onPacket=cb; }
 static int udp_send(udp_pcb*, pbuf*){ return 0; }
 static void udp_remove(udp_pcb*){ onPacket=nullptr; }
 #define IOTAWATT_BUILD_UTC 1797033600UL
-#define IOTAWATT_BUILD_UNTIL 2743804800UL
 static int rotations;
 static bool rotateLogs(uint32_t){ ++rotations; return true; }
 namespace Boot { static bool low; bool rtcLow(){ return low; } void setRtcLow(bool v){ low = v; } }
 #include "timeServices.cpp"
 
-static uint32_t ntpOf(uint64_t unixTime){ return (uint32_t)(unixTime + NTP_UNIX_OFFSET); }
+static uint32_t ntpOf(uint64_t unixTime){ return (uint32_t)(unixTime + TP::ntpUnixOffset); }
 
 static std::string pick(uint32_t i, const char* cfg, const uint32_t* dhcp, int n, uint8_t expectSource, size_t outLen = 80){
   char out[256]; memset(out, 'X', sizeof out);
@@ -249,6 +248,17 @@ static void test_pcf_holdover(){
   TEST_ASSERT_TRUE(timeValid && !RTCrunning);
 }
 
+static void reply(ip_addr_t server, uint32_t epoch, uint32_t fraction = 0){
+  dns(nullptr, &server, cookie); timeSync(nullptr);
+  TEST_ASSERT_TRUE(onPacket != nullptr);
+  packet.data[0] = 0x24; packet.data[1] = 1;
+  memcpy(packet.data+24, packet.data+40, 8);
+  uint32_t tx[] = {htonl(ntpOf(epoch)), htonl(fraction)};
+  memcpy(packet.data+40, tx, sizeof tx);
+  onPacket(nullptr, &pcb, &packet, &server, 123);
+  timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
+}
+
 static void test_dns_timeout_and_sync(){
   hostMillis = 2000; rtcSampleMs = millis(); rtcSample = 0;
   timeValid = false; clocks = ClockState{}; Wire.nack = true;
@@ -265,33 +275,80 @@ static void test_dns_timeout_and_sync(){
   hostMillis += 3000; timeSync(nullptr);
   TEST_ASSERT_TRUE(!onPacket && !timeValid);
   hostMillis += 5000; timeSync(nullptr);
-  auto reply = [&](uint32_t epoch, uint8_t flags = 0x24, uint8_t stratum = 1){
-    dns(nullptr, &server, cookie); timeSync(nullptr);
-    TEST_ASSERT_TRUE(onPacket != nullptr);
-    packet.data[0] = flags; packet.data[1] = stratum;
-    memcpy(packet.data+24, packet.data+40, 8);
-    uint32_t tx = htonl(ntpOf(epoch));
-    memcpy(packet.data+40, &tx, 4); memset(packet.data+44, 0, 4);
-    onPacket(nullptr, &pcb, &packet, &server, 123);
-    timeSync(nullptr); TEST_ASSERT_TRUE(!onPacket);
-  };
-  const uint32_t rollover = uint32_t(0 - NTP_UNIX_OFFSET);
-  reply(rollover); TEST_ASSERT_FALSE(timeValid);        // zero transmit time
-  hostMillis += 5000; timeSync(nullptr); reply(rollover + 3);
-  TEST_ASSERT_FALSE(timeValid);                         // era 1 with 2026 build
+  reply(server, 2085978496u);                           // all-zero transmit timestamp
+  TEST_ASSERT_FALSE(timeValid || clocks.collecting);
   Current_log.open = History_log.open = false;          // A6: failed logs never gate time
-  hostMillis += 5000; timeSync(nullptr); reply(1800000000);
-  TEST_ASSERT_FALSE(timeValid);
-  server = 2;
-  hostMillis += 5000; timeSync(nullptr); reply(1800000005);
+  hostMillis += 5000; timeSync(nullptr); reply(server, 2085978512u); // era 1, wire seconds 16
+  TEST_ASSERT_FALSE(timeValid);                         // one observation isn't enough
+  hostMillis += 5000; timeSync(nullptr); reply(2, 2085978517u);
   TEST_ASSERT_TRUE(timeValid && ntpSynced && !RTCrunning);
-  TEST_ASSERT_EQUAL_UINT32(1800000005, UTCtime());
+  TEST_ASSERT_EQUAL_UINT32(2085978517u, UTCtime());
   TEST_ASSERT_EQUAL_UINT(TP::Ntp2, timeStatus().source);
   Current_log.open = History_log.open = true;
   Current_log.key = UTCtime() + 500;
   timeSync(nullptr); TEST_ASSERT_TRUE(timeStatus().ahead);
   Current_log.key = 0;
   timeSync(nullptr); TEST_ASSERT_FALSE(timeStatus().ahead);
+}
+
+static void restartClock(){
+  hostMillis = 2000; clocks = {}; ntp = {}; rtcSample = rtcSampleMs = 0;
+  timeValid = ntpSynced = RTCrunning = Boot::low = false;
+}
+
+static void test_ntp_boundary_pairs(){
+  // Two IPs straddle the NTP wrap, signed Unix limit and end of RTC range.
+  for(uint32_t edge : {2085978496u, 2147483648u, 4102444800u}){
+    restartClock(); Wire = {};
+    timeSync(nullptr); reply(1, edge - 5, 0x80000000u);
+    TEST_ASSERT_FALSE(timeValid);
+    hostMillis += 5000; timeSync(nullptr); reply(2, edge, 0x80000000u);
+    TEST_ASSERT_TRUE(timeValid && ntpSynced && timeStatus().source == TP::Ntp2);
+    TEST_ASSERT_EQUAL_UINT32(edge, UTCtime());
+    TEST_ASSERT_EQUAL_UINT64(hostMillis + 500, millisAtUTCTime(edge + 1));
+    TEST_ASSERT_EQUAL(edge < 4102444800u, Wire.stoppedWrite);
+    TEST_ASSERT_FALSE(Boot::low);
+  }
+}
+
+static void test_rtc_boundary_restart(){
+  for(uint32_t edge : {2085978496u, 2147483648u, 4102444800u}){
+    restartClock(); Wire = {};
+    TEST_ASSERT_TRUE(rtc.begin());
+    for(unsigned n = 2; n > 0; --n){
+      TEST_ASSERT_TRUE(rtc.adjust(DateTime(edge - n)));
+      TEST_ASSERT_TRUE(checkRTC()); hostMillis += 1000;
+    }
+    TEST_ASSERT_TRUE(timeValid && RTCrunning);
+    TEST_ASSERT_EQUAL_UINT32(edge, UTCtime());
+    if(edge == 4102444800u){
+      TEST_ASSERT_EQUAL_HEX8(0x99, Wire.reg[9]);
+      TEST_ASSERT_FALSE(rtc.adjust(DateTime(edge)));
+      // PCF8523 rolls 99 -> 00 with no century bit. Simulate Jan 1.
+      Wire.reg[3] = Wire.reg[4] = Wire.reg[5] = Wire.reg[9] = 0;
+      Wire.reg[6] = Wire.reg[8] = 1;
+      TEST_ASSERT_FALSE(checkRTC());
+      TEST_ASSERT_TRUE(timeValid && !RTCrunning);
+      restartClock();
+      TEST_ASSERT_FALSE(checkRTC()); TEST_ASSERT_FALSE(timeValid);
+      disciplineRTC(edge, hostMillis, true);
+      TEST_ASSERT_FALSE(Boot::low); // do not mark a write the RTC can't store
+      timeSync(nullptr); reply(1, edge + 1);
+      hostMillis += 5000; timeSync(nullptr); reply(2, edge + 6);
+      TEST_ASSERT_TRUE(timeValid && ntpSynced && !RTCrunning);
+      TEST_ASSERT_EQUAL_UINT32(edge + 6, UTCtime());
+      TEST_ASSERT_EQUAL_HEX8(0, Wire.reg[9]);
+    } else {
+      TEST_ASSERT_TRUE(rtc.adjust(DateTime(edge)));
+      TEST_ASSERT_TRUE(checkRTC());
+      restartClock(); // restart with no network
+      TEST_ASSERT_TRUE(checkRTC()); hostMillis += 1000;
+      TEST_ASSERT_TRUE(rtc.adjust(DateTime(edge + 1)));
+      TEST_ASSERT_TRUE(checkRTC());
+      TEST_ASSERT_TRUE(timeValid && RTCrunning && !ntpSynced);
+      TEST_ASSERT_EQUAL_UINT32(edge + 1, UTCtime());
+    }
+  }
 }
 
 static void test_single_then_independent_probe(){
@@ -494,5 +551,7 @@ int main(int, char**){
   RUN_TEST(test_rotation_drift_and_outages);
   RUN_TEST(test_low_provenance_and_offline_slew);
   RUN_TEST(test_dispute_revisits_pool);
+  RUN_TEST(test_ntp_boundary_pairs);
+  RUN_TEST(test_rtc_boundary_restart);
   return UNITY_END();
 }
