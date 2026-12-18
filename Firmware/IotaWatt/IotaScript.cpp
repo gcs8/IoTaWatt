@@ -393,7 +393,10 @@ double Script::runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* new
 }
 
 double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
-  return evaluate(_tokens, oldRec, newRec, Units);
+  trace(T_Script, T_ScriptRun);
+  double result = evaluate(_tokens, oldRec, newRec, Units);
+  trace(T_Script, T_ScriptDone);
+  return result;
 }
 
 double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){

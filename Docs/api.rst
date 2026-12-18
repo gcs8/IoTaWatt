@@ -100,8 +100,8 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
   ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
   healthy channels.
-* ``outputs``. Array of ``name``, ``units``, and ``value`` (``null`` in safe
-  mode tier 1).
+* ``outputs``. Array of ``name``, ``units``, and ``value``. Restricted mode
+  suppresses evaluation (``null``) only after a script fault.
 * ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
   hotspot gateway IP), ``channel``, ``RSSI``, and ``mac``.
 * ``datalogs``. Array of ``id`` (``Current``, ``History``, integrators),

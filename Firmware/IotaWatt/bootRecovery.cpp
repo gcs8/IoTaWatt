@@ -3,6 +3,9 @@
 #endif
 #include "bootLedger.h"
 #include "monotonic.h"
+#include "webGuard.h"
+
+WebGuard webGuard;
 
 namespace Boot {
 Ledger ledger;
@@ -50,31 +53,59 @@ void begin(uint8_t reason, const char* build){
   ledger = known ? slots[slot] : Ledger{};
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
-  ledger.begin(reason, known);
+  const uint8_t start = traceStart(RTC_USER_MEM + 96);
+  traceUnion last;
+  last.traceWord = RTC_USER_MEM[96 + ((start + 31) % 32)];
+  ledger.begin(reason, known, last.mod == T_Script && last.id != T_ScriptDone);
   if(known && strncmp(previous.build, build, sizeof previous.build - 1) != 0){
     // A replacement image gets a fresh trial, but keep the reset reason and consumed tag.
     ledger.tier = Normal;
     ledger.failures = ledger.streak = 0;
+    ledger.reserved[1] = 0;
   }
   strncpy(ledger.build, build, sizeof ledger.build - 1);
   ledger.build[sizeof ledger.build - 1] = 0;
-  ledger.priorTrace = traceStart(RTC_USER_MEM + 96);
+  ledger.priorTrace = start;
   ledger.minHeap = ESP.getFreeHeap();
   ledger.minBlock = ESP.getMaxFreeBlockSize();
   progress = {};
+  webGuard = {};
   restarting = false;
   save();
 }
 
-void recorded(){ progress.record(monotonicMillis()); }
+// Sample in loop context, not the supervisor. No allocation or message log
+// on the critical path. A reboot that didn't help must not start a loop:
+// rearm each policy only after a full good interval, not a boot-time spike.
+static void checkHeap(bool afterWrite){
+  if(ledger.intent != None) return; // do not modify an in-flight update receipt
+  const uint32_t heap = ESP.getFreeHeap(), block = ESP.getMaxFreeBlockSize();
+  const uint32_t now = millis();
+  ledger.minHeap = min(ledger.minHeap, heap);
+  ledger.minBlock = min(ledger.minBlock, block);
+  webGuard.sample(heap, block, now);
+  if(now - webGuard.poll.since >= 30000){
+    if(!webGuard.poll.low) ledger.clear(Ledger::HeapHeld);
+    else if(!ledger.held(Ledger::HeapHeld)) return restart(Heap);
+  }
+  if(now - webGuard.ota.since >= 30 * Progress::minute){
+    if(!webGuard.ota.low) ledger.clear(Ledger::FragmentHeld);
+    else if(afterWrite && !webGuard.poll.shed && !ledger.held(Ledger::FragmentHeld))
+      restart(Fragmentation);
+  }
+}
+
+void recorded(){
+  progress.record(monotonicMillis());
+  if(!restarting) checkHeap(true);
+}
 
 void dispatched(){
   uint64_t now = monotonicMillis();
   bool changed = progress.dispatch(ledger, now);
   if(!restarting && (changed || now - ledger.uptime() >= 1000)){
-    ledger.minHeap = min(ledger.minHeap, uint32_t(ESP.getFreeHeap()));
-    ledger.minBlock = min(ledger.minBlock, uint32_t(ESP.getMaxFreeBlockSize()));
-    save();
+    checkHeap(false);
+    if(!restarting) save();
   }
 }
 
@@ -99,7 +130,7 @@ void planUpdate(const UpdateIntent& record){
 }
 
 bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
-  if(snapshot.intent != Update || !snapshot.valid() || snapshot.reserved[0] != ~snapshot.reserved[1]) return false;
+  if(snapshot.intent != Update || !snapshot.valid() || !snapshot.updatePair()) return false;
   uint32_t words[sizeof record / 4];
   volatile uint32_t* src = RTC_USER_MEM + 64;
   for(size_t i=0; i<sizeof words/4; ++i) words[i] = src[i];

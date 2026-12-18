@@ -126,7 +126,8 @@ static void test_watchdog_feed(void){
   TEST_ASSERT_TRUE_MESSAGE(hostLog.empty(), "SYS watchdog must not enter the message log");
   Boot::begin(Boot::Software, "test");
   TEST_ASSERT_EQUAL_UINT(Boot::DataStall, Boot::ledger.lastTag);
-  TEST_ASSERT_EQUAL_UINT(1, Boot::ledger.streak);
+  TEST_ASSERT_EQUAL_UINT(0, Boot::ledger.streak);
+  TEST_ASSERT_EQUAL_UINT(1, Boot::ledger.restarts(Boot::DataStall));
   if( ! was) wdt->detach();
 }
 

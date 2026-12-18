@@ -74,6 +74,8 @@ inline uint8_t traceStart(const volatile uint32_t* ring){
 #define T_influx1 32       // influxDB_uploader
 #define T_integrator 33    // Integrator class  
 #define T_Script 34
+#define T_ScriptRun 40      // T_Script ID: evaluation, not config or streaming
+#define T_ScriptDone 41
 #define T_Scriptset 35
 #define T_uploaderRegistry 36
 

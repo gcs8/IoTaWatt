@@ -49,14 +49,17 @@ struct WebGuardClient {
 };
 
 struct WebGate {
-  bool shed = false, recovering = false;
+  bool shed = false, low = false, sampled = false;
   uint32_t since = 0;
   void sample(bool enough, uint32_t now){
-    if(!enough){ shed = true; recovering = false; }
-    else if(shed){
-      if(!recovering){ since = now; recovering = true; }
-      if(now - since >= WEB_GUARD_RECOVER_MS) shed = false;
-    }
+    const bool pressure = !enough;
+    // One good observation breaks a pressure streak immediately, even
+    // though admission waits for three good seconds before reopening.
+    if(!sampled || low != pressure) since = now;
+    sampled = true;
+    low = pressure;
+    if(low) shed = true;
+    else if(now - since >= WEB_GUARD_RECOVER_MS) shed = false;
   }
 };
 
@@ -66,12 +69,19 @@ struct WebGuard {
   uint32_t refusedFast = 0;
   uint32_t lastLogMs = 0;
   bool     logged = false;
-  WebGate heavy, poll;
+  WebGate heavy, poll, ota;
+  uint32_t lastSample = 0;
   void sample(uint32_t heap, uint32_t block, uint32_t now){
+    // Don't bridge an unobserved interval (e.g. a long synchronous handler).
+    if(now - lastSample > 10000) poll.sampled = ota.sampled = false;
+    lastSample = now;
+    ota.sample(block >= 8192, now);
     poll.sample(heap >= WEB_GUARD_MIN_HEAP && block >= WEB_GUARD_POLL_BLOCK, now);
     heavy.sample(heap >= WEB_GUARD_HEAVY_HEAP && block >= WEB_GUARD_MIN_BLOCK, now);
   }
 };
+
+extern WebGuard webGuard;
 
 webGuardCost   webRequestCost(const char* uri, bool stats = false);
 webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP = 0, bool charge = true, uint32_t block = UINT32_MAX);

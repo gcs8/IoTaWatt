@@ -84,8 +84,6 @@ bool authenticate(authLevel level){
 
     /* handleRequest - basic gatekeeper to administrate authorization */
 
-WebGuard webGuard;                      // overload guard state (webGuard.h)
-
         // Refuse a request with 503 when the guard says so; log the refusals at most once a minute.
 
 static void webGuardLog(){
@@ -1645,7 +1643,7 @@ void handleStatus(){
       if(!out.object()) return;
       out.field(F("name"), script->name());
       out.field(F("units"), script->getUnits_P());
-      if(Boot::ledger.tier == Boot::Restricted) out.field(F("value"), nullptr);
+      if(Boot::ledger.suppressOutputs()) out.field(F("value"), nullptr);
       else out.field(F("value"), script->run(nullptr, &statRecord));
       out.close('}');
       script = script->next();

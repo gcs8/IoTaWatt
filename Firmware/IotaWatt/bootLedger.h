@@ -5,7 +5,7 @@
 namespace Boot {
 // ESP8266 SDK reset reasons (user_interface.h). A tag applies to a software restart only.
 enum Reason : uint8_t { PowerOn, HardwareWDT, Exception, SoftWDT, Software, Wake, External };
-enum Tag : uint8_t { None, Admin, Update, Wifi, Calendar, DataStall, Heap, Http, Supervisor };
+enum Tag : uint8_t { None, Admin, Update, Wifi, Calendar, DataStall, Heap, Http, Supervisor, Fragmentation };
 enum Tier : uint8_t { Normal, Restricted, QueryTrial, UploadTrial };
 enum Phase : uint8_t { Probation, Healthy };
 
@@ -34,7 +34,7 @@ struct Ledger {
   uint8_t failures;
   uint8_t priorTrace;
   uint32_t uptimeMs, minHeap, minBlock;
-  uint32_t uptimeHigh, rtcLowMarker, wifiBackoff, reserved[2]; // zero-initialized spares in schema 1
+  uint32_t uptimeHigh, rtcLowMarker, wifiBackoff, reserved[2];
   uint32_t crc;
 
   uint64_t uptime() const { return (uint64_t(uptimeHigh) << 32) | uptimeMs; }
@@ -61,26 +61,45 @@ struct Ledger {
     return failures ? 30U << (failures - 1) : 30;
   }
 
-  void begin(uint8_t reset, bool known){
+  // Schema 1: three saturating byte counters and recovery latches. The high
+  // byte of each word stays zero: they can never mimic an OTA checksum pair.
+  enum Flag : uint32_t { ScriptFault = 1, HeapHeld = 2, FragmentHeld = 4 };
+  bool updatePair() const { return reserved[0] == ~reserved[1]; }
+  uint8_t restarts(Tag tag) const {
+    if(tag < DataStall || tag > Http || updatePair()) return 0;
+    return reserved[0] >> (8 * (tag - DataStall));
+  }
+  bool held(Flag flag) const { return !updatePair() && (reserved[1] & flag); }
+  void clear(Flag flag){ reserved[1] &= ~flag; }
+  bool suppressOutputs() const { return tier == Restricted && held(ScriptFault); }
+
+  void begin(uint8_t reset, bool known, bool inScript = false){
     if(!known || reset == PowerOn){
       // Do not let a stale but valid second slot win on the next warm reset.
       uint32_t gen = generation;
       *this = {};
       generation = gen;
     }
+    // planUpdate borrows both words. Old builds could also carry the pair
+    // forward after consuming the intent. Never interpret it as restart data.
+    if(updatePair()) reserved[0] = reserved[1] = 0;
     reason = reset;
     lastTag = reset == Software ? intent : None;
-    // Consecutive planned radio restarts are not crash streaks. Reuse a
-    // CRC-covered spare without changing the RTC slot layout.
+    // Consecutive planned radio restarts are not crash streaks.
     if(lastTag != Wifi) wifiBackoff = 0;
     else if(wifiBackoff < 5) wifiBackoff++;
     intent = None;
+    if(lastTag >= DataStall && lastTag <= Http && restarts(lastTag) != UINT8_MAX)
+      reserved[0] += 1U << (8 * (lastTag - DataStall));
+    if(lastTag == Heap) reserved[1] |= HeapHeld;
+    if(lastTag == Fragmentation) reserved[1] |= FragmentHeld;
     bool fault = reset == HardwareWDT || reset == Exception || reset == SoftWDT ||
-                 (reset == Software && (lastTag >= DataStall || (lastTag == None && phase == Probation)));
+                 (reset == Software && (lastTag == None || lastTag == Supervisor));
     if(known && fault){
       if(streak < UINT8_MAX) streak++;
       if(trial() && failures < 5) failures++;
       if(trial() || streak >= 3) tier = Restricted;
+      if(tier == Restricted && inScript) reserved[1] |= ScriptFault;
     }
     phase = Probation;
     uptimeHigh = uptimeMs = 0;
@@ -109,7 +128,10 @@ struct Progress {
   }
 
   void advance(Ledger& state){
-    if(state.tier == Restricted) state.tier = QueryTrial;
+    if(state.tier == Restricted){
+      state.clear(Ledger::ScriptFault);
+      state.tier = QueryTrial;
+    }
     else if(state.tier == QueryTrial) state.tier = UploadTrial;
     else if(state.tier == UploadTrial){
       state.tier = Normal;

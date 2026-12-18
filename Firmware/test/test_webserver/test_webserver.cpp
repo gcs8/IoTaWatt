@@ -285,7 +285,12 @@ static void test_previous_boot_stats(){
 }
 
 static void test_recovery_routes(){
-  Boot::ledger.tier = Boot::Restricted;
+  statRecord.accum1[1] = 900;
+  statRecord.accum1[2] = 0;
+  Boot::begin(Boot::PowerOn, "test");
+  for(unsigned i = 0; i < 32; ++i) RTC_USER_MEM[96 + i] = i;
+  RTC_USER_MEM[127] |= (T_Script << 8) | (T_ScriptDone << 16);
+  for(int i = 0; i < 3; ++i) Boot::begin(Boot::Exception, "test");
   for(auto path : {"/query", "/feed/data.json", "/feed/list.json", "/data.csv"}){
     request({{"download", "yes"}}); server._uri = path; handleRequest();
     TEST_ASSERT_EQUAL_INT(503, server.responses.at(0).code);
@@ -296,6 +301,16 @@ static void test_recovery_routes(){
   TEST_ASSERT_TRUE(d["stats"]["safe_mode"].as<bool>());
   TEST_ASSERT_EQUAL_INT(3, d["inputs"].size());
   TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
+  TEST_ASSERT_TRUE(d["outputs"][0]["value"] == 900);
+  // A fault *during* evaluation, then an unrelated warm boot, must not
+  // execute the script again until a trial. Ring wraps at slot 31.
+  RTC_USER_MEM[127] = 31 | (T_Script << 8) | (T_ScriptRun << 16);
+  Boot::begin(Boot::SoftWDT, "test");
+  RTC_USER_MEM[127] = 31;
+  Boot::begin(Boot::External, "test");
+  request({{"outputs", ""}}); server._uri = "/status"; handleRequest();
+  d = lastJson();
+  TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
   TEST_ASSERT_TRUE(d["outputs"][0]["value"].isNull());
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
   TEST_ASSERT_EQUAL_INT(403, server.responses.at(0).code);
@@ -304,6 +319,8 @@ static void test_recovery_routes(){
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
   TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
   TEST_ASSERT_EQUAL_UINT(Boot::QueryTrial, Boot::ledger.tier);
+  request({{"outputs", ""}}); server._uri = "/status"; handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["outputs"][0]["value"] == 900);
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   Boot::ledger.tier = Boot::Normal;
   hasSD = false;

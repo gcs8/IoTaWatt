@@ -76,16 +76,27 @@ Safe mode after recurring resets
 
 Watchdog and exception resets log the reset reason and trace and resume booting
 instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
-failed boots and recovery tiers:
+crash streaks and recovery tiers. Exceptions, hardware and software watchdog
+resets, supervisor restarts and unplanned software restarts count as crashes.
+A stalled data log, sustained heap pressure and stuck HTTP requests have
+separate restart counts. They neither add to the streak nor fail a trial.
+
+The web server sheds load before a low-memory restart. Free heap below 6,000
+bytes or a largest free block below 2,048 bytes must persist for 30 seconds
+(restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
+the unit can instead restart just after a successful data log write to restore
+update headroom (tag 9). Each policy waits for an equally long recovery before
+it can trigger again, so persistent pressure alone cannot cause a reboot loop.
 
 * **Tier 0 (Normal).** All services enabled. Ten minutes of continuous healthy
   progress clears the crash streak.
-* **Tier 1 (Restricted).** Entered after three consecutive failed boots.
+* **Tier 1 (Restricted).** Entered after three crashes without recovery.
   Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
   pages, and signed firmware updates stay available. Uploaders pause (still
   honoring stop/remove), ``/query`` and ``/feed/*`` return HTTP 503 with
-  ``Retry-After``, and ``/status?outputs`` retains output names and units with
-  ``null`` values.
+  ``Retry-After``, and ``/status?outputs`` continues to report values unless
+  the reset trace points to a script fault. In that case only the values
+  become ``null`` until the query trial.
 * **Tier 2 (Query trial).** Entered automatically after 30 healthy minutes in
   Restricted mode. Re-enables queries for a 10-minute trial.
 * **Tier 3 (Uploader trial).** Entered after 10 healthy minutes in tier 2.

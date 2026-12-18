@@ -23,8 +23,9 @@ the right.
 * Power inputs report damped ``Watts`` and power factor (``Pf``) when power is
   sufficient.
 * Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
-  Hz, PF). In safe mode tier 1 (Restricted), output names and units remain
-  present with ``null`` values so integrations keep their entity definitions.
+  Hz, PF). Tier 1 (Restricted) keeps reporting output values unless the reset
+  trace indicates a script fault. In that case names and units remain present
+  with ``null`` values until the query trial.
 
 If an input has an active sampling fault, ``/status?inputs`` includes
 ``sample_fault`` (omitted when healthy):
