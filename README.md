@@ -221,7 +221,10 @@ no pipelining, chunked encoding or `Expect: 100-continue`. Keep headers after
 the request line within 1024 bytes. Authenticate before streaming a large body.
 The endpoint owns one socket at a time and shares the heavy request budget
 with queries. Other HTTP work waits for the chunk, not the whole transfer.
-Use smaller chunks for shorter monitoring gaps. On 503 back off for at least
+With a signal, the loop services one sector at a time. When every active
+input reports no voltage, it uses up to four sectors per I/O and leaves 75 ms
+between voltage probes during an admitted transfer. Any other result restores
+normal sampling. Use smaller chunks for shorter monitoring gaps. On 503 back off for at least
 one second. An idle body times out after 5 seconds, a request after 90.
 
 1. Choose `test` (scratch), `current` or `history`. No user-supplied SD paths.
@@ -238,7 +241,7 @@ one second. An idle body times out after 5 seconds, a request after 90.
    Use the same alignment and chunk limits. Send `X-IotaWatt-SHA256` with
    the expected lowercase hex digest of this range. Require 200 and the same
    `sha256` in the reply. A mismatch returns 422. Replies also report session
-   minimum free `heap`, cumulative sector `writeUs`, maximum single sector
+   minimum free `heap`, cumulative sector `writeUs`, maximum single block
    `maxWriteUs`, and final `syncUs`. An unaligned tail or failed verification
    requires inspection; `POST /xfer/test/discard` removes only that staging
    file. Never discard a slot containing the only copy.

@@ -10,6 +10,7 @@ namespace Xfer {
   extern bool imported;
   bool boot();
   bool busy();
+  bool probing();
   void poll();
 }
 #define LIVE_CURRENT (Xfer::imported ? IMPORT_CURRENT : IOTA_CURRENT_LOG_PATH)

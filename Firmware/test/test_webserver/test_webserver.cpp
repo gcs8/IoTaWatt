@@ -2277,11 +2277,18 @@ static int transfer(const char* method, const char* url, const char* headers = "
   uint32_t start = t.offset;
   while(!rc && t.file.curPosition() < t.offset) rc = t.advance();
   uint8_t buf[512]{};
-  while(!rc && sectors--) rc = t.sector(buf);
+  while(!rc && sectors--) rc = t.block(buf,sizeof buf);
   return t.close(rc ? rc : 408,start);
 }
 static void test_xfer_resume(){
   Current_log.end(); History_log.end(); SD.reset(); webGuard = {};
+  for(auto* ch : chans) ch->_sampleFault = NoVoltage;
+  TEST_ASSERT_TRUE(Xfer::noSignal());
+  chans[1]->_sampleFault = SampleOK;
+  TEST_ASSERT_FALSE(Xfer::noSignal());
+  chans[1]->_sampleFault = SpiBusy;
+  TEST_ASSERT_FALSE(Xfer::noSignal());
+  for(auto* ch : chans) ch->_sampleFault = SampleOK;
   TEST_ASSERT_TRUE(Xfer::boot());
   const char* len = "Content-Length: 512\r\n";
   hostAdminResult = false;

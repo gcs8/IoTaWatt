@@ -47,6 +47,12 @@ void loop()
       samplePower(nextChannel, 0);
       ESP.wdtFeed();
       bingoTime = lastCrossUs + (int(frequency) > 25 ? 500000 / int(frequency) - 2000 : 6333);
+#ifdef IOTAWATT_XFER
+      // A missing VT costs a full crossing timeout on every visit. Only
+      // slow the probes while *all* active inputs report NoVoltage. A
+      // good reading or any other fault restores normal cadence at once.
+      if(Xfer::probing()) bingoTime = micros() + 75000;
+#endif
       if(nextChannel <= lastChannel) sampling = true;
       lastChannel = nextChannel;
     }

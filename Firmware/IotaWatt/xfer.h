@@ -126,20 +126,20 @@ struct Transfer {
     uint32_t goal = min(offset, file.curPosition() + 65536u);
     return goal <= file.curPosition() || (file.seekSet(goal) && file.curPosition() == goal) ? 0 : 500;
   }
-  int sector(uint8_t* buf){
-    if(!left || file.curPosition() != offset) return 500;
+  int block(uint8_t* buf, uint32_t count){
+    if(!count || count % Sector || count > left || file.curPosition() != offset) return 500;
     if(writing){
       uint32_t start = micros();
-      if(file.write(buf,Sector) != Sector) return 500;
+      if(file.write(buf,count) != count) return 500;
       uint32_t took = micros()-start;
       writeUs += took;
       maxWrite = max(maxWrite,took);
     } else {
-      if(file.read(buf,Sector) != int(Sector)) return 500;
-      hash.update(buf,Sector);
+      if(file.read(buf,count) != int(count)) return 500;
+      hash.update(buf,count);
     }
-    offset += Sector;
-    left -= Sector;
+    offset += count;
+    left -= count;
     if(file.curPosition() != offset) return 500;
     if(left) return 0;
     if(writing){
@@ -172,6 +172,13 @@ struct Transfer {
   }
 };
 
+static bool noSignal(){
+  for(int i = 0; i < maxInputs; ++i){
+    if(inputChannel[i]->isActive() && inputChannel[i]->_sampleFault != NoVoltage) return false;
+  }
+  return true;
+}
+
 #ifndef IOTAWATT_HOST_TEST
 // The server gives up the socket after the request line. No nested calls
 // to handleClient(), no whole-body Strings, and no blocking readBytes().
@@ -182,13 +189,15 @@ struct Session {
   uint32_t started = millis(), progress = started, start = 0, low = ESP.getFreeHeap();
   bool headers = true;
   size_t used = 0;
-  uint8_t buf[1024]; // header scratch, reused for one SD sector
+  static constexpr size_t HeaderLimit = 1024;
+  uint8_t buf[2048]; // same budget as multipart, reused for headers and sector I/O
+  uint32_t count = 0;
 
   int step(){
     low = min(low, ESP.getFreeHeap());
     if(millis()-started >= 90000 || millis()-progress >= 5000 || !client.connected()) return 408;
     if(headers){
-      while(client.available() && used < sizeof buf){
+      while(client.available() && used < HeaderLimit){
         int ch = client.read();
         if(ch < 0) break;
         buf[used++] = ch;
@@ -201,22 +210,24 @@ struct Session {
           return code;
         }
       }
-      return used == sizeof buf ? 400 : 0;
+      return used == HeaderLimit ? 400 : 0;
     }
     if(tx.file.curPosition() < tx.offset){
       progress = millis();
       return tx.advance();
     }
+    // Use multi-sector SD commands only when there is no signal to sample.
+    if(!used) count = min(tx.left, noSignal() ? uint32_t(sizeof buf) : Sector);
     if(tx.writing){
       if(!client.available()) return 0;
-      int n = client.read(buf+used,Sector-used);
+      int n = client.read(buf+used,count-used);
       if(n <= 0) return 408;
       used += n;
-      if(used != Sector) return 0;
+      if(used != count) return 0;
       used = 0;
     }
     progress = millis();
-    return tx.sector(buf);
+    return tx.block(buf,count);
   }
   void finish(int code){
     code = tx.close(code,start);
@@ -237,6 +248,7 @@ struct Session {
 };
 static std::unique_ptr<Session> session;
 bool busy(){ return bool(session); }
+bool probing(){ return busy() && !session->headers && session->tx.left && noSignal(); }
 bool take(const String& method, const String& url, WiFiClient& client){
   if(busy() || url.length() > 64 || method.length() > 4 ||
      ESP.getFreeHeap() < WEB_GUARD_HEAVY_HEAP || ESP.getMaxFreeBlockSize() < WEB_GUARD_MIN_BLOCK) return false;
