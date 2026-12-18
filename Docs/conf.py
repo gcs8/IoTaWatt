@@ -22,7 +22,7 @@
 import os
 
 project = u'Steadfast'
-copyright = u'2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; Steadfast changes © 2026 gcs8'
+copyright = u'2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8'
 author = u'Bob Lemaire'
 
 version = os.environ.get('DOCS_VERSION', 'latest')   # set by CI: the release tag, or 'latest'

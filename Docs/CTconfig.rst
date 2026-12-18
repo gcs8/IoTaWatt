@@ -30,8 +30,8 @@ The 3.5mm connectors plug into any of the 14 input channels on the IotaWatt.
 The only additional recommendation is that all of the CTs be oriented 
 the same way with respect to current flow.  
 Most CTs have an arrow or other marking to aid in consistent orientation. 
-Not to worry, in the event some end up backward, IoTaWatt will still work, 
-will tell you which ones appear to be backward, and provides a way to correct virtually.
+If you install any CTs backward, Steadfast still works.
+It flags CTs that appear reversed and lets you correct their orientation in software.
 
 You can find more detailed information about physical installation of CTs 
 in the `CT Basics <CTbasics.html>`_ section.
@@ -107,7 +107,7 @@ next to each, a brief description will appear. They are explained below:
     correctly, obviating the need to physically reverse it.
     Doing so can be safer and/or easier, especially with solid core CTs. 
     While merely convenient for single-phase systems, correct orientation 
-    is a necessity in three-phase installations because the IoTaWatt 
+    is a necessity in three-phase installations because Steadfast
     cannot automatically sense a reversed CT and correct for it.
 
 Press Save to finish.
@@ -115,14 +115,14 @@ Press Save to finish.
 
 That's it.  The screen returns to the complete list of inputs where you 
 can add more channels or change the configuration of existing inputs. 
-Each time you press save, the new configuration is sent to IoTaWatt 
-and the changes take effect immediately. If the CTs are installed 
-and connected, you will can see the power displayed in the 
+Each time you press Save, Steadfast applies the new configuration
+immediately. If the CTs are installed and connected, you can see
+the power readings on the
 Input Channel `Status screen <status.html>`_.
 
 When you have configured all of the CTs connected to the IoTaWatt, 
 basic configuration is complete.
-Click the Status button to see the IoTaWatt in action.
+Click the Status button to see Steadfast in action.
 
 The following additional information may provide guidance for more advanced installations.
 

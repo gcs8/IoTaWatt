@@ -96,7 +96,7 @@ This is an important point, because in order to measure real-power,
 what your meter measures and what you pay for, it's necessary to also have
 a reference voltage on that circuit.
 
-IoTaWatt supports multiple voltage references, but as a practical
+Steadfast supports multiple voltage references, but as a practical
 matter, you only need one to measure any of the three circuits 
 described above.
 
@@ -126,7 +126,7 @@ factors, we don't know yet.
 
 So what we do is just install
 the CTs with opposite orientation, `configure them <CTconfig.html>`_, and 
-look at the status display of the IoTaWatt.  If reversed,
+look at the Steadfast status display.  If reversed,
 they will show a ↺ symbol. To correct this, you can do one of two things.
 
 - Reverse the wall transformer in its socket.
