@@ -566,7 +566,14 @@ int IotaLog::recover(){
 					// A foreign serial may fit a shorter padded ring. A genuine
 					// drop must be a possible capacity with no data in padding.
 					uint32_t drop = lap - next;
-					if(drop < minimum || drop > slots || lap % drop) continue;
+					if(drop > slots){
+						// The neighbour itself may be several laps stale. Check
+						// one slot further before discarding a one-slot new lap.
+						uint32_t beyond = lapAt(i + 2);
+						if(beyond > lap) continue;
+						drop = lap - beyond;
+					}
+					if(drop && (drop < minimum || drop > slots || lap % drop)) continue;
 					uint32_t eof = lapAt(slots - 1);
 					if(eof != UINT32_MAX && eof % slots == 0) continue;
 				}

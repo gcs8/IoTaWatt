@@ -1454,9 +1454,9 @@ static void test_delayed_ack_only_confirms_the_landed_sample(){
 // copy (its home still holds the previous lap), or itself a stale lap.
 // Use the write order, not the recovered bounds, as the query oracle.
 static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
-                           bool quarantine = false, int n = 1024){
+                           bool quarantine = false, int n = 1024, int wrap = 813){
   SD.reset();
-  const int wrap = 813, first = 6*n + wrap, last = first + n - 1;
+  const int first = 6*n + wrap, last = first + n - 1;
   auto file = SD.create(IOTA_CURRENT_LOG_PATH);
   file->size = 1024 * 256;
   auto sample = [](int serial){
@@ -1515,8 +1515,8 @@ static void test_foreign_at_lap_pivot(){
   foreignCurrent({481}, {});
 }
 static void test_foreign_at_edges(){
-  // Two displacements also fit a seemingly legal 1023-slot padded ring.
-  foreignCurrent({}, {{0, 7*1023}, {970, 6*1023 + 970}, {1023, 7500}});
+  // Both displacements fit plausible padded rings, one below and one above the expected lap.
+  foreignCurrent({}, {{0, 7*1023}, {970, 7*990 + 970}, {1023, 7500}});
 }
 static void test_stale_at_edges(){ foreignCurrent({0, 1023}, {}); }
 static void test_repeated_missed_overwrites(){
@@ -1525,6 +1525,7 @@ static void test_repeated_missed_overwrites(){
   for(int slot : {1, 970, 1023}) foreignCurrent({}, {{slot, 4*1024 + slot}});
   // Padding is not part of a lap. A real rise after the split is not stale.
   foreignCurrent({}, {{0, 4*1000}, {970, 3*1000 + 970}}, false, 1000);
+  foreignCurrent({}, {{1, 1}}, false, 1000, 1); // lap zero next to a one-slot new lap
   foreignCurrent({}, {{970, 7*1024 + 970}}, true);
 }
 static void test_foreign_near_wrap(){
