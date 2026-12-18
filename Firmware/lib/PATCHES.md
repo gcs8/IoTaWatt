@@ -83,7 +83,7 @@ live servers of the users'.
 | Emoncms `/input/get?node=` (resume) | No bound: [every input on the node](https://github.com/emoncms/emoncms/blob/652b685bdffab1e4098d0dd898bf0b5c4b921276/Modules/input/input_controller.php#L189-L203), with description and process list; 60 plain inputs are 4.7 KB | Read from `onData()` as it arrives; it holds headers plus one segment (at most one TCP MSS, 1460 B). |
 | Emoncms `/input/bulk` | `ok`, or a 44-character HMAC (encrypted) | default |
 | InfluxDB 1 `/query` (`SELECT LAST`) | One series, one row: about 150 B plus the names | default |
-| InfluxDB 2 `/api/v2/query` | One row: `last()`, then `group()`, `sort()`, `limit(n: 1)`. 64 B on 2.7.11 where the previous query returned 4,265 B (151 rows) for 150 tag values in one measurement | default |
+| InfluxDB 2 `/api/v2/query` | One row, `_time` only: `last()`, then `group()`, `keep()`, `sort()`, `limit(n: 1)`. 46 B on 2.7.11 where the previous query returned 4,265 B (151 rows) for 150 tag values in one measurement. No names in the reply: it's split on every comma, and InfluxDB quotes a name that holds one | default |
 | InfluxDB 1 and 2 writes | 204, or a short JSON error | default |
 | PVOutput | `addbatchstatus` for 100 entries is 1,699 B ([API](https://pvoutput.org/help/api_specification.html#add-batch-status-service)); `getsystem`, `getstatus` under 200 B | default |
 | Error pages, captive portals | Any | capped at the default |

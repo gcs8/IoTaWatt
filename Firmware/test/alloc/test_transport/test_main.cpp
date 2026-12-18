@@ -514,15 +514,98 @@ static void test_influx2_query_asks_for_one_row(){
   std::string q = nextRequest(sb);
   TEST_ASSERT_TRUE_MESSAGE(q.rfind("POST /api/v2/query?orgID=0123456789abcdef HTTP/1.1\r\n", 0) == 0, q.c_str());
   const std::string tail = "  |> last()\n"
-    "  |> map(fn: (r) => ({_measurement: r._measurement, _time: (uint(v:r._time)) / uint(v:1000000000)}))\n"
-    "  |> group()\n  |> sort(columns: [\"_time\"], desc: true)\n  |> limit(n: 1)\n";
+    "  |> map(fn: (r) => ({_time: (uint(v:r._time)) / uint(v:1000000000)}))\n"
+    "  |> group()\n  |> keep(columns: [\"_time\"])\n  |> sort(columns: [\"_time\"], desc: true)\n  |> limit(n: 1)\n";
   TEST_ASSERT_TRUE_MESSAGE(q.size() > tail.size() && q.compare(q.size() - tail.size(), tail.size(), tail) == 0, q.c_str());
   char csv[200];
-  snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n\r\n", newest);
+  snprintf(csv, sizeof csv, ",result,table,_time\r\n,_result,0,%u\r\n\r\n", newest);
   net::receive(reply(200, withLength("Content-Type: text/csv; charset=utf-8\r\n", csv).c_str(), csv));
   std::string w = nextRequest(sb);
   TEST_ASSERT_TRUE_MESSAGE(w.rfind("POST /api/v2/write?precision=s&orgID=0123456789abcdef&bucket=energy", 0) == 0, w.substr(0, 90).c_str());
   TEST_ASSERT_TRUE_MESSAGE(w.find(" " + std::to_string(newest + 10) + "\n") != std::string::npos, w.c_str());
+  net::receive(reply(204, "", ""));
+  finish(u, sb);
+}
+
+// A model of InfluxDB 2's annotated-CSV reply to the resume query, enough to tell queries apart: the
+// columns are the map() record's (narrowed by keep()), values are quoted as InfluxDB quotes them
+// (RFC 4180: a value holding a comma, quote or line break), and without group() |> sort(desc)
+// |> limit(n: 1) there is a row per series in table order.
+struct FluxSeries { std::string measurement, field, site; uint32_t time; };
+static std::string csvValue(const std::string& v){
+  if(v.find_first_of(",\"\r\n") == std::string::npos) return v;
+  std::string q = "\"";
+  for(char c : v){ if(c == '"') q += '"'; q += c; }
+  return q + "\"";
+}
+static std::string fluxReply(const std::string& query, const std::vector<FluxSeries>& series){
+  std::vector<std::string> cols;
+  size_t at = query.find("map(fn: (r) => ({");
+  TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, query.c_str());
+  std::string record = query.substr(at + 17, query.find("}))", at) - at - 17);
+  for(size_t p = 0; p < record.size();){
+    size_t colon = record.find(':', p);
+    std::string name = record.substr(p, colon - p);
+    name.erase(0, name.find_first_not_of(' '));
+    cols.push_back(name);
+    int depth = 0;                                    // skip the value expression to the next top-level comma
+    for(p = colon + 1; p < record.size() && (depth || record[p] != ','); ++p) depth += record[p] == '(' ? 1 : record[p] == ')' ? -1 : 0;
+    if(p < record.size()) ++p;
+  }
+  if((at = query.find("keep(columns: [")) != std::string::npos){
+    std::string keep = query.substr(at, query.find(']', at) - at);
+    cols.erase(std::remove_if(cols.begin(), cols.end(), [&](const std::string& c){ return keep.find("\"" + c + "\"") == std::string::npos; }), cols.end());
+  }
+  std::vector<FluxSeries> rows = series;
+  if(query.find("|> group()") != std::string::npos && query.find("sort(columns: [\"_time\"], desc: true)") != std::string::npos
+     && query.find("limit(n: 1)") != std::string::npos){
+    rows = {*std::max_element(series.begin(), series.end(), [](const FluxSeries& a, const FluxSeries& b){ return a.time < b.time; })};
+  }
+  std::string csv = ",result,table";
+  for(auto& c : cols) csv += "," + c;
+  csv += "\r\n";
+  for(size_t t = 0; t < rows.size(); ++t){
+    csv += ",_result," + std::to_string(rows.size() == 1 ? 0 : t);
+    for(auto& c : cols){
+      std::string v = c == "_time" ? std::to_string(rows[t].time) : c == "_measurement" ? rows[t].measurement
+                    : c == "_field" ? rows[t].field : c == "site" ? rows[t].site : "";
+      csv += "," + csvValue(v);
+    }
+    csv += "\r\n";
+  }
+  return csv + "\r\n";
+}
+
+// A measurement, field or tag value with a comma or quote comes back quoted. The reply was split on
+// every comma, so a quoted name in it misaligned the columns: the newest output's name ("Volts,\"AC\"")
+// sent the uploader to the older range, which was empty, and it skipped the backlog. The reply now holds
+// only _time. The filter carries each name as a Flux string.
+static void test_influx2_resume_with_quoted_names(){
+  hostUTC = T0 + 2 * 3600;
+  const uint32_t newest = T0 + 3600;
+  influxDB2_uploader* u = new influxDB2_uploader;
+  TEST_ASSERT_TRUE(u->config((std::string(R"({"type":"influxdb2","revision":1,"url":"http://influx2.lan:8086","bucket":"energy",)"
+    R"("orgid":"0123456789abcdef","authtoken":")") + std::string(88, 'A') + R"(","postInterval":10,"bulksend":1,)"
+    R"("measurement":"$name","fieldkey":"va,l\"ue","tagset":[{"key":"site","value":"Lab, \"A\""}],"outputs":)"
+    R"([{"name":"Main","units":"Watts","script":"@1"},{"name":"Volts,\"AC\"","units":"Volts","script":"@0"}]})").c_str()));
+  serviceBlock* sb = hostServices.back();
+  std::string q = nextRequest(sb);
+  TEST_ASSERT_TRUE_MESSAGE(q.rfind("POST /api/v2/query?orgID=0123456789abcdef HTTP/1.1\r\n", 0) == 0, q.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(q.find(R"((r._measurement == "Volts,\"AC\"" and r["site"] == "Lab, \"A\"" and r._field == "va,l\"ue"))")
+                           != std::string::npos, q.c_str());
+  // Volts,"AC" was written last; Main's newest point is a minute older and comes first in table order.
+  std::string csv = fluxReply(q, {{"Main", "va,l\"ue", "Lab, \"A\"", newest - 60},
+                                  {"Volts,\"AC\"", "va,l\"ue", "Lab, \"A\"", newest}});
+  net::receive(reply(200, withLength("Content-Type: text/csv; charset=utf-8\r\n", csv).c_str(), csv));
+  std::string w = nextRequest(sb);
+  TEST_ASSERT_TRUE_MESSAGE(w.rfind("POST /api/v2/write?precision=s&orgID=0123456789abcdef&bucket=energy", 0) == 0, w.substr(0, 400).c_str());
+  // Resumed from Volts,"AC": with two outputs the newest interval is sent again (replayPartial), so the
+  // body starts there. Skipping the backlog would start near now; resuming from Main, a minute earlier.
+  const std::string body = w.substr(w.find("\r\n\r\n") + 4);
+  const std::string line = body.substr(0, body.find('\n') + 1);
+  TEST_ASSERT_EQUAL_STRING(("Main,site=Lab\\,\\ \"A\" va\\,l\"ue=0.00 " + std::to_string(newest) + "\n").c_str(), line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(body.find(R"(Volts\,"AC",site=Lab\,\ "A" va\,l"ue=0.00 )" + std::to_string(newest + 10) + "\n")
+                           != std::string::npos, body.c_str());
   net::receive(reply(204, "", ""));
   finish(u, sb);
 }
@@ -669,6 +752,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_resumes_from_a_large_node);
   RUN_TEST(test_emoncms_reply_cut_short_is_asked_again);
   RUN_TEST(test_influx1_close_delimited_query);
+  RUN_TEST(test_influx2_resume_with_quoted_names);
   RUN_TEST(test_influx2_query_asks_for_one_row);
   RUN_TEST(test_pvoutput_deadline_releases_token);
   RUN_TEST(test_pvoutput_deleted_while_waiting);
