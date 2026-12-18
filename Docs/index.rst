@@ -1,11 +1,11 @@
-===================================
-IoTaWatt Steadfast documentation
-===================================
+=======================
+Steadfast documentation
+=======================
 
-User documentation for the `gcs8/IoTaWatt <https://github.com/gcs8/IoTaWatt>`__
-firmware fork for IoTaWatt ESP8266 energy monitors. This is not an official
-IoTaWatt release. See the `latest manual <https://gcs8.github.io/IoTaWatt/latest/>`__
-for changes on the main branch.
+`Steadfast <https://github.com/gcs8/IoTaWatt>`__ is firmware for IoTaWatt® hardware.
+See the `latest manual <https://gcs8.github.io/IoTaWatt/latest/>`__ for changes on the main branch.
+
+IoTaWatt is a trademark of IoTaWatt, Inc. Steadfast is an independent fork of the GPL-licensed IoTaWatt firmware and is not affiliated with or endorsed by IoTaWatt, Inc.
 
 This firmware forks `IoTaWatt Reimagined <https://github.com/johnsoncarlp/IoTaWatt-Reimagined>`__
 (commit ``57e33067``), which builds on Bob Lemaire's original

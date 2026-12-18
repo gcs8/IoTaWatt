@@ -1,5 +1,5 @@
 /*
- * IoTaWatt web UI: the menu bar shared by every page, and the colour theme.
+ * Steadfast web UI: the menu bar shared by every page, and the colour theme.
  *
  * A page includes bootstrap.min.css, bootstrap.min.js and this file, and puts <nav id="iotanav"></nav>
  * where the bar goes. On the main page (index.htm) the Setup, Status and Tools entries call its own
@@ -117,9 +117,9 @@
         nav.classList.add("navbar", "navbar-expand-md");
         var box = el("div", { "class": "container-fluid" });
         var brand = el("a", { "class": "navbar-brand", href: "index.htm" });
-        brand.appendChild(el("span", { "class": "iotanav-logo" }, "IoTaWatt"));
-        brand.appendChild(el("span", { "class": "iotanav-edition" }, "Steadfast"));
+        brand.appendChild(el("span", { "class": "iotanav-logo" }, "Steadfast"));
         brand.appendChild(el("span", { id: "iotanavName", "class": "iotanav-name" }));
+        brand.appendChild(el("span", { "class": "iotanav-description" }, "firmware for IoTaWatt® hardware"));
         box.appendChild(brand);
         var toggler = el("button", { "class": "navbar-toggler", type: "button", "data-bs-toggle": "collapse",
                                      "data-bs-target": "#iotanavMenu", "aria-controls": "iotanavMenu",

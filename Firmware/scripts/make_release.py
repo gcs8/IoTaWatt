@@ -74,7 +74,7 @@ def package(root, commit, output, tag):
                     version=display, signed=False, images=entries)
     sums = []
     for target, mhz in CLOCKS.items():
-        name = f"iotawatt-steadfast-{display}-{mhz}mhz.unsigned.bin"
+        name = f"steadfast-{display}-{mhz}mhz.unsigned.bin"
         (output / name).write_bytes(images[target])
         digest = hashlib.sha256(images[target]).hexdigest()
         entries.append(dict(file=name, environment=target, clock_mhz=mhz, sha256=digest))

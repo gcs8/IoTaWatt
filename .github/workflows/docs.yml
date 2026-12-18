@@ -68,8 +68,8 @@ jobs:
           touch "$PAGES/.nojekyll"
           BASE="/${REPO#*/}"
           cat > "$PAGES/index.html" <<EOF
-          <!doctype html><meta charset="utf-8"><title>IoTaWatt Steadfast documentation</title>
-          <meta http-equiv="refresh" content="0; url=latest/"><a href="latest/">IoTaWatt Steadfast documentation</a>
+          <!doctype html><meta charset="utf-8"><title>Steadfast documentation</title>
+          <meta http-equiv="refresh" content="0; url=latest/"><a href="latest/">Steadfast documentation</a>
           EOF
           cat > "$PAGES/404.html" <<EOF
           <!doctype html><meta charset="utf-8"><title>Not found</title>
@@ -82,7 +82,7 @@ jobs:
               if (version && version != "latest") location.replace(base + "latest/" + page + location.search + location.hash);
             }
           </script>
-          <p>Page not found. <a href="$BASE/latest/">IoTaWatt Steadfast documentation</a></p>
+          <p>Page not found. <a href="$BASE/latest/">Steadfast documentation</a></p>
           EOF
           ls -d "$PAGES"/*/ | xargs -n1 basename | sort -V | python3 -c "import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))" > "$PAGES/versions.json"
           git -C "$PAGES" add -A

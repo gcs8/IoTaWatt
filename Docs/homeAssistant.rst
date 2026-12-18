@@ -22,16 +22,19 @@ Assistant.
 Verified compatibility
 ----------------------
 
-Home Assistant's built-in integration (``ha-iotawattpy 0.3.0``) polls every
-30 seconds using ``/status?wifi=yes``, ``/status?inputs=yes&outputs=yes``,
-``/query?show=series``, and ``/query?select=...`` requests (including daily
-``begin=d`` Wh totals and interval ``.wh.d3`` queries).
+Home Assistant's built-in integration (``ha-iotawattpy 0.3.0``) reads
+``/status?wifi=yes`` when it connects. Every 30 seconds it polls
+``/status?inputs=yes&outputs=yes``, ``/query?show=series`` and
+``/query?select=...`` (including daily ``begin=d`` Wh totals).
 
 In this fork:
 
 * Host replays of the integration's ``/status`` and ``/query`` requests match
   earlier firmware byte for byte (PRs #10, #20, #23, #25). The integration
-  does not request ``stats`` or parse ``stats.product`` or ``stats.version``.
+  uses the configured host, not the device name. It reads ``wifi.mac``,
+  ``inputs[].channel``, ``outputs[].name`` and ``outputs[].units``. Input names
+  and units come from ``series`` in input order. It does not request ``stats``
+  or parse ``stats.product`` or ``stats.version``.
 * Positional input order, MAC/channel/unit IDs, output names and units, daily
   local resets, and cumulative Wh totals are preserved.
 * ``inputs[].sample_fault`` is omitted on healthy channels.

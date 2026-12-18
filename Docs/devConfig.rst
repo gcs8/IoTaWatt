@@ -39,7 +39,7 @@ display in :doc:`messageLog` and local-time queries.
 Time servers and time policy
 ----------------------------
 
-IoTaWatt syncs time over NTP asynchronously with 3-second DNS and UDP
+Steadfast syncs time over NTP asynchronously with 3-second DNS and UDP
 deadlines. **Time server(s)** accepts up to three comma-separated hostnames or
 IP addresses. Left blank ("automatic"), the firmware uses servers announced via
 DHCP option 42, or falls back to ``time1.google.com`` through

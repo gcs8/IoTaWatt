@@ -2,7 +2,7 @@
 InfluxDB
 ========
 
-IoTaWatt uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
+Steadfast uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
 the InfluxDB HTTP line protocol at intervals from 5 seconds to 1 hour. Local SD
 logging continues regardless of network or server outages, and the uploader
 catches up from the local log once the server returns.
@@ -65,7 +65,7 @@ Common settings
 * **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
   ``https://`` URLs require configuring :doc:`HTTPSproxy`.
 * **Upload history from.** Starting date for a new measurement set. On startup,
-  IoTaWatt queries the server for the last timestamp matching the first
+  Steadfast queries the server for the last timestamp matching the first
   tag-set:
 
   .. list-table:: Resume behavior

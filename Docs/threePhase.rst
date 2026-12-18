@@ -2,7 +2,7 @@
 Three-phase Power
 =============================
 
-IoTaWatt has the capability to measure power in polyphase systems. 
+Steadfast can measure power in polyphase systems.
 In the interest of keeping the user interface simple for the majority 
 of users who have single phase power, the details are disguised and/or hidden
 until needed. There has been a lot of interest in using IoTaWatt
@@ -12,14 +12,14 @@ method has been overwhelmingly popular.
 
 This chapter explains two methods for measuring a so calld "four wire"
 or "wye" system, by far the most common implementation of three-phase.
-IoTaWatt can also be used with "three wire" or "delta" systems using 
+Steadfast can also measure power in "three wire" or "delta" systems using
 different methods.
 
 As explained in the introductory single phase section, 
 a voltage reference is needed to measure real power. 
 The challenge with three-phase power is to obtain 
 three different voltage/phase reference signals. 
-IoTaWatt can do this by two different methods: 
+Steadfast supports two methods:
 
     **Derived Reference** uses a single voltage transformer 
     and *derives* a reference voltage/phase for the other two 
@@ -44,7 +44,7 @@ the other two signals by phase-shifting.
 While not as exact as direct reference, it produces very good results 
 and is the overwhelming choice of residential three-phase users.
 
-This chapter explains how to configure IoTaWatt to 
+This chapter explains how to configure Steadfast to
 use "Derived Reference". A word of caution:
 
     *There are 36 different combinations of CT orientation
@@ -76,7 +76,7 @@ Set up your IoTaWatt with the voltage reference VT on whatever
 phase of the three-phase is convenient. We will call that phase
 A. This is important:
 
-    *However you identify your physical phases, IoTaWatt always 
+    *However you identify your physical phases, Steadfast always
     identifies the phase that the VT is connected to as phase A.*
 
 The other two `derived` phases will be phase B and phase C. 
@@ -100,7 +100,7 @@ As previously stated, Phase A is the phase that the VT is connected to.
 To identify that phase, connect the load to the same
 outlet as the VT.  You may need to temporarily employ a power strip.
 
-While watching the power draw of the three mains on the IoTaWatt status display,
+While watching the power draw of the three mains on the Steadfast status display,
 switch on the load.  One of the three mains should change.  To be sure, 
 switch the load off, then back on several times. The status display is damped, 
 so it takes several seconds to settle on the new value. 

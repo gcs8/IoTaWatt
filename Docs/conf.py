@@ -21,8 +21,8 @@
 
 import os
 
-project = u'IoTaWatt Steadfast'
-copyright = u'2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors'
+project = u'Steadfast'
+copyright = u'2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8'
 author = u'Bob Lemaire'
 
 version = os.environ.get('DOCS_VERSION', 'latest')   # set by CI: the release tag, or 'latest'
@@ -101,7 +101,7 @@ html_static_path = []
 # -- Options for HTMLHelp output ---------------------------------------------
 
 # Output file base name for HTML help builder.
-htmlhelp_basename = 'IoTaWattdoc'
+htmlhelp_basename = 'Steadfastdoc'
 
 
 # -- Options for LaTeX output ------------------------------------------------
@@ -128,7 +128,7 @@ latex_elements = {
 # (source start file, target name, title,
 #  author, documentclass [howto, manual, or own class]).
 latex_documents = [
-    (master_doc, 'IoTaWatt.tex', project + ' Documentation',
+    (master_doc, 'Steadfast.tex', project + ' Documentation',
      u'Bob Lemaire', 'manual'),
 ]
 
@@ -138,7 +138,7 @@ latex_documents = [
 # One entry per manual page. List of tuples
 # (source start file, name, description, authors, manual section).
 man_pages = [
-    (master_doc, 'iotawatt', project + ' Documentation',
+    (master_doc, 'steadfast', project + ' Documentation',
      [author], 1)
 ]
 
@@ -149,8 +149,8 @@ man_pages = [
 # (source start file, target name, title, author,
 #  dir menu entry, description, category)
 texinfo_documents = [
-    (master_doc, 'IoTaWatt', project + ' Documentation',
-     author, project, 'Firmware for IoTaWatt energy monitors.',
+    (master_doc, 'Steadfast', project + ' Documentation',
+     author, project, 'Firmware for IoTaWatt® hardware.',
      'Miscellaneous'),
 ]
 

@@ -1,10 +1,12 @@
-# IoTaWatt Steadfast
+# Steadfast
 
-IoTaWatt Steadfast is a fork of IoTaWatt Reimagined for the [IoTaWatt](https://iotawatt.com) ESP8266 energy monitor. It adds log recovery, automatic safe mode, configuration and update checks, and limits on memory use and sampling time.
+Steadfast is firmware for IoTaWatt® hardware. It adds log recovery, automatic safe mode, configuration and update checks, and limits on memory use and sampling time.
 
 [Read the latest manual](https://gcs8.github.io/IoTaWatt/latest/) or open **Help -> Documentation** on the device for the manual that matches its firmware.
 
-> **Not an official release.** This firmware is not made, endorsed, or supported by IoTaWatt, Inc., Bob Lemaire, or the IoTaWatt Reimagined maintainer. Report problems in this repository's issues, not upstream. The name identifies the hardware this firmware runs on.
+IoTaWatt is a trademark of IoTaWatt, Inc. Steadfast is an independent fork of the GPL-licensed IoTaWatt firmware and is not affiliated with or endorsed by IoTaWatt, Inc.
+
+Report problems in this repository's issues, not to Bob Lemaire or the IoTaWatt Reimagined maintainer.
 
 ## Firmware versions
 

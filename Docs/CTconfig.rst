@@ -30,8 +30,8 @@ The 3.5mm connectors plug into any of the 14 input channels on the IotaWatt.
 The only additional recommendation is that all of the CTs be oriented 
 the same way with respect to current flow.  
 Most CTs have an arrow or other marking to aid in consistent orientation. 
-Not to worry, in the event some end up backward, IoTaWatt will still work, 
-will tell you which ones appear to be backward, and provides a way to correct virtually.
+If you install any CTs backward, Steadfast still works.
+It flags CTs that appear reversed and lets you correct their orientation in software.
 
 You can find more detailed information about physical installation of CTs 
 in the `CT Basics <CTbasics.html>`_ section.
@@ -79,7 +79,7 @@ next to each, a brief description will appear. They are explained below:
 
 **Allow negative power value**
     This is typically checked only for mains in an installation with 
-    grid-tied solar (net-metering).  Checking this box tells IoTaWatt 
+    grid-tied solar (net-metering).  Checking this box tells Steadfast
     that it is normal for current to flow backward through this circuit, 
     as when a PV system creates more power than you are using locally 
     and the balance is "exported" to the grid.  When you check this 
@@ -100,14 +100,14 @@ next to each, a brief description will appear. They are explained below:
 **Reverse**
     Sometimes a CT is installed backwards with respect to normal 
     current flow.  
-    IoTaWatt will sense this and correct automatically in single-phase 
+    Steadfast will sense this and correct automatically in single-phase
     power systems. It will correct the negative value automatically and 
     indicate so in the status display with a little ↺ symbol. Selecting 
     this option will virtually reverse the CT as if it were oriented 
     correctly, obviating the need to physically reverse it.
     Doing so can be safer and/or easier, especially with solid core CTs. 
     While merely convenient for single-phase systems, correct orientation 
-    is a necessity in three-phase installations because the IoTaWatt 
+    is a necessity in three-phase installations because Steadfast
     cannot automatically sense a reversed CT and correct for it.
 
 Press Save to finish.
@@ -115,14 +115,14 @@ Press Save to finish.
 
 That's it.  The screen returns to the complete list of inputs where you 
 can add more channels or change the configuration of existing inputs. 
-Each time you press save, the new configuration is sent to IoTaWatt 
-and the changes take effect immediately. If the CTs are installed 
-and connected, you will can see the power displayed in the 
+Each time you press Save, Steadfast applies the new configuration
+immediately. If the CTs are installed and connected, you can see
+the power readings on the
 Input Channel `Status screen <status.html>`_.
 
 When you have configured all of the CTs connected to the IoTaWatt, 
 basic configuration is complete.
-Click the Status button to see the IoTaWatt in action.
+Click the Status button to see Steadfast in action.
 
 The following additional information may provide guidance for more advanced installations.
 
@@ -131,7 +131,7 @@ Generic CT
 ----------
 
 We just configured a *Current Type* CT that was of a model known to 
-IoTaWatt. If your particular CT is not one of the dropdown models, 
+Steadfast. If your particular CT is not one of the dropdown models,
 you will need to describe the **generic** parameters. 
 You will recall that this is the initial model designation for a 
 CT when a new channel is added. Its also a drop-down choice when 
@@ -157,7 +157,7 @@ Voltage type CTs are typically described with an output in volts (V) and
 have an internal burden resistor that causes them to produce an output 
 voltage rather than current.  They are connected to a modified IoTaWatt 
 input that has had the internal burden resistor removed and specified as zero 
-in the device configuration burden menu.  IoTaWatt will ask for a **Cal** 
+in the device configuration burden menu.  Steadfast will ask for a **Cal**
 factor. This is the primary current in amps that corresponds to 1 volt 
 of output from the CT. An example of this is the SCT013-050 from YHDC.  
 It is marked 50A/1V, so the **Cal** is 50.  Simple enough.

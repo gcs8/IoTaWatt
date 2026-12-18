@@ -40,7 +40,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 ``/status?wifi=yes``):
 
 * ``stats``. Firmware ``version`` (``26_12_00`` for the first release), ``build`` (git
-  commit hash), ``product`` (``IoTaWatt Steadfast``),
+  commit hash), ``product`` (``Steadfast``),
   ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
   ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``,
   ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,

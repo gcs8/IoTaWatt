@@ -130,7 +130,7 @@ that reflects the phase and voltage of one of the sides,
 or *legs* as they are commonly called. The result is that 
 CTs on the other leg should be oriented  the opposite way to
 be in phase with the opposite voltage reference. For simple singlephase 120V
-(or 230V European type) circuits, IoTaWatt will automatically correct
+(or 230V European type) circuits, Steadfast will automatically correct
 reversed CTs and report positive power unless "Allow negative values" is
 enabled in setup for that CT.
 
@@ -159,7 +159,7 @@ conductor with ground BLACK and WHITE leads.
 
 With these circuits, you can place the CT on just one of the
 conductors, and check the *double* box in input configuration, 
-directing IoTaWatt to double the voltage value to report 
+directing Steadfast to double the voltage value to report
 correct power and amperage.
 
 120/240V circuits
