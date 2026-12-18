@@ -10,7 +10,7 @@
 #endif
 
 namespace TP = TimePolicy;
-static constexpr TP::Window calendar{IOTAWATT_BUILD_UTC, IOTAWATT_BUILD_UNTIL};
+static constexpr TP::Window calendar{IOTAWATT_BUILD_UTC};
 // One bounded, boot-lifetime allocation; no per-candidate or per-poll heap churn.
 struct ClockState {
   TP::Map map;
@@ -133,6 +133,9 @@ bool checkRTC(){
 }
 
 static void disciplineRTC(uint32_t epoch, uint64_t now, bool low){
+  // PCF8523 has two BCD digits and no century bit. Never write 2100 as
+  // 00, or change the trust marker for a date the RTC cannot represent.
+  if(epoch >= 4102444800u) return invalidRTC();
   if(!rtcSample && !beginBus()) return invalidRTC();
   // Mark the weaker provenance before the write, clear only after a good one.
   if(low) Boot::setRtcLow(true);
@@ -218,9 +221,10 @@ void receive(void*, udp_pcb*, pbuf* p, const ip_addr_t* addr, uint16_t port){
      pbuf_copy_partial(p, &reply, sizeof reply, 0) == sizeof reply &&
      reply.origin[0] == ntp.generation && reply.origin[1] == ntp.started){
     ntp.seconds = ntohl(reply.transmit[0]);
-    ntp.fractionMs = uint64_t(ntohl(reply.transmit[1])) * 1000 >> 32;
+    uint32_t fraction = ntohl(reply.transmit[1]);
+    ntp.fractionMs = uint64_t(fraction) * 1000 >> 32;
     ntp.roundTripMs = monotonicMillis() - ntp.started;
-    ntp.phase = calendar.usable(reply.flags, reply.stratum, ntp.seconds, ntp.fractionMs,
+    ntp.phase = calendar.usable(reply.flags, reply.stratum, ntp.seconds, fraction,
                                 ntp.roundTripMs) ? Received : Failed;
   }
   pbuf_free(p);
@@ -258,18 +262,20 @@ static uint32_t syncInterval(){
 static bool consume(uint64_t now, uint32_t elapsed){
   uint64_t received = now - (elapsed - ntp.roundTripMs);
   clocks.lastReply = received / 1000;
-  int64_t stamp = int64_t(uint32_t(ntp.seconds - NTP_UNIX_OFFSET)) * 1000 + ntp.fractionMs;
+  int64_t stamp = calendar.unfold(ntp.seconds) + ntp.fractionMs;
   int64_t offset = stamp + ntp.roundTripMs / 2 - int64_t(received);
   auto& p = clocks.policy;
   bool conflict = p.status.conflict;
   auto d = p.reply(received, timeValid ? clocks.map.utc(received) : 0, rtcAt(received),
-                   ip4_addr_get_u32(ip_2_ip4(&ntp.server)), offset, Boot::rtcLow());
+                   ip4_addr_get_u32(ip_2_ip4(&ntp.server)), offset, Boot::rtcLow(), now - received);
   if(!conflict && p.status.conflict) log("timeSync: conflicting time sources");
   if(d.action == TP::Hold) return false;
   d.target += now - received;
   if(d.action == TP::Step && p.status.step.expires == received + TP::week){
-    log("time_step when=%u delta=%d source=ntp%u", unsigned(p.status.step.when),
-        int(p.status.step.delta), p.status.source == TP::Ntp1 ? 1u : 2u);
+    // A correction can span more than INT32_MAX seconds. Avoid %lld on nano printf.
+    log("time_step when=%u delta=%s%u source=ntp%u", unsigned(p.status.step.when),
+        p.status.step.delta < 0 ? "-" : "", unsigned(TP::magnitude(p.status.step.delta)),
+        p.status.source == TP::Ntp1 ? 1u : 2u);
   }
   applyClock(now, d);
   ntpSynced = true;

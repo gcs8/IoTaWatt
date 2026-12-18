@@ -46,7 +46,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_iotascript` | Script engine: all units, left-to-right evaluation, parentheses, `min`/`max`/`abs`, divide by zero, integrations, per-unit precision, sorting, malformed scripts, and random-script fuzz. |
 | `test_jsonsplit` | `JsonSummary` and `JsonDetail` config splitter: depth 1 and 2 splitting vs reference, string escapes, whitespace/comment handling, malformed inputs, and fuzz. |
 | `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions checked against ArduinoJson 5.13.4 reference outputs. |
-| `test_ntp` | `ntpReplyPlausible()` and NTP reply validation across 2028, the 2036 NTP era rollover, and up to 2106. |
+| `test_ntp` | NTP packets, PCF8523 holdover and restart across the 2036 NTP wrap, signed Unix boundary and RTC century rollover. |
 | `test_otaweb` | `/update/upload`, `/update/sd`, and `/update/mode`: signature checks, `dio` flash mode preflight, downgrade protection, A/B pinned keys, unsigned window and persistence, admission, restart receipts, and (under `IOTA_CORE_TEST=1`) real core 3.1.2 `UpdaterClass::end()`. Requires OpenSSL CLI for disposable keys. |
 | `test_pvoutput` | PVOutput uploader state machine: shutdown during outages, valid-time gate, missing midnight boundary handling, lifecycle cleanup, and bad configs. |
 | `test_query` | `/query` on a real `IotaLog`: hourly/daily/raw/auto groups, units/decimals, JSON/CSV, ISO/relative/Unix times, 503 endpoint gating, mid-stream unreadable boundaries, limit and 60-second budget, `missing=null/zero/skip`, `show=series`, validation errors, and argument fuzz. |
@@ -54,7 +54,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_sampling` | Real SPI acquisition on simulated MCP3208 FIFOs, CS/BUSY guards, fault latching and recovery, `millis()` wrap aging, power accuracy, and 720-hour energy at 49 to 51 Hz and 59 to 61 Hz. See [Sampling notes](#sampling-notes). |
 | `test_spiffs` | `spiffs.cpp` (`/esp_spiffs/`): write, append, read, exact-name remove, rename backup, no auto-format on failed mount, and pseudo-directory listing. |
 | `test_splitstr` | `splitstr` parsing, trimming, and edge cases under AddressSanitizer. |
-| `test_time_policy` | Time policy v2.1 (`timePolicy.h`): calendar/era bounds, IP-keyed candidate table, single-source slewing, two-IP corroboration, 6-hour RTC veto, `rtc_low` handling, and piecewise-linear clock inversion. |
+| `test_time_policy` | Time policy v2.2 (`timePolicy.h`): calendar/era bounds, IP-keyed candidate table, single-source slewing, two-IP corroboration, 6-hour RTC veto, `rtc_low` handling, and piecewise-linear clock inversion. |
 | `test_timerules` | `UTC2Local`, `local2UTC`, and `testRule` with web UI DST presets vs IANA tzdata (13 zones, 21,736 samples, 2024 to 2045), leap-year February, and bad-rule fuzz. |
 | `test_uploaders` | InfluxDB v1/v2 and Emoncms state machines with a recording fake HTTP client: 768 B streaming POSTs, 400/422 point-error isolation and 24-hour re-probes, multi-output restart replay, Emoncms AES-128-CBC/HMAC vs Python, retries/backoff, lifecycle leak checks, and fuzzed replies. |
 | `test_websec` | Web security checks: path traversal and SdFat normalization refusal, `/iotawatt` delete protection, `/esp_spiffs/` auth, `Sec-Fetch-Site` cross-site write refusal, retired `/graph*` 404s even with stale SD files, and first-sector delete guard. |

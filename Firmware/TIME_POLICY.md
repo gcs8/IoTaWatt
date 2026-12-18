@@ -1,16 +1,22 @@
-# Time policy v2.1
+# Time policy v2.2
 
 Principle: time acceptance never depends on the data log (log keys follow device time; dataLog already never writes a
 key ≤ the last and waits when the clock is behind). Single-source information may only SLEW; STEPS need corroboration.
 Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not distort watts or Wh.
 
 1. Valid NTP reply: mode 4, LI != 3, stratum 1-15, nonzero transmit, round trip ≤ 1 s, and
-   build_utc - 1 d ≤ t ≤ build_utc + 30 y (build_utc = UTC epoch from the build script, not __DATE__). Reject NTP
-   era 1 (≥ 2036-02-07) unless build_utc ≥ 2035-01-01. Use the NTP fraction (ms). Compare sources by OFFSET
+   a representable Unix timestamp no earlier than max(2018-01-01, build_utc - 1 d). Build UTC comes from
+   the build script, not __DATE__. Unfold the 32-bit NTP seconds from that floor by modular subtraction.
+   Only one era fits before unsigned Unix seconds run out in 2106. There is no build-age expiry. At the
+   2036-02-07 wrap, seconds zero with any nonzero fraction is valid; an all-zero transmit timestamp is not.
+   Use the NTP fraction (ms). Compare sources by OFFSET
    (ntp - millis64 at receipt), never raw times.
 2. Sources are distinct by resolved IP. Candidate table ≤ 4 entries keyed by IP, entries expire after 15 min, a
    candidate in a pending decision is never evicted; one IP never blocks or fails another.
 3. RTC trusted iff oscillator-stop clear, sane BCD, advancing, and within the rule-1 calendar range. BLF = warning only.
+   PCF8523 register 09h is a two-digit BCD year with no century bit (NXP table 21). Interpret as 2000-2099.
+   Reject 99 -> 00 as stale, keep an existing clock running, and reacquire from NTP after restart.
+   Never write a date beyond 2099 to the RTC.
 4. Sources/labels: rtc | rtc_low (RTC last set from a single source; flag kept in the boot-ledger spare words) |
    ntp2 (≥ 2 distinct IPs agreeing within 2 s) | ntp1 (single IP) | none.
 5. Boot: trusted RTC -> valid (rtc or rtc_low). Else invalid until rule 6.
@@ -31,7 +37,7 @@ Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not 
       completed takeover. Offline (no NTP), a trusted RTC may only slew system time (rule 7 rate), never step it back.
 8. RTC write-back: compare the RTC to CONFIRMED NTP time projected via millis64 (not slewing system time); write when
    |diff| ≥ 3 s (integer seconds, avoids quantization thrash): from ntp2 at any diff; from a single source only if
-   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC (never era 1). Mark rtc_low only for a
+   ≤ 15 min, or after 15 min uncontested ntp1 with an untrusted RTC. Mark rtc_low only for a
    single-source write to an untrusted/rtc_low RTC or a single-source correction greater than 60 seconds.
    An agreeing pair clears the marker even without a write. It survives warm restarts in a CRC-covered ledger
    spare, not loss of ESP power. On ntp1, rtc_low or log_ahead, seek one extra pool witness per sync interval at most.

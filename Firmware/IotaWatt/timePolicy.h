@@ -1,22 +1,34 @@
 #pragma once
 #include <stdint.h>
 
-// Time policy v2.1. No I/O, wall-clock reads, or log keys in the estimator.
+// Time policy v2.2. No I/O, wall-clock reads, or log keys in the estimator.
 // All offsets, elapsed times and targets are milliseconds unless marked seconds.
 namespace TimePolicy {
 constexpr uint64_t minute = 60000, hour = 60 * minute, week = 168 * hour;
-constexpr int64_t large = 900000, era1 = 2085978496000LL;
+constexpr int64_t large = 900000;
+constexpr uint32_t ntpUnixOffset = 2208988800u;
+constexpr int64_t unixEnd = (int64_t(UINT32_MAX) + 1) * 1000;
 inline int64_t magnitude(int64_t x){ return x < 0 ? -x : x; }
 
 struct Window {
-  uint32_t build, until; // UTC seconds, including the 30th anniversary
-  bool contains(int64_t ms) const {
-    return ms >= (int64_t(build) - 86400) * 1000 && ms <= int64_t(until) * 1000 &&
-           (ms < era1 || build >= 2051222400UL); // 2035-01-01
+  uint32_t build;
+  constexpr uint32_t earliest() const {
+    // Also reject reset clocks on reproducible builds with a missing/old epoch.
+    return build > 1514764800u + 86400 ? build - 86400 : 1514764800u; // 2018-01-01
   }
-  bool usable(uint8_t flags, uint8_t stratum, uint32_t seconds, uint16_t fractionMs, uint32_t rtt) const {
+  bool contains(int64_t ms) const {
+    return ms >= int64_t(earliest()) * 1000 && ms < unixEnd;
+  }
+  int64_t unfold(uint32_t seconds) const {
+    // First occurrence on or after the build floor. The 32-bit difference
+    // wraps at the NTP era boundary, but the addition must not wrap at 2106.
+    // Only one era can fall between the floor and the last uint32 Unix key.
+    uint32_t elapsed = seconds - (earliest() + ntpUnixOffset);
+    return (int64_t(earliest()) + elapsed) * 1000;
+  }
+  bool usable(uint8_t flags, uint8_t stratum, uint32_t seconds, uint32_t fraction, uint32_t rtt) const {
     return (flags & 7) == 4 && (flags >> 6) != 3 && stratum >= 1 && stratum <= 15 &&
-           seconds && rtt <= 1000 && contains(int64_t(uint32_t(seconds - 2208988800UL)) * 1000 + fractionMs);
+           (seconds || fraction) && rtt <= 1000 && contains(unfold(seconds));
   }
 };
 
@@ -114,7 +126,7 @@ struct Dispute {
 struct Status {
   Source source = None;
   bool conflict = false, ahead = false;
-  struct { uint32_t when; int32_t delta; Source source; uint64_t expires; } step{};
+  struct { uint32_t when; Source source; int64_t delta; uint64_t expires; } step{};
 };
 
 struct Policy {
@@ -147,7 +159,8 @@ struct Policy {
 
   // utc and rtc are projected to now, or zero if unavailable. The caller
   // supplies the offset at receipt, including half the measured round trip.
-  Decision reply(uint64_t now, int64_t utc, int64_t rtc, uint32_t ip, int64_t offset, bool rtcLow = false){
+  Decision reply(uint64_t now, int64_t utc, int64_t rtc, uint32_t ip, int64_t offset,
+                 bool rtcLow = false, uint32_t dispatchMs = 0){
     // Compare before replacement: even when just one slot is available,
     // the next new IP can corroborate (or dispute) its previous occupant.
     uint32_t peer = 0;
@@ -167,14 +180,17 @@ struct Policy {
     }
     if(dissent) loneIP = 0;
     if(!peer && dissent){ status.conflict = true; return {}; }
+    if(peer) offset = (offset + peerOffset) / 2;
+    int64_t target = offset + int64_t(now);
+    // The packet fit, but projection or averaging may cross the last Unix
+    // key. Don't publish a source or a wrapped time_step for that decision.
+    if(target + dispatchMs >= unixEnd) return {};
     if(peer){
-      offset = (offset + peerOffset) / 2;
       // Retain the observation even during a veto: a disputed pair is
       // positive evidence against automatic rotation, not a missing poll.
       lastPair = now;
       pairOffset = offset;
     }
-    int64_t target = offset + int64_t(now);
     int64_t delta = utc ? target - utc : 0;
     bool jump = magnitude(delta) > large;
     bool qualified = c && c->count >= 3;
@@ -203,12 +219,12 @@ struct Policy {
       uncontestedSince = now;
     }
     if(!utc || peer || jump) status.source = source;
-    if(jump) status.step = {uint32_t(target / 1000), int32_t(delta / 1000), source, now + week};
+    if(jump) status.step = {uint32_t(target / 1000), source, delta / 1000, now + week};
     bool step = !utc || jump || (peer && delta >= 2000);
     // Write the projected network calendar, never a partly slewed system clock.
     int64_t diff = magnitude(target / 1000 - rtc / 1000);
     bool sustained = loneIP == ip && now - uncontestedSince >= 15 * minute;
-    bool write = peer || (target < era1 && ((rtc && diff <= 900) || (!trusted && sustained)));
+    bool write = peer || (rtc && diff <= 900) || (!trusted && sustained);
     // A routine trim is not the origin of an independently trusted RTC.
     bool markLow = !peer && (!trusted || diff > 60);
     return {step ? Step : Slew, target, write && diff >= 3, markLow, bool(peer)};

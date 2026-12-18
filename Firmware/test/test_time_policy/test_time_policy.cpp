@@ -1,10 +1,11 @@
-// Time policy v2.1: actual decision and inverse clock, without an RTC, SD or network.
+// Time policy v2.2: actual decision and inverse clock, without an RTC, SD or network.
 #include <unity.h>
 #include <initializer_list>
 #include "timePolicy.h"
 using namespace TimePolicy;
 constexpr int64_t base = 1800000000000LL;
-constexpr Window build{1797033600, 2743804800};
+constexpr Window build{1797033600};
+constexpr int64_t era1 = 2085978496000LL;
 constexpr uint32_t wire(uint32_t utc){ return utc + 2208988800UL; }
 
 static void calendar_and_wire_bounds(){
@@ -19,19 +20,26 @@ static void calendar_and_wire_bounds(){
   TEST_ASSERT_FALSE(build.usable(0x24, 1, 0, 0, 0));
   TEST_ASSERT_TRUE(build.usable(0x24, 1, valid - 86400, 0, 0));
   TEST_ASSERT_FALSE(build.usable(0x24, 1, valid - 86401, 999, 0));
-  for(auto stamp : {946684800000LL, base - 5*365*86400000LL, base + 10*365*86400000LL, 4070908800000LL})
-    TEST_ASSERT_FALSE(build.contains(stamp)); // 2000, stale router, era 1, 2099
+  for(uint32_t stale : {0u, 946684800u, 1609459200u}){
+    TEST_ASSERT_FALSE(build.contains(int64_t(stale) * 1000));
+    TEST_ASSERT_FALSE(build.usable(0x24, 1, wire(stale), 0, 1));
+  }
+  TEST_ASSERT_FALSE(Window{0}.contains(946684800000LL));
 }
 
 static void era_and_fraction(){
-  Window later{2051222400, 2997993600};
-  TEST_ASSERT_TRUE(build.contains(era1 - 1));
-  TEST_ASSERT_FALSE(build.contains(era1));
-  TEST_ASSERT_FALSE(build.usable(0x24, 2, 5, 0, 1));
-  TEST_ASSERT_TRUE(later.usable(0x24, 2, 5, 0, 1));
-  TEST_ASSERT_FALSE(later.usable(0x24, 2, 0, 0, 0));
-  TEST_ASSERT_TRUE(later.contains(int64_t(later.until) * 1000));
-  TEST_ASSERT_FALSE(later.contains(int64_t(later.until) * 1000 + 1));
+  TEST_ASSERT_EQUAL_INT64(era1 - 1000, build.unfold(UINT32_MAX));
+  TEST_ASSERT_EQUAL_INT64(era1, build.unfold(0));
+  TEST_ASSERT_TRUE(build.usable(0x24, 2, 0, 1, 1)); // nonzero sub-ms fraction
+  TEST_ASSERT_TRUE(build.usable(0x24, 2, 5, 0, 1));
+  TEST_ASSERT_FALSE(Window{2147483648u}.usable(0x24, 2, 5, 0, 1)); // stale in 2038
+  TEST_ASSERT_TRUE(build.usable(0x24, 2, wire(UINT32_MAX), 0, 1));
+  TEST_ASSERT_TRUE(build.contains(4294967295999LL));
+  TEST_ASSERT_FALSE(build.contains(4294967296000LL));
+  Policy p;
+  p.reply(0, 0, 0, 1, unixEnd - 1001);
+  TEST_ASSERT_EQUAL(Hold, p.reply(1000, 0, 0, 2, unixEnd - 1001, false, 1).action);
+  TEST_ASSERT_EQUAL(None, p.status.source);
 }
 
 static void cold_same_ip_and_frozen(){
@@ -84,7 +92,7 @@ static Decision pair(Policy& p, uint64_t now, int64_t difference, bool trusted =
   return p.reply(now,local,rtc,2,base+difference);
 }
 static void interception_and_recovery(){
-  for(int64_t diff : {3600000LL,-3600000LL,900001LL,-900001LL}){
+  for(int64_t diff : {3600000LL,-3600000LL,900001LL,-900001LL,2200000000000LL}){
     Policy p; p.status.source = Rtc;
     for(unsigned i = 0; i < 6; ++i){
       auto d = pair(p,i*hour,diff);
@@ -94,7 +102,7 @@ static void interception_and_recovery(){
     // One final fresh observation completes the current pair.
     auto d = p.reply(6*hour,base+6*hour,base+6*hour,1,base+diff);
     TEST_ASSERT_TRUE(d.action == Step && d.writeRTC && !p.status.conflict);
-    TEST_ASSERT_EQUAL_INT32(diff/1000,p.status.step.delta);
+    TEST_ASSERT_EQUAL_INT64(diff/1000,p.status.step.delta);
     TEST_ASSERT_EQUAL_UINT64(6*hour+week,p.status.step.expires);
     TEST_ASSERT_EQUAL_UINT(Ntp2,p.status.step.source);
     Policy noRtc;
@@ -201,7 +209,7 @@ static void writeback_and_label(){
     Policy dead;
     for(unsigned i=0; i<=17; i++){
       auto d = dead.reply(i*minute,i<3 ? 0 : offset+i*minute,0,7,offset);
-      TEST_ASSERT_EQUAL(i==17 && offset==base,d.writeRTC);
+      TEST_ASSERT_EQUAL(i==17,d.writeRTC);
     }
   }
 }
