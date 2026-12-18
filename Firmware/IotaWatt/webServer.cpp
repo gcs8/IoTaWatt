@@ -9,6 +9,7 @@
 #include <include/ClientContext.h>
 #endif
 #include "webGuard.h"
+#include "liveLogs.h"
 #include "monotonic.h"
 #include "logRotation.h"
 #include "wifiSwitch.h"
@@ -488,6 +489,9 @@ webHeaders webPeekHeaders(const char* block, size_t len){
           }
           parsed = parsed * 10u + d;
         }
+#ifdef IOTAWATT_XFER
+        if(seenContentLength || v == vEnd) h.ambiguous = true;
+#endif
         if(seenContentLength && parsed != h.contentLength) h.contentLength = UINT32_MAX;
         else h.contentLength = parsed;
         seenContentLength = true;
@@ -501,6 +505,16 @@ webHeaders webPeekHeaders(const char* block, size_t len){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
         h.chunked = webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
+#ifdef IOTAWATT_XFER
+        h.ambiguous = true;
+      }
+      else if(nameLen == 18 && !strncasecmp_P(name, PSTR("X-IotaWatt-Request"), 18)){
+        h.confirmed = webHeaderValue(block, colon + 1, eol) == F("1");
+      }
+      else if(nameLen == 17 && !strncasecmp_P(name, PSTR("X-IotaWatt-SHA256"), 17)){
+        h.expected = webHeaderValue(block, colon + 1, eol);
+        if(h.expected.length() != 64) h.ambiguous = true;
+#endif
       }
     }
     line = eol + 2;
@@ -553,6 +567,9 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   return webEarlyContinue;
 }
 
+#ifdef IOTAWATT_XFER
+#include "xfer.h"
+#endif
 #ifdef CORE_3_0
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
@@ -567,6 +584,13 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
             !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
     return ESP8266WebServer::CLIENT_MUST_STOP;
   }
+#if defined(IOTAWATT_XFER) && !defined(IOTAWATT_HOST_TEST)
+  if(url.startsWith(F("/xfer/"))){
+    if(ingress != STATION_IF + 1 || !hasSD || !validConfig ||
+       !Xfer::take(method, url, *client)) return ESP8266WebServer::CLIENT_MUST_STOP;
+    return ESP8266WebServer::CLIENT_IS_GIVEN;
+  }
+#endif
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
                                         (uint32_t)client->remoteIP(), headerLength);
@@ -612,6 +636,7 @@ static String contentType(const String& path, const String& fallback){
 }
 
 static bool protectedSettings(const String& lower){
+  if(lower == F(IMPORT_DIR) || lower.startsWith(F(IMPORT_DIR "/"))) return true;
   return lower.startsWith(F("/iotawatt/auth.")) || lower.startsWith(F("/iotawatt/config.")) ||
          lower.startsWith(F("/iotawatt/trust.")) || lower.startsWith(F("/iotawatt/update."));
 }
@@ -1866,16 +1891,16 @@ void handleCommand(){
     bool history = arg == F("history") || arg == F("both");
     if(!current && !history) return returnFail(F("Specify current, history, or both."), 400);
     if(current && history){
-      current = SD.exists(IOTA_CURRENT_LOG_PATH);
-      history = SD.exists(IOTA_HISTORY_LOG_PATH);
+      current = SD.exists(LIVE_CURRENT);
+      history = SD.exists(LIVE_HISTORY);
     }
     // Preflight both *before* retiring either writer, then check again at unlink.
-    if((current && !sdCanRemove(IOTA_CURRENT_LOG_PATH, &Current_log)) ||
-       (history && !sdCanRemove(IOTA_HISTORY_LOG_PATH, &History_log)))
+    if((current && !sdCanRemove(LIVE_CURRENT, &Current_log)) ||
+       (history && !sdCanRemove(LIVE_HISTORY, &History_log)))
       return returnFail(F("Unsafe SD delete"), 409);
     bool ok = (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
-              (!current || (sdCanRemove(IOTA_CURRENT_LOG_PATH) && SD.remove(IOTA_CURRENT_LOG_PATH) &&
-                            IotaLog::retireCurrent())) && (!history || sdRemove(IOTA_HISTORY_LOG_PATH));
+              (!current || (sdCanRemove(LIVE_CURRENT) && SD.remove(LIVE_CURRENT) &&
+                            IotaLog::retireCurrent())) && (!history || sdRemove(LIVE_HISTORY));
     if(ok) server.send(200, txtPlain_P, F("ok"));
     else returnFail(F("SD delete failed"), 409);
     delay(1000);

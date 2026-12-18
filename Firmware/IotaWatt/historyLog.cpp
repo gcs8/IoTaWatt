@@ -1,3 +1,4 @@
+#include "liveLogs.h"
 /**********************************************************************************************
  * historyLog is a Service that maintains the 1 minute interval historical data log.
  * Primarily due to constraints in the fat32 file system, the 5 second interval log has a
@@ -77,7 +78,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         // Initialize the historyLog class
      
       trace(T_history,2);   
-      if(int rtc = History_log.begin(F(IOTA_HISTORY_LOG_PATH))){
+      if(int rtc = History_log.begin(LIVE_HISTORY_F)){
         if(!openFailed) log("historyLog: Log file open failed: %d", rtc);
         openFailed = true;
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;

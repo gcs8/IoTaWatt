@@ -1,5 +1,6 @@
 // Web server handlers (webServer.cpp) against a fake ESP8266WebServer that records every
 // response: /status, /vcal, /command, passwords, feed list, directory listing and /query.
+#define IOTAWATT_XFER
 #include <unity.h>
 #include <new>
 
@@ -2268,6 +2269,74 @@ static void test_status_stream_matches_arduinojson(void){
   }
 }
 
+static const char zeroSector[] = "X-IotaWatt-SHA256: 076a27c79e5ace2a3d47f9dd2e83e4ff6ea8872b3c2218f66c92b89b55f36560\r\n";
+static int transfer(const char* method, const char* url, const char* headers = "", unsigned sectors = 1){
+  std::string block = std::string("X-IotaWatt-Request: 1\r\n") + headers + "\r\n";
+  Xfer::Transfer t;
+  int rc = t.begin(method,url,webPeekHeaders(block.data(),block.size()),42);
+  uint32_t start = t.offset;
+  while(!rc && t.file.curPosition() < t.offset) rc = t.advance();
+  uint8_t buf[512]{};
+  while(!rc && sectors--) rc = t.sector(buf);
+  return t.close(rc ? rc : 408,start);
+}
+static void test_xfer_resume(){
+  Current_log.end(); History_log.end(); SD.reset(); webGuard = {};
+  TEST_ASSERT_TRUE(Xfer::boot());
+  const char* len = "Content-Length: 512\r\n";
+  hostAdminResult = false;
+  TEST_ASSERT_EQUAL(401,transfer("PUT","/xfer/current/0",len));
+  TEST_ASSERT_EQUAL(401,transfer("GET","/xfer/current"));
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL(400,transfer("PUT","/xfer/current/0","Content-Length: 512\r\nTransfer-Encoding: chunked\r\n"));
+  TEST_ASSERT_EQUAL(400,transfer("PUT","/xfer/current/4294967296",len));
+  TEST_ASSERT_FALSE(SD.exists(IMPORT_CURRENT));
+  TEST_ASSERT_EQUAL(408,transfer("PUT","/xfer/current/0","Content-Length: 1024\r\n"));
+  TEST_ASSERT_EQUAL(512,SD.data(IMPORT_CURRENT)->size);
+  TEST_ASSERT_EQUAL(409,transfer("PUT","/xfer/current/0",len));
+  TEST_ASSERT_EQUAL(409,transfer("PUT","/xfer/current/1024",len));
+  TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/current/512",len));
+  TEST_ASSERT_EQUAL(1024,SD.data(IMPORT_CURRENT)->size);
+  std::string wrong(zeroSector);
+  wrong[wrong.size()-3] = '1';
+  TEST_ASSERT_EQUAL(422,transfer("GET","/xfer/current/0/512",wrong.c_str()));
+  hostSDSpace = 7;
+  TEST_ASSERT_EQUAL(500,transfer("PUT","/xfer/current/1024",len));
+  hostSDSpace = -1;
+  SD.data(IMPORT_CURRENT)->failSync = true;
+  TEST_ASSERT_EQUAL(500,transfer("GET","/xfer/current"));
+}
+static void test_xfer_boot_commit(){
+  SD.reset(); webGuard = {};
+  const char* len = "Content-Length: 512\r\n";
+  TEST_ASSERT_TRUE(Xfer::boot());
+  TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/current/0",len));
+  TEST_ASSERT_EQUAL(200,transfer("PUT","/xfer/history/0",len));
+  TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/history/0/512",zeroSector));
+  cutBytes = 0; // lost power before the selector byte reached the card
+  try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
+  catch(const PowerCut&) {}
+  TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/current/discard"));
+  TEST_ASSERT_TRUE(Xfer::boot());
+  TEST_ASSERT_EQUAL_STRING(IOTA_CURRENT_LOG_PATH,LIVE_CURRENT);
+  TEST_ASSERT_EQUAL_STRING(IOTA_HISTORY_LOG_PATH,LIVE_HISTORY);
+  webGuard = {};
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
+  TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/history/0/512",zeroSector));
+  cutBytes = 1; // byte persisted but acknowledgement lost
+  try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
+  catch(const PowerCut&) {}
+  TEST_ASSERT_TRUE(Xfer::boot());
+  TEST_ASSERT_EQUAL_STRING(IMPORT_CURRENT,LIVE_CURRENT);
+  TEST_ASSERT_EQUAL_STRING(IMPORT_HISTORY,LIVE_HISTORY);
+  TEST_ASSERT_EQUAL(409,transfer("PUT","/xfer/current/512",len));
+  TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/history/discard"));
+  TEST_ASSERT_TRUE(protectedSettings(IMPORT_DIR));
+  TEST_ASSERT_TRUE(protectedSettings(IMPORT_CURRENT));
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -2371,5 +2440,7 @@ int main(int, char**){
   RUN_TEST(test_remote_burst);
   RUN_TEST(test_remote_low_heap);
   RUN_TEST(test_remote_boundaries);
+  RUN_TEST(test_xfer_resume);
+  RUN_TEST(test_xfer_boot_commit);
   return UNITY_END();
 }

@@ -207,6 +207,60 @@ python3 -m venv .venv-docs
 .venv-docs/bin/sphinx-build -W --keep-going -b html Docs _build/html
 ```
 
+## Importing disposable copies of logs on a bench board
+
+`pio run -e core3_xfer` (80 MHz) and `pio run -e core3_xfer_160` (160 MHz) are
+**lab-only builds**. They require a real SD card. Do not distribute or sign them.
+The release builds have no transfer handler and always use the original logs.
+Use an isolated, trusted network. Like Files, the station-only HTTP endpoint
+uses admin Digest if configured, **allows access without a password if none
+is configured**, and does not encrypt the data. Set an admin password first.
+
+Send `X-IotaWatt-Request: 1` on every request. Use one connection per request,
+no pipelining, chunked encoding or `Expect: 100-continue`. Keep headers after
+the request line within 1024 bytes. Authenticate before streaming a large body.
+The endpoint owns one socket at a time and shares the heavy request budget
+with queries. Other HTTP work waits for the chunk, not the whole transfer.
+Use smaller chunks for shorter monitoring gaps. On 503 back off for at least
+one second. An idle body times out after 5 seconds, a request after 90.
+
+1. Choose `test` (scratch), `current` or `history`. No user-supplied SD paths.
+   `GET /xfer/test` opens or creates the slot and returns JSON including `size`
+   in bytes. The other slots use the same protocol. Use only sector-aligned
+   files up to 2,147,483,136 bytes. Never pad a log to make it fit.
+2. `PUT /xfer/test/0` appends raw bytes. Replace `0` with the exact current
+   length. Supply `Content-Length`, a positive multiple of 512 up to 1048576.
+   Check HTTP 200 and the new `size`. A stale offset returns 409. Short writes,
+   sync and close failures are errors. On a disconnect or ambiguous result,
+   re-read the length and check the existing prefix against the source before
+   resuming. Do not assume the last request committed all or none of its bytes.
+3. `GET /xfer/test/0/1048576` hashes that offset and byte count **from SD**.
+   Use the same alignment and chunk limits. Send `X-IotaWatt-SHA256` with
+   the expected lowercase hex digest of this range. Require 200 and the same
+   `sha256` in the reply. A mismatch returns 422. Replies also report session
+   minimum free `heap`, cumulative sector `writeUs`, maximum single sector
+   `maxWriteUs`, and final `syncUs`. An unaligned tail or failed verification
+   requires inspection; `POST /xfer/test/discard` removes only that staging
+   file. Never discard a slot containing the only copy.
+4. **Optional, destructive to the staged copies:** verify both final lengths
+   against the source and check every range of both logs in order from zero,
+   with the expected digest header, in the same boot. `POST /xfer/activate`
+   seals the pair. This proves byte identity, not valid log structure or
+   compatible configuration. Use matching logs from the same device and time.
+   Restart deliberately. Check `GET /xfer/test` for `active: 1`, then check
+   `/status?stats=1&datalogs=1` for healthy logging and the expected bounds.
+
+Activation changes one selector, not four FAT directory entries. On boot the
+normal `IotaLog::begin` path opens both `iotalog.log` and `histlog.log` under
+`/iotawatt` (empty `/iotawatt/xfer/active`) or both under `/iotawatt/xfer`
+(one-byte selector). The original files remain in place. A power cut during
+commit leaves either selection usable; an unreadable or invalid selector
+blocks mounting rather than guessing. This does not protect against FAT or
+media damage. If the activation response is lost, reboot to resolve it.
+Sealed log slots cannot be discarded or appended through the transfer API.
+The lab firmware continues to use the selected pair on later boots. Returning
+to release firmware switches back to the original logs, not the imported pair.
+
 ## License and third-party notices
 
 This firmware is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), matching upstream IoTaWatt and IoTaWatt Reimagined. Bundled libraries and web assets keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

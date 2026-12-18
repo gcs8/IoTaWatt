@@ -1,3 +1,4 @@
+#include "liveLogs.h"
 /*
   IotaLog - Library for IoTaLog energy monitor
   Created by Bob Lemaire
@@ -378,7 +379,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	_resync = _partial = _ackRecovered = _firstPending = false;
 	_retryFirst = -1;
 	bool current = _recordSize == sizeof(IotaLogRecord) && _interval == 5 &&
-	               !strcmp_P(path, PSTR(IOTA_CURRENT_LOG_PATH));
+	               !strcmp_P(path, reinterpret_cast<PGM_P>(LIVE_CURRENT_F));
 	if(!current) _upstream = false;
 	int rc = current ? openCurrent() : recover();
 	if(rc){

@@ -1,5 +1,6 @@
 #include "IotaWatt.h"
 #include "monotonic.h"
+#include "liveLogs.h"
 
 static serviceBlock* waitingForUTC;
 uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
@@ -59,6 +60,10 @@ void loop()
   ESP.wdtFeed();
   trace(T_LOOP,3);
   wifiPortalPoll();
+#ifdef IOTAWATT_XFER
+  if(Xfer::busy()) Xfer::poll();
+  else
+#endif
   if(serverAvailable){
     authRequestReset();                 // S37: one request per handleClient() call: its own login decision
     server.handleClient();
