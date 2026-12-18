@@ -23,10 +23,16 @@ class FatFile : public File {
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {
-    if ((flags & O_EXCL) && SD.exists(path)) return false;
-    // SD.open(FILE_READ) also resolves root and implicit parent directories.
-    if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
-    static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ);
+    if (hostCard) {                       // a HostSdCard: one path walk, as SdFat's open does
+      bool stored = SD.data(path) || SD.isDir(path);
+      if (stored ? (flags & O_EXCL) : !(flags & O_CREAT)) { SD.exists(path); return false; }
+    } else {
+      if ((flags & O_EXCL) && SD.exists(path)) return false;
+      // SD.open(FILE_READ) also resolves root and implicit parent directories.
+      if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
+    }
+    // No O_AT_END: FatFile::open(O_RDWR) starts at 0 without walking the FAT.
+    static_cast<File&>(*this) = SD.open(path, (flags & O_RDWR) ? FILE_WRITE : FILE_READ, false);
     _cluster = 0;
     if (*this && (isDir() || seek(0))) return true;
     File::close();
@@ -75,9 +81,11 @@ class FatFile : public File {
   size_t write(const uint8_t* buf, size_t len) {
     uint32_t pos = position();
     if (pos % SD.clusterSize() == 0) _cluster = _cluster ? _cluster + step : first;
-    restorePosition(physical(pos));
+    uint32_t at = physical(pos);
+    restorePosition(at);
     size_t n = File::write(buf, len);
-    restorePosition(staleAfterWrite ? pos : pos + n);
+    // SdFat advances per completed chunk: a failed write returns 0 but keeps its progress.
+    restorePosition(staleAfterWrite ? pos : pos + (position() - at));
     staleAfterWrite = false;
     return n;
   }
@@ -89,7 +97,8 @@ class FatFile : public File {
     restorePosition(p->position);
   }
   uint32_t fileSize() const { return size(); }
-  bool close() { bool ok = !*this || isDir() || sync(); File::close(); return ok; }
+  // FatFile::close() is exactly one sync(): a failure leaves the dirty sector in the volume cache.
+  bool close() { bool ok = !*this || isDir() || sync(); release(); return ok; }
  private:
   // IotaLog transfers one aligned record or header at a time. A bad cursor
   // must actually read or overwrite the wrong slot, not just increment stats.

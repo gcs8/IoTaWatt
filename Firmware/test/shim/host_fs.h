@@ -92,10 +92,11 @@ std::vector<HostDirEntry> hostListDir(const std::string& path);
 
 // Opt-in SdFat-faithful card (host_sdfat.h). While hostCard is null every hook below is skipped and the
 // byte store above behaves exactly as before. A handle's state is shared by its copies, as fs::File's is.
-struct HostHandle { bool dirDirty = false; uint32_t volume = 0; };
+struct HostHandle { bool dirDirty = false, contiguous = false; uint32_t volume = 0; };
 struct HostCardHooks {
   virtual ~HostCardHooks() = default;
-  virtual bool opened(HostFileData& d, HostHandle& h, bool created, bool writable, const std::string& path) = 0;
+  // atEnd: SDFS FILE_WRITE (O_AT_END) seeks to the end on open; FatFile::open(O_RDWR) does not.
+  virtual bool opened(HostFileData& d, HostHandle& h, bool created, bool atEnd, const std::string& path) = 0;
   virtual size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* buf, size_t len, bool& ok) = 0;
   virtual int read(HostFileData& d, HostHandle& h, uint64_t pos, uint8_t* buf, size_t len) = 0;
   virtual bool seek(HostFileData& d, HostHandle& h, uint64_t from, uint64_t to) = 0;
@@ -103,6 +104,8 @@ struct HostCardHooks {
   virtual bool remove(HostFileData& d) = 0;
   virtual bool rename(HostFileData& d, const std::string& to) = 0;
   virtual bool mkdir(const std::string& path) = 0;
+  virtual bool exists(const std::string& path) = 0;     // FatVolume::exists: a path walk (reads, may evict)
+  virtual bool rmdir(const std::string& path) = 0;
 };
 inline HostCardHooks* hostCard = nullptr;
 File hostOpenChild(const std::string& dir, const HostDirEntry& e);
@@ -204,6 +207,7 @@ class File {
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
  protected:
   bool fileReadOnly() const { return _d && _d->readOnly; }
+  void release() { _d.reset(); _isDir = false; }      // drop the handle without File::close()'s sync
   uint32_t fileSector() const { return _d && _d->size ? _d->sector : 0; }
   void restorePosition(uint32_t pos) { _pos = pos; }
  private:
@@ -219,34 +223,47 @@ class SDClass {
  public:
   unsigned opens = 0;
   void (*onOpen)() = nullptr;
-  File open(const char* path, int mode = FILE_READ) {
+  // atEnd = false is FatFile::open(O_RDWR): no O_AT_END seek (only the HostSdCard model can tell).
+  File open(const char* path, int mode = FILE_READ, bool atEnd = true) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
     ++opens;
     std::string p = norm(path);
-    if (isDir(p)) return mode == FILE_WRITE ? File() : File::directory(p);
+    if (isDir(p)) {
+      if (mode == FILE_WRITE || (hostCard && !hostCard->exists(p))) return File();
+      return File::directory(p);
+    }
     auto it = _files.find(p);
     if (mode == FILE_WRITE && it != _files.end() && it->second->readOnly) return File();
     bool created = it == _files.end();
     if (created) {
+      if (hostCard && mode != FILE_WRITE) hostCard->exists(p);   // the failed lookup still reads the card
       if (mode != FILE_WRITE || failCreate) return File();
       it = _files.emplace(p, std::make_shared<HostFileData>()).first;
     }
     File f(it->second, mode == FILE_WRITE, p);
-    if (hostCard && !hostCard->opened(*it->second, *f.handle(), created, mode == FILE_WRITE, p)) {
+    if (hostCard && !hostCard->opened(*it->second, *f.handle(), created, mode == FILE_WRITE && atEnd, p)) {
       if (created) _files.erase(it);
       return File();
     }
     return f;
   }
   File open(const String& path, int mode = FILE_READ) { return open(path.c_str(), mode); }
-  bool exists(const char* path) { std::string p = norm(path); return _files.count(p) || _dirs.count(p); }
+  bool exists(const char* path) {
+    std::string p = norm(path); bool known = _files.count(p) || _dirs.count(p);
+    if (hostCard) return hostCard->exists(p) && (known || p == "/");
+    return known;
+  }
   bool exists(const String& path) { return exists(path.c_str()); }
   bool mkdir(const char* path) {
     std::string p = norm(path);
     if (hostCard && (isDir(p) || _files.count(p) || !hostCard->mkdir(p))) return false;
     _dirs.insert(p); return true;
   }
-  bool rmdir(const char* path) { return _dirs.erase(norm(path)) > 0; }
+  bool rmdir(const char* path) {
+    std::string p = norm(path);
+    if (hostCard && (!_dirs.count(p) || !list(p).empty() || !hostCard->rmdir(p))) return false;
+    return _dirs.erase(p) > 0;
+  }
   bool rmdir(const String& path) { return rmdir(path.c_str()); }
   bool isDir(const std::string& p) {
     if (p == "/" || _dirs.count(p)) return true;

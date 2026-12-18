@@ -27,16 +27,29 @@
 //    chain, mark the entry deleted, cacheSync. Rename (FatFile.cpp:905-1012): create the new entry, then
 //    delete the old one; across two directory sectors that is two device writes, and a cut between them
 //    leaves two names for one chain.
-//  - Names that do not fit 8.3 (one case per part) take LFN slots before the short entry.
-// Simplifications (documented, not hidden): one cluster per directory; open scans only the sectors up to
-// each path component's entry; no FSInfo sector; no access-date updates on read; seek reads the FAT as
-// SdFat's seekSet does but never fails on a short chain. Sector writes are atomic: tearing inside a
-// sector belongs to T3b (real SdFat over a disk image).
+//  - Names that do not fit 8.3 (one case per part) take LFN slots before the short entry, filled from
+//    the short entry downwards (createLFN, FatFileLFN.cpp:111-146).
+//  - USE_FAT_FILE_FLAG_CONTIGUOUS is 1: addCluster() dirties the entry only once allocation succeeds, and a
+//    handle that allocated a file's first cluster, and every later one next to the previous, steps
+//    clusters without the FAT in seekSet, read, and writes inside the file. Reopening clears the flag.
+//  - Path walks (open, SD.exists, rmdir, directory opens) read each directory up to the entry; a missing
+//    name reads its directory up to the first never-used entry. mkdir writes the entry, syncs it, then
+//    writes '.' and '..' (FatFile.cpp:346-412). FatFile::close() is one sync(); open(O_RDWR) is at 0.
+// Simplifications (documented, not hidden): one cluster per directory; no FSInfo sector; no access-date
+// updates on read; seek never fails on a short chain; directory listing (openNextFile, SDFS.openDir) is
+// served from the byte store without sector reads; the cacheSync() of each intermediate directory's
+// close() in a path walk is omitted (the next component's directory sector evicts the same sector at the
+// same point). fs::File does not sync on destruction (SDFSFileImpl::~ does; FatFile does not, as
+// DESTRUCTOR_CLOSES_FILE is 0): a destructor write would land after a thrown PowerCut. Sector writes are
+// atomic, and a multi-sector write is a run of them: tearing belongs to T3b (real SdFat over an image).
 //
 // Faults: readOnly (every device write is rejected, as a card at end of life does), failWriteAfter
 // (one device write fails), cutAfterWrites (PowerCut thrown before a device write), cluster exhaustion
 // (ENOSPC), crashAt(k) after startJournal() (remount from any durable prefix of the device writes),
 // replaceCard() (a new volume under live handles; counts.crossVolume records writes by old handles).
+// A rejected write leaves its dirty sector in the single cache, so anything that needs another sector,
+// SD.exists() and open() included, fails until a write succeeds or the card is remounted (#66).
+// counts.reads counts device sector reads.
 #pragma once
 #include "SD.h"
 #include <array>
@@ -56,6 +69,7 @@ class HostSdCard : public HostCardHooks {
   struct Write { uint32_t sector; Kind kind; Sector bytes; };
   struct Counts {
     unsigned data = 0, dir = 0, fat = 0, rejected = 0, crossVolume = 0, stale = 0;
+    unsigned reads = 0;                          // device sector reads (cache fills and direct reads)
     unsigned total() const { return data + dir + fat; }
   };
   Counts counts;
@@ -123,12 +137,12 @@ class HostSdCard : public HostCardHooks {
   }
 
   // ---- HostCardHooks ----
-  bool opened(HostFileData& d, HostHandle& h, bool created, bool writable, const std::string& path) override {
+  bool opened(HostFileData& d, HostHandle& h, bool created, bool atEnd, const std::string& path) override {
     h.volume = _media->id;
     if (created) return create(d, path);
     auto it = _nodes.find(&d); if (it == _nodes.end()) { counts.stale++; return false; }
     if (!lookup(it->second.path)) return false;
-    if (writable && d.size && !seek(d, h, 0, d.size)) return false;   // SDFS FILE_WRITE: O_AT_END
+    if (atEnd && d.size && !seek(d, h, 0, d.size)) return false;      // SDFS FILE_WRITE: O_AT_END
     return true;
   }
   size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* src, size_t len, bool& ok) override {
@@ -140,12 +154,16 @@ class HostSdCard : public HostCardHooks {
     while (done < len) {
       uint64_t p = pos + done; uint32_t ci = p / clusterBytes(), co = p % clusterBytes(), so = p % 512;
       if (co == 0) {                             // start of a cluster: follow or extend the chain
-        if (ci && fatGet(n.chain[ci - 1]) < 0) return done;
+        // A contiguous handle steps to the next cluster inside the file without the FAT (:1363-1368).
+        if (ci && !(h.contiguous && d.size > p) && fatGet(n.chain[ci - 1]) < 0) return done;
         if (ci == n.chain.size()) {
           uint32_t next;
-          h.dirDirty = true;                     // addCluster()
           if (!allocate(ci ? n.chain[ci - 1] : 0, &next)) return done;
-          n.chain.push_back(next); if (!ci) n.first = next;
+          // addCluster() with USE_FAT_FILE_FLAG_CONTIGUOUS 1 (FatFile.cpp:30-51): flags only on success.
+          if (!ci) h.contiguous = true; else if (next != n.chain[ci - 1] + 1) h.contiguous = false;
+          h.dirDirty = true;
+          n.chain.push_back(next);
+          if (!ci) { n.first = next; d.sector = clusterStart(next); }   // firstSector() from now on
         }
       }
       uint32_t sector = clusterStart(n.chain[ci]) + co / 512;
@@ -155,14 +173,17 @@ class HostSdCard : public HostCardHooks {
         uint8_t opt = !so && p >= d.size ? RESERVE : FOR_WRITE;
         uint8_t* b = prepare(sector, opt); if (!b) return done;
         memcpy(b + so, src + done, k);
+        d.writeAt(p, src + done, k);             // the bytes are in the cache even if the flush fails
         if (so + k == 512 && !cacheSync()) return done;
       } else {
         uint32_t ns = left >= 1024 ? std::min<uint32_t>(left / 512, _spc - co / 512) : 1;
         if (_cache.sector >= sector && _cache.sector < sector + ns) invalidate();
-        for (uint32_t i = 0; i < ns; i++) if (!device(sector + i, src + done + 512 * i)) return done;
+        for (uint32_t i = 0; i < ns; i++) {      // a failed multi-sector write may have landed a prefix
+          if (!device(sector + i, src + done + 512 * i)) return done;
+          d.writeAt(p + 512 * i, src + done + 512 * i, 512);
+        }
         k = 512 * ns;
       }
-      d.writeAt(p, src + done, k);
       done += k;
     }
     if (pos + len > d.size) { d.size = pos + len; h.dirDirty = true; }
@@ -170,13 +191,13 @@ class HostSdCard : public HostCardHooks {
     ok = true;
     return len;
   }
-  int read(HostFileData& d, HostHandle&, uint64_t pos, uint8_t* dst, size_t len) override {
+  int read(HostFileData& d, HostHandle& h, uint64_t pos, uint8_t* dst, size_t len) override {
     auto it = _nodes.find(&d); if (it == _nodes.end()) { counts.stale++; return -1; }
     Node& n = it->second;
     size_t done = 0;
     while (done < len) {
       uint64_t p = pos + done; uint32_t ci = p / clusterBytes(), co = p % clusterBytes(), so = p % 512;
-      if (co == 0 && ci && fatGet(n.chain[ci - 1]) < 0) return -1;
+      if (co == 0 && ci && !h.contiguous && fatGet(n.chain[ci - 1]) < 0) return -1;   // :766-769
       if (ci >= n.chain.size()) return -1;       // the size claims more than the chain holds
       uint32_t sector = clusterStart(n.chain[ci]) + co / 512;
       size_t left = len - done, k;
@@ -188,14 +209,15 @@ class HostSdCard : public HostCardHooks {
         uint32_t ns = left >= 1024 ? std::min<uint32_t>(left / 512, _spc - co / 512) : 1;
         if (ns > 1 && _cache.sector >= sector && _cache.sector < sector + ns && !cacheSync()) return -1;
         for (uint32_t i = 0; i < ns; i++) memcpy(dst + done + 512 * i, logical(sector + i).data(), 512);
+        counts.reads += ns;
         k = 512 * ns;
       }
       done += k;
     }
     return (int)done;
   }
-  bool seek(HostFileData& d, HostHandle&, uint64_t from, uint64_t to) override {
-    if (to == from || !to) return true;
+  bool seek(HostFileData& d, HostHandle& h, uint64_t from, uint64_t to) override {
+    if (to == from || !to || h.contiguous) return true;           // contiguous: no FAT (:1164-1169)
     auto it = _nodes.find(&d); if (it == _nodes.end()) return true;
     Node& n = it->second;
     uint32_t nNew = (to - 1) / clusterBytes(), nCur = from ? (from - 1) / clusterBytes() : 0, at = 0;
@@ -205,7 +227,7 @@ class HostSdCard : public HostCardHooks {
   }
   bool sync(HostFileData& d, HostHandle& h) override {
     auto it = _nodes.find(&d); if (it == _nodes.end()) { counts.stale++; return false; }
-    if (h.volume != _media->id) counts.crossVolume++;
+    if (h.volume != _media->id && (h.dirDirty || dirty())) counts.crossVolume++;   // only if it writes
     if (h.dirDirty) {
       Node& n = it->second;
       uint8_t* b = prepare(entrySector(n.dirCluster, n.index), FOR_WRITE); if (!b) return false;
@@ -240,18 +262,55 @@ class HostSdCard : public HostCardHooks {
     n.path = to; n.dirCluster = dir; n.index = index; n.lfn = lfn;
     return true;
   }
+  // FatFile::mkdir (FatFile.cpp:346-412): create a plain file entry, add and zero a cluster, sync the
+  // entry, then mark it a directory and write '.' and '..' into the first sector. A cut in between
+  // leaves an empty file that owns the cluster, as on the device.
   bool mkdir(const std::string& path) override {
     uint32_t dir, index, cluster; uint8_t lfn;
-    if (!makeEntry(path, DirEntry, &dir, &index, &lfn) || !allocate(0, &cluster)) return false;
+    if (!makeEntry(path, FileEntry, &dir, &index, &lfn) || !allocate(0, &cluster)) return false;
     _dirClusters.insert(cluster);
     for (uint32_t i = 0; i < _spc; i++) {                // addDirCluster(): zero through the cache
       uint8_t* b = prepare(clusterStart(cluster) + i, RESERVE); if (!b) return false;
       memset(b, 0, 512);
     }
-    uint8_t* b = prepare(entrySector(dir, index), FOR_WRITE); if (!b) return false;
+    uint8_t* b = prepare(entrySector(dir, index), FOR_WRITE); if (!b) return false;   // sync()
     put32(b + (index % 16) * 32 + 8, cluster);
-    _dirs[path] = {cluster, dir, index};
+    if (FsDateTime::callback) put32(b + (index % 16) * 32 + 16, ++_clock);
+    if (!cacheSync()) return false;
+    b = prepare(entrySector(dir, index), FOR_WRITE); if (!b) return false;
+    b[(index % 16) * 32] = DirEntry;
+    _dirs[path] = {cluster, dir, index, lfn};
+    b = prepare(clusterStart(cluster), FOR_WRITE); if (!b) return false;
+    memset(b, 0, 64); b[0] = b[32] = '.'; b[33] = '.';
+    put32(b + 8, cluster); put32(b + 40, dir == Root ? 0 : dir);
     return cacheSync();
+  }
+  // FatVolume::exists (FatVolume.h:84-87) is FatFile::open(O_RDONLY): walk the path. A missing name is
+  // searched for in its directory up to the first never-used entry (FatFileLFN.cpp:287-345).
+  bool exists(const std::string& path) override {
+    if (path == "/") return true;                        // openRoot(): no I/O
+    if (_dirs.count(path) || node(path)) return lookup(path);
+    std::vector<std::string> parts;
+    for (std::string p = path; p != "/"; p = parentOf(p)) parts.push_back(p);
+    std::string dir = "/";
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+      if (_dirs.count(*it)) { dir = *it; continue; }
+      if (node(*it)) { lookup(*it); return false; }      // a file used as a directory
+      if (dir != "/" && !lookup(dir)) return false;
+      scanEntries(_dirs[dir].cluster, false);
+      return false;
+    }
+    return false;
+  }
+  // FatVolume::rmdir (FatVolume.h:191-194) -> FatFile::rmdir (FatFile.cpp:1015-1055): open, check
+  // empty up to the first never-used entry, then remove() as a file (free the chain, delete the entry).
+  bool rmdir(const std::string& path) override {
+    auto it = _dirs.find(path); if (it == _dirs.end() || path == "/") return false;
+    DirInfo di = it->second;
+    if (!lookup(path) || scanEntries(di.cluster, true) != 0) return false;
+    if (!freeChain(di.cluster) || !unlink(di.parent, di.index, di.lfn)) return false;
+    _dirs.erase(it); _dirClusters.erase(di.cluster);
+    return true;
   }
 
  private:
@@ -260,7 +319,7 @@ class HostSdCard : public HostCardHooks {
   static constexpr uint8_t FileEntry = 'F', DirEntry = 'D', LfnEntry = 'L', Deleted = 0xE5;
   static constexpr uint32_t Reserved = 32, EOC = 0x0FFFFFFF, Root = 2;
   struct Node { std::string path; uint32_t dirCluster = Root, index = 0; uint8_t lfn = 0; uint32_t first = 0; std::vector<uint32_t> chain; };
-  struct DirInfo { uint32_t cluster, parent, index; };
+  struct DirInfo { uint32_t cluster, parent, index; uint8_t lfn = 0; };
   struct Cache { uint32_t sector = UINT32_MAX; Sector buf{}; uint8_t status = 0; } _cache;
 
   uint32_t _clusters, _spc, _fatSectors, _clock = 0, _allocStart = 1;
@@ -317,7 +376,7 @@ class HostSdCard : public HostCardHooks {
   uint8_t* prepare(uint32_t s, uint8_t opt) {
     if (_cache.sector != s) {
       if (!cacheSync()) return nullptr;
-      if (!(opt & NO_READ)) _cache.buf = logical(s);   // the cache no longer holds s: this is the device
+      if (!(opt & NO_READ)) { _cache.buf = logical(s); counts.reads++; }   // not cached: the device
       _cache.status = 0; _cache.sector = s;
     }
     _cache.status |= opt & (DIRTY | MIRROR);
@@ -370,6 +429,23 @@ class HostSdCard : public HostCardHooks {
     return sfn ? 1 : 1 + (name.size() + 12) / 13;
   }
   static std::string parentOf(const std::string& p) { size_t s = p.rfind('/'); return s ? p.substr(0, s) : "/"; }
+  const Node* node(const std::string& path) const {
+    for (auto& kv : _nodes) if (kv.second.path == path) return &kv.second;
+    return nullptr;
+  }
+  // Read a directory's entries in order until the first never-used one, as readDirCache() does; at the
+  // end of the (single) cluster SdFat reads the FAT and finds EOC. stopAtUsed: rmdir's emptiness check.
+  // Returns -1 on an I/O error, 1 if stopped at a used entry, else 0.
+  int scanEntries(uint32_t cluster, bool stopAtUsed) {
+    uint8_t* b = nullptr;
+    for (uint32_t i = 0; i < _spc * 16; i++) {
+      if (i % 16 == 0 && !(b = prepare(entrySector(cluster, i), FOR_READ))) return -1;
+      uint8_t st = b[(i % 16) * 32];
+      if (!st) return 0;
+      if (stopAtUsed && (st == FileEntry || st == DirEntry)) return 1;
+    }
+    return fatGet(cluster) < 0 ? -1 : 0;
+  }
   uint32_t nameId(const std::string& n) { _names.push_back(n); return (uint32_t)_names.size() - 1; }
   // Path walk as SdFat's open does: read each directory's sectors up to the component's entry.
   bool lookup(const std::string& path) {
@@ -397,7 +473,7 @@ class HostSdCard : public HostCardHooks {
       if (st == 0 || st == Deleted) { if (!run++) start = i; } else run = 0;
     }
     if (run < need) return false;                // directory full (one cluster per directory here)
-    for (unsigned k = 0; k + 1 < need; k++) {    // createLFN()
+    for (unsigned k = need - 1; k-- > 0;) {      // createLFN(): order 1 sits next to the short entry
       uint8_t* b = prepare(entrySector(*dir, start + k), FOR_WRITE); if (!b) return false;
       memset(b + ((start + k) % 16) * 32, 0, 32); b[((start + k) % 16) * 32] = LfnEntry;
     }
@@ -436,7 +512,7 @@ class HostSdCard : public HostCardHooks {
       std::string child = (path == "/" ? "" : path) + "/" + (id < _names.size() ? _names[id] : "?");
       if (e[0] == DirEntry) {
         uint32_t c = get32(e + 8);
-        _dirs[child] = {c, cluster, i}; _dirClusters.insert(c); SD.mkdir(child.c_str());
+        _dirs[child] = {c, cluster, i, (uint8_t)lfn}; _dirClusters.insert(c); SD.mkdir(child.c_str());
         if (c >= 2 && c <= _clusters + 1) scan(child, c);
         continue;
       }

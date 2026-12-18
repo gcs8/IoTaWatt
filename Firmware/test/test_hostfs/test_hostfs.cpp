@@ -135,11 +135,19 @@ static void test_full_and_read_only_cards(void){
   uint8_t r[16];
   TEST_ASSERT_TRUE(g.seekSet(512));
   TEST_ASSERT_EQUAL_INT(-1, g.read(r, sizeof r));
+  // #66: every path walk needs another sector, so lookups fail too, even of files that exist.
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt/b.log"));
+  TEST_ASSERT_FALSE(SD.open("/iotawatt/b.log"));
+  TEST_ASSERT_FALSE(SD.open("/iotawatt"));
+  FatFile h;
+  TEST_ASSERT_FALSE(h.open("/iotawatt/b.log", O_RDONLY));
+  TEST_ASSERT_TRUE(SD.exists("/"));              // openRoot needs no I/O
   TEST_ASSERT_EQUAL_UINT(0, d.data() + d.dir() + d.fat());
   TEST_ASSERT_TRUE(ro.counts.rejected >= 2);
   ro.readOnly = false;                           // the stuck sector finally lands, then reads work again
   TEST_ASSERT_TRUE(g.sync());
   TEST_ASSERT_EQUAL_INT(16, g.read(r, sizeof r));
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/b.log"));
 }
 
 // A card swapped under the running firmware: open handles keep the old card's geometry and write it
@@ -156,6 +164,8 @@ static void test_card_replaced_under_open_handle(void){
   TEST_ASSERT_NOT_EQUAL(first, card.volumeId());
   putAt(f, 0, 2, 512);
   TEST_ASSERT_TRUE(f.sync());                    // SdFat cannot tell: success, on the wrong card
+  TEST_ASSERT_EQUAL_UINT(2, card.counts.crossVolume);
+  TEST_ASSERT_TRUE(f.sync());                    // a clean sync writes nothing, so it is not counted
   TEST_ASSERT_EQUAL_UINT(2, card.counts.crossVolume);
   card.remount();
   TEST_ASSERT_FALSE(SD.exists("/iotawatt/a.log"));
@@ -282,12 +292,203 @@ static void test_read_only_card_keeps_log_intact(void){
   }
   TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
   TEST_ASSERT_TRUE(card.counts.rejected > 0);
+  TEST_ASSERT_TRUE(card.dirty());                // #66: the refused sector is stuck in the cache, so
+  TEST_ASSERT_FALSE(SD.exists(path));            // the log can no longer even be found or reopened
+  {
+    IotaLog again(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, again.begin(path));
+  }
+  TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
   card.readOnly = false;
   card.powerCut();
   IotaLog log(256, 5, 0, 0);
   TEST_ASSERT_EQUAL_INT(0, log.begin(path));
   TEST_ASSERT_EQUAL_UINT32(key, log.lastKey());
   TEST_ASSERT_EQUAL_UINT32(40u * 256, log.fileSize());
+}
+
+// Review #70 item 1: FatFile::close() is one sync() (FatFile.cpp:104-109). When it fails the dirty sector
+// stays in the shared cache; nothing reaches the card until the next cache operation evicts it.
+static void test_failed_close_syncs_once(void){
+  HostSdCard card;
+  TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+  putAt(f, 0, 1, 512);
+  TEST_ASSERT_TRUE(f.sync());
+  putAt(f, 0, 2);
+  card.failWriteAfter = 0;
+  Delta d(card);
+  TEST_ASSERT_FALSE(f.close());
+  TEST_ASSERT_EQUAL_UINT(0, d.data() + d.dir() + d.fat());
+  TEST_ASSERT_TRUE(card.dirty());
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/a.log"));  // the next path walk evicts it
+  TEST_ASSERT_EQUAL_UINT(1, d.data());
+}
+
+// Item 2: SD.exists(), directory opens and rmdir go through the card (FatVolume.h:84-87, :191-194).
+// A miss scans the directory up to its first never-used entry, evicting a dirty sector on the way.
+static void test_exists_and_rmdir_use_the_card(void){
+  HostSdCard card;
+  TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+  putAt(f, 0, 1, 512);
+  TEST_ASSERT_TRUE(f.sync());
+  putAt(f, 0, 2);                                // dirty data sector in the cache
+  {
+    Delta d(card);
+    TEST_ASSERT_FALSE(SD.exists("/iotawatt/missing.log"));
+    TEST_ASSERT_EQUAL_UINT(1, d.data());
+  }
+  TEST_ASSERT_TRUE(f.close());
+  TEST_ASSERT_TRUE(SD.mkdir("/scratch"));
+  File child = SD.open("/scratch/x", FILE_WRITE);
+  child.close();
+  TEST_ASSERT_FALSE(SD.rmdir("/scratch"));       // not empty
+  TEST_ASSERT_TRUE(SD.remove("/scratch/x"));
+  TEST_ASSERT_TRUE(SD.rmdir("/scratch"));
+  card.powerCut();
+  TEST_ASSERT_FALSE(SD.exists("/scratch"));      // the deletion reached the card
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/a.log"));
+  TEST_ASSERT_TRUE(SD.mkdir("/scratch"));        // and its cluster and entry are reusable
+}
+
+// Item 3: firstSector() is clusterStart(m_firstCluster) from the first allocation on, so it matches the
+// value after a reboot (IotaLog::openCurrent compares it with the config.log origin).
+static void test_first_sector_survives_power_cut(void){
+  HostSdCard card;
+  TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+  putAt(f, 0, 1, 512);
+  TEST_ASSERT_TRUE(f.sync());
+  uint32_t sector = f.firstSector();
+  TEST_ASSERT_NOT_EQUAL(0, sector);
+  TEST_ASSERT_TRUE(f.close());
+  card.powerCut();
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDONLY));
+  TEST_ASSERT_EQUAL_UINT32(sector, f.firstSector());
+}
+
+// Item 4: with USE_FAT_FILE_FLAG_CONTIGUOUS 1 (SdFatConfig.h:86) addCluster() dirties the entry only
+// after the allocation succeeds (FatFile.cpp:30-51), and a handle that allocated a file's clusters in
+// order skips the FAT in seekSet, read, and in-file writes (:766-769, :1164-1169, :1363-1374).
+static void test_contiguous_handle_and_failed_allocation(void){
+  {
+    HostSdCard card(3);
+    TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+    FatFile f;
+    TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+    std::vector<uint8_t> b(card.clusterBytes(), 7);
+    TEST_ASSERT_EQUAL_UINT32(b.size(), f.write(b.data(), b.size()));
+    TEST_ASSERT_TRUE(f.sync());
+    Delta d(card);
+    TEST_ASSERT_EQUAL_UINT32(0, f.write(b.data(), 256));
+    TEST_ASSERT_TRUE(f.sync());
+    TEST_ASSERT_EQUAL_UINT(0, d.dir());            // no entry rewrite after ENOSPC
+    TEST_ASSERT_TRUE(f.close());
+  }
+  for(bool reopened : {false, true}){
+    SD.reset();
+    HostSdCard card;
+    TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+    FatFile f;
+    TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+    std::vector<uint8_t> b(2 * card.clusterBytes(), 1);
+    TEST_ASSERT_EQUAL_UINT32(b.size(), f.write(b.data(), b.size()));
+    TEST_ASSERT_TRUE(f.sync());
+    if(reopened){ TEST_ASSERT_TRUE(f.close()); TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR)); }
+    putAt(f, 0, 2);                              // a dirty data sector
+    Delta d(card);
+    unsigned reads = card.counts.reads;
+    TEST_ASSERT_TRUE(f.seekSet(card.clusterBytes() + 512));
+    TEST_ASSERT_TRUE(f.seekSet(card.clusterBytes()));
+    putAt(f, card.clusterBytes(), 3, 512);       // a whole sector at a cluster start, inside the file
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(reopened ? 2 : 1, d.data(), reopened ? "reopened" : "contiguous");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(reopened ? 1 : 0, card.counts.reads - reads, reopened ? "reopened" : "contiguous");
+    TEST_ASSERT_TRUE(card.dirty() != reopened);
+    TEST_ASSERT_TRUE(f.close());
+    TEST_ASSERT_TRUE(card.consistent());
+  }
+}
+
+// Item 5: a failed write keeps the progress it made (FatFile.cpp:1459 runs per chunk), and
+// FatFile::open(O_RDWR) has no O_AT_END, so it does not walk the FAT to the end.
+static void test_write_progress_and_open_rdwr(void){
+  {
+    HostSdCard card(3);
+    TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+    FatFile f;
+    TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+    std::vector<uint8_t> b(card.clusterBytes() + 256, 7);
+    TEST_ASSERT_EQUAL_UINT32(0, f.write(b.data(), b.size()));
+    TEST_ASSERT_EQUAL_UINT32(card.clusterBytes(), f.curPosition());
+    TEST_ASSERT_EQUAL_UINT32(0, f.fileSize());   // the size is not published
+    TEST_ASSERT_TRUE(f.close());
+  }
+  SD.reset();
+  HostSdCard card;
+  TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+  std::vector<uint8_t> b(3 * card.clusterBytes(), 1);
+  TEST_ASSERT_EQUAL_UINT32(b.size(), f.write(b.data(), b.size()));
+  TEST_ASSERT_TRUE(f.close());
+  unsigned reads[2];
+  for(int rw : {0, 1}){
+    card.powerCut();
+    unsigned at = card.counts.reads;
+    TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", rw ? O_RDWR : O_RDONLY));
+    TEST_ASSERT_EQUAL_UINT32(0, f.curPosition());
+    reads[rw] = card.counts.reads - at;
+    TEST_ASSERT_TRUE(f.close());
+  }
+  TEST_ASSERT_EQUAL_UINT(reads[0], reads[1]);
+}
+
+// Item 6: mkdir writes the entry twice and the '.'/'..' sector (FatFile.cpp:346-412); createLFN fills
+// slots from the short entry downwards (FatFileLFN.cpp:111-146); a sector that fills but cannot be
+// written still holds the new bytes in the cache.
+static void test_mkdir_lfn_and_cache_fill(void){
+  {
+    HostSdCard card;
+    Delta d(card);
+    TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+    TEST_ASSERT_EQUAL_UINT(card.clusterBytes() / 512 + 4, d.dir());
+    TEST_ASSERT_EQUAL_UINT(2, d.fat());
+  }
+  {
+    SD.reset();
+    HostSdCard card;
+    for(int i = 0; i < 15; i++){
+      char name[16]; snprintf(name, sizeof name, "/F%d.TXT", i);
+      File f = SD.open(name, FILE_WRITE); f.close();
+    }
+    Delta d(card);                               // root slots 15 and 16 take the LFN, 17 the short entry
+    File f = SD.open("/abcdefghijklmn.log", FILE_WRITE);
+    TEST_ASSERT_TRUE(f);
+    TEST_ASSERT_EQUAL_UINT(2, d.dir());          // slot 16, then 15 evicts it, then 17 evicts 15
+    TEST_ASSERT_TRUE(card.entrySectorOf("/abcdefghijklmn.log") != card.entrySectorOf("/F14.TXT"));
+    f.close();
+  }
+  SD.reset();
+  HostSdCard card;
+  TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
+  FatFile f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt/a.log", O_RDWR | O_CREAT | O_EXCL));
+  putAt(f, 0, 1, 512);
+  TEST_ASSERT_TRUE(f.sync());
+  card.failWriteAfter = 0;
+  std::vector<uint8_t> b(256, 7);
+  TEST_ASSERT_TRUE(f.seekSet(256));
+  TEST_ASSERT_EQUAL_UINT32(0, f.write(b.data(), b.size()));
+  TEST_ASSERT_TRUE(card.consistent());
+  TEST_ASSERT_TRUE(f.sync());
+  card.powerCut();
+  uint8_t r[1];
+  SD.data("/iotawatt/a.log")->readAt(256, r, 1);
+  TEST_ASSERT_EQUAL_UINT8(7, r[0]);
 }
 
 int main(int, char**){
@@ -300,5 +501,11 @@ int main(int, char**){
   RUN_TEST(test_wrapped_minute_with_no_timestamp_writes_no_directory);
   RUN_TEST(test_power_cut_between_data_and_directory);
   RUN_TEST(test_read_only_card_keeps_log_intact);
+  RUN_TEST(test_failed_close_syncs_once);
+  RUN_TEST(test_exists_and_rmdir_use_the_card);
+  RUN_TEST(test_first_sector_survives_power_cut);
+  RUN_TEST(test_contiguous_handle_and_failed_allocation);
+  RUN_TEST(test_write_progress_and_open_rdwr);
+  RUN_TEST(test_mkdir_lfn_and_cache_fill);
   return UNITY_END();
 }
