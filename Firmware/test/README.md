@@ -41,6 +41,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_datalog_start` | `dataLog()` starting between two interval boundaries: partial first interval followed by full intervals. |
 | `test_feed` | `/feed/list.json` and `/feed/data.json` through the real handlers: streaming abort on JSON OOM, ID list validation, bounds (64 IDs, 2,001 rows, 8,192 values), and de-chunked log matching. |
 | `test_feedargs` | `/feed/data.json` argument parsing (`feedArgs.h`): unsigned timestamps past 2038, mode intervals, and unrecognized mode rejection. |
+| `test_hostfs` | The opt-in SdFat-faithful card model (`shim/host_sdfat.h`): single 512 B sector cache, directory-dirty rules, directory-sector write counts, rename crash points, ENOSPC, read-only and replaced cards; IotaLog at every durable prefix of a data-then-directory write, on a read-only card, and the F-H15 expected failure (one `/iotawatt/` directory write per wrapped Current minute; want 0). |
 | `test_integrator` | Real integrator class on stand-in logs: reconfiguration cleanup, valid-time gating, tail-sector error recovery, and carry-forward sums. |
 | `test_iotalog` | `IotaLog` against a reference model: keyed reads, holes, bounds, wrap, reopen, write cache, quarantine recovery, checkpoint seek index, cursor distrust after read errors, and a synthesized 3.84 GB wrapped log (>2 GB offsets). |
 | `test_iotascript` | Script engine: all units, left-to-right evaluation, parentheses, `min`/`max`/`abs`, divide by zero, integrations, per-unit precision, sorting, malformed scripts, and random-script fuzz. |
