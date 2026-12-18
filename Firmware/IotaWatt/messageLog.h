@@ -13,7 +13,8 @@ class messageLog: public Print {
 
     protected:
 
-        void flushBuffer();
+        void flushBuffer(bool final = false);
+        uint8_t prefix = 0;
         uint8_t buf[48];
         uint8_t bufPos = 0;
         bool flushing = false;

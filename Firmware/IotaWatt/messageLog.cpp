@@ -1,10 +1,13 @@
 #include "IotaWatt.h"
 #include "messageFile.h"
+#include "remoteLog.h"
 
-void messageLog::flushBuffer(){
+void messageLog::flushBuffer(bool final){
     flushing = true;
     size_t length = bufPos;
     bufPos = 0;
+    RemoteLog::sender.append(buf+prefix, length-prefix, final);
+    prefix = 0;
     Serial.write(buf, length);
     if(hasSD) MessageFile::append(buf, length);
     flushing = false;
@@ -13,7 +16,7 @@ void messageLog::flushBuffer(){
 void messageLog::endMsg(){
     println();
     if(flushing) return;
-    flushBuffer();
+    flushBuffer(true);
     newMsg = true;
 }
 
@@ -32,6 +35,7 @@ size_t messageLog::write(uint8_t byte){
             if(!localTimeDiff) write('z');
             write(' ');
         }
+        prefix = bufPos; // exclude local banner and timestamp from RFC 5424 MSG
     }
     if(bufPos == sizeof buf) flushBuffer();
     buf[bufPos++] = byte;

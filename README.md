@@ -154,6 +154,20 @@ IOTA_RELEASE_KEY_FILE=/offline/release.pem pio run -e core3
 python3 scripts/sign_release.py --key /offline/release.key
 ```
 
+## Remote message log (optional)
+
+Export `config.txt` from **Tools -> Backup and restore**. Add a top-level `syslog` object alongside `device` and `inputs`, then restore the edited file. Replace this example address with a trusted collector on your network:
+
+```json
+"syslog": {"host": "192.0.2.4", "port": 514}
+```
+
+Use a dotted-decimal IPv4 address and an integer port from 1 to 65535 (default 514). Only `host` and `port` are supported. Remove `syslog` to turn it off. No destination is built in. UDP is unauthenticated and unencrypted. The collector receives the same diagnostics as the message log, including network names and addresses.
+
+Each `log()` message after configuration gets one RFC 5424 datagram (local0, `steadfast`, UTC or `-` before clock sync). The sender truncates at 480 bytes without shortening the local log. It sends immediately, without DNS, retries or a backlog. A shared limit of 10 packets/s allows bursts of 20. `/status?stats=1` reports `syslog_sent` (local UDP successes, not delivery receipts) and `syslog_dropped` (including disconnected Wi-Fi and send failures) since boot. The next successful message with spare capacity also sends a loss count.
+
+The web restore rejects invalid destinations, including loopback addresses, with HTTP 400. At boot, an invalid `syslog` object disables forwarding and logs a warning without blocking metering. Forwarding starts only after configuration loads. It continues if later SD writes fail, but a boot without a card does not enable it.
+
 ## Recovery
 
 Detailed procedures are in [Docs/troubleshooting.rst](Docs/troubleshooting.rst) and [Docs/firmwareUpdate.rst](Docs/firmwareUpdate.rst).

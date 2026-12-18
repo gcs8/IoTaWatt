@@ -66,6 +66,7 @@ static std::string b64(const std::string& s){            // standard base64 (as 
 }
 
 void setUp(void){
+  RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
 }
@@ -86,6 +87,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("Steadfast", d["stats"]["product"].as<const char*>());
   TEST_ASSERT_EQUAL_UINT32(4185, d["stats"]["runseconds"].as<uint32_t>());
   TEST_ASSERT_TRUE(d["stats"]["wifi_restarts"] == 3);
+  TEST_ASSERT_TRUE(d["stats"]["syslog_sent"] == 0 && d["stats"]["syslog_dropped"] == 0);
   TEST_ASSERT_TRUE(d["stats"]["cpu_mhz"] == F_CPU / 1000000);
   TEST_ASSERT_TRUE(d["stats"]["spi_skips"] == 13 && d["stats"]["sample_skips"] == 17);
   TEST_ASSERT_TRUE(d["stats"]["rtc_ok"] == false && d["stats"]["lowbat"] == true);
@@ -1528,6 +1530,32 @@ static void test_upload_without_file_challenges_first(void){
   TEST_ASSERT_EQUAL_INT(1, (int)server.responses.size());
   TEST_ASSERT_EQUAL_INT_MESSAGE(400, server.responses.back().code, "a logged-in POST without a file");
 }
+
+static void test_syslog_upload(){
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
+  const char* good = R"({"syslog":{"host":"192.0.2.4","port":5514}})";
+  auto post = [](const char* json){
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    server.reqHeaders["X-configSHA256"] = base64encode(configSHA256,32).c_str();
+    upload(IOTA_CONFIG_NEW_PATH,json);
+    return server.responses.back().code;
+  };
+  TEST_ASSERT_EQUAL(200,post(good));
+  getNewConfig = false;
+  for(const char* s : {R"({"host":"splunk.local"})", R"({"host":"192.0.2.4","port":"514"})",
+                       R"({"enabled":false})", R"({"host":"192.0.2.4","enabled":false})", R"({"host":"2001:db8::1"})",
+                       R"({"host":"127.4.5.6"})", R"({"host":"192.0.2.256"})", R"({"host":"192.0.2.4\u0000extra"})",
+                       R"({"host":"192.0.2.4","port":0})", R"({"host":"192.0.2.4","port":65536})", "[]"}){
+    auto body = std::string("{\"syslog\":") + s + "}";
+    TEST_ASSERT_EQUAL_MESSAGE(400,post(body.c_str()),s);
+    TEST_ASSERT_FALSE(getNewConfig);
+    TEST_ASSERT_EQUAL(0,Settings::Slots(Settings::Config).newest());
+  }
+  server.reset();
+  TEST_ASSERT_TRUE(loadFromSdCard("/CONFIG.TXT"));
+  TEST_ASSERT_EQUAL_STRING(good,server.content.c_str());
+}
+
 // B129: an upload of the pending configuration (/config+1.txt) must carry the hash of the configuration its
 // sender saw, which the web page always sends; without it a stale copy could be put in place.
 static void test_config_upload_needs_the_hash(void){
@@ -1924,10 +1952,118 @@ static struct {
 #define Serial logSerial
 #define IotaWatt_h
 #include "messageLog.h"
+#include "remoteLog.cpp"
 #include "messageLog.cpp"
 #undef log
 #undef Serial
 #undef IotaWatt_h
+
+static void test_remote_messages(){
+  auto& remote = RemoteLog::sender;
+  auto& packets = hostUDP.packets;
+  messageLog logger;
+  auto line = [&](const char* text){ logger.print(text); logger.endMsg(); };
+  SD.reset(); hasSD = false;
+  line("off");
+  TEST_ASSERT_TRUE(!hostUDP.opens && !remote.packet && !remote.dropped);
+  remote.configure({{192,0,2,4},5514});
+  char* previousName = deviceName;
+  deviceName = (char*)"test box";
+  timeValid = false;
+  line("SD unavailable.\nStill running.");
+  TEST_ASSERT_EQUAL(1, packets.size());
+  TEST_ASSERT_EQUAL_STRING("<131>1 - test_box steadfast - - - SD unavailable.Still running.",packets.back().c_str());
+  TEST_ASSERT_FALSE(SD.exists(IOTA_MESSAGE_LOG_PATH));
+  hasSD = timeValid = true;
+  hostUTC = 1795561084;
+  std::string text(600,'X');
+  line(text.c_str());
+  std::string wire = "<134>1 2026-11-24T22:58:04Z test_box steadfast - - - " + text;
+  TEST_ASSERT_EQUAL(2, packets.size());
+  TEST_ASSERT_TRUE(wire.substr(0,480) == packets.back());
+  TEST_ASSERT_TRUE(SD.open(IOTA_MESSAGE_LOG_PATH).readString().endsWith((text+"\r\n").c_str()));
+  WiFi.connected = false;
+  line("offline");
+  TEST_ASSERT_EQUAL(1,hostUDP.opens);
+  WiFi.connected = true;
+  for(unsigned failure : {2u,3u,4u}){ hostUDP.failure = failure; line("lost"); }
+  hostUDP.failure = 0;
+  line("online");
+  TEST_ASSERT_EQUAL(4,packets.size());
+  TEST_ASSERT_EQUAL_STRING("<132>1 2026-11-24T22:58:04Z test_box steadfast - - - 4 lines dropped",packets.back().c_str());
+  request({{"stats",""}}); handleStatus();
+  auto status = lastJson();
+  TEST_ASSERT_TRUE(status["stats"]["syslog_sent"] == 4 && status["stats"]["syslog_dropped"] == 4);
+  TEST_ASSERT_EQUAL(1,hostUDP.opens);
+  TEST_ASSERT_EQUAL(6,hostUDP.allocations);
+  TEST_ASSERT_EQUAL(hostUDP.allocations,hostUDP.frees);
+  remote.configure({});
+  TEST_ASSERT_EQUAL(1,hostUDP.closes);
+  TEST_ASSERT_FALSE(remote.packet);
+  deviceName = previousName;
+  remote = {};
+}
+
+static void test_remote_boundaries(){
+  auto& remote = RemoteLog::sender;
+  auto& packets = hostUDP.packets;
+  remote.configure({{192,0,2,4},5514});
+  char* previousName = deviceName;
+  deviceName = (char*)"test \xc3\xa9!";
+  hasSD = false; timeValid = true; hostUTC = 1795561084;
+  messageLog logger;
+  auto line = [&](const std::string& text){ logger.print(text.c_str()); logger.endMsg(); };
+  const std::string header = "<134>1 2026-11-24T22:58:04Z test___! steadfast - - - ";
+  for(std::string ch : {"é","€","🔥"}){
+    std::string pad(480-header.size()-ch.size(),'x');
+    line(pad+ch+"!");
+    TEST_ASSERT_TRUE(packets.back() == header+pad+ch);
+    for(size_t n=1; n<ch.size(); ++n){
+      pad += 'x';
+      line(pad+ch);
+      TEST_ASSERT_TRUE(packets.back() == header+pad);
+    }
+  }
+  for(auto s : {"ADC fault", "FAILURE", "eRrOr"}){ line(s); TEST_ASSERT_EQUAL('1',packets.back()[3]); }
+  for(auto s : {"Restart command", "Invalid configuration"}){ line(s); TEST_ASSERT_EQUAL('2',packets.back()[3]); }
+  deviceName = previousName; hasSD = true;
+  remote = {};
+}
+
+static void test_remote_low_heap(){
+  auto& remote = RemoteLog::sender;
+  remote = {};
+  remote.configure({{192,0,2,4},5514});
+  auto block = ESP.maxBlock;
+  ESP.maxBlock = 4095;
+  remote.append((const uint8_t*)"test",4,true);
+  ESP.maxBlock = block;
+  TEST_ASSERT_TRUE(!remote.packet && !hostUDP.opens && remote.pending == 1 && remote.dropped == 1);
+  hostUDP.failure = 1;
+  remote.append((const uint8_t*)"test",4,true);
+  TEST_ASSERT_TRUE(hostUDP.opens == 1 && !hostUDP.allocations && remote.pending == 2);
+  remote = {};
+}
+
+static void test_remote_burst(){
+  auto& remote = RemoteLog::sender;
+  remote.configure({{192,0,2,4},5514});
+  messageLog logger;
+  auto emit = [&]{ logger.print("entry"); logger.endMsg(); };
+  hasSD = false;
+  hostMillis = UINT32_MAX-50;
+  for(int i=0; i<21; ++i) emit();
+  TEST_ASSERT_TRUE(remote.sent == 20 && remote.dropped == 1);
+  hostMillis += 99; emit();
+  TEST_ASSERT_TRUE(remote.sent == 20 && remote.dropped == 2);
+  ++hostMillis; emit();
+  TEST_ASSERT_EQUAL(21,remote.sent);
+  hostMillis += 200; emit();
+  TEST_ASSERT_TRUE(remote.sent == 23 && !remote.pending);
+  TEST_ASSERT_TRUE(hostUDP.packets.back().find("2 lines dropped") != std::string::npos);
+  hasSD = true;
+  remote = {};
+}
 
 static void test_nested_message(){
   static messageLog logger;
@@ -2059,6 +2195,7 @@ int main(int, char**){
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
   RUN_TEST(test_config_upload_needs_the_hash);
+  RUN_TEST(test_syslog_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
   RUN_TEST(test_upload_answers);
@@ -2114,5 +2251,9 @@ int main(int, char**){
   RUN_TEST(test_reset_close_failure);
   RUN_TEST(test_failed_backup_resumes_original);
   RUN_TEST(test_reset_stalled_integration);
+  RUN_TEST(test_remote_messages);
+  RUN_TEST(test_remote_burst);
+  RUN_TEST(test_remote_low_heap);
+  RUN_TEST(test_remote_boundaries);
   return UNITY_END();
 }

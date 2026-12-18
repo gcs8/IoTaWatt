@@ -791,7 +791,8 @@ static void finishConfigUpload(Settings::Slots& slots){
     uploadFailed = true;
     return;
   }
-  if(!slots.length() || !parsed.parse()){
+  RemoteLog::Target syslog;
+  if(!slots.length() || !parsed.parse() || !parsed.readSyslog(syslog)){
     uploadAccepted = false;
     return returnFail(F("Invalid settings file"), 400);
   }
@@ -1400,6 +1401,8 @@ void handleStatus(){
     trace(T_WEB,14);
     out.field(F("runseconds"), monotonicMillis() / 1000);
     out.field(F("wifi_restarts"), wifiRestarts);
+    out.field(F("syslog_sent"), RemoteLog::sender.sent);
+    out.field(F("syslog_dropped"), RemoteLog::sender.dropped);
     trace(T_WEB,14);
     out.field(F("stack"), ESP.getFreeHeap());
     out.field(F("cpu_mhz"), ESP.getCpuFreqMHz());

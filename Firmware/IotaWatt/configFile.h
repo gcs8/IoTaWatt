@@ -1,5 +1,6 @@
 #pragma once
 #include "settings.h"
+#include "remoteLog.h"
 #include <SHA256.h>
 
 String configSummary(File& file, size_t end);
@@ -62,7 +63,8 @@ public:
       const char* name = item.key().c_str();
       bool array = !strcmp_P(name,PSTR("inputs")) || !strcmp_P(name,PSTR("outputs")) ||
                    !strcmp_P(name,PSTR("integrators"));
-      bool object = !strcmp_P(name,PSTR("device")) || !strcmp_P(name,PSTR("dstrule")) ||
+      bool remote = item.key().size() == 6 && !strcmp_P(name,PSTR("syslog"));
+      bool object = remote || !strcmp_P(name,PSTR("device")) || !strcmp_P(name,PSTR("dstrule")) ||
                     !strcmp_P(name,PSTR("simsolar"));
       JsonArray location = item.value().as<JsonArray>();
       if(location.isNull()){
@@ -74,6 +76,15 @@ public:
          !validSection(file,start,n,array,object)) return false;
     }
     return true;
+  }
+  // Field errors are fatal to a web restore, never to boot-time metering.
+  bool readSyslog(RemoteLog::Target& target){
+    JsonArray location = top[F("syslog")];
+    target = {};
+    if(location.isNull()) return true;
+    bool ok = target.parse(take(location));
+    section.reset();
+    return ok;
   }
   // The existing consumers accept a NUL-terminated section. Release the
   // previous one before allocating the next, never a whole config String.

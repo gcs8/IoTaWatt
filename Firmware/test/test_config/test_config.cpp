@@ -624,6 +624,34 @@ static void test_legacy_limit_and_slot_read_fallback(){
   TEST_ASSERT_TRUE(noted);
 }
 
+static void test_syslog_config(){
+  auto& remote = RemoteLog::sender;
+  for(const char* s : {R"({"host":"splunk.local"})", R"({"host":"192.0.2.4","port":"514"})",
+                       R"({"enabled":false})", R"({"host":"192.0.2.4","enabled":false})", R"({"host":"2001:db8::1"})"}){
+    setUp();
+    remote.configure({{192,0,2,4},514});
+    putFile("/config.txt",std::string("{\"syslog\":") + s + "," + (FULL+1));
+    TEST_ASSERT_TRUE_MESSAGE(loadConfig(false),s);
+    TEST_ASSERT_EQUAL(0,remote.target.port);
+    TEST_ASSERT_EQUAL(MAXINPUTS,maxInputs);
+    TEST_ASSERT_EQUAL_STRING("Main1",inputChannel[1]->_name);
+    bool warned = false;
+    for(auto& l : hostLog) warned |= l.find("invalid syslog") != std::string::npos;
+    TEST_ASSERT_TRUE(warned);
+  }
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(R"({"syslog":{"host":"192.0.2.4"}})"));
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_EQUAL(514,remote.target.port);
+  TEST_ASSERT_EQUAL(4,remote.target.ip[3]);
+  remote.pending = 7;
+  TEST_ASSERT_TRUE(loadConfig(false));
+  TEST_ASSERT_EQUAL(7,remote.pending);
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(R"({"syslog":null})"));
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_FALSE(remote.target.port);
+  TEST_ASSERT_FALSE(remote.pending);
+}
+
 static void test_invalid_detail_and_fallback_order(){
   VrefVolts = 2.47f;
   putFile("/config.txt", FULL);
@@ -773,6 +801,7 @@ int main(int, char**){
   RUN_TEST(test_current_upgrade_retries_short_read);
   RUN_TEST(test_config_commit_cuts);
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
+  RUN_TEST(test_syslog_config);
   RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);

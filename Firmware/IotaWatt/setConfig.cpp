@@ -129,6 +129,10 @@ bool loadConfig(bool upstream){
 }
 
 static bool applyConfig(ConfigFile& config){
+  RemoteLog::Target syslog;
+  bool validSyslog = config.readSyslog(syslog);
+  RemoteLog::sender.configure(validSyslog ? syslog : RemoteLog::Target{});
+  if(!validSyslog) log("Config warning: invalid syslog settings, forwarding disabled.");
   trace(T_CONFIG,0);
   JsonObject Config = config.top.as<JsonObject>();
   trace(T_CONFIG,4);
@@ -288,6 +292,7 @@ static bool applyConfig(ConfigFile& config){
 
 
 
+  if(RemoteLog::sender.target.port) log("Config: syslog enabled.");
   trace(T_CONFIG,70);
   return true;
 
