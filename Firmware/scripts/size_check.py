@@ -11,6 +11,7 @@
 # Sizes are measured as PlatformIO's own size report does (its SIZEPROGREGEXP/SIZEDATAREGEXP), so the
 # percentages match the "RAM:" and "Flash:" lines of the build output.
 Import("env")
+import os
 import re
 import runpy
 from pathlib import Path
@@ -38,6 +39,27 @@ def _sum(regexp, lines):
     return total
 
 
+def check_iram(lines, build):
+    # Match whole section names: .irom0.text lives in flash.
+    sections = {s: int(n) for s, n in re.findall(r"^\s*(\.text1?)\s+(\d+)\s", "\n".join(lines), re.M)}
+    used = sections[".text"] + sections[".text1"]
+    script = build / "ld/local.eagle.app.v6.common.ld"
+    match = re.search(r"^\s*iram1_0_seg\s*:[^\n,]+,\s*len\s*=\s*(0x[\da-fA-F]+|\d+)\s*$",
+                      script.read_text(), re.M)
+    if not match:
+        raise ValueError(f"cannot read iram1_0_seg length in {script}")
+    capacity = int(match[1], 0)
+    percent = 100 * used / capacity
+    margin = (93 * capacity - 1) // 100 - used
+    message = (f"{build.name} IRAM: {used}/{capacity} bytes ({percent:.2f}%), "
+               f"margin below 93%: {margin} bytes")
+    print(("ERROR: " if percent >= 93 else "WARNING: " if percent >= 90 else "size_check: ") + message)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(f"- {message}", file=summary)
+    return percent >= 93
+
+
 def size_check(target, source, env):
     elf = env.subst("$BUILD_DIR/${PROGNAME}.elf")
     out = subprocess.run([env.subst("$SIZETOOL"), "-A", "-d", elf], env=env["ENV"],
@@ -48,12 +70,12 @@ def size_check(target, source, env):
     max_prog = int(board.get("upload.maximum_size", 0))
     max_data = int(board.get("upload.maximum_ram_size", 0))
     if not max_prog or not max_data:
-        print("size_check: no size limits for this board; not checked")
-        return 0
+        print("size_check: no size limits for this board; build refused")
+        return 1
 
     flash_limit = _limit("custom_max_flash_percent", DEFAULT_FLASH_PERCENT)
     ram_limit = _limit("custom_max_ram_percent", DEFAULT_RAM_PERCENT)
-    failed = False
+    failed = check_iram(out, Path(elf).parent)
     for what, used, maximum, limit in (("Flash", prog, max_prog, flash_limit),
                                        ("RAM", data, max_data, ram_limit)):
         percent = 100.0 * used / maximum
@@ -65,7 +87,7 @@ def size_check(target, source, env):
         else:
             print("size_check: %s %.1f%% (limit %g%%, %d bytes to spare)" % (what, percent, limit, allowed - used))
     if failed:
-        print("size_check: build refused. Make room, or raise the limit in platformio.ini knowingly.")
+        print("size_check: build refused. Make room before shipping.")
         return 1
     return 0
 

@@ -1,0 +1,64 @@
+IotaWatt/CSVquery.cpp: this statement may fall through [-Wimplicit-fallthrough=] | case 'M': _tm->tm_mday = 1;
+IotaWatt/CSVquery.cpp: this statement may fall through [-Wimplicit-fallthrough=] | case 'd': _tm->tm_hour = 0;
+IotaWatt/CSVquery.cpp: this statement may fall through [-Wimplicit-fallthrough=] | case 'h': _tm->tm_min = 0;
+IotaWatt/CSVquery.cpp: this statement may fall through [-Wimplicit-fallthrough=] | case 'y': _tm->tm_mon = 0;
+IotaWatt/IotaScript.h: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=1; i<_count; ++i){
+IotaWatt/IotaScript.h: suggest parentheses around assignment used as truth value [-Wparentheses] | while(script = _listHead){
+IotaWatt/SampleCycle.cpp: 'midCrossSamples' may be used uninitialized in this function [-Wmaybe-uninitialized] | if(abs(samples - (midCrossSamples * 2)) > 8){
+IotaWatt/SampleCycle.cpp: comparison of integer expressions of different signedness: 'int16_t' {aka 'short int'} and 'unsigned int' [-Wsign-compare] | if(samples < MAX(320, (lastCrossUs - firstCrossUs) * 100 / 2604 - 10)){
+IotaWatt/Setup.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<EEsize; i++){
+IotaWatt/auth.cpp: unused parameter 'delimit' [-Wunused-parameter] | String extractParam(String& authReq, const String& param, const char delimit){
+IotaWatt/dataLog.cpp: this statement may fall through [-Wimplicit-fallthrough=] | state = synchronize;
+IotaWatt/getSamples.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | if(bufPos > (chunkSize - 15)){
+IotaWatt/historyLog.cpp: unused parameter '_serviceBlock' [-Wunused-parameter] | uint32_t historyLog(struct serviceBlock* _serviceBlock){
+IotaWatt/samplePower.cpp: unused parameter 'overSample' [-Wunused-parameter] | void samplePower(int channel, int overSample){
+IotaWatt/setConfig.cpp: comparison of integer expressions of different signedness: 'int' and 'unsigned int' [-Wsign-compare] | for(int i=0; i<MIN(maxInputs,JsonInputs.size()); i++) {
+IotaWatt/setConfig.cpp: comparison of integer expressions of different signedness: 'int' and 'unsigned int' [-Wsign-compare] | for(int i=0; i<MIN(maxInputs,device[F("chanaddr")].size()); i++){
+IotaWatt/setConfig.cpp: comparison of integer expressions of different signedness: 'int' and 'unsigned int' [-Wsign-compare] | for(int i=0; i<MIN(maxInputs,device[F("chanaref")].size()); i++){
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | Dir dir = SPIFFS.openDir(folder);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | Dir dir = SPIFFS.openDir(path);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | File file = SPIFFS.open(path, "r");
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | File file = SPIFFS.open(path, append ? "a" : "w");
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(!SPIFFS.format()) return false;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(!SPIFFS.rename(to, prev.c_str())) return false;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(!SPIFFS.setConfig(SPIFFSConfig{false})) return false;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.begin()) mountState = 1;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.exists(path)) return SPIFFS.remove(path);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.exists(path)) return SPIFFS.remove(path);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.exists(prev) && !SPIFFS.remove(prev)) return false;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.exists(prev) && !SPIFFS.remove(prev)) return false;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.exists(to)){
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | if(SPIFFS.remove(dir.fileName())) removed = true;
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | return SPIFFS.exists(path);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | return SPIFFS.rename(from, to);
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | return spiffsBegin() ? SPIFFS.open(path, "r") : File();
+IotaWatt/spiffs.cpp: 'SPIFFS' is deprecated: SPIFFS has been deprecated. Please consider moving to LittleFS or other filesystems. [-Wdeprecated-declarations] | return spiffsBegin() ? SPIFFS.open(path, "w") : File();
+IotaWatt/spiffs.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(; i<array.size(); i++){
+IotaWatt/spiffs.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | if(i != array.size()) continue;
+IotaWatt/splitstr.cpp: suggest parentheses around assignment used as truth value [-Wparentheses] | while (ptr = strchr(ptr, sepchar))
+IotaWatt/statService.cpp: unused parameter '_serviceBlock' [-Wunused-parameter] | uint32_t statService(struct serviceBlock* _serviceBlock) {
+IotaWatt/uploaders/Emoncms_uploader.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<padlen; i++){
+IotaWatt/uploaders/Emoncms_uploader.cpp: comparison of integer expressions of different signedness: 'size_t' {aka 'unsigned int'} and 'int32_t' {aka 'int'} [-Wsign-compare] | while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
+IotaWatt/uploaders/PVoutput_uploader.cpp: unused parameter 'serviceBlock' [-Wunused-parameter] | uint32_t PVoutput_uploader::tick(struct serviceBlock* serviceBlock){
+IotaWatt/uploaders/PVoutput_uploader.cpp: unused variable 'pointer' [-Wunused-variable] | char* pointer = parsePointer(section, item);
+IotaWatt/uploaders/PVoutput_uploader.h: 'PVoutput_uploader::_beginPosting' will be initialized after [-Wreorder] | uint32_t    _beginPosting;              // Earliest date to begin posting as appropriate
+IotaWatt/uploaders/PVoutput_uploader.h: 'PVoutput_uploader::states PVoutput_uploader::_state' [-Wreorder] | } _state, _resumeState;
+IotaWatt/uploaders/PVoutput_uploader.h: when initialized here [-Wreorder] | PVoutput_uploader()
+IotaWatt/uploaders/Uploader.cpp: unused parameter 'serviceBlock' [-Wunused-parameter] | uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
+IotaWatt/uploaders/Uploader.h: 'Uploader::_script' will be initialized after [-Wreorder] | Script *_script;
+IotaWatt/uploaders/Uploader.h: 'Uploader::oldRecord' will be initialized after [-Wreorder] | IotaLogRecord *oldRecord;
+IotaWatt/uploaders/Uploader.h: 'Uploader::states Uploader::_state' [-Wreorder] | } _state;
+IotaWatt/uploaders/Uploader.h: 'bool Uploader::_stop' [-Wreorder] | bool _stop;
+IotaWatt/uploaders/Uploader.h: when initialized here [-Wreorder] | Uploader() :
+IotaWatt/uploaders/influxDB_uploader.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<columns.size(); i++){
+vendor/Crypto/src/AES128.cpp: unused parameter 'input' [-Wunused-parameter]
+vendor/Crypto/src/AES128.cpp: unused parameter 'output' [-Wunused-parameter]
+vendor/Crypto/src/AES256.cpp: unused parameter 'input' [-Wunused-parameter]
+vendor/Crypto/src/AES256.cpp: unused parameter 'output' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'len' [-Wunused-parameter]
+vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'time' [-Wunused-parameter]
