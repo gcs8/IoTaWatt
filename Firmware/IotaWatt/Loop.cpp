@@ -2,7 +2,7 @@
 #include "monotonic.h"
 
 static serviceBlock* waitingForUTC;
-uint32_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
+uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
  
 void loop()
 {

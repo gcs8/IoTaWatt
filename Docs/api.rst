@@ -54,17 +54,22 @@ network, ``"metrics": "open"`` explicitly allows anonymous GETs to this route
 only. Anyone who can reach it can then see input names, consumption and device
 health. Do not use this mode on an untrusted network. A credential lockout
 still blocks access. Set ``false`` or remove the key to disable scraping.
-A boot without the card cannot load the opt-in: monitor ``up`` as well as
-``steadfast_sd_ok``.
+Without a card the meter cannot load the opt-in. Expect ``up == 0`` (HTTP
+503), not a zero sample: ``steadfast_sd_ok`` is always 1 on a successful
+scrape. It reports the boot mount, not write health. The meter aborts an
+unfinished stream after 15 seconds.
 
 All families start with ``steadfast_``. HELP and TYPE describe each reading.
 ``build_info`` reports version, build and clock, and ``time_source`` labels the
 current source. ``min_heap_bytes`` is the boot low watermark. The legacy
 ``stats.stack`` means free heap, not the stack: ``stack_free_bytes`` measures
-unused continuation stack. ``log_age_s`` is NaN before the first write. Use
-it with ``log_pending`` and ``log_failed``: a mounted SD can still stall.
+unused continuation stack. Check ``steadfast_log_failed``,
+``steadfast_log_pending`` and ``steadfast_log_age_seconds`` for faults after
+mount. Age is NaN before the first write. The JSON key on ``/status`` remains
+``log_age_s``.
 ``datalog_*`` distinguishes Current and History. ``input_power_watts`` and
 ``input_voltage_volts`` use the latest status window, by channel and name.
+Each non-ASCII byte in an input name becomes ``?`` on this endpoint only.
 Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
 counts successful cycles per second, whereas ``sample_attempts_total`` also
 counts channel visits without voltage.

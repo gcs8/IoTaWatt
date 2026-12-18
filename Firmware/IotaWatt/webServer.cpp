@@ -1362,41 +1362,53 @@ class MetricsStream : public StatusStream {
   PGM_P name;
   void metric(){ flash(PSTR("steadfast_")); flash(name); }
 public:
-  void flash(PGM_P s){
+  MetricsStream(){ limitDuration(15000); }
+  PGM_P row;
+  PGM_P flash(PGM_P s){
     while(ok()){
       char c = pgm_read_byte(s++);
-      if(!c) return;
+      if(!c) break;
       write(c);
     }
+    return s;
   }
   void label(const char* s){
     write('"');
     while(s && *s && ok()){
       char c = *s++;
       if(c == '\\' || c == '"' || c == '\n') write('\\');
+      if(uint8_t(c) >= 0x80) c = '?';
       write(c == '\n' ? 'n' : c);
     }
     write('"');
   }
-  void family(PGM_P id, PGM_P help, bool counter = false){
+  PGM_P family(PGM_P id, PGM_P help, bool counter = false){
     name = id;
-    flash(PSTR("# HELP ")); metric(); write(' '); flash(help);
+    flash(PSTR("# HELP ")); metric(); write(' '); PGM_P next = flash(help);
     flash(PSTR("\n# TYPE ")); metric(); flash(counter ? PSTR(" counter\n") : PSTR(" gauge\n"));
+    return next;
   }
   void labels(PGM_P prefix){ metric(); flash(prefix); }
-  template<class T> void value(T v){
+  void value(int32_t v){ write(' '); scalar(v); write('\n'); }
+  void value(uint64_t v){ write(' '); scalar(v); write('\n'); }
+  void value(double v){
     write(' ');
-    if(isfinite(double(v))) scalar(v);
+    if(isfinite(v)) scalar(v);
     else flash(PSTR("NaN"));
     write('\n');
   }
-  template<class T> void single(PGM_P id, PGM_P help, T v, bool counter = false){
-    family(id, help, counter); metric(); value(v);
+  void startSingle(bool counter = false){
+    if(!ok()) return;
+    row = family(row, row + strlen_P(row) + 1, counter);
+    metric();
   }
+  void single(int32_t v){ startSingle(); value(v); }
+  void single(uint64_t v, bool counter = false){ startSingle(counter); value(v); }
+  void single(double v){ startSingle(); value(v); }
   void logs(PGM_P id, PGM_P help, uint32_t current, uint32_t history){
     family(id, help);
-    labels(PSTR("{log=\"Current\"}")); value(current);
-    labels(PSTR("{log=\"History\"}")); value(history);
+    labels(PSTR("{log=\"Current\"}")); value(uint64_t(current));
+    labels(PSTR("{log=\"History\"}")); value(uint64_t(history));
   }
   void inputs(channelTypes type, PGM_P id, PGM_P help){
     bool first = true;
@@ -1421,44 +1433,55 @@ static void handleMetrics(){
   const uint32_t heap = ESP.getFreeHeap(), block = ESP.getMaxFreeBlockSize();
   MetricsStream out;
   if(!out.begin(PSTR("text/plain; version=0.0.4; charset=utf-8"))) return;
-  out.family(PSTR("build_info"), PSTR("Running firmware and CPU clock."));
+  out.family(PSTR("build_info"), PSTR("Firmware and CPU."));
   out.labels(PSTR("{version=")); out.scalar(F(IOTAWATT_VERSION));
   out.flash(PSTR(",build=")); out.label(boot.build);
   out.flash(PSTR(",cpu_mhz=\"")); out.scalar(ESP.getCpuFreqMHz()); out.flash(PSTR("\"} 1\n"));
-  out.single(PSTR("uptime_seconds"), PSTR("Monotonic time since boot."), monotonicMillis()/1000);
-  out.single(PSTR("reset_reason"), PSTR("SDK reset reason code."), boot.reason);
-  out.single(PSTR("crash_streak"), PSTR("Consecutive crash boots."), boot.streak);
-  out.single(PSTR("tier"), PSTR("Boot recovery tier."), uint8_t(boot.tier));
-  out.single(PSTR("heap_free_bytes"), PSTR("Free heap before streaming."), heap);
-  out.single(PSTR("min_heap_bytes"), PSTR("Lowest observed free heap this boot."), boot.minHeap);
-  out.single(PSTR("max_free_block_bytes"), PSTR("Largest free heap block before streaming."), block);
-  out.single(PSTR("stack_free_bytes"), PSTR("Unused continuation stack watermark."), ESP.getFreeContStack());
-  out.single(PSTR("wifi_connected"), PSTR("Station connected."), int(WiFi.isConnected()));
-  out.single(PSTR("wifi_rssi_dbm"), PSTR("Station signal strength in dBm."), WiFi.RSSI());
-  out.single(PSTR("wifi_reconnects_total"), PSTR("Station connections after the first."), wifiReconnects, true);
-  out.single(PSTR("wifi_restarts_total"), PSTR("Radio restart attempts."), wifiRestarts, true);
-  out.single(PSTR("sd_ok"), PSTR("SD mounted, not a write health check."), int(hasSD));
-  out.single(PSTR("log_pending"), PSTR("Log record pending."), int(Boot::progress.logPending));
-  out.single(PSTR("log_failed"), PSTR("Terminal log failure."), int(logFailed));
-  out.single(PSTR("log_age_s"), PSTR("Seconds since last record, NaN before first write."),
-             Boot::progress.haveRecord ? double((monotonicMillis()-Boot::progress.written)/1000) : NAN);
-  out.single(PSTR("rtc_ok"), PSTR("RTC running."), int(RTCrunning));
-  out.single(PSTR("rtc_lowbat"), PSTR("RTC low battery flag."), int(RTClowBat));
-  out.family(PSTR("time_source"), PSTR("Selected clock source."));
+  const double age = Boot::progress.haveRecord ? double((monotonicMillis()-Boot::progress.written)/1000) : NAN;
+  // One packed flash table. Generate the calls from the same rows so names and
+  // values cannot get out of sync, without a second array on the stack.
+#define METRIC_ROWS(X) \
+  X("uptime_seconds", "Time since boot.", monotonicMillis()/1000) \
+  X("reset_reason", "SDK reset code.", boot.reason) \
+  X("crash_streak", "Crash streak.", boot.streak) \
+  X("tier", "Recovery tier.", uint8_t(boot.tier)) \
+  X("heap_free_bytes", "Free heap.", int32_t(heap)) \
+  X("min_heap_bytes", "Boot heap minimum.", int32_t(boot.minHeap)) \
+  X("max_free_block_bytes", "Largest free block.", int32_t(block)) \
+  X("stack_free_bytes", "Stack low water.", int32_t(ESP.getFreeContStack())) \
+  X("wifi_connected", "Station online.", int(WiFi.isConnected())) \
+  X("wifi_rssi_dbm", "Station RSSI.", int32_t(WiFi.RSSI())) \
+  X("wifi_reconnects_total", "Wi-Fi reconnects.", wifiReconnects, true) \
+  X("wifi_restarts_total", "Radio restarts.", wifiRestarts, true) \
+  X("sd_ok", "Mounted at boot.", int(hasSD)) \
+  X("log_pending", "Write pending.", int(Boot::progress.logPending)) \
+  X("log_failed", "Terminal failure.", int(logFailed)) \
+  X("log_age_seconds", "Last write age or NaN.", age) \
+  X("rtc_ok", "RTC running.", int(RTCrunning)) \
+  X("rtc_lowbat", "Low RTC battery.", int(RTClowBat)) \
+  X("samples_per_cycle", "Samples per cycle.", samplesPerCycle) \
+  X("sample_rate_hertz", "AC cycles per second.", cycleSampleRate) \
+  X("line_frequency_hertz", "Line frequency.", frequency) \
+  X("sample_attempts_total", "Channel visits.", sampleAttempts, true) \
+  X("sample_skips_total", "Skipped samples.", sampleSkips, true) \
+  X("spi_skips_total", "Skipped SPI ops.", spiSkips, true) \
+  X("syslog_sent_total", "Syslog sends.", RemoteLog::sender.sent, true) \
+  X("syslog_dropped_total", "Syslog drops.", RemoteLog::sender.dropped, true)
+#define DESCRIPTOR(id, help, ...) id "\0" help "\0"
+  static const char descriptors[] PROGMEM = METRIC_ROWS(DESCRIPTOR);
+#undef DESCRIPTOR
+  out.row = descriptors;
+#define EMIT(id, help, ...) out.single(__VA_ARGS__);
+  METRIC_ROWS(EMIT)
+#undef EMIT
+#undef METRIC_ROWS
+  out.family(PSTR("time_source"), PSTR("Clock source."));
   out.labels(PSTR("{source=")); out.scalar(timeSourceName(timeStatus().source)); out.flash(PSTR("} 1\n"));
-  out.logs(PSTR("datalog_firstkey_seconds"), PSTR("First Unix timestamp."), Current_log.firstKey(), History_log.firstKey());
-  out.logs(PSTR("datalog_lastkey_seconds"), PSTR("Last Unix timestamp."), Current_log.lastKey(), History_log.lastKey());
-  out.logs(PSTR("datalog_size_bytes"), PSTR("Log file size."), Current_log.fileSize(), History_log.fileSize());
-  out.single(PSTR("samples_per_cycle"), PSTR("Samples per AC cycle."), samplesPerCycle);
-  out.single(PSTR("sample_rate_hertz"), PSTR("Completed AC cycles per second."), cycleSampleRate);
-  out.single(PSTR("line_frequency_hertz"), PSTR("Line frequency estimate."), frequency);
-  out.single(PSTR("sample_attempts_total"), PSTR("Channel visits including no voltage."), sampleAttempts, true);
-  out.single(PSTR("sample_skips_total"), PSTR("Skipped samples."), sampleSkips, true);
-  out.single(PSTR("spi_skips_total"), PSTR("Skipped SPI operations."), spiSkips, true);
-  out.inputs(channelTypePower, PSTR("input_power_watts"), PSTR("Active power by input."));
-  out.inputs(channelTypeVoltage, PSTR("input_voltage_volts"), PSTR("RMS voltage by input."));
-  out.single(PSTR("syslog_sent_total"), PSTR("Syslog datagrams sent."), RemoteLog::sender.sent, true);
-  out.single(PSTR("syslog_dropped_total"), PSTR("Syslog messages dropped."), RemoteLog::sender.dropped, true);
+  out.logs(PSTR("datalog_firstkey_seconds"), PSTR("First Unix time."), Current_log.firstKey(), History_log.firstKey());
+  out.logs(PSTR("datalog_lastkey_seconds"), PSTR("Last Unix time."), Current_log.lastKey(), History_log.lastKey());
+  out.logs(PSTR("datalog_size_bytes"), PSTR("File size."), Current_log.fileSize(), History_log.fileSize());
+  out.inputs(channelTypePower, PSTR("input_power_watts"), PSTR("Active power."));
+  out.inputs(channelTypeVoltage, PSTR("input_voltage_volts"), PSTR("RMS voltage."));
   out.finish();
 }
 

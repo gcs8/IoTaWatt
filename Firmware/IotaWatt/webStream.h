@@ -27,6 +27,16 @@ class WebStream {
   bool chunked = false;
   size_t pendingHeader = 0;
 
+  // A whole-response limit, when requested, also bounds the last frame and close.
+  uint32_t streamStart = 0, streamLimit = 0;
+  uint32_t frameBudget(uint32_t now) const {
+    if(!streamLimit) return budget;
+    uint32_t elapsed = now - streamStart;
+    if(elapsed >= streamLimit) return 0;
+    uint32_t left = streamLimit - elapsed;
+    return left < budget ? left : budget;
+  }
+
   bool part(const void* data, size_t len, bool final = false){
 #ifdef IOTAWATT_BENCH
     extern bool benchSink(const void*, size_t, bool);
@@ -34,22 +44,22 @@ class WebStream {
 #else
     (void)final;
 #endif
-    // Only time a pending write. Producing the next chunk (SD seeks etc.)
-    // isn't a stalled peer. Every completed write earns a fresh deadline.
     uint32_t start = millis();
-    auto expired = [&]{ return uint32_t(millis() - start) >= budget; };
+    const uint32_t limit = frameBudget(start);
+    auto expired = [&]{ return uint32_t(millis() - start) >= limit; };
     auto& client = server.client();
     // WiFiClient's timeout restarts on progress. Wait for room for the
     // entire part first, then give write only the remaining budget.
     while(client.connected() && client.availableForWrite() < int(len) && !expired()) delay(1);
     uint32_t elapsed = millis() - start;
-    if(!client.connected() || elapsed >= budget) return abort(expired());
-    client.setTimeout(budget - elapsed);
+    if(!client.connected() || elapsed >= limit) return abort(expired());
+    client.setTimeout(limit - elapsed);
     if(client.write((const uint8_t*)data, len) != len || !client.connected() || expired()) return abort(expired());
     return true;
   }
 
 protected:
+  void limitDuration(uint32_t ms){ streamStart = millis(); streamLimit = ms; }
   bool failed = false;
   size_t used = 0;
 
@@ -122,7 +132,11 @@ public:
       const size_t total = hLen + len;
       pendingHeader = 0;
       if(total && !part(buf, total, final)) return false;
-      if(final) server.client().stop(budget);
+      if(final){
+        uint32_t left = frameBudget(millis());
+        if(!left) return abort(true);
+        server.client().stop(left);
+      }
       return true;
     }
     if(!len){
