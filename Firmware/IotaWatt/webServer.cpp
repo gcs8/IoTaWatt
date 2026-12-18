@@ -99,7 +99,7 @@ static bool webGuardRefuse(webGuardCost cost, bool charge){
                                         (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
   bool due = millis() - webGuard.lastLogMs >= 60000UL;
   if(reason == webGuardOK){
-    if(due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();   // the refusals since the last line
+    if(cost != webDiagnostic && due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();
     return false;
   }
   if(reason == webGuardLowHeap) webGuard.refusedHeap++;
@@ -356,9 +356,26 @@ void handleRequest(){
         // its 401 here (or earlier, in the request hook), whatever it asks for.
   String uri = server.uri();
   HTTPMethod method = server.method();
-  if(webGuardRefuse(uri, false)) return;                            // B142: heap only
   // The PCB can disappear while the core reads headers after the hook.
   const uint8_t ingress = WebConnection::index(server.client());
+  // Never substitute a partial reply for HA's wifi, inputs or datalogs.
+  // Only a capped unit can serve this fixed diagnostic below the floor.
+  const uint8_t degraded = Boot::ledger.pressureDegraded();
+  if(degraded && ingress == STATION_IF + 1 && method == HTTP_GET && uri == F("/status") &&
+     (!server.args() || (server.args() == 1 && server.hasArg(F("stats"))))){
+    webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), millis());
+    if((server.args() || !hasSD) ? webGuard.heavy.shed : webGuard.poll.shed){
+      if(!authenticate(webLevel(uri, method)) || webGuardRefuse(webDiagnostic, true)) return;
+      static const char body[][36] PROGMEM = {
+        R"({"stats":{"pressure_degraded":1}})",
+        R"({"stats":{"pressure_degraded":2}})",
+        R"({"stats":{"pressure_degraded":3}})"
+      };
+      const char* reply = body[degraded - 1];
+      return server.send_P(200, appJson_P, reply, strlen_P(reply));
+    }
+  }
+  if(webGuardRefuse(uri, false)) return;                            // B142: heap only
   if(ingress == SOFTAP_IF + 1){
     if(!wifiPortalActive()) return server.client().stop();
     if(method == HTTP_GET) return setupPage();
@@ -1806,10 +1823,11 @@ void handleCommand(){
   }
   if(server.hasArg(F("restart"))) {
     trace(T_WEB,3); 
-    server.send(200, txtPlain_P, F("ok"));
     log("Restart command received.");
-    delay(500);
-    return Boot::restart(Boot::Admin);
+    return Boot::restart(Boot::Admin, [](bool synced){
+      server.send(200, txtPlain_P, synced ? F("ok") : F("Restarting; log sync failed"));
+      delay(500);
+    });
   }
   if(server.hasArg(F("vtphase"))){
     trace(T_WEB,4); 

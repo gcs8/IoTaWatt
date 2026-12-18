@@ -71,6 +71,14 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.host = f"127.0.0.1:{server.server_port}"
         self.http = await self.enterAsyncContext(httpx.AsyncClient(trust_env=False))
 
+    async def test_degraded_status(self):
+        # 0.3.0 has no stats poll. Use its normal Digest transport.
+        reply = await Connection(self.http, self.host).get(
+            f"http://{self.host}/status?stats=yes", "admin", "fixture")
+        reply.raise_for_status()
+        self.assertEqual([r.status_code for r in reply.history], [401])
+        self.assertEqual(reply.json(), {"stats": {"pressure_degraded": 1}})
+
     async def test_midnight(self):
         # The library exposes config only via its general Digest transport.
         config = await Connection(self.http, self.host).get(

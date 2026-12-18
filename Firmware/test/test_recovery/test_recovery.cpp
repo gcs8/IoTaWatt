@@ -187,6 +187,16 @@ static void test_policy_restarts_are_not_crashes(){
   begin(Software, "test");
   TEST_ASSERT_EQUAL_UINT(Restricted, ledger.tier);
   UpdateIntent receipt{};
+  for(int i = 0; i < 2; ++i){ restart(Fragmentation); begin(Software, "test"); }
+  ledger.reserved[1] |= Ledger::ScriptFault;
+  planUpdate(receipt);
+  restart(Update);
+  begin(Software, "test");                  // eboot returned to the original image
+  TEST_ASSERT_TRUE(updateIntent(previous, receipt));
+  TEST_ASSERT_EQUAL_UINT(1, ledger.pressureDegraded());
+  TEST_ASSERT_EQUAL_UINT(2, ledger.restarts(Fragmentation));
+  TEST_ASSERT_TRUE(ledger.held(Ledger::HeapHeld) && ledger.held(Ledger::FragmentHeld));
+  TEST_ASSERT_TRUE(ledger.suppressOutputs());
   planUpdate(receipt);                      // checksum pair, not counters
   begin(Software, "new");
   TEST_ASSERT_TRUE(updateIntent(previous, receipt));

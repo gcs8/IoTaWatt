@@ -15,3 +15,5 @@
 {"url":"/query?select=[time.iso,Main.wh.d3,Double.wh.d3]&begin=2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z&group=all","status":200,"type":"application/json","challenge":"","body":"[[\"2026-11-22T23:59:30\",10,20]]"}
 {"url":"/query?select=[Volts.volts,Main.watts,Double.watts]&begin=1795388370&end=1795388430&group=30s&missing=zero","status":200,"type":"application/json","challenge":"","body":"[[0,0,0],[120,600,1200]]"}
 {"url":"/query?select=[Volts.volts,Main.watts,Double.watts]&begin=1795388370&end=1795388430&group=30s&missing=skip","status":200,"type":"application/json","challenge":"","body":"[[120,600,1200]]"}
+{"url":"/status?stats=yes","status":401,"type":"text/html","challenge":"Digest realm=\"IotaWatt\",qop=\"auth\",nonce=\"ac3ccc9e756d7a700a71f88e7b5df589\"","body":"IoTaWatt-Login"}
+{"url":"/status?stats=yes","status":200,"type":"application/json","challenge":"","body":"{\"stats\":{\"pressure_degraded\":1}}"}

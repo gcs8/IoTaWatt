@@ -14,6 +14,8 @@ Ledger previous;
 Progress progress;
 static int slot;
 static volatile bool restarting;
+static Tag deferred;
+static uint32_t deferredSince;
 
 static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
 
@@ -57,6 +59,13 @@ void begin(uint8_t reason, const char* build){
   const uint8_t start = traceStart(RTC_USER_MEM + 96);
   traceUnion last;
   last.traceWord = RTC_USER_MEM[96 + ((start + 31) % 32)];
+  // A rejected update can boot this same image. Recover the budgets from
+  // the validated receipt before consuming the intent (including on a fault).
+  UpdateIntent receipt;
+  if(updateIntent(previous, receipt)){
+    ledger.reserved[0] = uint32_t(receipt.pressureCounts & 0xf) << 8;
+    ledger.reserved[1] = (uint32_t(receipt.pressureCounts >> 4) << 8) | receipt.recoveryFlags;
+  }
   ledger.begin(reason, known, last.mod == T_Script && last.id == T_ScriptRun);
   if(known && strncmp(previous.build, build, sizeof previous.build - 1) != 0){
     // A replacement image gets a fresh trial, but keep the reset reason and consumed tag.
@@ -72,13 +81,12 @@ void begin(uint8_t reason, const char* build){
   ledger.minBlock = ESP.getMaxFreeBlockSize();
   progress = {};
   webGuard = {};
+  deferred = None;
   restarting = false;
   save();
 }
 
-// Sample in loop context, not the supervisor. No allocation or message log
-// on the critical path. A reboot that didn't help must not start a loop:
-// rearm each policy only after a full good interval, not a boot-time spike.
+// Rearm in loop context after a full good interval, not a boot-time spike.
 static void checkHeap(bool afterWrite){
   if(ledger.intent != None) return; // do not modify an in-flight update receipt
   const uint32_t heap = ESP.getFreeHeap(), block = ESP.getMaxFreeBlockSize();
@@ -99,8 +107,10 @@ static void checkHeap(bool afterWrite){
   }
   if(critical.low && now - critical.since >= 30000 && !ledger.held(Ledger::HeapHeld))
     return restart(Heap);
-  if(afterWrite && ota.low && now - ota.since >= 30 * Progress::minute &&
-     !critical.shed && !ledger.held(Ledger::FragmentHeld)) restart(Fragmentation);
+  // A write must initiate maintenance, but the card may fail during deferral.
+  if((afterWrite || deferred == Fragmentation) && ota.low && now - ota.since >= 30 * Progress::minute &&
+     !critical.shed && !ledger.held(Ledger::FragmentHeld)) return restart(Fragmentation);
+  deferred = None; // pressure cleared or the observation streak broke
 }
 
 void recorded(){
@@ -126,7 +136,14 @@ void retry(){
 
 // Publish the extension first, then bind its checksum in the CRC-protected
 // ledger. An interrupted write must never attribute an old record to a new boot.
-void planUpdate(const UpdateIntent& record){
+void planUpdate(const UpdateIntent& input){
+  UpdateIntent record = input;
+  // Reuse the two zero padding bytes of the checksum-covered receipt.
+  // One nibble per policy is enough to retain its entire restart budget.
+  static_assert(Ledger::restartLimit <= 15, "receipt budget width");
+  record.pressureCounts = min(ledger.restarts(Heap), Ledger::restartLimit) |
+                          (min(ledger.restarts(Fragmentation), Ledger::restartLimit) << 4);
+  record.recoveryFlags = ledger.reserved[1] & 0xff;
   uint32_t words[sizeof record / 4];
   memcpy(words, &record, sizeof words);
   volatile uint32_t* dest = RTC_USER_MEM + 64;
@@ -147,19 +164,30 @@ bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
   return true;
 }
 
-void restart(Tag tag){
+void restart(Tag tag, void (*acknowledge)(bool)){
   if(restarting) return;
   const bool fromSys = tag == DataStall || tag == Supervisor;
   // Don't inhibit the supervisor or publish an intent while SD can stall.
-  // OTA synced before arming eboot; once committed it must finish rebooting.
-  if(!fromSys && !IotaLog::syncAll() && tag != Update) return;
+  // Only pressure policies may wait. A sticky SD error must never veto
+  // operator, radio, clock, HTTP or already committed update restarts.
+  const bool synced = fromSys || IotaLog::syncAll();
+  if(!synced && (tag == Heap || tag == Fragmentation)){
+    const uint32_t now = millis();
+    if(deferred != tag){
+      deferred = tag;
+      deferredSince = now;
+      log("Log sync failed, deferring restart %u for up to 60 s", unsigned(tag));
+    }
+    if(now - deferredSince < Progress::minute) return;
+  }
   if(restarting) return;
   restarting = true;                     // a SYS timer can run during ESP.restart()'s suspend
   ledger.intent = tag;
   save();
   // ESP.restart() calls esp_suspend() after system_restart(). SYS callbacks must return instead.
-  if(fromSys) system_restart();
-  else ESP.restart();
+  if(fromSys){ system_restart(); return; }
+  if(acknowledge) acknowledge(synced);
+  ESP.restart();
 }
 
 void supervise(){

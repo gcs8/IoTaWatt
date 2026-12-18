@@ -17,7 +17,7 @@ struct UpdateIntent {
   uint8_t fingerprint[32];
   enum Source : uint8_t { Upload, SDCard = 2 } source;
   enum Mode : uint8_t { Signed, Pinned, Unsigned } mode; // Unsigned => no fingerprint
-  uint8_t padding[2];
+  uint8_t pressureCounts, recoveryFlags; // previously zero padding
 };
 static_assert(sizeof(UpdateIntent) == 52, "update intent layout");
 
@@ -194,7 +194,7 @@ void begin(uint8_t reason, const char* build);
 void dispatched();
 void recorded();
 void retry();
-void restart(Tag tag);
+void restart(Tag tag, void (*acknowledge)(bool synced) = nullptr);
 void planUpdate(const UpdateIntent& record);
 bool updateIntent(const Ledger& snapshot, UpdateIntent& record);
 void supervise();

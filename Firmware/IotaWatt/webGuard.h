@@ -9,7 +9,7 @@
  * when the heap is nearly exhausted, which can restart the device. Before a request is handled,
  * webGuardCheck() decides whether to answer "503 Service Unavailable" with a Retry-After instead:
  *
- *  - free heap below WEB_GUARD_MIN_HEAP: every request is refused (static files included);
+ *  - free heap below WEB_GUARD_MIN_HEAP: only the capped-pressure diagnostic can pass;
  *  - streamed polls need a contiguous block; stats, lists and uploads also need the heavy heap floor.
  *    Rate-limited handlers take a token from the caller's bucket, which holds WEB_GUARD_BURST
  *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (e.g. a dashboard refreshing)
@@ -28,7 +28,7 @@
 
 #include <stdint.h>
 
-#define WEB_GUARD_MIN_HEAP        6000      // bytes: below this, refuse everything
+#define WEB_GUARD_MIN_HEAP        6000      // bytes: floor for regular requests
 #define WEB_GUARD_MIN_BLOCK       4096
 #define WEB_GUARD_POLL_BLOCK      2048
 #define WEB_GUARD_HEAVY_HEAP     10000
@@ -38,7 +38,7 @@
 #define WEB_GUARD_REFILL_MS        400      // one more heavy request allowed every this many ms
 #define WEB_GUARD_CLIENTS            4      // callers tracked separately
 
-enum webGuardCost { webLight, webPoll, webHeavy };
+enum webGuardCost { webLight, webPoll, webHeavy, webDiagnostic };
 enum webGuardReason { webGuardOK = 0, webGuardLowHeap, webGuardTooFast };
 
 struct WebGuardClient {

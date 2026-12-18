@@ -26,13 +26,13 @@ void setUp() {}
 void tearDown() {}
 static std::ofstream capture;
 
-static void get(std::string url, int expected = 200){
+static void get(std::string url, int expected = 200, unsigned heap = 40000){
   server.reset();
   // A short uploader dip *between* requests must not start a 503 hold.
   ESP.freeHeap = 5000;
   hostMillis += 1000;
   Boot::dispatched();
-  ESP.freeHeap = 40000;
+  ESP.freeHeap = heap;
   auto split = url.find('?');
   server._uri = url.substr(0, split).c_str();
   while(split != std::string::npos){
@@ -124,6 +124,18 @@ static void record_poll(){
   }
   for(auto policy : {"zero", "skip"})
     get(current + "&begin=1795388370&end=1795388430&group=30s&missing=" + policy);
+
+  // A capped unit must still challenge and answer a stats-only poll.
+  for(int i = 0; i < 3; ++i){
+    Boot::restart(Boot::Heap);
+    Boot::begin(Boot::Software, "test");
+  }
+  adminH1 = new uint8_t[16]{};
+  get("/status?stats=yes", 401, 5000);
+  delete[] adminH1;
+  adminH1 = nullptr;
+  get("/status?stats=yes", 200, 5000);
+  TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
 }
 
 int main(){

@@ -764,6 +764,14 @@ static void test_command(void){
   request({{"restart", ""}}); handleCommand();
   TEST_ASSERT_EQUAL_STRING("ok", server.responses.front().body.c_str());
   TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+  Boot::begin(Boot::Software, "test");
+  auto disk = SD.data(IOTA_CURRENT_LOG_PATH);
+  disk->failSync = true;
+  request({{"restart", ""}}); server._uri = "/command"; handleRequest();
+  disk->failSync = false;
+  TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+  TEST_ASSERT_NOT_NULL(strstr(server.responses.front().body.c_str(), "sync failed"));
+  TEST_ASSERT_EQUAL_INT(2, ESP.restarts);
   request({{"disconnect", ""}}); handleCommand();
   TEST_ASSERT_EQUAL_INT(1, WiFi.disconnects);
   request({{"deletelog", "neither"}}); handleCommand();

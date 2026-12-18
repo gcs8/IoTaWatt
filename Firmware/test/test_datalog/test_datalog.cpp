@@ -342,7 +342,7 @@ static void test_planned_restart_preserves_dirty_record(){
     r.UNIXtime += 5;                           // first half of the next sector
     TEST_ASSERT_EQUAL(0, Current_log.write(&r));
     TEST_ASSERT_EQUAL_UINT(syncs, disk->syncs);
-    if(tag != Boot::Update){
+    if(tag == Boot::Heap || tag == Boot::Fragmentation){
       disk->failSync = true;
       Boot::restart(tag);
       TEST_ASSERT_EQUAL_UINT(Boot::None, Boot::ledger.intent);
@@ -356,6 +356,27 @@ static void test_planned_restart_preserves_dirty_record(){
     Current_log.end();
     TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
     TEST_ASSERT_EQUAL_UINT32(T0 + 10, Current_log.lastKey());
+
+    // Hold a sticky SD error through 5,000 requests, including a committed OTA.
+    disk->failSync = true;
+    hostMillis = UINT32_MAX - 30000;
+    Boot::begin(Boot::PowerOn, "test");
+    if(tag == Boot::Update) Boot::planUpdate({}); // already committed, intent alone proves nothing
+    ESP.restarts = 0;
+    hostLog.clear();
+    const auto before = disk->syncs;
+    const bool optional = tag == Boot::Heap || tag == Boot::Fragmentation;
+    for(int i = 0; i < 5000; ++i){
+      Boot::restart(tag);
+      if(!i || i == 2999) TEST_ASSERT_EQUAL_INT(optional ? 0 : 1, ESP.restarts);
+      if(i == 3000) TEST_ASSERT_EQUAL_INT(1, ESP.restarts); // 60 s across millis wrap
+      hostMillis += 20;
+    }
+    TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+    TEST_ASSERT_EQUAL_UINT(tag, Boot::ledger.intent);
+    if(optional) TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
+    else TEST_ASSERT_EQUAL_UINT(before + 1, disk->syncs);
+    disk->failSync = false;
     Current_log.end();
   }
 }

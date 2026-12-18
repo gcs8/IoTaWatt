@@ -85,8 +85,10 @@ The web server sheds load before a low-memory restart. Free heap below 6,000
 bytes or a largest free block below 2,048 bytes must persist for 30 seconds
 (restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
 the unit can instead restart after a data log write to restore update headroom
-(tag 9). Planned restarts sync all open logs first. Watchdog and supervisor
-resets cannot wait for SD access.
+(tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
+wait for a failed sync, for up to 60 seconds while pressure persists. Other
+planned restarts proceed even if the last record cannot be saved. Watchdog
+and supervisor resets never access the card.
 
 After a restart, the same policy requires ten minutes of healthy dispatch and
 logging plus continuous recovery above its floor (ten minutes for heap,
@@ -166,11 +168,14 @@ HTTP 503 ("Busy, try again shortly")
 The firmware answers HTTP 503 with ``Retry-After`` instead of exhausting heap
 or returning corrupted data:
 
-* **Memory admission.** Above the 6,000 B absolute heap floor, light
+* **Memory admission.** Above the 6,000 B heap floor, light
   ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
   largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
   listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-  block. Admission reopens after 3 seconds above those thresholds.
+  block. Admission reopens after 3 seconds above those thresholds. If either
+  restart cap is reached, bare ``/status`` and ``/status?stats=yes`` still
+  return just ``stats.pressure_degraded`` during memory refusal. Login and
+  rate limits still apply.
 * **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
   refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
 * **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503
