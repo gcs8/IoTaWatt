@@ -11,7 +11,7 @@ Data plane and control plane
 The HTTP server separates two endpoint groups:
 
 * **Data plane.** Read-only endpoints for measurements and device status
-  (``/status``, ``/query``, ``/feed/list.json``, ``/feed/data.json``). These
+  (``/status``, ``/metrics``, ``/query``, ``/feed/list.json``, ``/feed/data.json``). These
   never return configuration secrets, passwords, API keys, or arbitrary files.
 * **Control plane.** Configuration, file manager, passwords, commands, and
   firmware update endpoints used by the web UI. Control-plane routes are not a
@@ -32,6 +32,43 @@ Data plane endpoints
 
 All data-plane endpoints accept ``GET`` requests and return JSON unless noted.
 
+``/metrics``
+^^^^^^^^^^^^
+
+Disabled by default. Add ``"metrics": true`` at the top level of ``config.txt``
+to stream Prometheus text format 0.0.4. Use HTTP GET, for example:
+
+.. code-block:: yaml
+
+   scrape_configs:
+     - job_name: steadfast
+       metrics_path: /metrics
+       scrape_interval: 30s
+       scrape_timeout: 10s
+       static_configs:
+         - targets: ['meter.example:80']
+
+``true`` uses the same user access as ``/status``. No password is needed on
+an unprotected device. Prometheus does not support HTTP Digest. On a protected
+network, ``"metrics": "open"`` explicitly allows anonymous GETs to this route
+only. Anyone who can reach it can then see input names, consumption and device
+health. Do not use this mode on an untrusted network. A credential lockout
+still blocks access. Set ``false`` or remove the key to disable scraping.
+A boot without the card cannot load the opt-in: monitor ``up`` as well as
+``steadfast_sd_ok``.
+
+All families start with ``steadfast_``. HELP and TYPE describe each reading.
+``build_info`` reports version, build and clock, and ``time_source`` labels the
+current source. ``min_heap_bytes`` is the boot low watermark. The legacy
+``stats.stack`` means free heap, not the stack: ``stack_free_bytes`` measures
+unused continuation stack. ``log_age_s`` is NaN before the first write. Use
+it with ``log_pending`` and ``log_failed``: a mounted SD can still stall.
+``datalog_*`` distinguishes Current and History. ``input_power_watts`` and
+``input_voltage_volts`` use the latest status window, by channel and name.
+Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
+counts successful cycles per second, whereas ``sample_attempts_total`` also
+counts channel visits without voltage.
+
 ``/status``
 ^^^^^^^^^^^
 
@@ -42,7 +79,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 * ``stats``. Firmware ``version`` (``26_12_00`` for the first release), ``build`` (git
   commit hash), ``product`` (``Steadfast``),
   ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
-  ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``,
+  ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``, ``sample_attempts``,
   ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
@@ -121,7 +158,7 @@ Errors and admission limits
   * **Light admission** (``/query`` and ``/status`` without ``stats``).
     Requires free heap above the 6,000 B floor and a largest free block of at
     least 2,048 B.
-  * **Heavy admission** (``/status?stats``, ``/feed/*``, directories,
+  * **Heavy admission** (``/status?stats``, ``/metrics``, ``/feed/*``, directories,
     multipart uploads). Requires at least 10,000 B free heap and a 4,096 B
     largest block.
   * **Recovery hold.** Admission reopens after 3 seconds continuously above the

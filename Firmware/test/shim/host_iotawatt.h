@@ -93,6 +93,7 @@ struct HostESP {
   void restart() { restarts++; }       // the device never returns from this; tests check the count
   uint32_t freeHeap = 40000;            // tests may lower it (webGuard)
   uint32_t getFreeHeap() { return freeHeap; }
+  uint32_t getFreeContStack() { return 1536; }
   uint32_t randomCalls = 0;
   uint8_t* (*randomFill)(uint8_t*, size_t) = nullptr;
   uint8_t* random(uint8_t* buf, size_t len) {

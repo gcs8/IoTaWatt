@@ -19,7 +19,7 @@ static struct {
   bool configured, pending, portal, cycling, mdns, llmnr;
   bool powerOffer, portalReady, probing, retryPortal;
 } linkState;
-uint32_t wifiRestarts;
+uint32_t wifiRestarts, wifiReconnects;
 static DNSServer* portalDNS;
 static volatile bool gotIP;
 static WiFiEventHandler ipHandler;
@@ -376,6 +376,7 @@ static void pollStation(uint32_t now){
     gotIP = false;
     if(!wifiConnectTime || ip != localIP) s.mdns = s.llmnr = false;
     if(!wifiConnectTime){
+      if(s.lastIP) ++wifiReconnects; // first association is not a reconnect
       wifiConnectTime = UTCtime();
       log("WiFi connected. SSID=%s, IP=%s, channel=%d, RSSI %ddb", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
     }

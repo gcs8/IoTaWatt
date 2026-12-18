@@ -233,6 +233,7 @@ bool auth(authLevel level){
   }
   if(level == authNone) return true;
   if(authUnavailable) return false;
+  if(level == authOpenMetrics) return true;
   if(!adminH1) return true;
   if(level == authUser) return authRequest.localRead || authRequest.who != authWhoNobody;
   return authRequest.who == authWhoAdmin;

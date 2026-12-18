@@ -304,7 +304,7 @@ void wifiPortalPoll();
 bool wifiPortalActive();
 void wifiPortalUsed();
 void wifiForget();
-extern uint32_t wifiRestarts;
+extern uint32_t wifiRestarts, wifiReconnects;
 uint32_t  WiFiService(struct serviceBlock*);
 uint32_t  exportLog(struct serviceBlock *_serviceBlock);
 uint32_t  getFeedData(); //(struct serviceBlock*);

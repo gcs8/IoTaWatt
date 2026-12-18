@@ -624,6 +624,17 @@ static void test_legacy_limit_and_slot_read_fallback(){
   TEST_ASSERT_TRUE(noted);
 }
 
+static void test_metrics_opt_in(){
+  for(auto json : {R"({"metrics":true})", R"({"metrics":"open"})", R"({"metrics":"open\u0000no"})",
+                   R"({"metrics":1})", R"({"metrics":false})", "{}"}){
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(json));
+    TEST_ASSERT_TRUE(updateConfig());
+    auto expected = !strcmp(json,R"({"metrics":true})") ? MetricsAccess::User :
+                    !strcmp(json,R"({"metrics":"open"})") ? MetricsAccess::Open : MetricsAccess::Off;
+    TEST_ASSERT_TRUE(metricsAccess() == expected);
+  }
+}
+
 static void test_syslog_config(){
   auto& remote = RemoteLog::sender;
   for(const char* s : {R"({"host":"splunk.local"})", R"({"host":"192.0.2.4","port":"514"})",
@@ -801,6 +812,7 @@ int main(int, char**){
   RUN_TEST(test_current_upgrade_retries_short_read);
   RUN_TEST(test_config_commit_cuts);
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
+  RUN_TEST(test_metrics_opt_in);
   RUN_TEST(test_syslog_config);
   RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);

@@ -10,7 +10,7 @@
         // (web UI files, small commands) is light. In flash: RAM is the scarce resource.
 
 static const char heavyUris[][18] PROGMEM = {
-  "/status", "/query", "/feed/data.json", "/feed/list.json", "/list"
+  "/status", "/metrics", "/query", "/feed/data.json", "/feed/list.json", "/list"
 };
 
 webGuardCost webRequestCost(const char* uri, bool stats){

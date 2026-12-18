@@ -245,7 +245,7 @@ inline uint32_t getFeedData() { return 0; }          // GetFeedData.cpp: uint32_
 uint32_t getFeedData();
 #endif
 inline std::vector<std::pair<std::string, std::string>> hostWifiSwitches;   // wifiSwitchStart() calls (WiFi.cpp)
-inline uint32_t wifiRestarts = 3;
+inline uint32_t wifiRestarts = 3, wifiReconnects = 0, sampleAttempts = 0;
 constexpr int STATION_IF = 0, SOFTAP_IF = 1;
 struct WebConnection {
   static uint8_t index(WiFiClient& client){ return client.netifIndex; }
