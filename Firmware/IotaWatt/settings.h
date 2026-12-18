@@ -18,14 +18,17 @@ constexpr uint32_t AuthCommitted = 0x32415749, AuthStaging = 0x324157b6;
 // slots are fully allocated before any record is committed and are never
 // unlinked, so a committed record next to an empty or missing peer means
 // the peer was lost, not yet created. Any other size is Damaged.
-enum class State : uint8_t { Missing, Empty, Staging, Valid, Damaged };
+// A lookup error leaves existence unknown. A failed read of an open slot
+// is evidence of a file even if a later lookup no longer finds it.
+enum class State : uint8_t { Missing, Empty, Staging, Valid, Damaged, LookupError, Unreadable };
 struct AuthSlot { State state; uint32_t generation; };   // generation only if Valid
 enum class Choice : uint8_t { Locked, Fresh, Migrate, A, B };
 
 // The whole credential policy (DESIGN.md "Auth state policy"). Pure, so the
 // table test can enumerate every slot x slot x marker x legacy combination.
 inline Choice decide(AuthSlot a, AuthSlot b, bool marker, bool legacy){
-  if(a.state == State::Damaged || b.state == State::Damaged) return Choice::Locked;
+  for(State s : {a.state, b.state})
+    if(s == State::Damaged || s == State::LookupError || s == State::Unreadable) return Choice::Locked;
   bool va = a.state == State::Valid, vb = b.state == State::Valid;
   if(va || vb){
     // The lost peer may have held the newer credential (or replaced an
@@ -121,33 +124,36 @@ class Slots {
     if(!root.open("/", O_RDONLY)){ ioError = true; return false; }
     if(!dir.open(&root, d, O_RDONLY)){
       if(root.getError()) ioError = true;
+      else if(auth) state[i] = State::Missing;
       return false;
     }
     char nm[10];
     strcpy_P(nm, nameP(i));
-    if(!dir.isDir() || !file.open(&dir, nm, flags)){
-      if(!dir.isDir() || dir.getError()) ioError = true;
+    if(dir.isDir() && !file.open(&dir, nm, flags)){
+      if(dir.getError()) ioError = true;
+      else if(auth) state[i] = State::Missing;
       return false;
     }
-    if(file.isDir()){ ioError = true; return false; }
+    if(!dir.isDir() || file.isDir()){
+      if(auth) state[i] = State::Damaged;
+      ioError = true; return false;
+    }
     return true;
   }
 
   // Auth: never rank a slot by a header that has not passed its check.
   uint32_t classify(int i, String* text){
     FatFile file;
+    state[i] = State::LookupError;
+    if(!open(file, i, O_RDONLY)) return 0;
     state[i] = State::Damaged;
-    if(!open(file, i, O_RDONLY)){
-      if(!ioError) state[i] = State::Missing;
-      return 0;
-    }
     Header h{};
     size_t size = file.fileSize();
     allocated[i] = size == capacity() + sizeof h;
     if(!size){ state[i] = State::Empty; return 0; }
     if(size > capacity() + sizeof h) return 0;
     size_t n = MIN(size, sizeof h);
-    if(file.read((uint8_t*)&h,n) != (int)n){ ioError = true; return 0; }
+    if(file.read((uint8_t*)&h,n) != (int)n){ state[i] = State::Unreadable; ioError = true; return 0; }
     if(!allocated[i]){
       // Allocation writes the tag, then zeros: a short file holding a prefix
       // of that (or only zeros) is unfinished. Anything else was truncated.
@@ -162,6 +168,7 @@ class Slots {
     for(size_t left=h.length; left; ){
       size_t n = MIN(left, sizeof buf);
       if(file.read(buf,n) != (int)n || (text && !text->concat((const char*)buf,n))){
+        state[i] = State::Unreadable;
         ioError = true;
         return 0;
       }

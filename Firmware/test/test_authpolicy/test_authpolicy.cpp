@@ -189,16 +189,108 @@ static void test_decision_table(){
   TEST_ASSERT_EQUAL_UINT(0, bad);
 }
 
+// Drive the actual queued callback and release its block just as Loop does.
+static uint32_t dispatchRetry(){
+  TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
+  auto service = hostServices.back();
+  uint32_t delay = service->service(service);
+  if(!delay){ delete service; hostServices.clear(); }
+  return delay;
+}
+
+static void test_transient_decision_table(){
+  for(int a=0; a<NCASES; ++a) for(int b=0; b<NCASES; ++b)
+    for(int marker : {MErased, MSet}) for(bool legacy : {false, true}){
+      fresh(); putSlot(A, a); putSlot(B, b); putMarker(marker);
+      if(legacy) legacyFile();
+      auto want = oracle(a, b, marker, legacy).outcome;
+      // No proof that a now blank card or a disabled record is the same
+      // card we couldn't read. Only credentials can restore access.
+      if(want == "open") want = "locked";
+      hostReadFail = true;
+      auto first = boot();
+      hostReadFail = false;
+      TEST_ASSERT_EQUAL_STRING("locked", first.c_str());
+      hostMillis += 5000;
+      TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+      TEST_ASSERT_EQUAL_STRING(want.c_str(), outcome().c_str());
+      TEST_ASSERT_FALSE(authRetrying());
+    }
+}
+
+static void test_retry_backoff_and_reboots(){
+  putSlot(A, 7); putSlot(B, 8); legacyFile();
+  hostMillis = UINT32_MAX - 2000;
+  SD.data(B)->shortRead = true;
+  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  for(unsigned wait : {5000u, 30000u, 300000u, 300000u}){
+    unsigned opens = SD.opens;
+    for(unsigned elapsed = 0; elapsed < wait; elapsed += 1000){
+      TEST_ASSERT_EQUAL_UINT(1000, dispatchRetry());
+      TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
+      hostMillis += 1000;
+    }
+    TEST_ASSERT_EQUAL_UINT(1000, dispatchRetry());
+    TEST_ASSERT_TRUE(SD.opens > opens);
+    TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  }
+  TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
+  SD.data(B)->shortRead = false;
+  hasSD = false; authRetryAfterMount(); hasSD = true;
+  TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  authRetryAfterMount();
+  TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
+  TEST_ASSERT_TRUE(AuthMarker::isSet());
+  SD.remove(B);                                  // stale callback must not reload
+  TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
+  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  putSlot(B, 8); authRetryAfterMount();          // loss is terminal until reboot
+  TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  TEST_ASSERT_EQUAL_STRING("P2", boot().c_str());
+  TEST_ASSERT_TRUE(hostServices.empty());
+}
+
+static void test_unreadable_record_disappears(){
+  for(bool legacy : {true, false}){
+    fresh(); legacyFile();
+    if(!legacy){ putSlot(A, 7); putSlot(B, 8); }
+    SD.data(legacy ? IOTA_AUTH_PATH : A)->badSectors.insert(0);
+    TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+    hostReadFail = true; hostMillis += 5000;
+    TEST_ASSERT_EQUAL_UINT(1000, dispatchRetry());
+    hostReadFail = false;
+    if(legacy) SD.remove(IOTA_AUTH_PATH);
+    else { SD.remove(A); SD.remove(B); }         // stale auth.txt, no marker yet
+    hostMillis += 30000;
+    TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+    TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  }
+  fresh(); legacyFile();
+  SD.data(IOTA_AUTH_PATH)->shortRead = true;
+  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  SD.data(IOTA_AUTH_PATH)->shortRead = false;
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("PL", outcome().c_str());
+  SD.remove(IOTA_AUTH_PATH);
+  TEST_ASSERT_EQUAL_STRING("PL", boot().c_str());
+  fresh(); SD.create(IOTA_AUTH_PATH)->size = 4;
+  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  TEST_ASSERT_TRUE(hostServices.empty());         // malformed, not a read failure
+}
+
 // The pure function over abstract classes and generation orders.
 static void test_decide_function(){
   struct S { State s; uint32_t g; } states[] = {{State::Missing,0},{State::Empty,0},{State::Staging,0},
-    {State::Damaged,0},{State::Valid,1},{State::Valid,2},{State::Valid,3}};
+    {State::Damaged,0},{State::LookupError,0},{State::Unreadable,0},{State::Valid,1},{State::Valid,2},{State::Valid,3}};
   unsigned n = 0, bad = 0;
   for(auto a : states) for(auto b : states) for(bool m : {false,true}) for(bool l : {false,true}){
     Choice want;
     bool va = a.s == State::Valid, vb = b.s == State::Valid;
     auto lost = [](State s){ return s == State::Missing || s == State::Empty; };
-    if(a.s == State::Damaged || b.s == State::Damaged) want = Choice::Locked;
+    auto failed = [](State s){ return s == State::Damaged || s == State::LookupError || s == State::Unreadable; };
+    if(failed(a.s) || failed(b.s)) want = Choice::Locked;
     else if(va || vb) want = lost(a.s) || lost(b.s) ? Choice::Locked : (vb && (!va || b.g > a.g) ? Choice::B : Choice::A);
     else want = m ? Choice::Locked : l ? Choice::Migrate : Choice::Fresh;
     bad += Settings::decide({a.s,a.g}, {b.s,b.g}, m, l) != want;
@@ -489,6 +581,9 @@ int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_decide_function);
   RUN_TEST(test_decision_table);
+  RUN_TEST(test_transient_decision_table);
+  RUN_TEST(test_retry_backoff_and_reboots);
+  RUN_TEST(test_unreadable_record_disappears);
   RUN_TEST(test_marker_records);
   RUN_TEST(test_marker_torn_writes_and_compaction);
   RUN_TEST(test_marker_damage_fails_closed);

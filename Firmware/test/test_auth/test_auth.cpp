@@ -101,6 +101,41 @@ static void test_password_file_without_realm_still_loads(void){
   TEST_ASSERT_EQUAL_STRING(calcH1("admin", "house", "secret").c_str(), bin2hex(adminH1, 16).c_str());
 }
 
+static void test_retry_restores_digest_levels(void){
+  userH1 = new uint8_t[16];
+  hex2bin(userH1, calcH1("user", deviceName, "reader").c_str(), 16);
+  TEST_ASSERT_TRUE(authSavePwds());
+  FatFile::failNextBoundaryRead = true;
+  authLoadPwds();
+  server.reset(); server._uri = "/status";
+  TEST_ASSERT_FALSE(auth(authUser));
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_FALSE(auth(authOpenMetrics));
+  TEST_ASSERT_TRUE(auth(authNone));
+  TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
+  requestAuth();
+  TEST_ASSERT_EQUAL(401, server.responses.back().code);
+  TEST_ASSERT_EQUAL_STRING("{\"auth\":\"retrying\"}", server.responses.back().body.c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders["WWW-Authenticate"].empty());
+  server.reset(); server._uri = "/command"; requestAuth();
+  TEST_ASSERT_EQUAL_STRING("IoTaWatt-Login", server.responses.back().body.c_str());
+  // Config loaded a different name while the password file was unreadable.
+  char* saved = deviceName; deviceName = charstar("restored-config");
+  hostMillis += 5000;
+  auto service = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT(0, service->service(service));
+  delete service; hostServices.clear();
+  TEST_ASSERT_EQUAL_STRING(saved, deviceName);
+  delete[] deviceName; deviceName = saved;
+  server.reset();
+  TEST_ASSERT_FALSE(auth(authUser));
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  Login reader; reader.user = "user"; reader.pwd = "reader";
+  TEST_ASSERT_TRUE(login(challenge(), reader, authUser));
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  TEST_ASSERT_TRUE(login(challenge(), Login()));
+}
+
 // The way browsers and Home Assistant log in: qop=auth, the request target with its query.
 static void test_login_works(void){
   String n = challenge();
@@ -332,6 +367,11 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.create("/iotawatt/auth.txt")->size = 4;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   SD.reset(); authLoadPwds();
+  // A queued service must retire without undoing a manual reload.
+  TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
+  auto service = hostServices.back();
+  TEST_ASSERT_EQUAL_UINT(0, service->service(service));
+  delete service; hostServices.clear();
 }
 
 // The first save commits generation 2 and seeds its twin as generation 1.
@@ -617,6 +657,7 @@ int main(int, char**){
   RUN_TEST(test_password_file_keeps_its_realm);
   RUN_TEST(test_password_file_without_realm_still_loads);
   RUN_TEST(test_login_works);
+  RUN_TEST(test_retry_restores_digest_levels);
   RUN_TEST(test_digest_checks);
   RUN_TEST(test_user_login);
   RUN_TEST(test_sessions_survive_a_flood);

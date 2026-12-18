@@ -10,6 +10,9 @@
 #include "authMarker.h"
 
 static bool authUnavailable = false;
+enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authSlotUnreadable, authNoSD };
+static authLoad authLogged = authLoaded;
+static bool authRetrying(){ return authLogged == authUnreadable || authLogged == authSlotUnreadable; }
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
 static bool       authDebug = false;
@@ -258,7 +261,11 @@ String authChallenge(){
 
 void requestAuth() {
   server.sendHeader(String(F("WWW-Authenticate")), authChallenge());
-  server.send(401, F("text/html"), F("IoTaWatt-Login"));
+  // /status is itself protected. Keep the challenge and disclose only the
+  // retry state, never the authenticated status payload, while locked.
+  if(authRetrying() && server.method() == HTTP_GET && server.uri() == F("/status"))
+    server.send(401, F("application/json"), F("{\"auth\":\"retrying\"}"));
+  else server.send(401, F("text/html"), F("IoTaWatt-Login"));
 }
 
         // extract a parameter from authorization header String
@@ -422,11 +429,9 @@ static bool noLegacyPassword(){
   return dir.isDir() && !entry.open(&dir, name, O_RDONLY) && !dir.getError();
 }
 
-enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authNoSD };
-static authLoad authLogged = authLoaded;          // the lock reason last logged: log each once
-
 static authLoad readPasswords(){
   using Settings::Choice;
+  using Settings::State;
   Settings::Slots slots(Settings::Auth);
   File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
   // A lookup error counts as a legacy file: it can only lead to a lock.
@@ -435,33 +440,44 @@ static authLoad readPasswords(){
   String contents;
   switch(choice){
     case Choice::Locked:
-      for(int i : {0,1}) if(slots.slot(i).state == Settings::State::Damaged) return authDamaged;
-      return slots.slot(0).state == Settings::State::Valid || slots.slot(1).state == Settings::State::Valid ?
-             authDamaged : authLost;
-    case Choice::Fresh: return authLoaded;
+      for(int i : {0,1}) if(slots.slot(i).state == State::Damaged) return authDamaged;
+      if(slots.ioError){
+        for(int i : {0,1}){
+          State state = slots.slot(i).state;
+          if(state == State::Valid || state == State::Unreadable) return authSlotUnreadable;
+        }
+        return authLogged == authSlotUnreadable ? authSlotUnreadable : authUnreadable;
+      }
+      return authLost;
+    // A retry must recover a password, never infer permission to open.
+    case Choice::Fresh: return authRetrying() ? authLost : authLoaded;
     case Choice::A: case Choice::B:
-      if(!slots.read(choice == Choice::A ? 0 : 1, contents)) return authUnreadable;
+      if(!slots.read(choice == Choice::A ? 0 : 1, contents))
+        return slots.ioError ? authSlotUnreadable : authDamaged;
       authMarkConfigured();                       // self-heal: a record exists
-      if(contents == F("disabled\n")) return authLoaded;
+      if(contents == F("disabled\n")) return authRetrying() ? authLost : authLoaded;
       break;
     case Choice::Migrate:
-      if(!file || file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return authUnreadable;
+      // Never revive a stale auth.txt if the previously seen slots disappear.
+      if(authLogged == authSlotUnreadable) return authLost;
+      if(!file) return authUnreadable;
+      if(file.isDirectory() || !file.size() || file.size() > Settings::AuthMax) return authDamaged;
       contents = file.readString();
       if(contents.length() != file.size()) return authUnreadable;
       file.close();
       break;
   }
-  if(strlen(contents.c_str()) != contents.length()) return authUnreadable;
+  if(strlen(contents.c_str()) != contents.length()) return authDamaged;
   int start = 0;
   if(contents.startsWith(F("realm:"))){
     start = contents.indexOf('\n') + 1;
-    if(!start) return authUnreadable;
+    if(!start) return authDamaged;
   }
   int n = contents.length() - start;
   bool lan = n && contents[start+n-1] == 1;
   if(lan) --n;
-  if(n != 32 && n != 64) return authUnreadable;
-  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return authUnreadable;
+  if(n != 32 && n != 64) return authDamaged;
+  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return authDamaged;
   if(choice == Choice::Migrate){
     if(slots.save(contents)) authMarkConfigured();
     else log("Auth: using legacy credentials read-only.");
@@ -477,6 +493,32 @@ static authLoad readPasswords(){
   return authLoaded;
 }
 
+void authRetryAfterMount(){
+  if(hasSD && authRetrying()) authLoadPwds();
+}
+
+// Allocate a service only while locked on I/O. Loop treats values >1000
+// as wall-clock seconds, so wait in monotonic slices even before time sync.
+static void scheduleAuthRetry(){
+  static bool queued = false;
+  if(queued) return;
+  queued = true;
+  NewService([last = millis(), wait = 5000u](serviceBlock*) mutable -> uint32_t {
+    if(authRetrying()){
+      uint32_t elapsed = millis() - last;
+      if(elapsed < wait) return constrain(wait - elapsed, 2u, 1000u);
+      authRetryAfterMount();
+      if(authRetrying()){
+        last = millis();
+        wait = wait == 5000 ? 30000 : 300000;
+        return 1000;
+      }
+    }
+    queued = false;
+    return 0;
+  });
+}
+
 void authLoadPwds(){
   delete[] adminH1;
   adminH1 = nullptr;
@@ -486,12 +528,22 @@ void authLoadPwds(){
   authRealm = nullptr;
   localAccess = false;
   authLoad result = readPasswords();
+  bool retry = authRetrying();
   authUnavailable = result != authLoaded;
   if(result == authLogged) return;
   authLogged = result;
+  if(authRetrying()){
+    scheduleAuthRetry();
+    if(!retry) log("Auth: credentials unreadable, access locked. Retrying.");
+  }
   if(result == authDamaged) log("Auth: credential file damaged or missing, access locked. See README: locked credentials.");
   if(result == authLost) log("Auth: a password was set but its record is gone, access locked. See README: locked credentials.");
-  if(result == authUnreadable) log("Auth: credentials unreadable, access locked. See README: locked credentials.");
+  // B144: config may already have changed the Digest realm during the outage.
+  if(result == authLoaded && retry && authRealm && authRealm[0] && strcmp(authRealm, deviceName)){
+    delete[] deviceName;
+    deviceName = charstar(authRealm);
+    wifiRefreshName();
+  }
 }
 
 // No card at boot: the credentials are unknown until it mounts (authLoadPwds then
