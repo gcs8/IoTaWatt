@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Three-phase Power &mdash; IoTaWatt Steadfast latest documentation</title>
+  <title>Three-phase Power &mdash; Steadfast latest documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
 
@@ -32,7 +32,7 @@
           
           
           <a href="index.html" class="icon icon-home">
-            IoTaWatt Steadfast
+            Steadfast
           </a>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
@@ -98,7 +98,7 @@
 
     <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
           <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
-          <a href="index.html">IoTaWatt Steadfast</a>
+          <a href="index.html">Steadfast</a>
       </nav>
 
       <div class="wy-nav-content">
@@ -118,7 +118,7 @@
              
   <section id="three-phase-power">
 <h1>Three-phase Power<a class="headerlink" href="#three-phase-power" title="Link to this heading"></a></h1>
-<p>IoTaWatt has the capability to measure power in polyphase systems.
+<p>Steadfast can measure power in polyphase systems.
 In the interest of keeping the user interface simple for the majority
 of users who have single phase power, the details are disguised and/or hidden
 until needed. There has been a lot of interest in using IoTaWatt
@@ -127,13 +127,13 @@ Australia and Germany. For home energy monitoring, the <em>derived reference</em
 method has been overwhelmingly popular.</p>
 <p>This chapter explains two methods for measuring a so calld “four wire”
 or “wye” system, by far the most common implementation of three-phase.
-IoTaWatt can also be used with “three wire” or “delta” systems using
+Steadfast can also measure power in “three wire” or “delta” systems using
 different methods.</p>
 <p>As explained in the introductory single phase section,
 a voltage reference is needed to measure real power.
 The challenge with three-phase power is to obtain
 three different voltage/phase reference signals.
-IoTaWatt can do this by two different methods:</p>
+Steadfast supports two methods:</p>
 <blockquote>
 <div><p><strong>Derived Reference</strong> uses a single voltage transformer
 and <em>derives</em> a reference voltage/phase for the other two
@@ -155,7 +155,7 @@ in proximity to the IoTaWatt.</p>
 the other two signals by phase-shifting.
 While not as exact as direct reference, it produces very good results
 and is the overwhelming choice of residential three-phase users.</p>
-<p>This chapter explains how to configure IoTaWatt to
+<p>This chapter explains how to configure Steadfast to
 use “Derived Reference”. A word of caution:</p>
 <blockquote>
 <div><p><em>There are 36 different combinations of CT orientation
@@ -184,7 +184,7 @@ set the CT model. Check the <em>allow negative values</em> box for each.</p>
 phase of the three-phase is convenient. We will call that phase
 A. This is important:</p>
 <blockquote>
-<div><p><em>However you identify your physical phases, IoTaWatt always
+<div><p><em>However you identify your physical phases, Steadfast always
 identifies the phase that the VT is connected to as phase A.</em></p>
 </div></blockquote>
 <p>The other two <cite>derived</cite> phases will be phase B and phase C.
@@ -205,7 +205,7 @@ a hair dryer, toaster, or possibly a high wattage incandescent light.
 As previously stated, Phase A is the phase that the VT is connected to.
 To identify that phase, connect the load to the same
 outlet as the VT.  You may need to temporarily employ a power strip.</p>
-<p>While watching the power draw of the three mains on the IoTaWatt status display,
+<p>While watching the power draw of the three mains on the Steadfast status display,
 switch on the load.  One of the three mains should change.  To be sure,
 switch the load off, then back on several times. The status display is damped,
 so it takes several seconds to settle on the new value.
@@ -330,7 +330,7 @@ combined aggregate power for those devices.</p>
   <hr/>
 
   <div role="contentinfo">
-    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+    <p>&#169; Copyright 2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8.</p>
   </div>
 
   Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a

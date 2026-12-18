@@ -9,13 +9,13 @@ vulnerable.  One exception is the Emoncms web service where a protocol
 to authenticate and encrypt communications is available.
 
 Some external services, such as influxCloud, require TLS (HTTPS) be used
-in all communications.  IoTaWatt can use a simple proxy server on the local
+in all communications.  Steadfast can use a simple proxy server on the local
 LAN to overcome this limitation and forward internet communications using HTTPS.
 
 NGINX (engine-x) is an open-source web-server that can be hosted on a variety
 of inexpensive processors.  The ubiquitous RaspberryPi being a simple and 
 inexpensive favorite.  Once setup, you only need to set the URL of the 
-proxy server into IoTaWatt, and it will be used to communicate with any
+proxy server into Steadfast, and it will be used to communicate with any
 uploader where the URL of the service is specified as HTTPS:// method.
 
 Setup up NGINX on a RPi
@@ -51,10 +51,10 @@ Then reload the NGINX configuration using the command:
 
     ``sudo nginx -s reload``
 
-Configure the proxy in IoTaWatt
--------------------------------
+Configure the proxy in Steadfast
+--------------------------------
 
-Using a fixed IP address for the NGINX host, setup it's address in IoTaWatt.
+Give the NGINX host a fixed IP address and enter it in Steadfast.
 Select Setup then HTTPS proxy server from the dropdown.
 Add the URL with port :9000 and press Save.
 

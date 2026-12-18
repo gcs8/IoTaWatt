@@ -69,7 +69,7 @@ There are three possibilities:
     Two-wire loads typically use two conductor cable with the white and 
     black conductors connected to the two circuit-breakers.  For these 
     circuits, a single CT can be placed on either one of the two conductors
-    and the "double" box checked to indicate to IoTaWatt that the voltage
+    and the "double" box checked to indicate to Steadfast that the voltage
     is doubled to 240V. Orientation of the CT is dependent on the row that
     the CT is associated with.
 
@@ -96,7 +96,7 @@ This is an important point, because in order to measure real-power,
 what your meter measures and what you pay for, it's necessary to also have
 a reference voltage on that circuit.
 
-IoTaWatt supports multiple voltage references, but as a practical
+Steadfast supports multiple voltage references, but as a practical
 matter, you only need one to measure any of the three circuits 
 described above.
 
@@ -126,7 +126,7 @@ factors, we don't know yet.
 
 So what we do is just install
 the CTs with opposite orientation, `configure them <CTconfig.html>`_, and 
-look at the status display of the IoTaWatt.  If reversed,
+look at the Steadfast status display.  If reversed,
 they will show a ↺ symbol. To correct this, you can do one of two things.
 
 - Reverse the wall transformer in its socket.
@@ -142,7 +142,7 @@ Load CT orientation
 First, it's important to note that the only consequence of installing 
 a load CT backward is that it
 will show a ↺ symbol next to the input in the status display. 
-This indicates that IoTaWatt has recognized that the voltage and 
+This indicates that Steadfast has recognized that the voltage and
 current are opposite and is producing the correct measurement
 by reversing the output numerically.  There is no error attributable
 to this correction. If the ↺ symbol doesn't bother you, you can place the CTs without

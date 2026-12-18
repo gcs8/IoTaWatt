@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Emoncms &mdash; IoTaWatt Steadfast latest documentation</title>
+  <title>Emoncms &mdash; Steadfast latest documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
 
@@ -32,7 +32,7 @@
           
           
           <a href="index.html" class="icon icon-home">
-            IoTaWatt Steadfast
+            Steadfast
           </a>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
@@ -58,7 +58,7 @@
 <li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Configure Emoncms</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#setup-emoncms">Setup Emoncms</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#configure-iotawatt">Configure IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configure-steadfast">Configure Steadfast</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#customizing-input-data">Customizing Input data</a></li>
 </ul>
 </li>
@@ -86,7 +86,7 @@
 
     <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
           <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
-          <a href="index.html">IoTaWatt Steadfast</a>
+          <a href="index.html">Steadfast</a>
       </nav>
 
       <div class="wy-nav-content">
@@ -121,11 +121,9 @@ install the software on your server and setup an account.
 There is a nominal fee to use Emoncms.org that should amount
 to a few dollars per month for a typical IoTaWatt user.</p>
 </section>
-<section id="configure-iotawatt">
-<h2>Configure IoTaWatt<a class="headerlink" href="#configure-iotawatt" title="Link to this heading"></a></h2>
-<p>After establishing an account, run the IoTaWatt
-configuration application, hover over Setup and click
-Data uploaders from the dropdown menu.</p>
+<section id="configure-steadfast">
+<h2>Configure Steadfast<a class="headerlink" href="#configure-steadfast" title="Link to this heading"></a></h2>
+<p>After you create an account, open <strong>Setup -&gt; Data uploaders</strong> in Steadfast.</p>
 <p>Choose Emoncms.</p>
 <p>Here you will specify the URL to use for emoncms, your credentials and
 what data to upload.</p>
@@ -139,7 +137,7 @@ your IoTaWatt device.</p>
 <dt><strong>post interval</strong></dt><dd><p>Number of seconds that each data point will represent.
 The tradeoff is between higher resolution (small interval)
 and minimizing the storage requirement of the data over
-time (larger interval). IoTaWatt accepts any value
+time (larger interval). Steadfast accepts any value
 from 5 seconds to 3600 seconds (1 hour), in 5 second increments.
 Because of the way Emoncms reports, it’s best to use a number
 that is an even factor or multiple of
@@ -151,23 +149,23 @@ to Emoncms at each interval.
 If your interval is 5 or 10, it will send a packet
 every 5 or 10 seconds. That’s fairly inefficient and
 can be problematic when there are internet connectivity
-issues. By specifying a larger bulk send, IoTaWatt will
+issues. By specifying a larger bulk send, Steadfast will
 aggregate the posting data for that many intervals and
 send the data in one packet.
 For instance if your interval is 10 seconds,
 specifying bulk send = 3 will cause data to be sent
 every 30 seconds. Large bulk send values will cause any
 real-time dashboards in Emoncms to update less frequently,
-so you should strike a balance. IoTaWatt keeps all of the
+so you should strike a balance. Steadfast keeps all of the
 data in local storage, so there is no risk of losing data
 by using this feature. Should there be any failure to deliver,
-IoTaWatt will pick up with the last successful
+Steadfast will pick up with the last successful
 posting when the problem resolves itself.</p>
 </dd>
 <dt><strong>upload history from</strong></dt><dd><p>When starting a new Emoncms node, you can specify a date
 from which to upload historical data.
 To the extent that the data is available in the local datalog,
-IoTaWatt will bulk upload the historical data to Emoncms.
+Steadfast will bulk upload the historical data to Emoncms.
 The bulk upload can take anywhere from several minutes
 to a day or more depending on the time-frame and the upload speed.
 Regardless, the historical upload is done in the background
@@ -188,17 +186,17 @@ method here for secure uploads.  There is also a</p>
 Once you establish your account,
 locate the read-write api key and copy/paste into this field.</p>
 </dd>
-<dt><strong>Emoncms userid</strong></dt><dd><p>By specifying this optional value, you instruct IoTaWatt to use
+<dt><strong>Emoncms userid</strong></dt><dd><p>By specifying this optional value, you instruct Steadfast to use
 a secure encrypted protocol to send data to Emoncms.
 There is no downside to doing this, and it is recommended.
 Your userid is a four or five digit number located
 in the “My Account” section of the Emoncms.org site.</p>
 </dd>
 </dl>
-<p>Now click Save and IoTaWatt should begin sending data to
+<p>Now click Save and Steadfast should begin sending data to
 your Emoncms account. You can see the status of the
 Emoncms service in the <a class="reference external" href="status.html#web-servers">Status Display</a></p>
-<p>IoTaWatt uploads the current voltage or power corresponding
+<p>Steadfast uploads the current voltage or power corresponding
 to all of the input channels in each post.
 You can configure Emoncms (follow their instructions on the website)
 to save only what you want to keep in “feeds”.
@@ -239,7 +237,7 @@ the list will be reordered.</p>
   <hr/>
 
   <div role="contentinfo">
-    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+    <p>&#169; Copyright 2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8.</p>
   </div>
 
   Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a

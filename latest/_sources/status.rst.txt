@@ -47,7 +47,7 @@ telemetry:
 
 * **Firmware and build.** ``version`` (for example, ``26_12_00``), ``build``
   (8-character git commit hash, plus ``+`` if built dirty), and ``product``
-  (``IoTaWatt Steadfast``). The web interface shows ``26.12.00``.
+  (``Steadfast``). The web interface shows ``Steadfast 26.12.00``.
 * **Runtime and memory.** ``runseconds``, ``stack`` (free heap in bytes),
   ``uptime_ms``, ``min_heap``, and ``min_block``.
 * **Sampling.** ``cyclerate`` (samples per AC cycle), ``chanrate`` (AC cycles

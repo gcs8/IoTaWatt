@@ -5,7 +5,7 @@ File manager and editor
 File systems
 ------------
 
-IoTaWatt uses two file systems:
+Steadfast uses two file systems:
 
 * **SD card (FAT32).** Stores configuration slots, auth and update trust slots,
   data logs, message logs, and user files.

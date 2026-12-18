@@ -20,12 +20,10 @@ install the software on your server and setup an account.
 There is a nominal fee to use Emoncms.org that should amount 
 to a few dollars per month for a typical IoTaWatt user.
 
-Configure IoTaWatt
-------------------
+Configure Steadfast
+-------------------
 
-After establishing an account, run the IoTaWatt 
-configuration application, hover over Setup and click 
-Data uploaders from the dropdown menu.
+After you create an account, open **Setup -> Data uploaders** in Steadfast.
 
 Choose Emoncms.
 
@@ -43,7 +41,7 @@ what data to upload.
     Number of seconds that each data point will represent. 
     The tradeoff is between higher resolution (small interval) 
     and minimizing the storage requirement of the data over 
-    time (larger interval). IoTaWatt accepts any value 
+    time (larger interval). Steadfast accepts any value
     from 5 seconds to 3600 seconds (1 hour), in 5 second increments. 
     Because of the way Emoncms reports, it's best to use a number 
     that is an even factor or multiple of 
@@ -56,24 +54,24 @@ what data to upload.
     If your interval is 5 or 10, it will send a packet 
     every 5 or 10 seconds. That's fairly inefficient and 
     can be problematic when there are internet connectivity 
-    issues. By specifying a larger bulk send, IoTaWatt will 
+    issues. By specifying a larger bulk send, Steadfast will
     aggregate the posting data for that many intervals and 
     send the data in one packet. 
     For instance if your interval is 10 seconds, 
     specifying bulk send = 3 will cause data to be sent 
     every 30 seconds. Large bulk send values will cause any 
     real-time dashboards in Emoncms to update less frequently, 
-    so you should strike a balance. IoTaWatt keeps all of the 
+    so you should strike a balance. Steadfast keeps all of the
     data in local storage, so there is no risk of losing data 
     by using this feature. Should there be any failure to deliver, 
-    IoTaWatt will pick up with the last successful 
+    Steadfast will pick up with the last successful
     posting when the problem resolves itself.
 
 **upload history from**
     When starting a new Emoncms node, you can specify a date 
     from which to upload historical data. 
     To the extent that the data is available in the local datalog, 
-    IoTaWatt will bulk upload the historical data to Emoncms. 
+    Steadfast will bulk upload the historical data to Emoncms.
     The bulk upload can take anywhere from several minutes 
     to a day or more depending on the time-frame and the upload speed. 
     Regardless, the historical upload is done in the background 
@@ -98,17 +96,17 @@ what data to upload.
     locate the read-write api key and copy/paste into this field.
 
 **Emoncms userid**
-    By specifying this optional value, you instruct IoTaWatt to use 
+    By specifying this optional value, you instruct Steadfast to use
     a secure encrypted protocol to send data to Emoncms. 
     There is no downside to doing this, and it is recommended. 
     Your userid is a four or five digit number located 
     in the "My Account" section of the Emoncms.org site.
 
-Now click Save and IoTaWatt should begin sending data to 
+Now click Save and Steadfast should begin sending data to
 your Emoncms account. You can see the status of the 
 Emoncms service in the `Status Display <status.html#web-servers>`__
 
-IoTaWatt uploads the current voltage or power corresponding 
+Steadfast uploads the current voltage or power corresponding
 to all of the input channels in each post. 
 You can configure Emoncms (follow their instructions on the website) 
 to save only what you want to keep in "feeds". 

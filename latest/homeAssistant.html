@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Home Assistant &mdash; IoTaWatt Steadfast latest documentation</title>
+  <title>Home Assistant &mdash; Steadfast latest documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
 
@@ -32,7 +32,7 @@
           
           
           <a href="index.html" class="icon icon-home">
-            IoTaWatt Steadfast
+            Steadfast
           </a>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
@@ -86,7 +86,7 @@
 
     <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
           <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
-          <a href="index.html">IoTaWatt Steadfast</a>
+          <a href="index.html">Steadfast</a>
       </nav>
 
       <div class="wy-nav-content">
@@ -124,15 +124,18 @@ Assistant.</p>
 </section>
 <section id="verified-compatibility">
 <h2>Verified compatibility<a class="headerlink" href="#verified-compatibility" title="Link to this heading"></a></h2>
-<p>Home Assistant’s built-in integration (<code class="docutils literal notranslate"><span class="pre">ha-iotawattpy</span> <span class="pre">0.3.0</span></code>) polls every
-30 seconds using <code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code>, <code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code>,
-<code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code>, and <code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code> requests (including daily
-<code class="docutils literal notranslate"><span class="pre">begin=d</span></code> Wh totals and interval <code class="docutils literal notranslate"><span class="pre">.wh.d3</span></code> queries).</p>
+<p>Home Assistant’s built-in integration (<code class="docutils literal notranslate"><span class="pre">ha-iotawattpy</span> <span class="pre">0.3.0</span></code>) reads
+<code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code> when it connects. Every 30 seconds it polls
+<code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code>, <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> and
+<code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code> (including daily <code class="docutils literal notranslate"><span class="pre">begin=d</span></code> Wh totals).</p>
 <p>In this fork:</p>
 <ul class="simple">
 <li><p>Host replays of the integration’s <code class="docutils literal notranslate"><span class="pre">/status</span></code> and <code class="docutils literal notranslate"><span class="pre">/query</span></code> requests match
 earlier firmware byte for byte (PRs #10, #20, #23, #25). The integration
-does not request <code class="docutils literal notranslate"><span class="pre">stats</span></code> or parse <code class="docutils literal notranslate"><span class="pre">stats.product</span></code> or <code class="docutils literal notranslate"><span class="pre">stats.version</span></code>.</p></li>
+uses the configured host, not the device name. It reads <code class="docutils literal notranslate"><span class="pre">wifi.mac</span></code>,
+<code class="docutils literal notranslate"><span class="pre">inputs[].channel</span></code>, <code class="docutils literal notranslate"><span class="pre">outputs[].name</span></code> and <code class="docutils literal notranslate"><span class="pre">outputs[].units</span></code>. Input names
+and units come from <code class="docutils literal notranslate"><span class="pre">series</span></code> in input order. It does not request <code class="docutils literal notranslate"><span class="pre">stats</span></code>
+or parse <code class="docutils literal notranslate"><span class="pre">stats.product</span></code> or <code class="docutils literal notranslate"><span class="pre">stats.version</span></code>.</p></li>
 <li><p>Positional input order, MAC/channel/unit IDs, output names and units, daily
 local resets, and cumulative Wh totals are preserved.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">inputs[].sample_fault</span></code> is omitted on healthy channels.</p></li>
@@ -172,7 +175,7 @@ subsequent polls.</p></li>
   <hr/>
 
   <div role="contentinfo">
-    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+    <p>&#169; Copyright 2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8.</p>
   </div>
 
   Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a

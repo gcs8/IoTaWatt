@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PVoutput &mdash; IoTaWatt Steadfast latest documentation</title>
+  <title>PVoutput &mdash; Steadfast latest documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
 
@@ -32,7 +32,7 @@
           
           
           <a href="index.html" class="icon icon-home">
-            IoTaWatt Steadfast
+            Steadfast
           </a>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
@@ -58,7 +58,7 @@
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Configure PVoutput</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#create-a-pvoutput-account">Create a PVoutput Account</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#add-your-system">Add Your System</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#configure-iotawatt">Configure IoTaWatt</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configure-steadfast">Configure Steadfast</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#reload-history">Reload History</a></li>
 </ul>
 </li>
@@ -87,7 +87,7 @@
 
     <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
           <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
-          <a href="index.html">IoTaWatt Steadfast</a>
+          <a href="index.html">Steadfast</a>
       </nav>
 
       <div class="wy-nav-content">
@@ -116,16 +116,15 @@ you can maintain data about the production of one or more sites
 along with voltage and consumption data.
 There is also an ability to use the service to capture and report
 up to six additional data items with the ability to generate
-real-time alerts based on simple rules. IoTaWatt supports
+real-time alerts based on simple rules. Steadfast supports
 uploading in both the basic free mode and the extended donator mode.</p>
 <p>But you don’t need to have solar generation to use the service.
 You can use it to upload consumption and voltage,
 as well as six more data sets in donator mode.
-So lets look at how to set this up with IoTaWatt.</p>
-<p>First, you should review the local time offset specified in your IoTaWatt.
-IoTaWatt synchronizes with PVoutput using local time,
+First, you should review the local time offset specified in your IoTaWatt.
+Steadfast synchronizes with PVoutput using local time,
 including daylight time where applicable.
-In the Setup/Device display of IoTaWatt,
+In the Setup/Device display of Steadfast,
 set the time offset for your local standard time,
 then if your locale observes daylight time (or summer time)
 check the Allow Daylight Time box.</p>
@@ -141,7 +140,7 @@ Pay particular attention to the timezone setting.
 Your account must match the local time setting of your IoTaWatt.
 Click Save at the bottom and your account is setup.
 Note that this page is where you will find your API Key,
-which is one of the few things you will need to specify in the IoTaWatt setup.</p>
+which is one of the few things you will need to specify in the Steadfast setup.</p>
 </section>
 <section id="add-your-system">
 <h2>Add Your System<a class="headerlink" href="#add-your-system" title="Link to this heading"></a></h2>
@@ -155,14 +154,12 @@ If you have solar and you fill in the details about your setup,
 PVoutput will report your efficiency and be able to compare it to similar
 systems.</p>
 <p>Under Live Settings, set the interval to 5 minutes and double
-check that the timezone matches what you have set in IoTaWatt.
-Click Save. Note the System ID. IoTaWatt will need to know that.</p>
+check that the timezone matches what you have set in Steadfast.
+Click Save. Copy the System ID for Steadfast.</p>
 </section>
-<section id="configure-iotawatt">
-<h2>Configure IoTaWatt<a class="headerlink" href="#configure-iotawatt" title="Link to this heading"></a></h2>
-<p>It’s time to configure IoTaWatt to upload to the new account.
-From within the IoTaWatt configuration app,
-click Setup and then Data uploaders from the dropdown menu.</p>
+<section id="configure-steadfast">
+<h2>Configure Steadfast<a class="headerlink" href="#configure-steadfast" title="Link to this heading"></a></h2>
+<p>In Steadfast, open <strong>Setup -&gt; Data uploaders</strong>.</p>
 <p>Select PVoutput.</p>
 <p>Complete PVoutput setup.</p>
 <p>Copy and paste the API Key and System Id from the PVoutput system page.
@@ -244,7 +241,7 @@ history checkbox manually, or the data will reload after every restart.</p>
   <hr/>
 
   <div role="contentinfo">
-    <p>&#169; Copyright 2017-2026, Bob Lemaire (IoTaWatt); IoTaWatt Reimagined contributors; IoTaWatt Steadfast contributors.</p>
+    <p>&#169; Copyright 2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8.</p>
   </div>
 
   Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a

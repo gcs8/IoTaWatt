@@ -32,7 +32,7 @@ local time zone loads). Service messages start with the service name::
     1/08/26 19:39:43z Real Time Clock is running. Unix time 1767901183
     1/08/26 19:39:43z Reset reason: External System
     1/08/26 19:39:43z ESP8266 ChipID: 427289
-    1/08/26 19:39:43z IoTaWatt 5.0, IoTaWatt Steadfast firmware version 26_12_00, build 1234abcd
+    1/08/26 19:39:43z IoTaWatt 5.0, Steadfast firmware version 26_12_00, build 1234abcd, CPU 80 MHz
     1/08/26 19:39:43z SPIFFS mounted.
     1/08/26 14:39:44 Local time zone: -5:00
     1/08/26 14:39:44 device name: IotaWatt
