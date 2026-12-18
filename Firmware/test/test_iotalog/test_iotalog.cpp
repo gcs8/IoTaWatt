@@ -1450,8 +1450,130 @@ static void test_delayed_ack_only_confirms_the_landed_sample(){
   }
 }
 
+// A full Current ring. The displaced record can be a duplicate, the only
+// copy (its home still holds the previous lap), or itself a stale lap.
+// Use the write order, not the recovered bounds, as the query oracle.
+static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies){
+  constexpr int n = 1024, wrap = 813, first = 6*n + wrap, last = first + n - 1;
+  auto file = SD.create(IOTA_CURRENT_LOG_PATH);
+  file->size = n * 256;
+  auto sample = [](int serial){
+    IotaLogRecord r;
+    r.serial = serial;
+    r.UNIXtime = T0 + 5 * serial;
+    r.logHours = serial / 720.0;
+    r.accum2[14] = serial + 0.25;
+    return r;
+  };
+  std::vector<int> good;
+  for(int s = first; s <= last; ++s){
+    int slot = s % n, actual = s;
+    if(std::find(stale.begin(), stale.end(), slot) != stale.end()) actual -= n;
+    if(copies.count(slot)) actual = copies.at(slot);
+    if(actual == s) good.push_back(s);
+    auto r = sample(actual);
+    file->writeAt(slot * 256, (uint8_t*)&r, sizeof r);
+  }
+  auto before = file->pages;
+  IotaLog log(256, 5, 365, 32);
+  log.upstreamUpgrade();
+  for(int pass = 0; pass < 2; ++pass){
+    bool moved = false;
+    TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH, &moved));
+    TEST_ASSERT_FALSE(moved);
+    TEST_ASSERT_TRUE(SD.data(IOTA_CURRENT_LOG_PATH) == file && file->pages == before);
+    TEST_ASSERT_EQUAL_INT(good.back(), log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(good.back() + 1 - n, log.firstSerial());
+    TEST_ASSERT_EQUAL_UINT32(sample(good.front()).UNIXtime, log.firstKey());
+    TEST_ASSERT_EQUAL_UINT32(sample(good.back()).UNIXtime, log.lastKey());
+    // Cold interpolation into a potential hole, then exercise the cache.
+    for(int s = good.front(); s <= good.back(); ++s){
+      int target = pass ? s : good.front() + (s - good.front() + 512) % (good.back() - good.front() + 1);
+      int floor = *std::prev(std::upper_bound(good.begin(), good.end(), target));
+      auto want = sample(floor);
+      IotaLogRecord got;
+      got.UNIXtime = want.UNIXtime = sample(target).UNIXtime;
+      unsigned reads = FatFile::reads;
+      TEST_ASSERT_EQUAL_INT(0, log.readKey(&got));
+      TEST_ASSERT_EQUAL_MEMORY(&want, &got, sizeof got);
+      TEST_ASSERT_TRUE(FatFile::reads - reads <= 24);
+      if(target != floor) TEST_ASSERT_EQUAL_INT(IotaLog::CORRUPT, log.readSerial(&got, target));
+    }
+    TEST_ASSERT_EQUAL_INT(0, log.end());
+  }
+}
+
+static void test_foreign_at_lap_pivot(){
+  // First bisection of [3, 960). A stale lap passes serial % capacity.
+  foreignCurrent({481}, {});
+}
+static void test_foreign_at_edges(){
+  // Two displacements also fit a seemingly legal 1023-slot padded ring.
+  foreignCurrent({}, {{0, 7*1023}, {970, 6*1023 + 970}, {1023, 7500}});
+}
+static void test_stale_at_edges(){ foreignCurrent({0, 1023}, {}); }
+static void test_foreign_near_wrap(){
+  // Lost original at 700; duplicate at the cold key probe and a hole at oldest.
+  foreignCurrent({700}, {{302, 7500}, {811, 7*1024 + 700}, {813, 7500}});
+}
+static void test_foreign_in_tail(){
+  foreignCurrent({790}, {{761, 7500}, {803, 7500}, {812, 7500}});
+}
+
+static void test_foreign_copies_and_lost_originals(){
+  std::vector<int> stale;
+  std::map<int,int> copies;
+  for(int i = 0; i < 70; ++i){
+    int home = 500 + 3*i;
+    copies[3 + 5*i] = 7*1024 + home;
+    if(i < 17) stale.push_back(home); // the other 53 have good originals
+  }
+  foreignCurrent(stale, copies);
+}
+
+static void test_stale_successful_seek(){
+  for(int interval : {5, 60}){
+    SD.reset();
+    IotaLog log(256, interval, 0, 0);
+    const char* path = interval == 5 ? IOTA_CURRENT_LOG_PATH : IOTA_HISTORY_LOG_PATH;
+    TEST_ASSERT_EQUAL_INT(0, log.begin(path));
+    int n = 3600 / interval;
+    for(int s = 0; s < n; ++s) TEST_ASSERT_EQUAL_INT(0, put(log, T0 + interval*s));
+    auto file = SD.data(path);
+    // A zero-byte boundary write can advance only the FAT cluster. Retry
+    // must reset that cursor even though the byte position still looks right.
+    hostSDSpace = 0;
+    int rc = put(log, T0 + interval*n);
+    hostSDSpace = -1;
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, rc);
+    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + interval*n));
+    IotaLogRecord r;
+    file->readAt(0, (uint8_t*)&r, sizeof r);
+    TEST_ASSERT_EQUAL_INT(n, r.serial);
+    TEST_ASSERT_EQUAL_INT(0, log.readSerial(&r, 4)); // leave cursor on slot 5
+    auto before = file->pages;
+    FatFile::staleSeek = true;
+    uint32_t key = T0 + interval*(n+1);
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, key));
+    TEST_ASSERT_TRUE(before == file->pages);
+    TEST_ASSERT_EQUAL_INT(n, log.lastSerial());
+    TEST_ASSERT_EQUAL_INT(0, put(log, key));
+    file->readAt(256, (uint8_t*)&r, sizeof r);
+    TEST_ASSERT_EQUAL_INT(n+1, r.serial);
+    file->readAt(5*256, (uint8_t*)&r, sizeof r);
+    TEST_ASSERT_EQUAL_INT(5, r.serial);
+  }
+}
+
 int main(int, char**){
   UNITY_BEGIN();
+  RUN_TEST(test_foreign_at_lap_pivot);
+  RUN_TEST(test_foreign_at_edges);
+  RUN_TEST(test_stale_at_edges);
+  RUN_TEST(test_foreign_near_wrap);
+  RUN_TEST(test_foreign_in_tail);
+  RUN_TEST(test_foreign_copies_and_lost_originals);
+  RUN_TEST(test_stale_successful_seek);
   RUN_TEST(test_new_log_is_empty);
   RUN_TEST(test_sequential_write_and_keyed_reads);
   RUN_TEST(test_holes_return_previous_record);

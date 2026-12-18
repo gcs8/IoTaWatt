@@ -41,7 +41,9 @@ class FatFile : public File {
   static inline bool failNextBoundaryRead = false;
   static uint32_t index(uint32_t pos) { return pos ? (pos - 1) / SD.clusterSize() : 0; }
   uint32_t curPosition() const { return position(); }
+  static inline bool staleSeek = false; // report success without moving once
   bool seekSet(uint32_t pos) {
+    if(staleSeek){ staleSeek = false; return true; }
     uint32_t here = position(), from = index(here), to = index(pos);
     if (pos > size() || !seek(pos)) return false;
     if (pos == here) return true;
