@@ -156,8 +156,12 @@ static void test_dst_gap_and_fold(){
   });
 }
 
-// Run even pending regressions in CI. Ignore only the exact known result;
-// TIMEWARP_STRICT=1 turns these into ordinary failures for reproduction.
+// A fix must remove its gate and leave the strict assertions in CI.
+static bool strict(){
+  const char* mode = getenv("TIMEWARP_STRICT");
+  return mode && strcmp(mode, "1") == 0;
+}
+
 static void test_late_dispatch(){
   isolated([]{
     logger();
@@ -175,7 +179,10 @@ static void test_late_dispatch(){
     visitMs = 0;
     at(20000);
     record(base + 20, 20);
-    if(allFlat && !getenv("TIMEWARP_STRICT")) exit(77);
+    if(!strict()){
+      TEST_ASSERT_TRUE_MESSAGE(allFlat, "#64 signature changed: investigate or remove the known-failure gate");
+      exit(77);
+    }
     for(auto& r : late){
       auto elapsed = r.UNIXtime - base + 1;
       TEST_ASSERT_DOUBLE_WITHIN(1e-6, elapsed, r.accum1[0]);
@@ -207,9 +214,13 @@ static void test_load_after_stall(){
   isolated([]{
     stall(0);
     auto r = latest(base + 25);
-    if(!getenv("TIMEWARP_STRICT") && fabs(r.accum1[0] - 20) < 1e-6 &&
-       fabs(r.logHours * 3600 - 25) < 1e-6) exit(77);
-    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3, r.accum1[0]);
+    if(!strict()){
+      bool backfilled = fabs(r.accum1[0] - 20) < 1e-6 && fabs(r.logHours * 3600 - 25) < 1e-6;
+      TEST_ASSERT_TRUE_MESSAGE(backfilled, "#65 signature changed: investigate or remove the known-failure gate");
+      exit(77);
+    }
+    // Three observed seconds at 3600 W, plus at most a subsecond sample span.
+    TEST_ASSERT_TRUE_MESSAGE(r.accum1[0] >= 3 - 1e-6 && r.accum1[0] < 4, "expected 3 to <4 Wh after stall");
   }, "#65: first successful reading after a stall backfills the gap");
 }
 
@@ -266,9 +277,37 @@ static void test_lost_power_and_single_peer(){
   });
 }
 
+constexpr uint32_t era = 2085978496; // 2036-02-07 06:28:16 UTC
+static void test_2036_lone_peer_trim(){
+  isolated([]{
+    snapshot(era - 1);
+    TEST_ASSERT_TRUE(checkRTC());
+    advance(1000);
+    snapshot(era);
+    TEST_ASSERT_TRUE(checkRTC() && RTCrunning);
+    NewService(timeSync);
+    at(1000);
+    reply(1, era + 6); // one peer, consistently six seconds ahead of RTC
+    at(58000);
+    reply(1, era + 63);
+    snapshot(era + 60);
+    at(61000); // periodic RTC read, still six seconds behind
+    TEST_ASSERT_TRUE(RTCrunning && !ntpSynced);
+    at(115000);
+    reply(1, era + 120);
+    TEST_ASSERT_TRUE(ntpSynced);
+    // The RTC must contain the peer's 06:30:16, not the last 06:29:16 snapshot.
+    TEST_ASSERT_EQUAL_HEX8(0x30, Wire.reg[4]);
+    TEST_ASSERT_EQUAL_HEX8(0x16, Wire.reg[3]);
+    TEST_ASSERT_EQUAL_HEX8(0x06, Wire.reg[5]);
+    TEST_ASSERT_EQUAL_HEX8(0x07, Wire.reg[6]);
+    TEST_ASSERT_EQUAL_HEX8(0x02, Wire.reg[8]);
+    TEST_ASSERT_EQUAL_HEX8(0x36, Wire.reg[9]);
+  });
+}
+
 static void test_2036_era_and_march_restart(){
   isolated([]{
-    constexpr uint32_t era = 2085978496; // 2036-02-07 06:28:16
     NewService(timeSync);
     at(1000);
     reply(1, era - 10);
@@ -329,6 +368,7 @@ int main(){
   RUN_TEST(test_decade);
   RUN_TEST(test_calendar_restart);
   RUN_TEST(test_lost_power_and_single_peer);
+  RUN_TEST(test_2036_lone_peer_trim);
   RUN_TEST(test_2036_era_and_march_restart);
   return UNITY_END();
 }

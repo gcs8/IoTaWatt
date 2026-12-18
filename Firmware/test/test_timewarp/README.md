@@ -2,10 +2,12 @@
 
 From `Firmware/` on Linux, run `pio test -e native -f test_timewarp`.
 The suite forks before each trace so `dataLog` starts cold without adding
-reset hooks to firmware. The parent reports a crash or sanitizer exit as a
-failure. Set `TIMEWARP_STRICT=1` to fail on the outstanding accounting
-regressions instead of ignoring their known outputs (#64 and #65). The
-2036 rollover and March restart run unconditionally with #61 on main.
+reset hooks to firmware. A crash, sanitizer exit or 30-second timeout fails
+the trace. By default, only the known outputs for #64 and #65 are ignored.
+Any change to either signature fails CI, even a fix. Remove that gate in
+the fixing PR and keep the strict assertions. Set `TIMEWARP_STRICT=1` to
+run those assertions now. The 2036 rollover, lone-peer RTC trim and March
+restart run unconditionally.
 
 Include `timewarp.h` first after Unity. `Warp::isolated` starts both low
 words ten minutes before wrap. `start(uptimeMs, millisNow, microsNow)`
@@ -22,7 +24,7 @@ fire interrupts. The ten-year trace takes one sample per half hour on a
 one-hour Current ring. It tests deadlines, wrapping and cumulative totals,
 not continuous operation through a scheduled reboot or an ADC benchmark.
 
-## Optional compile-only firmware variant
+## Compile-only firmware variant (also built in CI)
 
 `pio run --project-conf test/timewarp.ini -e core3_timewarp` builds in a
 separate workspace. Its project-only `IOTAWATT_TIME_WARP` header offsets

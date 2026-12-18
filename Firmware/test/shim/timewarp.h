@@ -4,6 +4,8 @@
 #define IOTAWATT_HOST_TIMEWARP
 #define IotaWatt_h
 #include <arpa/inet.h>
+#include <cerrno>
+#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unity.h>
@@ -64,10 +66,12 @@ namespace Warp {
 // Give each trace a cold dataLogStep (function statics) and clean fake SD.
 // Fork before creating services. A crash or sanitizer exit fails the parent.
 static void isolated(void (*traceBody)(), const char* known = nullptr){
+  constexpr int assertionFailed = 78;
   fflush(nullptr);
   pid_t child = fork();
   TEST_ASSERT_TRUE(child >= 0);
   if(!child){
+    alarm(30); // real seconds, independent of the simulated clocks
     if(TEST_PROTECT()){
       start();
       Boot::begin(Boot::PowerOn, "warp");
@@ -76,10 +80,18 @@ static void isolated(void (*traceBody)(), const char* known = nullptr){
       exit(0);
     }
     puts("");
-    exit(1);
+    exit(assertionFailed);
   }
   int status;
-  TEST_ASSERT_EQUAL_INT(child, waitpid(child, &status, 0));
+  pid_t result;
+  do { result = waitpid(child, &status, 0); } while(result < 0 && errno == EINTR);
+  TEST_ASSERT_EQUAL_INT(child, result);
+  if(WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM) TEST_FAIL_MESSAGE("trace timed out");
+  if(WIFEXITED(status) && WEXITSTATUS(status) == assertionFailed){
+    // The child printed Unity's assertion. Count it without emitting a second failure.
+    Unity.CurrentTestFailed = 1;
+    return;
+  }
   if(known && WIFEXITED(status) && WEXITSTATUS(status) == 77) TEST_IGNORE_MESSAGE(known);
   TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && !WEXITSTATUS(status), "trace failed in child");
 }
