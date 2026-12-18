@@ -2,7 +2,7 @@
 Uploading to servers
 ====================
 
-IoTaWatt logs all measurements locally on its SD card and can also push data to
+Steadfast logs all measurements locally on its SD card and can also push data to
 one or more external services at the same time. Multiple uploaders can run
 concurrently without affecting local logging or :doc:`api` clients such as
 :doc:`homeAssistant`.

@@ -6,7 +6,7 @@ A fresh unit has no login restrictions on reading data or changing settings.
 Set an **admin** password (and optionally a read-only **user** password) on any
 shared network.
 
-IoTaWatt uses HTTP Digest authentication (``qop=auth``) over plain HTTP. Digest
+Steadfast uses HTTP Digest authentication (``qop=auth``) over plain HTTP. Digest
 protects the password from being sent in cleartext, but it does not encrypt
 traffic or authenticate request bodies. An on-path attacker on the LAN who can
 tamper with an active admin session can still alter requests. Keep the device
@@ -19,7 +19,7 @@ Setting an **admin** password protects all configuration, file manager,
 password, command, and firmware-update endpoints (the control plane). The
 username is ``admin``.
 
-Record the password securely. IoTaWatt stores only Digest hashes, not the
+Record the password securely. Steadfast stores only Digest hashes, not the
 plaintext password.
 
 User login

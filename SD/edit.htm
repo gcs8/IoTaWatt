@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>IoTaWatt Steadfast · Files</title>
+    <title>Steadfast · Files</title>
     <link rel="stylesheet" href="bootstrap.min.css">
     <link rel="stylesheet" href="cnfstyle.css">
     <script src="bootstrap.min.js"></script>
@@ -193,9 +193,10 @@
       #preview { background-color: var(--bs-tertiary-bg); padding: 5px; overflow: auto; }
       #msgarea { margin: 1rem 0 0; font-size: .85rem; color: var(--bs-secondary-color); }
       @media (max-width: 767.98px) {
-        #workarea { flex-direction: column; }
+        #workarea { flex: none; flex-direction: column; }
         #side { width: auto; max-height: 30vh; border-right: 0; border-bottom: var(--bs-border-width) solid var(--bs-border-color); }
-        #editor, #preview { min-height: 60vh; }
+        /* Keep the footer below the pane, not below every line of a large file. */
+        #editor, #preview { flex: none; height: 60vh; }
       }
     </style>
     <script>
@@ -843,5 +844,12 @@
       </div>
     </div>
     <iframe id=download-frame style='display:none;'></iframe>
+    <footer id="copyright">
+        © 2017–2021 IoTaWatt, Inc. · Steadfast changes © 2026 gcs8 ·
+        <a href="https://github.com/gcs8/IoTaWatt/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>,
+        no warranty · Not affiliated with IoTaWatt, Inc.
+        <details><summary>License summary</summary>
+        You may copy, modify and redistribute Steadfast under the GNU General Public License version 3.</details>
+    </footer>
   </body>
 </html>

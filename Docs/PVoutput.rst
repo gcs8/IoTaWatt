@@ -11,18 +11,16 @@ you can maintain data about the production of one or more sites
 along with voltage and consumption data. 
 There is also an ability to use the service to capture and report 
 up to six additional data items with the ability to generate 
-real-time alerts based on simple rules. IoTaWatt supports 
+real-time alerts based on simple rules. Steadfast supports
 uploading in both the basic free mode and the extended donator mode.
 
 But you don't need to have solar generation to use the service. 
 You can use it to upload consumption and voltage, 
 as well as six more data sets in donator mode. 
-So lets look at how to set this up with IoTaWatt.
-
 First, you should review the local time offset specified in your IoTaWatt. 
-IoTaWatt synchronizes with PVoutput using local time, 
+Steadfast synchronizes with PVoutput using local time,
 including daylight time where applicable. 
-In the Setup/Device display of IoTaWatt, 
+In the Setup/Device display of Steadfast,
 set the time offset for your local standard time, 
 then if your locale observes daylight time (or summer time) 
 check the Allow Daylight Time box.
@@ -40,7 +38,7 @@ Pay particular attention to the timezone setting.
 Your account must match the local time setting of your IoTaWatt. 
 Click Save at the bottom and your account is setup. 
 Note that this page is where you will find your API Key, 
-which is one of the few things you will need to specify in the IoTaWatt setup.
+which is one of the few things you will need to specify in the Steadfast setup.
 
 Add Your System
 ---------------
@@ -56,15 +54,13 @@ PVoutput will report your efficiency and be able to compare it to similar
 systems.
 
 Under Live Settings, set the interval to 5 minutes and double 
-check that the timezone matches what you have set in IoTaWatt. 
-Click Save. Note the System ID. IoTaWatt will need to know that.
+check that the timezone matches what you have set in Steadfast.
+Click Save. Copy the System ID for Steadfast.
 
-Configure IoTaWatt
-------------------
+Configure Steadfast
+-------------------
 
-It's time to configure IoTaWatt to upload to the new account. 
-From within the IoTaWatt configuration app, 
-click Setup and then Data uploaders from the dropdown menu.
+In Steadfast, open **Setup -> Data uploaders**.
 
 Select PVoutput.
 

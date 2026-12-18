@@ -20,7 +20,7 @@ imported (+) or exported (-) during each interval. When that data is viewed in a
 of hours, the net does not provide accurate individual import and export values.
 
 To develop the individual total imported and exported energy values,
-IoTaWatt needs to process the detail measurements 
+Steadfast needs to process the detail measurements
 to accumulate the sums of the individual positive and negative values,
 and to save each as a monotonic series that can
 be used in output Scripts.  That's what integrators do.

@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared with the native web server so tests see the same identity as the device.
-#define IOTAWATT_PRODUCT "IoTaWatt Steadfast"
+#define IOTAWATT_PRODUCT "Steadfast"
 #ifndef IOTAWATT_VERSION
 #define IOTAWATT_VERSION "26_12_00"  // YY_MM_NN, starting at 00 each month
 #endif

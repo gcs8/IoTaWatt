@@ -25,9 +25,9 @@ Adding a new Output
 
 So lets click Add:
 
-This is the *calculator* interface that IoTaWatt uses to specify 
+This is the *calculator* interface that Steadfast uses to specify
 how to calculate an output using input channel values.
-A script is created that IoTaWatt uses to compute the value when 
+A script is created that Steadfast uses to compute the value when
 needed.  
 It works just like the simple four function calculators we are all used to, 
 and using the Input key, you can select 

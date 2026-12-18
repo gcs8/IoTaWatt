@@ -5,7 +5,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>IoTaWatt Steadfast</title>
+    <title>Steadfast</title>
     <link rel="stylesheet" href="bootstrap.min.css">
     <link rel="stylesheet" href="cnfstyle.css">
     <script src="bootstrap.min.js"></script>
@@ -111,7 +111,7 @@
                 <h3>Specify on-board burden resistors</h3>
                 <p>Burden resistors are internal components that allow IoTaWatt to convert the input current to a voltage that can be measured. The factory supplied burden values were selected to work best with the range of CTs that can be connected and
                     most users will never have a need to modify them or the corresponding values in this menu.</p>
-                <p>For the benefit of advanced users that have a need to remove or change the factory resistors, this menu has been provided so that a changed value can be specified and IoTaWatt can calculate the correct current using the new value.</p>
+                <p>If you replace a factory resistor, enter its new value here so Steadfast can calculate the current.</p>
                 <table id="burdenTable"></table>
                 <p>
                     <button class="btn btn-outline-secondary actionCancel" id="burdenCancel" onclick="burdenCancel()">cancel</button>
@@ -128,7 +128,7 @@
                     If the LAN does not provide suitable protection, or there is a need to provide port-forward passthough from the internet, access control is recommended.
                 </p>
                 <p>
-                    IoTaWatt Steadfast uses HTTP Digest authentication. It does not encrypt the data sent over the network.
+                    Steadfast uses HTTP Digest authentication. It does not encrypt the data sent over the network.
                 </p>
                 <p>
                     To enable authorization, specify an admin password. Subsequently, all configuration and access, except for user level access described below, will require the password to initiate the session. Be sure to carefully note the password that you set, as the device
@@ -187,10 +187,8 @@
               <p>Tags are optional key-value pairs of metadata that can be associated with the measurement.
               Because they are indexed, queries on tags perform better than queries on fields.
               </p>
-              <p>When tags are specified, IoTaWatt Steadfast assumes the first tag is unique to this measurement
-              and is referenced to determine the time of last measurement during restart recovery. 
-              In that way, an IoTaWatt can maintain context and continuity where multiple data
-              sources are writing to a single database.</p>
+              <p>After a restart, Steadfast uses the first tag to find the last measurement.
+              Make that tag unique to this measurement if multiple sources share a database.</p>
               <p>Tag-values can be a fixed string, or one of the variables $device, $name, $units</p>
               <p>
                 <button class="btn btn-outline-danger actionDelete" id="influxTagDelete">delete</button>
@@ -205,7 +203,7 @@
                 <h3>Specify HTTPS Proxy Server</h3>
                 <p>
                     To use HTTPS, set up a proxy on the local network. See the
-                    <a href="https://gcs8.github.io/IoTaWatt/latest/HTTPSproxy.html" target="_blank" rel="noopener" data-docs="HTTPSproxy.html">IoTaWatt Steadfast proxy guide</a>.<br><br>
+                    <a href="https://gcs8.github.io/IoTaWatt/latest/HTTPSproxy.html" target="_blank" rel="noopener" data-docs="HTTPSproxy.html">Steadfast proxy guide</a>.<br><br>
                     Uploaders and other services use this proxy for HTTPS URLs.<br><br>
                 </p>
                 Proxy URL <input id="proxyURL" oninput="validateProxy()" size="48">
@@ -336,7 +334,7 @@
             <!-- ****************************** Restart **********************************-->
 
             <div id="divRestart" class="body tools color_body" style="display:none">
-                <h3>Reset IoTaWatt!</h3>
+                <h3>Restart device</h3>
                 <p>
                     Press the restart button below to reset the IoTaWatt.<br> Restart can take up to 30 seconds, longer if loading new software.<br> After restart, refresh the browser window if this app fails to restart.
                 </p>
@@ -506,9 +504,15 @@
             </div>
         </div>
         <!-- mainBody -->
-        <footer id="copyright"><small>&#xA9; 2021 IoTaWatt, Inc.</small></footer>
     </main>
     <!-- outerContainer -->
+    <footer id="copyright">
+        © 2017–2021 IoTaWatt, Inc. · Steadfast changes © 2026 gcs8 ·
+        <a href="https://github.com/gcs8/IoTaWatt/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>,
+        no warranty · Not affiliated with IoTaWatt, Inc.
+        <details><summary>License summary</summary>
+        You may copy, modify and redistribute Steadfast under the GNU General Public License version 3.</details>
+    </footer>
 
     <script>
         var units = [{
@@ -2428,7 +2432,7 @@
                 "If a page from the SD card doesn't work, open http://" + location.host + "/?ui=embedded to get back here.";
             sdWebui.setAttribute("onchange", "config.device.sdwebui = this.checked || undefined; checkDevice();");
 
-            // IoTaWatt Steadfast never installs official IoTaWatt releases by itself ("update" is ignored).
+            // Steadfast never installs official IoTaWatt releases by itself ("update" is ignored).
             addTableText(deviceTable, "Auto-update:", "Off. Install new firmware over USB (see the README).");
         }
 
@@ -2442,7 +2446,7 @@
                     nameChange = true;
                     var obj = EbyId("deviceName");
                     obj.parentNode.appendChild(document.createElement("BR"));
-                    obj.parentNode.appendChild(document.createTextNode("Name changed, IoTaWatt will restart on Save."));
+                    obj.parentNode.appendChild(document.createTextNode("Name changed. The device will restart on Save."));
                     obj.parentNode.appendChild(document.createElement("BR"));
                     obj.parentNode.appendChild(document.createTextNode("Then restart app at " + config.device.name + ".local"));
                 }
@@ -3257,7 +3261,7 @@
         /***********************************************************************************************
          *                        Setup and run status display
          * *******************************************************************************************/
-        // "IoTaWatt Steadfast 26.12.00"; older firmware has no product name.
+        // "Steadfast 26.12.00"; older firmware has no product name.
         function firmwareName(stats) {
             var v = stats.version || "";
             var shown = window.iotanav ? iotanav.version(v) : v;

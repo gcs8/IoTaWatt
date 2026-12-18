@@ -322,7 +322,8 @@ static void setupPage(){
   wifiPortalUsed();
   server.sendHeader(F("Cache-Control"), F("no-store"));
   server.sendHeader(F("X-Frame-Options"), F("DENY"));
-  server.send(200, F("text/html"), F(
+  // Serve the notice and form from flash without allocating a page-sized String.
+  static const char page[] PROGMEM =
     "<!doctype html><html lang=en><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>" IOTAWATT_PRODUCT " Wi-Fi</title><style>body{font:1rem system-ui;margin:2rem auto;"
@@ -331,7 +332,15 @@ static void setupPage(){
     "<h1>" IOTAWATT_PRODUCT " Wi-Fi</h1><p>Connect to a 2.4 GHz network. Settings are saved only after a successful connection.</p>"
     "<form method=post action=/wifi><label>Network name<input name=ssid maxlength=32 required autocapitalize=none></label>"
     "<label>Password (blank for open networks)<input name=psk type=password maxlength=64 autocomplete=off></label>"
-    "<button>Connect</button></form></html>"));
+    "<button>Connect</button></form>"
+    "<footer>"
+    "© 2017–2021 IoTaWatt, Inc. · Steadfast changes © 2026 gcs8 · "
+    "<a href=\"https://github.com/gcs8/IoTaWatt/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener noreferrer\">GPL-3.0</a>, "
+    "no warranty · Not affiliated with IoTaWatt, Inc."
+    "<details><summary>License summary</summary>"
+    "You may copy, modify and redistribute Steadfast under the GNU General Public License version 3.</details>"
+    "</footer></html>";
+  server.send_P(200, PSTR("text/html"), page, sizeof(page) - 1);
 }
 
 void handleRequest(){

@@ -1,5 +1,5 @@
 /*
- * IoTaWatt web UI: page styles on top of bootstrap.min.css (built from Firmware/scripts/webui-bootstrap).
+ * Steadfast web UI: page styles on top of bootstrap.min.css (built from Firmware/scripts/webui-bootstrap).
  * Colours and sizes come from Bootstrap's variables, so everything follows the light/dark theme.
  */
 
@@ -18,13 +18,16 @@
 [data-bs-theme=dark] a:not(.btn):not(.nav-link):not(.dropdown-item):not(.navbar-brand) { color: #81c784; }
 .iotanav-name:not(:empty)::before { content: "·"; margin: 0 .4rem; color: var(--bs-secondary-color); }
 .iotanav-name { font-weight: 400; }
-.iotanav-edition { font-weight: 400; font-size: .8em; margin-left: .35rem; color: var(--bs-secondary-color); }
+.iotanav-description { display: block; font-size: .7em; color: var(--bs-secondary-color); }
 
 #copyright {
   text-align: center;
   color: var(--bs-secondary-color);
-  padding: 1rem 0;
+  padding: .5rem .75rem;
+  font-size: .875rem;
+  text-wrap: balance;
 }
+#copyright summary { width: fit-content; margin: auto; }
 
 /****************************** main page (index.htm) ******************************/
 

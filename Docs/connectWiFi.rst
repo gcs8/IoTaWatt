@@ -5,7 +5,7 @@ Connecting to WiFi
 Startup behavior
 ----------------
 
-IoTaWatt starts sampling power immediately at boot without waiting for Wi-Fi.
+Steadfast starts sampling power immediately at boot without waiting for Wi-Fi.
 When saved Wi-Fi credentials exist, the firmware reconnects in the background
 with staged backoff from 5 seconds to 290 seconds. A missing router or DHCP
 outage cycles only the radio, not the device. If the radio cannot enter station

@@ -2,7 +2,7 @@
 Backup and restore
 ==================
 
-IoTaWatt stores its active configuration (device settings, inputs, outputs,
+Steadfast stores its active configuration (device settings, inputs, outputs,
 integrators, uploaders) in preallocated A/B slot files (``/iotawatt/config.a``
 and ``/iotawatt/config.b``, 16 KiB payload limit) with CRC32 verification and a
 read-only SPIFFS flash mirror. Legacy ``config.txt`` on the SD card is imported
@@ -16,7 +16,7 @@ What is included
 
 * **Included.** All settings configured under Setup, including uploader API
   keys, tokens, and passwords. Keep the backup file private.
-* **Not included.** Measurement data logs and IoTaWatt login passwords. Back up
+* **Not included.** Measurement data logs and Steadfast login passwords. Back up
   the ``iotawatt/`` folder from the SD card (with the unit powered off) to
   preserve logs.
 

@@ -1,6 +1,10 @@
 # Third-party notices
 
-This fork of IoTaWatt Reimagined (`gcs8/IoTaWatt`) is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), as are upstream IoTaWatt and IoTaWatt Reimagined. The firmware image also includes the third-party components below under their own licenses. Their notices and license texts follow, taken from the versions pinned in `Firmware/platformio.ini`.
+Steadfast changes © 2026 gcs8. Steadfast (`gcs8/IoTaWatt`) is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), as are IoTaWatt Reimagined and Bob Lemaire's original IoTaWatt firmware.
+
+IoTaWatt is a trademark of IoTaWatt, Inc. Steadfast is an independent fork of the GPL-licensed IoTaWatt firmware and is not affiliated with or endorsed by IoTaWatt, Inc.
+
+The firmware image also includes the third-party components below under their own licenses. Their notices and license texts follow, taken from the versions pinned in `Firmware/platformio.ini`.
 
 **Source code.** The complete corresponding source of a release is this repository at the release tag, with packages and libraries at the exact versions pinned in `Firmware/platformio.ini` and verified by SHA-256 in `Firmware/dependencies.lock`. [README.md](README.md#building-and-testing) shows how to rebuild and relink the firmware with modified versions of any component.
 
