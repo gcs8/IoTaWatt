@@ -41,7 +41,10 @@ class FatFile : public File {
   static inline bool failNextBoundaryRead = false;
   static uint32_t index(uint32_t pos) { return pos ? (pos - 1) / SD.clusterSize() : 0; }
   uint32_t curPosition() const { return position(); }
+  static inline bool staleSeek = false; // report success without moving once
+  static inline bool staleRestore = false, staleAfterWrite = false;
   bool seekSet(uint32_t pos) {
+    if(staleSeek){ staleSeek = false; return true; }
     uint32_t here = position(), from = index(here), to = index(pos);
     if (pos > size() || !seek(pos)) return false;
     if (pos == here) return true;
@@ -74,11 +77,13 @@ class FatFile : public File {
     if (pos % SD.clusterSize() == 0) _cluster = _cluster ? _cluster + step : first;
     restorePosition(physical(pos));
     size_t n = File::write(buf, len);
-    restorePosition(pos + n);
+    restorePosition(staleAfterWrite ? pos : pos + n);
+    staleAfterWrite = false;
     return n;
   }
   void fgetpos(fspos_t* p) const { p->position = position(); p->cluster = _cluster; }
   void fsetpos(const fspos_t* p) {
+    if (staleRestore) { staleRestore = false; return; }
     if (p->position > size() || p->cluster != (p->position ? first + step * index(p->position) : 0)) ++stale;
     _cluster = p->cluster;
     restorePosition(p->position);

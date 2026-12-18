@@ -66,12 +66,17 @@ bool IotaLog::seekTo(uint32_t pos){
 		uint32_t slots = slotCount();
 		_stride = (IotaFile.fileSize() / _clusterBytes / slots + 1) * _clusterBytes;
 	}
-	if(!pos) return IotaFile.seekSet(0);
+	// A stale offset must not become a checkpoint, even on an intermediate
+	// seek. curPosition() is a field access, not an extra card transfer.
+	auto seek = [this](uint32_t offset){
+		return IotaFile.seekSet(offset) && IotaFile.curPosition() == offset;
+	};
+	if(!pos) return seek(0);
 	uint32_t here = IotaFile.curPosition();
 	uint32_t target = (pos - 1) / _clusterBytes;
 	uint32_t current = here ? (here - 1) / _clusterBytes : 0;
 	if(current == target && here / _stride <= _count){
-		if(!IotaFile.seekSet(pos)) return false;
+		if(!seek(pos)) return false;
 		remember();
 		return true;
 	}
@@ -88,7 +93,7 @@ bool IotaLog::seekTo(uint32_t pos){
 #ifdef IOTAWATT_HOST_TEST
 			++_stats.restores;
 #endif
-		} else if(!IotaFile.seekSet(0)) return false;
+		} else if(!seek(0)) return false;
 		current = here ? (here - 1) / _clusterBytes : 0;
 	}
 #ifdef IOTAWATT_HOST_TEST
@@ -102,7 +107,7 @@ bool IotaLog::seekTo(uint32_t pos){
 		uint32_t stop = min(current + 8, slice + 64);
 		uint32_t next = target > stop ? (stop + 1) * _clusterBytes : pos;
 		if(next / _stride > _count) next = (_count + 1) * _stride;
-		if(!IotaFile.seekSet(next)) return false;
+		if(!seek(next)) return false;
 		here = next;
 		remember();
 		current = (here - 1) / _clusterBytes;
@@ -500,6 +505,18 @@ int IotaLog::recover(){
 	// slot. That hole must not prevent the pending writer from reconciling.
 	const uint32_t partialSlot = _partial ? position(_firstSerial, _capacity) / _recordSize : slots;
 
+	// In an upstream Current ring a missed overwrite can leave the previous
+	// lap in place. It passes serial % capacity, but a newer right neighbour
+	// proves this isn't the wrap. Don't apply full-ring coordinates to an
+	// imported origin or assume a preformatted file has no padding.
+	const bool current = _recordSize == sizeof(IotaLogRecord) && _interval == 5 && !_serialBase;
+	auto lapAt = [&](uint32_t i) -> uint32_t {
+		LogHeader next;
+		if(i >= slots || !readAt(i * _recordSize, &next, sizeof next) ||
+		   !next.valid(_interval) || uint32_t(next.serial) < i) return UINT32_MAX;
+		return next.serial - i;
+	};
+
 	// In physical order, serial - slot is constant or drops by exactly one
 	// lap. Sample both ends, including a sector past a possibly torn slot 0.
 	uint32_t high = 0, low = 0, split = 0, seen = 0, end = 0;
@@ -537,6 +554,36 @@ int IotaLog::recover(){
 			uint32_t r = max(minimum, i + 1);
 			while(r <= slots && lap % r) r++;
 			if(r > slots) continue;
+		}
+		if(current && (!seen || lap != low)){
+			// Even a padded ring drops by at most slots. Repeated misses
+			// can leave any older lap, including at the first readable slot.
+			if(seen && high > slots && lap < high - slots) continue;
+			uint32_t next = lapAt(i + 1);
+			if(next != UINT32_MAX && next % slots == 0){
+				if(next > lap) continue; // physical laps cannot rise
+				if(lap % slots){
+					// A foreign serial may fit a shorter padded ring. A genuine
+					// drop must be a possible capacity with no data in padding.
+					uint32_t drop = lap - next;
+					if(drop > slots){
+						// The neighbour itself may be several laps stale. Check
+						// one slot further before discarding a one-slot new lap.
+						uint32_t beyond = lapAt(i + 2);
+						if(beyond > lap) continue;
+						drop = lap - beyond;
+					}
+					if(drop && (drop < minimum || drop > slots || lap % drop)) continue;
+					uint32_t eof = lapAt(slots - 1);
+					if(eof != UINT32_MAX && eof % slots == 0) continue;
+				}
+			} else if(next != UINT32_MAX && next > lap){
+				// In a padded ring require a common capacity before trusting
+				// a rise: an arbitrary displaced neighbour is not proof.
+				uint32_t r = max(minimum, i + 2);
+				while(r < slots && (lap % r || next % r)) r++;
+				if(r < slots) continue;
+			}
 		}
 		end = i + 1;
 		if(!seen) high = low = lap;
@@ -585,8 +632,16 @@ int IotaLog::recover(){
 					if(i != partialSlot) missed = true;
 					continue;
 				}
-				if(rec.valid(_interval) && (uint32_t(rec.serial) == _serialBase + high + i ||
-				                           uint32_t(rec.serial) == _serialBase + low + i)) break;
+				if(!rec.valid(_interval)) continue;
+				if(uint32_t(rec.serial) == _serialBase + high + i) break;
+				if(uint32_t(rec.serial) != _serialBase + low + i) continue;
+				// Don't discard the entire newer suffix on one stale pivot.
+				if(current && i + 1 < split){
+					if(!budget) return CORRUPT;
+					--budget;
+					if(lapAt(i + 1) == high) continue;
+				}
+				break;
 			}
 			if(i == split || uint32_t(rec.serial) == _serialBase + low + i){
 				// A proven older header rules out any failures to its right.
@@ -612,7 +667,8 @@ int IotaLog::recover(){
 		if(int rc = firstValid(first.serial + 1, last, capacity, rec, 1, newest.key, holeLimit)) return rc;
 		if(rec.key && first.hours > rec.hours) return CORRUPT;
 	}
-	uint32_t holes = 0, unreadable = 0, prev = 0;
+	uint32_t holes = 0, foreign = 0, unreadable = 0, prev = 0;
+	bool previousGood = false, isolated = false;
 	double prevHours = first.hours;
 	for(uint32_t s = max(oldest, last > 63 ? last - 63 : 0u); s <= last; s++){
 		if(s % 16 == 0) yield();
@@ -622,7 +678,20 @@ int IotaLog::recover(){
 			unreadable++;
 			continue;
 		}
-		if(!ok || !rec.valid(_interval) || uint32_t(rec.serial) != s){ holes++; continue; }
+		bool valid = ok && rec.valid(_interval);
+		if(!valid || uint32_t(rec.serial) != s){
+			// A well-formed foreign header bracketed by the expected serials
+			// is an isolated gap, not evidence of a torn tail sector.
+			// At the left edge, verify the missing neighbour only on demand.
+			if(current && capacity && valid && last - s == 63 && s > uint32_t(first.serial)){
+				uint32_t slot = (s - 1) % capacity;
+				previousGood = lapAt(slot) == s - 1 - slot;
+			}
+			isolated = current && capacity && previousGood && valid;
+			previousGood = false;
+			holes++;
+			continue;
+		}
 		if(s < uint32_t(first.serial)){
 			// A transient prefix failure may already have cleared.
 			if(integration && firstIO >= 0 && rec.serial >= firstIO && rec.key < first.key) unreadable++;
@@ -630,6 +699,13 @@ int IotaLog::recover(){
 			continue;
 		}
 		if(rec.key <= prev || rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
+		if(isolated){
+			// Alternating foreign and good records must not evade the budget.
+			if(++foreign > 8) return CORRUPT;
+			--holes;
+		}
+		isolated = false;
+		previousGood = true;
 		prev = rec.key;
 		prevHours = rec.hours;
 	}
@@ -646,8 +722,8 @@ int IotaLog::recover(){
 	_lastKey = newest.key;
 	// Count only sampled slots inside the log, never preformat beyond it.
 	uint32_t sampled = min(tail, sector + 1) + (capacity ? capacity : last + 1 - _serialBase) - tail;
-	if(holes || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
-		log("IotaLog: salvaged %s through serial %d", _path, _lastSerial);
+	if(holes || foreign || unreadable || seen < sampled || slots - end > _preformat || _firstGood != _firstSerial || _physicalSize % _recordSize)
+		log("IotaLog: salvaged %s through serial %d (foreign: %u)", _path, _lastSerial, foreign);
 	return OK;
 }
 
@@ -855,7 +931,7 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	IotaLogRecord rec;
 	memcpy(&rec, callerRecord, _recordSize);
 	rec.serial = serial;
-	if(!seekTo(pos)) return ioError();
+	if(!seekTo(pos) || IotaFile.curPosition() != pos) return ioError();
 	_resync = _partial = capacity != 0;
 	if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
 	remember();
@@ -863,7 +939,8 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	if(!capacity && pos == _physicalSize && _preformat){
 		rec = IotaLogRecord();
 		for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
-			if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+			pos += _recordSize;
+			if(IotaFile.curPosition() != pos || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
 			remember();
 		}
 	}
