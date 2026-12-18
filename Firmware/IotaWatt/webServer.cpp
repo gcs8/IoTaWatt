@@ -9,6 +9,7 @@
 #include <include/ClientContext.h>
 #endif
 #include "webGuard.h"
+#include "unixSeconds.h"
 #include "monotonic.h"
 #include "logRotation.h"
 #include "wifiSwitch.h"
@@ -2230,8 +2231,13 @@ void handleUpdateSD(){
 }
 
 void handleDSTtest(){
-    uint32_t begin = server.arg(F("begin")).toInt();
-    uint32_t end = server.arg(F("end")).toInt();
+    const String& from = server.arg(F("begin"));
+    const String& to = server.arg(F("end"));
+    uint32_t begin, end;
+    if(!parseUnixSeconds(from.c_str(), from.length(), begin) ||
+       !parseUnixSeconds(to.c_str(), to.length(), end) || begin > end){
+      return returnFail(F("Invalid time range"), 400);
+    }
     xbuf buf;
     while(begin <= end){
       buf.printf_P(PSTR("UTC %u, %s, Local %u, %s, UTC %u, %s"),
@@ -2242,6 +2248,7 @@ void handleDSTtest(){
         buf.print(F(" FAILED"));
       }
       buf.println();
+      if(end - begin < 60) break;
       begin += 60;
       if(buf.available() > 8000){
         buf.println(F("too big"));

@@ -117,6 +117,60 @@ static void test_dates_and_relative_times(void){
   }
 }
 
+static void test_unsigned_continuations(void){
+  static_assert(sizeof(int) == 4 && sizeof(time_t) == 8, "match Xtensa printf and mktime widths");
+  for(const char* fmt : {"csv", "json"}){
+    server.args = {{"select", "[time.utc.unix]"}, {"begin", "2147483647"}, {"end", "2147483660999"},
+                   {"group", "5s"}, {"format", fmt}, {"header", "yes"}, {"limit", "1"}};
+    CSVquery first; TEST_ASSERT_TRUE(first.setup());
+    auto out = run(first);
+    std::string next;
+    if(fmt[0] == 'c'){
+      std::string prefix = "2147483650\r\nLimit exceeded at ";
+      auto at = out.find(prefix); TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, out.c_str());
+      next = out.substr(at + prefix.size());
+    } else {
+      JsonDocument d; TEST_ASSERT_FALSE(deserializeJson(d, out));
+      TEST_ASSERT_TRUE(d["limit"].is<uint32_t>());
+      next = U(d["limit"].as<uint32_t>());
+    }
+    TEST_ASSERT_EQUAL_STRING("2147483655", next.c_str());
+    server.args["begin"] = next;
+    CSVquery second; TEST_ASSERT_TRUE(second.setup());
+    out = run(second);
+    TEST_ASSERT_TRUE_MESSAGE(out.find(fmt[0] == 'c' ? "\r\n2147483655" : "[[2147483655]]") != std::string::npos, out.c_str());
+    CSVquery slow; TEST_ASSERT_TRUE(slow.setup()); hostMillis += 61000;
+    out = run(slow);
+    TEST_ASSERT_TRUE_MESSAGE(out.find(fmt[0] == 'c' ? "Limit exceeded at 2147483655 (time limit)" : "\"limit\":2147483655,\"timeout\":true") != std::string::npos, out.c_str());
+  }
+}
+
+static void test_calendar_across_2038(void){
+  hostLocalTime = hostUTC = 2208988800u; // 2040-01-01
+  struct { const char *begin, *end, *group, *rows; } cases[] = {
+    {"2038-01-19T03:14:07Z", "2038-01-19T05:00:00", "1h", "[[2147483650],[2147486400]]"},
+    {"2147483648", "2038-01-21", "1d", "[[2147483650],[2147558400]]"},
+    {"M", "M+3M", "1M", "[[2208988800],[2211667200],[2214172800]]"},
+    {"4294857600", "4294967295", "1d", "[[4294857600],[4294944000]]"},
+    {"0000000005", "4294967295", "all", "[[5]]"},
+    {"2147483650", "2208988800", "1000000w", "[[2147483650]]"},
+  };
+  for(auto& x : cases){
+    auto out = query({{"select", "[time.utc.unix]"}, {"begin", x.begin}, {"end", x.end}, {"group", x.group}});
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(x.rows, out.c_str(), x.group);
+  }
+}
+
+static void test_reject_wrapped_ranges(void){
+  hostLocalTime = hostUTC = 2208988800u;
+  for(const char* bad : {"4294967301", "4294967301999", "9999999999", "4294969322", "-4294965270", "y-71y", "y+67y"}){
+    query({{"select", "[time.utc.unix]"}, {"begin", bad}, {"end", "4294967295"}, {"group", "all"}}, false);
+    query({{"select", "[time.utc.unix]"}, {"begin", "0000000005"}, {"end", bad}, {"group", "all"}}, false);
+  }
+  hostLocalTime = 5; hostLocalOffset = 3600;
+  query({{"select", "[time.utc.unix]"}, {"begin", "s"}, {"end", "4294967295"}, {"group", "all"}}, false);
+}
+
 static void test_limit_marker(void){
   std::string out = query({{"select", "[time.utc.unix,Main.watts]"}, {"begin", U(T0)}, {"end", U(T0 + 86400)},
                            {"group", "1h"}, {"format", "json"}, {"header", "yes"}, {"limit", "10"}});
@@ -370,6 +424,9 @@ int main(int, char**){
   RUN_TEST(test_csv_daily_and_raw);
   RUN_TEST(test_group_auto);
   RUN_TEST(test_dates_and_relative_times);
+  RUN_TEST(test_unsigned_continuations);
+  RUN_TEST(test_calendar_across_2038);
+  RUN_TEST(test_reject_wrapped_ranges);
   RUN_TEST(test_limit_marker);
   RUN_TEST(test_time_budget);
   RUN_TEST(test_missing_data_modes);

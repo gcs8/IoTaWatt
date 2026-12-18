@@ -9,6 +9,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include "unixSeconds.h"
 
 CSVquery::CSVquery()
     :_oldRec(nullptr)
@@ -139,7 +140,9 @@ void    CSVquery::skipToData(){
 bool    CSVquery::parseRange(){
     _begin = parseTimeArg(server.arg(F("begin")));
     if(_begin % Current_log.interval()){
-        _begin += Current_log.interval() - (_begin % Current_log.interval());
+        uint32_t advance = Current_log.interval() - (_begin % Current_log.interval());
+        if(advance > UINT32_MAX - _begin) return false;
+        _begin += advance;
     }
     _end = parseTimeArg(server.arg(F("end")));
     if(_end % Current_log.interval()){
@@ -611,13 +614,13 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     if(_newRec->UNIXtime < _end){
                         if(_format == formatCSV){
                             if(timeUp){
-                                _buffer.printf_P(PSTR("\r\nLimit exceeded at %d (time limit)"), _newRec->UNIXtime);   // same prefix as the row limit
+                                _buffer.printf_P(PSTR("\r\nLimit exceeded at %u (time limit)"), unsigned(_newRec->UNIXtime));   // same prefix as the row limit
                             } else {
-                                _buffer.printf_P(PSTR("\r\nLimit exceeded at %d"), _newRec->UNIXtime);
+                                _buffer.printf_P(PSTR("\r\nLimit exceeded at %u"), unsigned(_newRec->UNIXtime));
                             }
                         }
                         else if(_header){
-                            _buffer.printf_P(PSTR(",\"limit\":%d"), _newRec->UNIXtime);
+                            _buffer.printf_P(PSTR(",\"limit\":%u"), unsigned(_newRec->UNIXtime));
                             if(timeUp) _buffer.print(F(",\"timeout\":true"));
                         }
                     }
@@ -695,20 +698,35 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
     }
 }
 
-time_t  CSVquery::nextGroup(time_t time, tUnits units, int32_t inc){
+// Zero is already the invalid-range sentinel in parseRange. Check before
+// narrowing, including for Z dates, and reject wrap in the local offset.
+static uint32_t calendarSeconds(struct tm* calendar, bool local){
+    // newlib normalizes tm_mday a month at a time. Don't let a huge week
+    // modifier or group make it walk millions of months before failing.
+    if(calendar->tm_mday < -50000 || calendar->tm_mday > 50000) return 0;
+    time_t seconds = mktime(calendar);
+    if(seconds < 0 || seconds > UINT32_MAX) return 0;
+    uint32_t epoch = uint32_t(seconds);
+    if(!local) return epoch;
+    uint32_t utc = UTCtime(epoch);
+    uint32_t delta = utc > epoch ? utc - epoch : epoch - utc;
+    return delta > 86400 ? 0 : utc;
+}
+
+uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
     time_t result;
 
     if(units == tUnitsSeconds){
-        result = time + inc;
+        result = time_t(time) + inc;
     }
     else if(units == tUnitsMinutes){
-        result = time + (60 * inc) - (time % 60);
+        result = time_t(time) + (60 * inc) - (time % 60);
     }
     else if(units == tUnitsHours){
-        result = time + (3600 * inc) - (time % 3600);
+        result = time_t(time) + (3600 * inc) - (time % 3600);
     }
     else {
-        time_t local = localTime((uint32_t) time); 
+        time_t local = localTime(time);
         _tm = gmtime(&local);
         _tm->tm_hour = _tm->tm_min = _tm->tm_sec = 0;
         if(units == tUnitsDays){
@@ -726,9 +744,11 @@ time_t  CSVquery::nextGroup(time_t time, tUnits units, int32_t inc){
             _tm->tm_mon = 0;
             _tm->tm_mday = 1; 
         }
-        result = UTCtime((uint32_t) mktime(_tm));
+        result = calendarSeconds(_tm, true);
     }
-    return (time_t)MIN(_end, result);
+    // A final partial group can end before the next representable boundary.
+    // Never send a wrapped or stationary key to readEndpoint.
+    return result > time && result < _end ? uint32_t(result) : _end;
 }
 
 //*****************************************************************************************
@@ -778,8 +798,8 @@ time_t  CSVquery::nextGroup(time_t time, tUnits units, int32_t inc){
 //          browser time zone, using the IoTaWatt time zone.      
 //
 //*****************************************************************************************
-time_t  CSVquery::parseTimeArg(const String& timeArg){
-    if(timeArg.length() > 31) return 0;
+uint32_t CSVquery::parseTimeArg(const String& timeArg){
+    if(timeArg.length() > 31 || timeArg.length() != strlen(timeArg.c_str())) return 0;
     time_t local = localTime();
     char arg[32];
     strncpy(arg, timeArg.c_str(), 31);
@@ -788,21 +808,19 @@ time_t  CSVquery::parseTimeArg(const String& timeArg){
 
         // Check for UNIXtime. 
 
-    uint32_t unixtime = 0;
-    int digits = 0;
-    while(*ptr >= '0' && *ptr <= '9'){
-        if(++digits <= 10){
-            unixtime = (unixtime * 10) + (*ptr - '0');
-        }
-        ptr++;
+    while(*ptr >= '0' && *ptr <= '9') ++ptr;
+    size_t digits = ptr - arg;
+    if(!*ptr && (digits == 10 || digits == 13)){
+        uint32_t seconds;
+        return parseUnixSeconds(arg, 10, seconds) ? seconds : 0;
     }
-    if(*ptr == 0 && (digits == 10 || digits == 13)) return unixtime;
-    
+    if(digits && digits != 4) return 0;
+
         // Check for date
 
     ptr = arg;
      
-    int year = parseInt(&ptr);
+    int year = digits == 4 ? parseInt(&ptr) : 0;
     if(year >= 2000 && year <= 2099){
         time_t JAN_1_2000 = 946684800UL; 
         _tm = gmtime(&JAN_1_2000);
@@ -827,10 +845,10 @@ time_t  CSVquery::parseTimeArg(const String& timeArg){
         }
         ptr--;
         if(*ptr == 0){
-            return UTCtime((uint32_t) mktime(_tm));
+            return calendarSeconds(_tm, true);
         }
         else if(*ptr == 'Z' && *(ptr+1) == 0){
-            return mktime(_tm);
+            return calendarSeconds(_tm, false);
         }
         else return 0;
     }
@@ -878,7 +896,7 @@ time_t  CSVquery::parseTimeArg(const String& timeArg){
         }
         ptr++;
     }
-    return UTCtime((uint32_t) mktime(_tm));
+    return calendarSeconds(_tm, true);
 }
 
 int    CSVquery::parseInt(char** ptr){

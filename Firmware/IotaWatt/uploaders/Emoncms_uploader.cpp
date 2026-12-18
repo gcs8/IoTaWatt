@@ -1,5 +1,6 @@
 #include "Emoncms_uploader.h"
 #include "sdDelete.h"
+#include "unixSeconds.h"
 Uploader *emoncms = nullptr;
 
 /*****************************************************************************************
@@ -83,30 +84,47 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
         return 15;
     }
     String response = _request->responseText();
+    uint32_t resume = _uploadStartDate;
     if (response.startsWith(F("\"Node does not exist\""))){
         trace(T_Emoncms,31);
         log("%s: No existing inputs found for node %s.", _id, _node);
-        _lastSent = Current_log.lastKey();
-        if(_uploadStartDate){
-            _lastSent = _uploadStartDate;
-        }
-        else {
-            _lastSent = Current_log.lastKey();
-        }
+        if(!resume) resume = Current_log.lastKey();
     }
-
     else {
         trace(T_Emoncms,32);
         int pos = 0;
-        _lastSent = _uploadStartDate;
-        while((pos = response.indexOf(F("\"time\":"), pos)) > 0) {      
-            pos += 7;
-            uint32_t _time = (uint32_t)response.substring(pos, response.indexOf(',',pos)).toInt();
-            _lastSent = MAX(_lastSent, _time);
+        while((pos = response.indexOf(F("\"time\""), pos)) >= 0){
+            pos += 6;
+            const char* p = response.c_str() + pos;
+            while(isspace((unsigned char)*p)) ++p;
+            if(*p != ':') continue; // a string value, not the field name
+            ++p;
+            while(isspace((unsigned char)*p)) ++p;
+            if(*p == '{') continue; // an input named "time"
+            uint32_t stamp = 0;
+            bool valid = true;
+            if(!strncmp_P(p, PSTR("null"), 4)) p += 4; // input has no last sample
+            else {
+                const char* digits = p;
+                while(*p >= '0' && *p <= '9') ++p;
+                valid = parseUnixSeconds(digits, p - digits, stamp);
+            }
+            while(isspace((unsigned char)*p)) ++p;
+            if(!valid || (*p != ',' && *p != '}')){
+                delay(5, query_s); // don't replay from a partial or wrapped cursor
+                return 15;
+            }
+            resume = MAX(resume, stamp);
         }
     }
-    _lastSent = MAX(_lastSent, Current_log.firstKey());
-    _lastSent -= _lastSent % _interval;
+    resume = MAX(resume, Current_log.firstKey());
+    resume -= resume % _interval;
+    // firstBoundary and dataForPost need one boundary plus a whole bulk.
+    if(UINT32_MAX - resume < uint32_t(_interval) * (1 + _bulkSend)){
+        delay(5, query_s);
+        return 15;
+    }
+    _lastSent = resume;
     log("%s: Start posting at %s", _id, localDateString(_lastSent + _interval).c_str());
     _state = write_s;
     return 1;
@@ -145,7 +163,8 @@ uint32_t Emoncms_uploader::handle_write_s(){
 
     // Build post transaction from datalog records.
 
-    while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
+    while(reqData.available() < size_t(uploaderBufferLimit) &&
+          uint64_t(newRecord->UNIXtime) + _interval <= Current_log.lastKey()){
 
         if(int32_t(micros() - bingoTime) >= 0){
             return 15;
@@ -166,22 +185,31 @@ uint32_t Emoncms_uploader::handle_write_s(){
         double elapsedHours = newRecord->logHours - oldRecord->logHours;
         if(elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(T_Emoncms,63);
-            if((newRecord->UNIXtime + _interval) <= Current_log.lastKey()){
+            if(uint64_t(newRecord->UNIXtime) + _interval <= Current_log.lastKey()){
                 return 1;
             }
             return UTCtime() + 1;
+        }
+
+        // Bulk frames carry a positive signed offset, not another epoch.
+        int64_t offset = int64_t(oldRecord->UNIXtime) - _lastSent;
+        if(offset <= 0 || offset > INT32_MAX){
+            freeRecords();
+            reqData.flush();
+            delay(5, query_s);
+            return 15;
         }
 
         // If first frame, add preamble.
 
         trace(T_Emoncms,62);
         if(reqData.available() == 0){
-            reqData.printf_P(PSTR("time=%d&data=["), _lastSent);
+            reqData.printf_P(PSTR("time=%u&data=["), unsigned(_lastSent));
         }
         else {
             reqData.write(',');
         }
-        reqData.printf_P(PSTR("[%d,\"%s\""), oldRecord->UNIXtime - _lastSent, _node);
+        reqData.printf_P(PSTR("[%d,\"%s\""), int(offset), _node);
             
                 // Build measurements for this interval
 

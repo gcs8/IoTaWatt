@@ -462,6 +462,35 @@ static void test_emoncms_input_number_bounded(void){
   }
 }
 
+static void test_emoncms_unsigned_resume(void){
+  for(uint32_t remote : {2147483647u, 2147483648u, 2208988817u}){
+    uint32_t cursor = remote - remote % 10;
+    T0 = cursor - 60; buildLog(1); hostUTC = Current_log.lastKey(); // run last: replaces the fixture log
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+    hostHttpReplies.push_back({200, "{\"1\":{\"time\": " + std::to_string(remote) + "},\"2\":{\"time\":null},\"3\":{\"time\":2147483600}}"});
+    hostHttpReplies.push_back({200, "ok"});
+    runUntil(hostServices.back(), 2);
+    TEST_ASSERT_EQUAL_INT(2, hostHttpLog.size());
+    auto& body = hostHttpLog[1].body;
+    auto prefix = "time=" + std::to_string(cursor) + "&data=[[10,\"house\",100,null,120],[20,";
+    TEST_ASSERT_TRUE_MESSAGE(body.rfind(prefix, 0) == 0, body.substr(0, 70).c_str());
+  }
+}
+
+static void test_emoncms_bad_resume_retries(void){
+  for(const char* bad : {"-1", "4294967296", "2147483648x", "4294967295"}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+    hostHttpReplies.push_back({200, std::string("{\"1\":{\"time\":") + bad + "}}"});
+    runUntil(hostServices.back(), 2, 40);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(Uploader::delay_s, u._state, bad);
+    TEST_ASSERT_EQUAL_INT(1, hostHttpLog.size());
+  }
+}
+
 static void test_emoncms_plaintext(void){
   Emoncms_uploader* u = new Emoncms_uploader;
   TEST_ASSERT_TRUE(u->config(emoncmsConfig("").c_str()));
@@ -1353,6 +1382,7 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v2_config_validation);
   RUN_TEST(test_emoncms_apikey_length);
   RUN_TEST(test_emoncms_input_number_bounded);
+  RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_emoncms_encrypted);
   RUN_TEST(test_emoncms_position_per_target);
@@ -1374,5 +1404,6 @@ int main(int, char**){
   RUN_TEST(test_one_service_per_uploader);
   RUN_TEST(test_bingo_wrap_influx_and_emoncms);
   RUN_TEST(test_fuzz_server_replies);
+  RUN_TEST(test_emoncms_unsigned_resume);
   return UNITY_END();
 }
