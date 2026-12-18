@@ -10,7 +10,12 @@
 typedef uint8_t byte;
 typedef bool boolean;
 inline uint64_t hostMillis = 0;                    // tests advance this
+#ifndef IOTAWATT_HOST_TIMEWARP
 inline uint32_t millis() { return hostMillis; }
+#else
+inline uint32_t hostMillisOffset = 0;
+inline uint32_t millis() { return hostMillis + hostMillisOffset; }
+#endif
 inline uint64_t micros64() { return hostMillis * 1000; }
 inline uint32_t hostMicros = 0;                    // tests advance this across the 71.58-min wrap
 inline uint32_t micros() { return hostMicros; }

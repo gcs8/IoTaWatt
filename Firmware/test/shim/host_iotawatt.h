@@ -128,6 +128,7 @@ inline bool HostESP::flashEraseSector(uint32_t sector) {
 inline void setLedCycle(int) {}
 inline void endLedCycle() {}
 
+#ifndef IOTAWATT_HOST_TIMEWARP
 inline uint32_t hostLocalTime = 1795561084;
 inline uint32_t localTime() { return hostLocalTime; }
 struct DateTime {
@@ -140,11 +141,17 @@ struct DateTime {
   int second() const { return _tm.tm_sec; }
   struct tm _tm{};
 };
+#else
+#include "RTC.h"
+#include "timeServices.h"
+#endif
 
 #include "host_utilities_fakes.h"            // charstar, strcmp_ci (unless the real utilities.cpp is built)
 
 // ---- used by IotaScript, IotaInputChannel and the units under test that need time ----
 typedef uint32_t uint32;
 #define trace(...) ((void)0)
+#ifndef IOTAWATT_HOST_TIMEWARP
 inline int32_t hostLocalOffset = 0;                 // seconds east of UTC
 inline uint32_t localTime(uint32_t utc) { return utc + hostLocalOffset; }
+#endif

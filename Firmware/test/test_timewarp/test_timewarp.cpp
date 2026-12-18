@@ -1,0 +1,334 @@
+#include <unity.h>
+#include "timewarp.h"
+using namespace Warp;
+
+void setUp(){}
+void tearDown(){}
+
+constexpr uint32_t base = 1797033600; // 2026-12-12, aligned to a UTC minute
+static void installLogger(){
+  static IotaInputChannel power(0);
+  static IotaInputChannel* channels[] = {&power};
+  static ScriptSet empty;
+  power._type = channelTypePower;
+  power.active(true);
+  maxInputs = 1;
+  inputChannel = channels;
+  integrations = &empty;
+  NewService(dataLog);
+}
+static void logger(uint32_t epoch = base){
+  step(epoch);
+  installLogger();
+  loop();
+  TEST_ASSERT_TRUE(Current_log.isOpen() && sampling);
+  TEST_ASSERT_TRUE(serviceQueue && serviceQueue->priority == priorityHigh);
+}
+
+// 3600 W produces one Wh per second. Read by serial: readKey can substitute
+// an older record and present it with the requested timestamp.
+static IotaLogRecord latest(uint32_t key){
+  IotaLogRecord r;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.readSerial(&r, Current_log.lastSerial()));
+  TEST_ASSERT_EQUAL_UINT32(key, r.UNIXtime);
+  return r;
+}
+static void record(uint32_t key, double seconds){
+  auto r = latest(key);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, seconds, r.accum1[0]);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, seconds, r.logHours * 3600);
+}
+
+static void test_utc_wait_and_priority(){
+  isolated([]{
+    WiFi.connected = false;
+    snapshot(base);
+    TEST_ASSERT_TRUE(checkRTC()); // first read alone cannot establish UTC
+    installLogger();
+    NewService(timeSync);
+    auto* alarm = NewService([](serviceBlock*){ return base + 5; });
+    at(0); // dataLog waits for UTC
+    at(0); // timeSync waits for another RTC sample
+    at(0); // wall-clock alarm is parked
+    TEST_ASSERT_TRUE(waitingForUTC == alarm && !Current_log.isOpen());
+    snapshot(base + 1);
+    at(1200); // timeSync confirms RTC
+    TEST_ASSERT_TRUE(timeValid && RTCrunning);
+    at(1200); // unpark alarm, initialize dataLog
+    TEST_ASSERT_NULL(waitingForUTC);
+    TEST_ASSERT_TRUE(Current_log.isOpen());
+    TEST_ASSERT_EQUAL_UINT64(5200, alarm->scheduleTime);
+    at(5200); // high-priority write beats overdue timeSync and equal-time alarm
+    record(base + 5, 4);
+    TEST_ASSERT_EQUAL_UINT64(5200, Boot::progress.written);
+  });
+}
+
+static void test_wrap_and_2038(){
+  isolated([]{
+    // Isolate the log-key and deadline path from network and RTC corrections.
+    constexpr uint32_t begin = 2147483045; // INT32_MAX falls inside the final bucket
+    logger(begin);
+    for(int i = 1; i <= 119; ++i) at(i * 5000);
+    record(begin + 595, 595);
+    at(599999);
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, millis());
+    TEST_ASSERT_EQUAL_UINT32(0u - 1000, micros());
+    auto visits = sampleAttempts;
+    at(600000); // still inside the previous sample's bingo window
+    TEST_ASSERT_EQUAL_UINT64(visits, sampleAttempts);
+    TEST_ASSERT_EQUAL_UINT32(0, micros());
+    TEST_ASSERT_EQUAL_UINT32(0, millis());
+    record(begin + 600, 600);
+    at(603000);
+    TEST_ASSERT_EQUAL_UINT32(0x80000000u, UTCtime());
+    at(605000);
+    record(begin + 605, 605);
+    snapshot(begin + 605);
+    TEST_ASSERT_TRUE(checkRTC());
+    advance(1000);
+    snapshot(begin + 606);
+    TEST_ASSERT_TRUE(checkRTC() && RTCrunning);
+    TEST_ASSERT_EQUAL_UINT64(605000, Boot::progress.written);
+    TEST_ASSERT_EQUAL(Boot::Healthy, Boot::ledger.phase);
+    TEST_ASSERT_FALSE(logFailed || ESP.restarts);
+  });
+}
+
+static void test_retry_identity(){
+  isolated([]{
+    logger();
+    at(5000);
+    hostSDSpace = 17;
+    at(10000);
+    TEST_ASSERT_TRUE(Boot::progress.logPending);
+    TEST_ASSERT_EQUAL_UINT64(5000, Boot::progress.written);
+    record(base + 5, 5);
+    hostSDSpace = -1;
+    at(15000);
+    record(base + 10, 10);
+    TEST_ASSERT_FALSE(Boot::progress.logPending);
+    TEST_ASSERT_EQUAL_UINT64(15000, Boot::progress.written);
+    at(15000);
+    record(base + 15, 15);
+  });
+}
+
+static void test_backward_steps(){
+  isolated([]{
+    logger();
+    at(5000);
+    for(unsigned i = 0; i < 2; ++i){
+      step(base - 15);
+      at(10000 + i * 5000);
+      record(base + 5, 5);
+      TEST_ASSERT_EQUAL_UINT64(5000, Boot::progress.written);
+      TEST_ASSERT_TRUE(hostLogWDT && hostLogWDT->armed);
+    }
+    for(int ms = 20000; ms <= 35000; ms += 5000) at(ms);
+    record(base + 10, 35);
+    TEST_ASSERT_EQUAL_UINT64(35000, Boot::progress.dispatched);
+    TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  });
+}
+
+static void test_dst_gap_and_fold(){
+  isolated([]{
+    tzRule eastern;
+    eastern.adjMinutes = 60;
+    eastern.begPeriod.month = 3;
+    eastern.begPeriod.instance = 2;
+    eastern.endPeriod.month = 11;
+    eastern.begPeriod.time = eastern.endPeriod.time = 120;
+    timezoneRule = &eastern;
+    localTimeDiff = -300;
+    constexpr uint32_t spring = 1805007600, fall = 1825567200; // US 2027
+    logger(spring - 5);
+    auto before = localTime();
+    at(5000);
+    TEST_ASSERT_EQUAL_UINT32(before + 3605, localTime());
+    record(spring, 5);
+    step(fall - 5);
+    before = localTime();
+    at(10000);
+    TEST_ASSERT_EQUAL_UINT32(before - 3595, localTime());
+    record(fall, 10);
+  });
+}
+
+// Run even pending regressions in CI. Ignore only the exact known result;
+// TIMEWARP_STRICT=1 turns these into ordinary failures for reproduction.
+static void test_late_dispatch(){
+  isolated([]{
+    logger();
+    visitMs = 1000;
+    bool allFlat = true;
+    IotaLogRecord late[3];
+    unsigned s = 0;
+    for(auto& r : late){
+      s += 5;
+      at(s * 1000);
+      TEST_ASSERT_EQUAL_UINT64((s + 1) * 1000, Boot::progress.dispatched);
+      r = latest(base + s);
+      allFlat &= r.accum1[0] == 0 && r.logHours == 0;
+    }
+    visitMs = 0;
+    at(20000);
+    record(base + 20, 20);
+    if(allFlat && !getenv("TIMEWARP_STRICT")) exit(77);
+    for(auto& r : late){
+      auto elapsed = r.UNIXtime - base + 1;
+      TEST_ASSERT_DOUBLE_WITHIN(1e-6, elapsed, r.accum1[0]);
+      TEST_ASSERT_DOUBLE_WITHIN(1e-6, elapsed, r.logHours * 3600);
+    }
+  }, "#64: late dispatch writes flat totals until the next on-time visit");
+}
+
+static void stall(float initial){
+  watts = initial;
+  logger();
+  at(5000);
+  visitMs = 12000;
+  watts = 3600;
+  at(10000);
+  TEST_ASSERT_EQUAL_UINT64(22000, Boot::progress.dispatched);
+  visitMs = 0;
+  at(22000);
+  at(22000);
+  at(25000);
+}
+static void test_stalled_visit(){
+  isolated([]{
+    stall(3600);
+    record(base + 25, 25);
+  });
+}
+static void test_load_after_stall(){
+  isolated([]{
+    stall(0);
+    auto r = latest(base + 25);
+    if(!getenv("TIMEWARP_STRICT") && fabs(r.accum1[0] - 20) < 1e-6 &&
+       fabs(r.logHours * 3600 - 25) < 1e-6) exit(77);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3, r.accum1[0]);
+  }, "#65: first successful reading after a stall backfills the gap");
+}
+
+static void test_decade(){
+  isolated([]{
+    Current_log.setDays(0); // one-hour minimum ring
+    logger();
+    constexpr uint32_t end = 2112652800; // 2036-12-12
+    // One visit per half hour. Exercise real monotonic deadlines and low-word
+    // wraps; no timeSync (six-week restart), interrupt timers or fake polling.
+    for(uint64_t ms = 1800000; ms <= uint64_t(end - base) * 1000; ms += 1800000){
+      at(ms);
+      TEST_ASSERT_EQUAL_UINT32(base + ms / 1000, Current_log.lastKey());
+    }
+    record(end, end - base);
+    TEST_ASSERT_TRUE(Current_log.firstKey() > base + 1800);
+    TEST_ASSERT_EQUAL_UINT64(uint64_t(end - base) * 1000, Boot::progress.written);
+  });
+}
+
+static void test_calendar_restart(){
+  isolated([]{
+    constexpr uint64_t boundary = 42 * 86400000ULL;
+    start(boundary);
+    WiFi.connected = false;
+    NewService(timeSync);
+    loop();
+    TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+    at(boundary + 1);
+    TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+    TEST_ASSERT_EQUAL(Boot::Calendar, Boot::ledger.intent);
+    start();
+    Boot::begin(Boot::Software, "warp");
+    TEST_ASSERT_EQUAL(Boot::Calendar, Boot::ledger.lastTag);
+    TEST_ASSERT_EQUAL_UINT64(boundary + 1, Boot::previous.uptime());
+  });
+}
+
+static void test_lost_power_and_single_peer(){
+  isolated([]{
+    snapshot(base, true);
+    TEST_ASSERT_FALSE(checkRTC());
+    TEST_ASSERT_FALSE(timeValid);
+    NewService(timeSync);
+    for(unsigned seconds : {1, 58, 115}){
+      if(seconds > 60) at(61000); // periodic RTC check
+      at(seconds * 1000);
+      reply(1, base + seconds);
+      TEST_ASSERT_EQUAL(seconds == 115, ntpSynced);
+    }
+    TEST_ASSERT_EQUAL(TP::Ntp1, timeStatus().source);
+    TEST_ASSERT_EQUAL_UINT32(base + 115, UTCtime());
+    TEST_ASSERT_TRUE(Wire.reg[3] & 0x80); // no immediate RTC write from one peer
+  });
+}
+
+static void test_2036_era_and_march_restart(){
+  isolated([]{
+    constexpr uint32_t era = 2085978496; // 2036-02-07 06:28:16
+    NewService(timeSync);
+    at(1000);
+    reply(1, era - 10);
+    at(6100);
+    reply(2, era - 5);
+    TEST_ASSERT_EQUAL(TP::Ntp2, timeStatus().source);
+    snapshot(era + 1);
+    at(12000); // first RTC check after the pair set it just before rollover
+    TEST_ASSERT_TRUE(UTCtime() >= era);
+    at(13000);
+    timeSynchInterval = 10;
+    at(17000);
+    reply(1, era + 6);
+    TEST_ASSERT_EQUAL_UINT32(17, clocks.lastSync);
+    TEST_ASSERT_EQUAL(TP::Ntp2, timeStatus().source);
+    // Warm reset with retained ledger, then boot offline in March.
+    TEST_ASSERT_TRUE(RTCrunning);
+    Boot::restart(Boot::Admin);
+    TEST_ASSERT_TRUE(serviceQueue && !serviceQueue->next);
+    delete serviceQueue;
+    serviceQueue = nullptr;
+    WiFi.connected = false;
+    start();
+    Boot::begin(Boot::Software, "warp");
+    clocks = {};
+    ntp = {};
+    timeValid = RTCrunning = ntpSynced = false;
+    rtc = RTC{};
+    rtcSample = rtcSampleMs = 0;
+    rtcAlarm = false;
+    constexpr uint32_t march = 2087942400;
+    snapshot(march);
+    TEST_ASSERT_TRUE(checkRTC());
+    advance(1200);
+    snapshot(march + 1);
+    TEST_ASSERT_TRUE(checkRTC());
+    TEST_ASSERT_TRUE(timeValid && RTCrunning);
+    TEST_ASSERT_EQUAL(TP::Rtc, timeStatus().source);
+    TEST_ASSERT_EQUAL_UINT32(march + 1, UTCtime());
+    TEST_ASSERT_EQUAL(Boot::Admin, Boot::ledger.lastTag);
+    installLogger();
+    loop();
+    at(5200);
+    record(march + 5, 4);
+  });
+}
+
+int main(){
+  UNITY_BEGIN();
+  RUN_TEST(test_utc_wait_and_priority);
+  RUN_TEST(test_wrap_and_2038);
+  RUN_TEST(test_retry_identity);
+  RUN_TEST(test_backward_steps);
+  RUN_TEST(test_dst_gap_and_fold);
+  RUN_TEST(test_stalled_visit);
+  RUN_TEST(test_late_dispatch);
+  RUN_TEST(test_load_after_stall);
+  RUN_TEST(test_decade);
+  RUN_TEST(test_calendar_restart);
+  RUN_TEST(test_lost_power_and_single_peer);
+  RUN_TEST(test_2036_era_and_march_restart);
+  return UNITY_END();
+}

@@ -27,9 +27,11 @@ inline IotaLog   History_log(256, 60, 3650, 0);
 inline int32_t   uploaderBufferLimit = 3000;
 inline int32_t   uploaderBufferTotal = 6000;
 inline uint32_t  bingoTime = 0x7FFFFFFF;            // hostMicros is 0 on the host: never "time to sample"
+#ifndef IOTAWATT_HOST_TIMEWARP
 inline uint32_t  hostUTC = 1795561084;
 inline uint32_t  UTCtime() { return hostUTC; }
 inline uint32_t  UTCtime(uint32_t local) { return local2UTC(local); }
+#endif
 inline uint8_t   publicKey[32];
 inline char*     deviceName = (char*)"IotaWatt";
 inline const char hexcodes_P[] = "0123456789abcdef";                 // as common.cpp
@@ -61,6 +63,7 @@ inline int hostHttpTokens = 0;
 inline uint32_t HTTPreserve(uint16_t, bool = false) { return ++hostHttpTokens; }
 inline void HTTPrelease(uint32_t) {}
 
+#ifndef IOTAWATT_HOST_TIMEWARP
 enum priorities : uint8_t { priorityLow = 1, priorityMed = 2, priorityHigh = 3 };
 struct serviceBlock;
 typedef std::function<uint32_t(struct serviceBlock*)> Service;
@@ -72,6 +75,9 @@ inline std::vector<serviceBlock*> hostServices;
 inline serviceBlock* NewService(Service s, const uint8_t taskID = 0, void* parm = 0) {
   auto* b = new serviceBlock(); b->service = s; b->taskID = taskID; b->serviceParm = parm; hostServices.push_back(b); return b;
 }
+#else
+#include "serviceBlock.h"
+#endif
 
 // ---- deterministic random() and ESP.random() fill hook (Emoncms IVs) ----
 inline uint32_t hostRandomSeed = 1;
