@@ -6,6 +6,7 @@
 #include "host_md5.h"
 #include "auth.h"
 
+inline void wifiRefreshName() {}
 inline authSession* authSessions = nullptr;
 inline uint32_t     localIP = 0;
 inline uint32_t     subnetMask = 0;
