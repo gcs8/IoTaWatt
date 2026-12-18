@@ -16,6 +16,9 @@ def normalize(path):
     path = Path(path).resolve().as_posix()
     path = path.removeprefix(str(Path.cwd()) + "/")
     path = re.sub(r"^.*?/packages/framework-arduinoespressif8266/", "framework/", path)
+    # Third-party libraries keep one name whether PlatformIO installs them or they are vendored and
+    # patched in lib/ (lib/PATCHES.md). Only IotaWatt/ warnings are first-party and gated.
+    path = re.sub(r"^lib/(ESPAsyncTCP|asyncHTTPrequest)/", r"vendor/\1/", path)
     return re.sub(r"^\.pio/libdeps/[^/]+/", "vendor/", path)
 
 

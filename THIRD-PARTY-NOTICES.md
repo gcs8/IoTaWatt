@@ -22,8 +22,8 @@ The web interface loads nothing from the internet; every asset is embedded in fi
 | SdFat (ESP8266SdFat) | SD card | MIT |
 | ArduinoJson 7.4.3 | configuration and JSON | MIT |
 | Crypto 0.4.0 (Operator Foundation, from Rhys Weatherley's Arduino Cryptography Library) | SHA-256, Ed25519, AES | MIT |
-| ESPAsyncTCP 2.0.0 | asynchronous TCP for the uploaders | LGPL-3.0 |
-| asyncHTTPrequest (Bob Lemaire, d47d603) | HTTP requests for the uploaders | GPL-3.0 (library.json says LGPL-3.0) |
+| ESPAsyncTCP 2.0.0 (modified, in `Firmware/lib`) | asynchronous TCP for the uploaders | LGPL-3.0 |
+| asyncHTTPrequest (Bob Lemaire, d47d603, modified, in `Firmware/lib`) | HTTP requests for the uploaders | GPL-3.0 (library.json says LGPL-3.0) |
 | Bootstrap 5.3.9 (trimmed build) | web interface styles and menus | MIT |
 | Bootstrap Icons | web interface icons | MIT |
 | Prism 1.30.0 | file editor colors | MIT |
@@ -329,11 +329,11 @@ SOFTWARE.
 
 ## ESPAsyncTCP 2.0.0
 
-See [LICENSES/LGPL-3.0.txt](LICENSES/LGPL-3.0.txt) (with the GPL-3.0 in [LICENSE](LICENSE)).
+See [LICENSES/LGPL-3.0.txt](LICENSES/LGPL-3.0.txt) (with the GPL-3.0 in [LICENSE](LICENSE)). The source is in `Firmware/lib/ESPAsyncTCP` with its original license file. Steadfast modified it; [Firmware/lib/PATCHES.md](Firmware/lib/PATCHES.md) lists the changes and the upstream version.
 
 ## asyncHTTPrequest (Bob Lemaire, d47d603)
 
-See [LICENSE](LICENSE).
+See [LICENSE](LICENSE). The source is in `Firmware/lib/asyncHTTPrequest` with its original license file. Steadfast modified it; [Firmware/lib/PATCHES.md](Firmware/lib/PATCHES.md) lists the changes.
 
 ## Bootstrap 5.3.9 (trimmed build)
 

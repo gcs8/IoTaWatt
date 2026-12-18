@@ -10,17 +10,9 @@
           "sha256": "76f1ee626f39cb3c56d0f7acbbdad7daf41bd502d415a553afeb4a05315bd30d",
           "version": "0.4.0"
         },
-        "ESPAsyncTCP": {
-          "sha256": "8bffede84efc2ab347bd944aa2e302d13c513b831f8d54127ce743115addfadd",
-          "version": "2.0.0"
-        },
         "Unity": {
           "sha256": "8a94c0d8c34fd558dd47db0a2f768d32316136d3f3544bf3b907e041dfcea61c",
           "version": "2.6.1"
-        },
-        "asyncHTTPrequest": {
-          "sha256": "e7a907d642b1032f5b6af50de3e542c717136624dcecb24d1e24fd63c71846be",
-          "version": "1.2.2"
         }
       },
       "packages": {
@@ -63,6 +55,8 @@
   "vendored": {
     "bootstrap.min.css": "60a6897ad1b20346a586d8c8edcc29d4b209d01f02dd96bd58a7488b3c2adcb7",
     "bootstrap.min.js": "77e663c6ce109efc8c496c456705ef06bd645ee913de3a4ce58b0b8649c8e454",
+    "lib/ESPAsyncTCP": "76a9077eb73cf788fbd71aa70148e195e0a6deb06527afceea9ff840c8222427",
+    "lib/asyncHTTPrequest": "d2c21929b5ab64cbd773cae16ced99fc9814f8a7826de26f34c1cc8e1dfbf4ae",
     "prism.min.js": "250987c409670b7ec33d956b1180cd1111c3d0e886774f4c69865dbc25d495fa"
   }
 }
