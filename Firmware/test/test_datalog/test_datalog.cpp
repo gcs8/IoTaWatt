@@ -324,6 +324,42 @@ static void test_history_bingo_wrap(void){
   TEST_ASSERT_EQUAL_UINT32(T0 + 180, History_log.lastKey());
 }
 
+static void test_planned_restart_preserves_dirty_record(){
+  Current_log.end(); History_log.end();
+  for(auto tag : {Boot::Fragmentation, Boot::Heap, Boot::Wifi, Boot::Http,
+                  Boot::Calendar, Boot::Admin, Boot::Update}){
+    SD.reset();
+    Boot::begin(Boot::PowerOn, "test");
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    auto disk = SD.data(IOTA_CURRENT_LOG_PATH);
+    IotaLogRecord r;
+    r.UNIXtime = T0;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&r)); // growth preformats and syncs
+    r.UNIXtime += 5;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+    const auto committed = disk->pages;
+    const auto syncs = disk->syncs;
+    r.UNIXtime += 5;                           // first half of the next sector
+    TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+    TEST_ASSERT_EQUAL_UINT(syncs, disk->syncs);
+    if(tag != Boot::Update){
+      disk->failSync = true;
+      Boot::restart(tag);
+      TEST_ASSERT_EQUAL_UINT(Boot::None, Boot::ledger.intent);
+      disk->failSync = false;
+    }
+    const auto beforeRestart = disk->syncs;
+    Boot::restart(tag);
+    TEST_ASSERT_EQUAL_UINT(tag, Boot::ledger.intent);
+    // Simulate losing the dirty cache *before* teardown can sync on close.
+    if(disk->syncs == beforeRestart) disk->pages = committed;
+    Current_log.end();
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    TEST_ASSERT_EQUAL_UINT32(T0 + 10, Current_log.lastKey());
+    Current_log.end();
+  }
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 24; T0 = (uint32_t)timegm(&t);
@@ -348,5 +384,6 @@ int main(int, char**){
   RUN_TEST(test_no_history_without_context);
   RUN_TEST(test_history_recovers_during_carry_forward);
   RUN_TEST(test_history_bingo_wrap);
+  RUN_TEST(test_planned_restart_preserves_dirty_record);
   return UNITY_END();
 }

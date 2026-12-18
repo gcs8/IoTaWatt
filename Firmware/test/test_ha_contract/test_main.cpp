@@ -28,7 +28,11 @@ static std::ofstream capture;
 
 static void get(std::string url, int expected = 200){
   server.reset();
-  webGuard = {};
+  // A short uploader dip *between* requests must not start a 503 hold.
+  ESP.freeHeap = 5000;
+  hostMillis += 1000;
+  Boot::dispatched();
+  ESP.freeHeap = 40000;
   auto split = url.find('?');
   server._uri = url.substr(0, split).c_str();
   while(split != std::string::npos){
@@ -97,6 +101,7 @@ static void record_poll(){
   statRecord.accum1[0] = 120;
   statRecord.accum2[0] = 60;
   statRecord.accum1[1] = statRecord.accum2[1] = 600;
+  Boot::begin(Boot::PowerOn, "test");
   adminH1 = new uint8_t[16]{};
   get("/config.txt", 401);
   get("/status?wifi=yes", 401);

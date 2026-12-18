@@ -85,6 +85,15 @@ class IotaLog
     int end();
     // isOpen() also tests logical health. Even a degraded reader may own a handle.
     bool closeForRotation(){ return !IotaFile || end() == OK; }
+    // Loop context only. A successful write inside a preallocated extent
+    // may still be in SdFat's sector cache, including an integration log.
+    static bool syncAll(){
+      bool ok = true;
+      for(auto p = _logs; p; p = p->_next){
+        if(p->IotaFile && !p->IotaFile.sync()) ok = false;
+      }
+      return ok;
+    }
     static void maintenance();
     static bool upstreamCard();
     static bool retireCurrent();

@@ -193,10 +193,14 @@ static void test_policy_restarts_are_not_crashes(){
   for(Tag tag : {DataStall, Heap, Http}) TEST_ASSERT_EQUAL_UINT(0, ledger.restarts(tag));
 }
 
-static void seconds(unsigned count, unsigned heap, unsigned block){
+static void seconds(unsigned count, unsigned heap, unsigned block, bool logging = false){
   ESP.freeHeap = heap;
   ESP.maxBlock = block;
-  while(count--){ hostMillis += 1000; dispatched(); }
+  while(count--){
+    hostMillis += 1000;
+    if(logging && count % 5 == 0) recorded();
+    dispatched();
+  }
 }
 
 static void test_heap_reboot_requires_recovery_to_rearm(){
@@ -213,7 +217,7 @@ static void test_heap_reboot_requires_recovery_to_rearm(){
   seconds(10, 24000, 12000);              // boot-time headroom isn't recovery
   seconds(65, 5999, 4096);
   TEST_ASSERT_EQUAL_UINT(1, ESP.restarts);
-  seconds(31, 6000, 2048);
+  seconds(601, 6000, 2048, true);
   seconds(16, 5999, 4096);
   seconds(15, 16000, 2047);               // pressure continued, cause changed
   TEST_ASSERT_EQUAL_UINT(2, ESP.restarts);
@@ -241,7 +245,7 @@ static void test_fragmentation_waits_for_write(){
   seconds(1801, 16000, 8191);
   recorded();
   TEST_ASSERT_EQUAL_UINT(1, ESP.restarts); // tight baseline: don't reboot twice
-  seconds(1801, 16000, 8192);
+  seconds(1801, 16000, 8192, true);
   seconds(1801, 16000, 8191);
   recorded();
   TEST_ASSERT_EQUAL_UINT(2, ESP.restarts);
@@ -253,6 +257,49 @@ static void healthy(uint32_t minutes){
     dispatched();
     hostMillis += 5000;
   }
+}
+
+// Reboot through both RTC slots, with healthy dispatch and logging even
+// under pressure. Short boot headroom must never count as recovery.
+static void cycles(unsigned good, unsigned low, Tag cause){
+  begin(PowerOn, "test");
+  ESP.restarts = 0;
+  for(unsigned elapsed = 0; elapsed < 86400; elapsed += good + low){
+    seconds(good, 24000, 12000, true);
+    seconds(low, cause == Heap ? 5000 : 16000, 4096, true);
+    if(ledger.intent != None){
+      TEST_ASSERT_EQUAL_UINT(cause, ledger.intent);
+      hostMillis = 0;
+      begin(Software, "test");
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT(0, ledger.streak);
+  TEST_ASSERT_EQUAL_UINT(Normal, ledger.tier);
+}
+
+static void test_short_headroom_does_not_rearm(){
+  cycles(31, 31, Heap);
+  TEST_ASSERT_EQUAL_UINT(1, ESP.restarts);
+}
+
+static void test_daily_heap_budget(){
+  cycles(601, 31, Heap);
+  TEST_ASSERT_EQUAL_UINT(3, ESP.restarts);
+  TEST_ASSERT_EQUAL_UINT(1, ledger.pressureDegraded());
+  seconds(86400, 24000, 12000, true);
+  TEST_ASSERT_EQUAL_UINT(1, ledger.pressureDegraded());
+  seconds(1, 24000, 12000, true);
+  TEST_ASSERT_EQUAL_UINT(0, ledger.pressureDegraded());
+  seconds(31, 5000, 4096);
+  TEST_ASSERT_EQUAL_UINT(4, ESP.restarts);
+}
+
+static void test_daily_fragmentation_budget(){
+  cycles(1801, 1801, Fragmentation);
+  TEST_ASSERT_EQUAL_UINT(3, ESP.restarts);
+  TEST_ASSERT_EQUAL_UINT(2, ledger.pressureDegraded());
+  seconds(31, 5000, 4096); // fragmentation limit doesn't disable critical recovery
+  TEST_ASSERT_EQUAL_UINT(Heap, ledger.intent);
 }
 
 static void test_long_build_keeps_streak(){
@@ -270,8 +317,12 @@ static void test_new_build_clears_backoff(){
   begin(SoftWDT, "old");
   TEST_ASSERT_EQUAL_UINT(Restricted, ledger.tier);
   TEST_ASSERT_EQUAL_UINT(1, ledger.failures);
+  restart(Heap);
+  begin(Software, "old");
+  TEST_ASSERT_TRUE(ledger.held(Ledger::HeapHeld));
   restart(Update);
   begin(Software, "fixed");
+  TEST_ASSERT_FALSE(ledger.held(Ledger::HeapHeld));
   TEST_ASSERT_EQUAL_UINT(Update, ledger.lastTag);
   TEST_ASSERT_EQUAL_UINT(Normal, ledger.tier);
   TEST_ASSERT_EQUAL_UINT(0, ledger.failures);
@@ -339,6 +390,9 @@ int main(int, char**){
   RUN_TEST(test_fragmentation_waits_for_write);
   RUN_TEST(test_long_build_keeps_streak);
   RUN_TEST(test_new_build_clears_backoff);
+  RUN_TEST(test_short_headroom_does_not_rearm);
+  RUN_TEST(test_daily_heap_budget);
+  RUN_TEST(test_daily_fragmentation_budget);
   RUN_TEST(test_dispatch_supervisor);
   RUN_TEST(test_progress_and_trials);
   return UNITY_END();

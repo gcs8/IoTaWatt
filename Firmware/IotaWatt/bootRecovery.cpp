@@ -4,6 +4,7 @@
 #include "bootLedger.h"
 #include "monotonic.h"
 #include "webGuard.h"
+#include "IotaLog.h"
 
 WebGuard webGuard;
 
@@ -56,11 +57,12 @@ void begin(uint8_t reason, const char* build){
   const uint8_t start = traceStart(RTC_USER_MEM + 96);
   traceUnion last;
   last.traceWord = RTC_USER_MEM[96 + ((start + 31) % 32)];
-  ledger.begin(reason, known, last.mod == T_Script && last.id != T_ScriptDone);
+  ledger.begin(reason, known, last.mod == T_Script && last.id == T_ScriptRun);
   if(known && strncmp(previous.build, build, sizeof previous.build - 1) != 0){
     // A replacement image gets a fresh trial, but keep the reset reason and consumed tag.
     ledger.tier = Normal;
     ledger.failures = ledger.streak = 0;
+    ledger.reserved[0] = 0;
     ledger.reserved[1] = 0;
   }
   strncpy(ledger.build, build, sizeof ledger.build - 1);
@@ -83,16 +85,22 @@ static void checkHeap(bool afterWrite){
   const uint32_t now = millis();
   ledger.minHeap = min(ledger.minHeap, heap);
   ledger.minBlock = min(ledger.minBlock, block);
-  webGuard.sample(heap, block, now);
-  if(now - webGuard.poll.since >= 30000){
-    if(!webGuard.poll.low) ledger.clear(Ledger::HeapHeld);
-    else if(!ledger.held(Ledger::HeapHeld)) return restart(Heap);
+  webGuard.observe(heap, block, now);
+  const auto& critical = webGuard.critical;
+  const auto& ota = webGuard.ota;
+  // Warm boots cannot replenish either budget. Require a full day of
+  // observed recovery for that cause, without depending on wall time.
+  constexpr uint32_t day = 24 * 60 * Progress::minute;
+  if(ledger.phase == Healthy && progress.healthy()){
+    if(!critical.low && now - critical.since >= Progress::healthyInterval)
+      ledger.rearm(Heap, now - critical.since >= day);
+    if(!ota.low && now - ota.since >= 30 * Progress::minute)
+      ledger.rearm(Fragmentation, now - ota.since >= day);
   }
-  if(now - webGuard.ota.since >= 30 * Progress::minute){
-    if(!webGuard.ota.low) ledger.clear(Ledger::FragmentHeld);
-    else if(afterWrite && !webGuard.poll.shed && !ledger.held(Ledger::FragmentHeld))
-      restart(Fragmentation);
-  }
+  if(critical.low && now - critical.since >= 30000 && !ledger.held(Ledger::HeapHeld))
+    return restart(Heap);
+  if(afterWrite && ota.low && now - ota.since >= 30 * Progress::minute &&
+     !critical.shed && !ledger.held(Ledger::FragmentHeld)) restart(Fragmentation);
 }
 
 void recorded(){
@@ -141,8 +149,12 @@ bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
 
 void restart(Tag tag){
   if(restarting) return;
+  const bool fromSys = tag == DataStall || tag == Supervisor;
+  // Don't inhibit the supervisor or publish an intent while SD can stall.
+  // OTA synced before arming eboot; once committed it must finish rebooting.
+  if(!fromSys && !IotaLog::syncAll() && tag != Update) return;
+  if(restarting) return;
   restarting = true;                     // a SYS timer can run during ESP.restart()'s suspend
-  bool fromSys = tag == DataStall || tag == Supervisor;
   ledger.intent = tag;
   save();
   // ESP.restart() calls esp_suspend() after system_restart(). SYS callbacks must return instead.

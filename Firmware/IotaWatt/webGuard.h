@@ -69,14 +69,23 @@ struct WebGuard {
   uint32_t refusedFast = 0;
   uint32_t lastLogMs = 0;
   bool     logged = false;
-  WebGate heavy, poll, ota;
+  WebGate heavy, poll, critical, ota;
   uint32_t lastSample = 0;
-  void sample(uint32_t heap, uint32_t block, uint32_t now){
+  static bool pollOK(uint32_t heap, uint32_t block){
+    return heap >= WEB_GUARD_MIN_HEAP && block >= WEB_GUARD_POLL_BLOCK;
+  }
+  // Dispatch and requests share pressure evidence, not admission hysteresis.
+  // An uploader dip between requests must not start a three-second poll ban.
+  void observe(uint32_t heap, uint32_t block, uint32_t now){
     // Don't bridge an unobserved interval (e.g. a long synchronous handler).
-    if(now - lastSample > 10000) poll.sampled = ota.sampled = false;
+    if(now - lastSample > 10000) critical.sampled = ota.sampled = false;
     lastSample = now;
     ota.sample(block >= 8192, now);
-    poll.sample(heap >= WEB_GUARD_MIN_HEAP && block >= WEB_GUARD_POLL_BLOCK, now);
+    critical.sample(pollOK(heap, block), now);
+  }
+  void sample(uint32_t heap, uint32_t block, uint32_t now){
+    observe(heap, block, now);
+    poll.sample(pollOK(heap, block), now);
     heavy.sample(heap >= WEB_GUARD_HEAVY_HEAP && block >= WEB_GUARD_MIN_BLOCK, now);
   }
 };

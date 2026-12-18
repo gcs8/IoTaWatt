@@ -61,13 +61,26 @@ struct Ledger {
     return failures ? 30U << (failures - 1) : 30;
   }
 
-  // Schema 1: three saturating byte counters and recovery latches. The high
+  // Schema 1: four saturating byte counters and recovery latches. The high
   // byte of each word stays zero: they can never mimic an OTA checksum pair.
   enum Flag : uint32_t { ScriptFault = 1, HeapHeld = 2, FragmentHeld = 4 };
   bool updatePair() const { return reserved[0] == ~reserved[1]; }
   uint8_t restarts(Tag tag) const {
-    if(tag < DataStall || tag > Http || updatePair()) return 0;
+    if(updatePair()) return 0;
+    if(tag == Fragmentation) return reserved[1] >> 8;
+    if(tag < DataStall || tag > Http) return 0;
     return reserved[0] >> (8 * (tag - DataStall));
+  }
+  static constexpr uint8_t restartLimit = 3;
+  // Bit mask for status and metrics. Independent of the crash recovery tier.
+  uint8_t pressureDegraded() const {
+    return (restarts(Heap) >= restartLimit ? 1 : 0) |
+           (restarts(Fragmentation) >= restartLimit ? 2 : 0);
+  }
+  void rearm(Tag cause, bool recoveredDay){
+    // Heap and Fragmentation each occupy byte 1 of their respective word.
+    if(recoveredDay) reserved[cause == Heap ? 0 : 1] &= ~(0xffU << 8);
+    if(restarts(cause) < restartLimit) clear(cause == Heap ? HeapHeld : FragmentHeld);
   }
   bool held(Flag flag) const { return !updatePair() && (reserved[1] & flag); }
   void clear(Flag flag){ reserved[1] &= ~flag; }
@@ -92,7 +105,10 @@ struct Ledger {
     if(lastTag >= DataStall && lastTag <= Http && restarts(lastTag) != UINT8_MAX)
       reserved[0] += 1U << (8 * (lastTag - DataStall));
     if(lastTag == Heap) reserved[1] |= HeapHeld;
-    if(lastTag == Fragmentation) reserved[1] |= FragmentHeld;
+    if(lastTag == Fragmentation){
+      reserved[1] |= FragmentHeld;
+      if(restarts(Fragmentation) != UINT8_MAX) reserved[1] += 1U << 8;
+    }
     bool fault = reset == HardwareWDT || reset == Exception || reset == SoftWDT ||
                  (reset == Software && (lastTag == None || lastTag == Supervisor));
     if(known && fault){
@@ -119,6 +135,7 @@ struct Progress {
   uint64_t since, dispatched, written;
   bool tracking, haveRecord, logPending;
   static constexpr uint32_t minute = 60000;
+  static constexpr uint32_t healthyInterval = 10 * minute;
   static constexpr uint32_t recent = 30000;     // normally one record every five seconds
 
   void record(uint64_t now){
@@ -141,6 +158,8 @@ struct Progress {
     tracking = false;
   }
 
+  bool healthy() const { return tracking && dispatched - since >= healthyInterval; }
+
   bool dispatch(Ledger& state, uint64_t now){
     if(now - dispatched > recent) tracking = false;
     dispatched = now;
@@ -154,7 +173,7 @@ struct Progress {
     }
     uint64_t elapsed = now - since;
     bool changed = false;
-    if(state.phase == Probation && elapsed >= 10 * minute){
+    if(state.phase == Probation && elapsed >= healthyInterval){
       state.phase = Healthy;
       state.streak = 0;
       changed = true;

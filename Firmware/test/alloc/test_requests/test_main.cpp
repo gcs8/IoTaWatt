@@ -173,7 +173,8 @@ static void test_heap_pressure_after_shedding(){
     }
     for(int i = 0; i < 16; i += 2) free(blocks[i]);
     for(int i = 0; i < 30; i++) sample(); // 29 s across wrap, >15 KiB free
-    shed = webGuard.poll.shed && webGuard.heavy.shed;
+    shed = webGuardCheck(webGuard, webPoll, ESP.freeHeap, millis(), 0, false, ESP.maxBlock) == webGuardLowHeap
+        && webGuard.heavy.shed;
     free(blocks[1]);                     // coalesce for one good sample
     sample();
     transient = ESP.restarts;

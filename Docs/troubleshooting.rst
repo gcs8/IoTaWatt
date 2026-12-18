@@ -84,9 +84,17 @@ separate restart counts. They neither add to the streak nor fail a trial.
 The web server sheds load before a low-memory restart. Free heap below 6,000
 bytes or a largest free block below 2,048 bytes must persist for 30 seconds
 (restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
-the unit can instead restart just after a successful data log write to restore
-update headroom (tag 9). Each policy waits for an equally long recovery before
-it can trigger again, so persistent pressure alone cannot cause a reboot loop.
+the unit can instead restart after a data log write to restore update headroom
+(tag 9). Planned restarts sync all open logs first. Watchdog and supervisor
+resets cannot wait for SD access.
+
+After a restart, the same policy requires ten minutes of healthy dispatch and
+logging plus continuous recovery above its floor (ten minutes for heap,
+30 minutes for update headroom). Three restarts for either cause disable that
+policy. The unit keeps running and reports ``pressure_degraded`` in status
+and metrics. A full day of good samples for that cause resets its budget once
+dispatch and logging are healthy. Power-on or a replacement image starts a
+fresh budget. These limits do not disable the supervisor or watchdogs.
 
 * **Tier 0 (Normal).** All services enabled. Ten minutes of continuous healthy
   progress clears the crash streak.

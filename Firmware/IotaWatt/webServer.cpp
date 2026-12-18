@@ -1443,6 +1443,7 @@ static void handleMetrics(){
   X("uptime_seconds", "Time since boot.", monotonicMillis()/1000) \
   X("reset_reason", "SDK reset code.", boot.reason) \
   X("crash_streak", "Crash streak.", boot.streak) \
+  X("pressure_degraded", "Restart cap: heap 1, fragmentation 2, both 3.", boot.pressureDegraded()) \
   X("tier", "Recovery tier.", uint8_t(boot.tier)) \
   X("heap_free_bytes", "Free heap.", int32_t(heap)) \
   X("min_heap_bytes", "Boot heap minimum.", int32_t(boot.minHeap)) \
@@ -1573,6 +1574,7 @@ void handleStatus(){
     out.field(F("safe_mode"), Boot::ledger.tier != Boot::Normal);
     out.field(F("tier"), uint8_t(Boot::ledger.tier));
     out.field(F("crash_streak"), Boot::ledger.streak);
+    out.field(F("pressure_degraded"), Boot::ledger.pressureDegraded());
     emitBootStats(out, Boot::ledger);
     if(Boot::previous.magic){
       out.object(F("previous_boot"));
@@ -1807,7 +1809,7 @@ void handleCommand(){
     server.send(200, txtPlain_P, F("ok"));
     log("Restart command received.");
     delay(500);
-    Boot::restart(Boot::Admin);
+    return Boot::restart(Boot::Admin);
   }
   if(server.hasArg(F("vtphase"))){
     trace(T_WEB,4); 
@@ -2173,8 +2175,10 @@ static void installStaged(const String& path, OTA::Intent::Source source, uint32
   OTA::Intent result{};
   String error;
   int code = 400;
-  if(file && !file.isDirectory() && (source == OTA::Intent::SDCard || file.size() == expected))
-    code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result,error);
+  if(file && !file.isDirectory() && (source == OTA::Intent::SDCard || file.size() == expected)){
+    if(!IotaLog::syncAll()) error = F("Log sync failed");
+    else code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result,error);
+  }
   if(file) file.close();
   if(source != OTA::Intent::SDCard) sdRemove(path);
   if(error.length()) return returnFail(error,400);

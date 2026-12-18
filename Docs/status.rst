@@ -62,7 +62,8 @@ telemetry:
   awaiting retry), and ``log_age_s`` (seconds since last successful log write).
 * **Network.** ``wifi_restarts`` (radio restart attempts since boot).
 * **Reset recovery.** ``safe_mode``, ``tier`` (0 Normal, 1 Restricted, 2 Query
-  trial, 3 Uploader trial), ``crash_streak``, ``reset_reason``,
+  trial, 3 Uploader trial), ``crash_streak``, ``pressure_degraded`` (restart
+  limit reached: 0 neither, 1 heap, 2 fragmentation, 3 both), ``reset_reason``,
   ``restart_tag``, ``prior_trace``, and ``previous_boot`` (present after a
   valid warm boot).
 * **Update trust.** ``update_mode`` (``signed``, ``pinned``, ``unsigned``, or
