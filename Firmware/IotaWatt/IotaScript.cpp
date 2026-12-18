@@ -393,7 +393,10 @@ double Script::runInput(uint8_t input, IotaLogRecord* oldRec, IotaLogRecord* new
 }
 
 double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
-  return evaluate(_tokens, oldRec, newRec, Units);
+  trace(T_Script, T_ScriptRun);
+  double result = evaluate(_tokens, oldRec, newRec, Units);
+  trace(T_Script, T_ScriptDone);
+  return result;
 }
 
 double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
@@ -606,7 +609,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
 
       case tokenIntegration:
       {
-        trace(T_Script, 30);
+        trace(T_Script, T_ScriptRun);
         int index = tokenDetail;
         Script *integration = integrations->first();
         while (index && integration)
@@ -616,7 +619,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         }
         if (!integration)
         {
-          trace(T_Script, 31);  
+          trace(T_Script, T_ScriptRun);
           return 0;
         }
         integrator *_integrator = (integrator *)(integration->getParm());
@@ -624,9 +627,9 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
 
         // Get integrated value
 
-        trace(T_Script, 30);
+        trace(T_Script, T_ScriptRun);
         operand = _integrator->run(oldRec, newRec, Units, method);
-        trace(T_Script, 30);
+        trace(T_Script, T_ScriptRun);
         break;
       }
     } // switch (tokenType)

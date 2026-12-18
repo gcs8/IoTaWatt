@@ -397,16 +397,7 @@ uint32_t WiFiService(struct serviceBlock*) {
   trace(T_WiFi,0);
   pollStation(monotonicMillis() / 1000);
 
-    // Check for degraded heap.
-
-  trace(T_WiFi,10);
-  if(ESP.getFreeHeap() < 7000){
-    trace(T_WiFi,10);
-    log("Heap memory has degraded below safe minimum, restarting.");
-    Boot::restart(Boot::Heap);
-  }
-
-      // Check for expired HTTP request.
+  // Boot::dispatched now handles heap pressure. Check for expired HTTP requests.
 
   trace(T_WiFi,20);
   for(int i=0; i<HTTPrequestMax; i++){

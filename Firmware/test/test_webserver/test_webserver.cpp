@@ -166,6 +166,11 @@ static void test_metrics_stream_and_access(){
   char* old = chans[1]->_name;
   std::string label = std::string(1050,'x') + "\"\\\nload\xff\xe9";
   chans[1]->_name = label.data();
+  Boot::begin(Boot::PowerOn, "test");
+  for(int i = 0; i < 3; ++i){
+    Boot::restart(Boot::Fragmentation);
+    Boot::begin(Boot::Software, "test");
+  }
   sampleAttempts = uint64_t(UINT32_MAX) + 1;
   statRecord.accum1[0] = 120.5; statRecord.accum1[1] = 912; statRecord.accum1[2] = 1.4;
   TEST_ASSERT_EQUAL(200,get());
@@ -175,6 +180,7 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(server.client().writes > server.content.size()/256 && server.client().finalChunk);
   TEST_ASSERT_TRUE(server.responses.back().type == "text/plain; version=0.0.4; charset=utf-8");
   TEST_ASSERT_TRUE(validMetrics(server.content));
+  TEST_ASSERT_TRUE(server.content.find("steadfast_pressure_degraded 2\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sample_attempts_total 4294967296\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_age_seconds NaN\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
@@ -183,6 +189,9 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_EQUAL(200,get(2));
   TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
   ESP.freeHeap = 40000; hostAdminResult = true; webGuard = {};
+  request({{"stats", ""}}); server._uri = "/status"; handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["stats"]["pressure_degraded"] == 2);
+  Boot::begin(Boot::PowerOn, "test");
   metricsAccess() = MetricsAccess::Off;
 }
 
@@ -285,7 +294,12 @@ static void test_previous_boot_stats(){
 }
 
 static void test_recovery_routes(){
-  Boot::ledger.tier = Boot::Restricted;
+  statRecord.accum1[1] = 900;
+  statRecord.accum1[2] = 0;
+  Boot::begin(Boot::PowerOn, "test");
+  for(unsigned i = 0; i < 32; ++i) RTC_USER_MEM[96 + i] = i;
+  RTC_USER_MEM[127] |= (T_Script << 8) | (T_ScriptDone << 16);
+  for(int i = 0; i < 3; ++i) Boot::begin(Boot::Exception, "test");
   for(auto path : {"/query", "/feed/data.json", "/feed/list.json", "/data.csv"}){
     request({{"download", "yes"}}); server._uri = path; handleRequest();
     TEST_ASSERT_EQUAL_INT(503, server.responses.at(0).code);
@@ -296,6 +310,21 @@ static void test_recovery_routes(){
   TEST_ASSERT_TRUE(d["stats"]["safe_mode"].as<bool>());
   TEST_ASSERT_EQUAL_INT(3, d["inputs"].size());
   TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
+  TEST_ASSERT_TRUE(d["outputs"][0]["value"] == 900);
+  for(int parse : {5, 30}){
+    RTC_USER_MEM[127] = 31 | (T_Script << 8) | (parse << 16);
+    Boot::begin(Boot::Exception, "test");
+    TEST_ASSERT_FALSE(Boot::ledger.suppressOutputs());
+  }
+  // A fault *during* evaluation, then an unrelated warm boot, must not
+  // execute the script again until a trial. Ring wraps at slot 31.
+  RTC_USER_MEM[127] = 31 | (T_Script << 8) | (T_ScriptRun << 16);
+  Boot::begin(Boot::SoftWDT, "test");
+  RTC_USER_MEM[127] = 31;
+  Boot::begin(Boot::External, "test");
+  request({{"outputs", ""}}); server._uri = "/status"; handleRequest();
+  d = lastJson();
+  TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
   TEST_ASSERT_TRUE(d["outputs"][0]["value"].isNull());
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
   TEST_ASSERT_EQUAL_INT(403, server.responses.at(0).code);
@@ -304,6 +333,8 @@ static void test_recovery_routes(){
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
   TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
   TEST_ASSERT_EQUAL_UINT(Boot::QueryTrial, Boot::ledger.tier);
+  request({{"outputs", ""}}); server._uri = "/status"; handleRequest();
+  TEST_ASSERT_TRUE(lastJson()["outputs"][0]["value"] == 900);
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   Boot::ledger.tier = Boot::Normal;
   hasSD = false;
@@ -733,6 +764,14 @@ static void test_command(void){
   request({{"restart", ""}}); handleCommand();
   TEST_ASSERT_EQUAL_STRING("ok", server.responses.front().body.c_str());
   TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
+  Boot::begin(Boot::Software, "test");
+  auto disk = SD.data(IOTA_CURRENT_LOG_PATH);
+  disk->failSync = true;
+  request({{"restart", ""}}); server._uri = "/command"; handleRequest();
+  disk->failSync = false;
+  TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+  TEST_ASSERT_NOT_NULL(strstr(server.responses.front().body.c_str(), "sync failed"));
+  TEST_ASSERT_EQUAL_INT(2, ESP.restarts);
   request({{"disconnect", ""}}); handleCommand();
   TEST_ASSERT_EQUAL_INT(1, WiFi.disconnects);
   request({{"deletelog", "neither"}}); handleCommand();

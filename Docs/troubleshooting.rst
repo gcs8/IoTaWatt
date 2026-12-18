@@ -76,16 +76,37 @@ Safe mode after recurring resets
 
 Watchdog and exception resets log the reset reason and trace and resume booting
 instead of halting. Two CRC-protected 64-byte RTC boot-ledger slots track
-failed boots and recovery tiers:
+crash streaks and recovery tiers. Exceptions, hardware and software watchdog
+resets, supervisor restarts and unplanned software restarts count as crashes.
+A stalled data log, sustained heap pressure and stuck HTTP requests have
+separate restart counts. They neither add to the streak nor fail a trial.
+
+The web server sheds load before a low-memory restart. Free heap below 6,000
+bytes or a largest free block below 2,048 bytes must persist for 30 seconds
+(restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
+the unit can instead restart after a data log write to restore update headroom
+(tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
+wait for a failed sync, for up to 60 seconds while pressure persists. Other
+planned restarts proceed even if the last record cannot be saved. Watchdog
+and supervisor resets never access the card.
+
+After a restart, the same policy requires ten minutes of healthy dispatch and
+logging plus continuous recovery above its floor (ten minutes for heap,
+30 minutes for update headroom). Three restarts for either cause disable that
+policy. The unit keeps running and reports ``pressure_degraded`` in status
+and metrics. A full day of good samples for that cause resets its budget once
+dispatch and logging are healthy. Power-on or a replacement image starts a
+fresh budget. These limits do not disable the supervisor or watchdogs.
 
 * **Tier 0 (Normal).** All services enabled. Ten minutes of continuous healthy
   progress clears the crash streak.
-* **Tier 1 (Restricted).** Entered after three consecutive failed boots.
+* **Tier 1 (Restricted).** Entered after three crashes without recovery.
   Sampling, logging (if healthy), Wi-Fi/time recovery, embedded status/admin
   pages, and signed firmware updates stay available. Uploaders pause (still
   honoring stop/remove), ``/query`` and ``/feed/*`` return HTTP 503 with
-  ``Retry-After``, and ``/status?outputs`` retains output names and units with
-  ``null`` values.
+  ``Retry-After``, and ``/status?outputs`` continues to report values unless
+  the reset trace points to a script fault. In that case only the values
+  become ``null`` until the query trial.
 * **Tier 2 (Query trial).** Entered automatically after 30 healthy minutes in
   Restricted mode. Re-enables queries for a 10-minute trial.
 * **Tier 3 (Uploader trial).** Entered after 10 healthy minutes in tier 2.
@@ -147,11 +168,14 @@ HTTP 503 ("Busy, try again shortly")
 The firmware answers HTTP 503 with ``Retry-After`` instead of exhausting heap
 or returning corrupted data:
 
-* **Memory admission.** Above the 6,000 B absolute heap floor, light
+* **Memory admission.** Above the 6,000 B heap floor, light
   ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
   largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
   listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-  block. Admission reopens after 3 seconds above those thresholds.
+  block. Admission reopens after 3 seconds above those thresholds. If either
+  restart cap is reached, bare ``/status`` and ``/status?stats=yes`` still
+  return just ``stats.pressure_degraded`` during memory refusal. Login and
+  rate limits still apply.
 * **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
   refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
 * **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503

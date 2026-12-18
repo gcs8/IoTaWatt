@@ -27,7 +27,7 @@ static uint8_t* adminH1;
 namespace Boot {
   Ledger ledger;
   static int resets;
-  void restart(Tag tag){ ledger.intent = tag; resets++; }
+  void restart(Tag tag, void (*)(bool)){ ledger.intent = tag; resets++; }
 }
 static struct { int getFreeHeap(){ return 24000; } int getChipId(){ return 42; } } ESP;
 static struct Discovery {

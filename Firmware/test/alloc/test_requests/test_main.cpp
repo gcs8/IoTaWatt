@@ -143,6 +143,61 @@ static void test_fragmentation_sheds_heavy_requests(){
 #endif
 }
 
+static void test_heap_pressure_after_shedding(){
+#ifdef IOTA_TEST_UMM
+  hostMillis = UINT32_MAX - 15000;
+  ESP.restarts = 0;
+  Boot::begin(Boot::PowerOn, "test");
+  unsigned transient, early;
+  bool shed;
+  bool complete = true;
+  Alloc::Counter samples;
+  {
+    Alloc::Arena heap;
+    auto sample = [&](){
+      ESP.freeHeap = heap.freeBytes();
+      ESP.maxBlock = heap.maxBlock();
+      hostMillis += 1000;
+      Alloc::Scope count(samples);
+      Boot::dispatched();
+    };
+    void* burst = malloc(25000);
+    complete = burst && heap.freeBytes() < 6000 && heap.maxBlock() > 2048;
+    sample();
+    free(burst);
+    sample();
+    void* blocks[16];
+    for(auto& p : blocks){
+      p = malloc(1900);
+      if(!p) complete = false;
+    }
+    for(int i = 0; i < 16; i += 2) free(blocks[i]);
+    for(int i = 0; i < 30; i++) sample(); // 29 s across wrap, >15 KiB free
+    shed = webGuardCheck(webGuard, webPoll, ESP.freeHeap, millis(), 0, false, ESP.maxBlock) == webGuardLowHeap
+        && webGuard.heavy.shed;
+    free(blocks[1]);                     // coalesce for one good sample
+    sample();
+    transient = ESP.restarts;
+    blocks[1] = malloc(5700);            // consume the coalesced extent
+    complete &= blocks[1] && heap.maxBlock() < 2048 && heap.freeBytes() > 6000;
+    for(int i = 0; i < 30; i++) sample();
+    early = ESP.restarts;
+    sample();
+    for(int i = 1; i < 16; i += 2) free(blocks[i]);
+    ESP.freeHeap = ESP.maxBlock = heap.maxBlock();
+  }
+  TEST_ASSERT_TRUE(complete);
+  TEST_ASSERT_TRUE(shed);
+  TEST_ASSERT_EQUAL(0, samples.total);
+  TEST_ASSERT_EQUAL(0, transient);
+  TEST_ASSERT_EQUAL(0, early);
+  TEST_ASSERT_EQUAL(1, ESP.restarts);
+  TEST_ASSERT_EQUAL(Boot::Heap, Boot::ledger.intent);
+#else
+  TEST_IGNORE_MESSAGE("Build core3 first for the pinned UMM arena");
+#endif
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_feed_busy_and_recovery);
@@ -150,5 +205,6 @@ int main(){
   RUN_TEST(test_realloc_failure_keeps_ownership);
   RUN_TEST(test_oom_panic_is_not_a_null_return);
   RUN_TEST(test_fragmentation_sheds_heavy_requests);
+  RUN_TEST(test_heap_pressure_after_shedding);
   return UNITY_END();
 }
