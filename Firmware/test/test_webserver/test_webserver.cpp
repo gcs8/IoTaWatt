@@ -2432,7 +2432,13 @@ static void test_xfer_admission(){
   TEST_ASSERT_EQUAL(1,hostDecides);
   TEST_ASSERT_TRUE(Xfer::busy());
   checkLanStatus(); // a stalled body does not own the web server
-  hostMillis += 5000;
+  hostMillis += 4999;
+  Xfer::session->client.received = "x"; // one byte restarts the entire idle window
+  Xfer::poll(micros()+4000,nullptr);
+  hostMillis += 4999;
+  Xfer::poll(micros()+4000,nullptr);
+  TEST_ASSERT_TRUE(Xfer::busy());
+  ++hostMillis; // the empty poll above must not count as progress
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_FALSE(Xfer::busy());
   c.gone = true; // no more inbound bytes; a half-closed peer can still read
