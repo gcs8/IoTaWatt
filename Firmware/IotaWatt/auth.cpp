@@ -492,9 +492,11 @@ static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
       if(authLogged == authLegacyUnreadable) return authDamaged;
       return authLogged == authSlotUnreadable ? authLost : authLoaded;
     case Choice::A: case Choice::B:
+      // Classification already verified the generation and CRC. Keep that
+      // evidence even if the second read cannot allocate the payload.
+      gen = slots.slot(choice == Choice::A ? 0 : 1).generation;
       if(!slots.read(choice == Choice::A ? 0 : 1, contents))
         return slots.ioError ? authSlotUnreadable : authDamaged;
-      gen = slots.slot(choice == Choice::A ? 0 : 1).generation;
       return authLoaded;
     case Choice::Migrate:
       // Never revive a stale auth.txt if the previously seen slots disappear.
@@ -561,11 +563,11 @@ static authLoad readPasswords(bool card){
   // CRC-valid generations only. An allocation failure is not evidence of
   // damage: never choose an older (possibly disabled) policy on OOM.
   const uint32_t flashGen = mirror.generation();
-  if(gen && flashGen && !mirror.current(data,gen))
+  if(gen && flashGen && (gen != flashGen || (result == authLoaded && !mirror.current(data,gen))))
     log("Auth: SD and flash differ (generations %u and %u).", unsigned(gen), unsigned(flashGen));
   const bool haveSD = result == authLoaded && (gen || data.length());
   if(haveSD && gen >= flashGen) result = installPasswords(data,!gen);
-  if(flashGen && (flashGen > gen || result == authDamaged || !haveSD)){
+  if(flashGen > gen || (flashGen && flashGen == gen && (result == authDamaged || !haveSD))){
     String flash;
     if(!mirror.read(flash)) return authSlotUnreadable;
     authLoad loaded = installPasswords(flash,false);

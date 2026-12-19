@@ -683,6 +683,23 @@ static void test_flash_cuts_without_sd(){
   }
 }
 
+static void test_newer_card_oom(){
+  TEST_ASSERT_TRUE(authSavePwds()); // generation 2: explicitly disabled
+  setPw(1);
+  // SD generation 3 published, but the flash commit word was not written.
+  hostFlashFailWrite = AuthMirror::B;
+  bool failed = false;
+  TEST_ASSERT_TRUE(authSavePwds(&failed));
+  hostFlashFailWrite = 0;
+  TEST_ASSERT_TRUE(failed);
+  TEST_ASSERT_EQUAL_UINT(2,AuthMirror::Pair().generation());
+  String::failConcat = 0; // the SD payload cannot be materialized after CRC verification
+  TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+}
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
@@ -703,5 +720,6 @@ int main(int, char**){
   RUN_TEST(test_power_cuts);
   RUN_TEST(test_mirror_reconcile);
   RUN_TEST(test_flash_cuts_without_sd);
+  RUN_TEST(test_newer_card_oom);
   return UNITY_END();
 }
