@@ -209,6 +209,81 @@ python3 -m venv .venv-docs
 .venv-docs/bin/sphinx-build -W --keep-going -b html Docs _build/html
 ```
 
+## Importing disposable copies of logs on a bench board
+
+`pio run -e core3_xfer` (80 MHz) and `pio run -e core3_xfer_160` (160 MHz) are
+**lab-only builds**. They require a real SD card. Do not distribute or sign them.
+The release builds have no transfer handler and always use the original logs.
+**Set an admin password first.** The station-only `/xfer/*` routes require
+admin Digest authentication, including status and activation. Without a
+configured admin password they refuse access (403), even if Files is open.
+Use an isolated, trusted network. Digest does not encrypt the data.
+
+Use one connection per request. Send the request line and complete headers
+(up to 1024 bytes after the line) together, including `X-IotaWatt-Request: 1`.
+The hook rejects incomplete headers immediately, before handing off a socket.
+No pipelining, chunked encoding or `Expect: 100-continue`. Authenticate before
+streaming a large body. One admitted transfer shares the heavy request budget
+with queries; the server still handles other requests. On 503 wait at least a
+second. No progress for 5 seconds times out. Cold seeks count as progress.
+
+Sampling and due services run first. With a signal, the loop checks the next
+crossing before each step and processes at most one sector per I/O or hash
+step. A single synchronous SD operation can still overrun the sampling window.
+Only when all active inputs report no voltage does the loop use up to 4096 bytes
+per step and space its probes 200 ms apart. Other results restore normal cadence.
+
+1. Choose `test` (scratch), `current` or `history`. No user-supplied SD paths.
+   `GET /xfer/test` opens or creates the slot and returns JSON including `size`
+   in bytes. The other slots use the same protocol. Offsets and lengths must
+   align to 256-byte records, including the last half sector. Maximum file size:
+   2,147,483,392 bytes. Never pad a log to make it fit.
+2. `PUT /xfer/test/0` appends raw bytes. Replace `0` with the exact current
+   length. Supply `Content-Length`, a positive multiple of 256 up to 8388608.
+   An optional `X-IotaWatt-SHA256` checks the incoming bytes, not the SD card.
+   A 422 does not roll back the append. Only GET readback counts for activation.
+   Check HTTP 200 and the new `size`. A stale offset returns 409. Short writes,
+   sync and close failures are errors. On a disconnect or ambiguous result,
+   re-read the length and check the existing prefix against the source before
+   resuming. Do not assume the last request committed all or none of its bytes.
+3. `GET /xfer/test/0/1048576` hashes that offset and byte count **from SD**.
+   Use the same alignment and chunk limits. Send `X-IotaWatt-SHA256` with
+   the expected lowercase hex digest of this range. Require 200 and the same
+   `sha256` in the reply. A mismatch returns 422. Replies also report session
+   minimum free `heap`, cumulative `writeUs`, `readUs`, `hashUs`, maximum
+   single block `maxWriteUs`, and final `syncUs`. An unaligned tail or failed
+   verification requires inspection; `POST /xfer/test/discard` removes only that staging
+   file. Never discard a slot containing the only copy.
+4. **Optional, destructive to the staged copies:** verify both final lengths
+   against the source and check every range of both logs in order from zero,
+   with the expected digest header, in the same boot. `POST /xfer/activate`
+   seals the pair. This proves byte identity, not valid log structure or
+   compatible configuration. Use matching logs from the same device and time.
+   Restart deliberately. Check `GET /xfer/test` for `active: 1`, then check
+   `/status?stats=1&datalogs=1` for healthy logging and the expected bounds.
+
+Activation changes one selector, not four FAT directory entries. On boot the
+normal `IotaLog::begin` path opens both `iotalog.log` and `histlog.log` under
+`/iotawatt` (absent or empty `/iotawatt/xfer/active`) or both under
+`/iotawatt/xfer` (one byte, `0x01`). Mounting does not create the selector.
+Each pair has its own `config.log` receipt and `integrations/` directory.
+Before sealing, activation removes the inactive import receipt so a new
+shifted upstream Current can infer its origin. It refuses activation (409)
+if `/iotawatt/xfer/integrations` remains from a previous import. Archive that
+directory off the card before reusing the slots. The original receipt and
+integration logs stay in place, including during imported log rotation.
+
+A power cut during commit can leave either selection. An unreadable or invalid
+selector blocks mounting. The serial log names `/iotawatt/xfer/active` once
+per failure episode. When HTTP access is available, `/status?stats=1` shows
+`stats.xfer_selector_error` until a successful selector read. If locked out,
+inspect the card offline with the board powered down.
+This does not protect against FAT or media damage. If the activation response
+is lost, reboot to resolve it.
+Sealed log slots cannot be discarded or appended through the transfer API.
+The lab firmware continues to use the selected pair on later boots. Returning
+to release firmware switches back to the original logs, not the imported pair.
+
 ## License and third-party notices
 
 This firmware is licensed under the GNU General Public License v3 ([LICENSE](LICENSE)), matching upstream IoTaWatt and IoTaWatt Reimagined. Bundled libraries and web assets keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

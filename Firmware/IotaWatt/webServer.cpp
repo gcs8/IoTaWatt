@@ -10,6 +10,7 @@
 #endif
 #include "webGuard.h"
 #include "unixSeconds.h"
+#include "liveLogs.h"
 #include "monotonic.h"
 #include "logRotation.h"
 #include "wifiSwitch.h"
@@ -260,10 +261,13 @@ struct WebListener : WiFiServer {
   static tcp_pcb*& pcb(WiFiServer& s){ return s.*&WebListener::_listen_pcb; }
 };
 struct WebConnection : WiFiClient {
-  static uint8_t index(WiFiClient& c){
+  static tcp_pcb* pcb(WiFiClient& c){
     auto ctx = c.*&WebConnection::_client;
-    auto pcb = ctx ? ctx->getPCB() : nullptr;
-    return pcb ? pcb->netif_idx : NETIF_NO_INDEX;
+    return ctx ? ctx->getPCB() : nullptr;
+  }
+  static uint8_t index(WiFiClient& c){
+    auto p = pcb(c);
+    return p ? p->netif_idx : NETIF_NO_INDEX;
   }
 };
 static tcp_pcb* setupListener;
@@ -478,6 +482,9 @@ webHeaders webPeekHeaders(const char* block, size_t len){
   h.length = end;
   size_t line = 0;
   bool seenContentLength = false;
+#ifdef IOTAWATT_XFER
+  bool seenConfirmation = false;
+#endif
   while(line + 2 < end){
     size_t eol = line;
     while(eol + 1 < end && ! (block[eol] == '\r' && block[eol+1] == '\n')) eol++;
@@ -504,6 +511,9 @@ webHeaders webPeekHeaders(const char* block, size_t len){
           }
           parsed = parsed * 10u + d;
         }
+#ifdef IOTAWATT_XFER
+        if(seenContentLength || v == vEnd) h.ambiguous = true;
+#endif
         if(seenContentLength && parsed != h.contentLength) h.contentLength = UINT32_MAX;
         else h.contentLength = parsed;
         seenContentLength = true;
@@ -517,6 +527,23 @@ webHeaders webPeekHeaders(const char* block, size_t len){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
         h.chunked = webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
+#ifdef IOTAWATT_XFER
+        h.ambiguous = true;
+      }
+      else if(nameLen == 18 && !strncasecmp_P(name, PSTR("X-IotaWatt-Request"), 18)){
+        if(seenConfirmation) h.ambiguous = true;
+        seenConfirmation = true;
+        h.confirmed = webHeaderValue(block, colon + 1, eol) == F("1");
+      }
+      else if(nameLen == 17 && !strncasecmp_P(name, PSTR("X-IotaWatt-SHA256"), 17)){
+        if(h.expected.length()) h.ambiguous = true;
+        h.expected = webHeaderValue(block, colon + 1, eol);
+        if(h.expected.length() != 64) h.ambiguous = true;
+        for(unsigned i=0; i<h.expected.length(); ++i){
+          char c = h.expected[i];
+          if(!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) h.ambiguous = true;
+        }
+#endif
       }
     }
     line = eol + 2;
@@ -569,6 +596,9 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   return webEarlyContinue;
 }
 
+#ifdef IOTAWATT_XFER
+#include "xfer.h"
+#endif
 #ifdef CORE_3_0
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
@@ -583,6 +613,14 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
             !uint32_t(client->localIP()) || client->localIP() != WiFi.localIP()){
     return ESP8266WebServer::CLIENT_MUST_STOP;
   }
+#ifdef IOTAWATT_XFER
+  if(url.startsWith(F("/xfer/"))){
+    int code = ingress == STATION_IF + 1 ? Xfer::take(method,url,*client) : 403;
+    if(!code) return ESP8266WebServer::CLIENT_IS_GIVEN;
+    Xfer::reply(*client,code);
+    return ESP8266WebServer::CLIENT_MUST_STOP;
+  }
+#endif
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
                                         (uint32_t)client->remoteIP(), headerLength);
@@ -628,6 +666,9 @@ static String contentType(const String& path, const String& fallback){
 }
 
 static bool protectedSettings(const String& lower){
+#ifdef IOTAWATT_XFER
+  if(lower == F(IMPORT_DIR) || lower.startsWith(F(IMPORT_DIR "/"))) return true;
+#endif
   return lower.startsWith(F("/iotawatt/auth.")) || lower.startsWith(F("/iotawatt/config.")) ||
          lower.startsWith(F("/iotawatt/trust.")) || lower.startsWith(F("/iotawatt/update."));
 }
@@ -1584,6 +1625,9 @@ void handleStatus(){
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
     out.field(F("sd_ok"), hasSD);
+#ifdef IOTAWATT_XFER
+    out.field(F("xfer_selector_error"), Xfer::selectorError);
+#endif
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);
@@ -1885,16 +1929,16 @@ void handleCommand(){
     bool history = arg == F("history") || arg == F("both");
     if(!current && !history) return returnFail(F("Specify current, history, or both."), 400);
     if(current && history){
-      current = SD.exists(IOTA_CURRENT_LOG_PATH);
-      history = SD.exists(IOTA_HISTORY_LOG_PATH);
+      current = SD.exists(LIVE_CURRENT);
+      history = SD.exists(LIVE_HISTORY);
     }
     // Preflight both *before* retiring either writer, then check again at unlink.
-    if((current && !sdCanRemove(IOTA_CURRENT_LOG_PATH, &Current_log)) ||
-       (history && !sdCanRemove(IOTA_HISTORY_LOG_PATH, &History_log)))
+    if((current && !sdCanRemove(LIVE_CURRENT, &Current_log)) ||
+       (history && !sdCanRemove(LIVE_HISTORY, &History_log)))
       return returnFail(F("Unsafe SD delete"), 409);
     bool ok = (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
-              (!current || (sdCanRemove(IOTA_CURRENT_LOG_PATH) && SD.remove(IOTA_CURRENT_LOG_PATH) &&
-                            IotaLog::retireCurrent())) && (!history || sdRemove(IOTA_HISTORY_LOG_PATH));
+              (!current || (sdCanRemove(LIVE_CURRENT) && SD.remove(LIVE_CURRENT) &&
+                            IotaLog::retireCurrent())) && (!history || sdRemove(LIVE_HISTORY));
     if(ok) server.send(200, txtPlain_P, F("ok"));
     else returnFail(F("SD delete failed"), 409);
     delay(1000);

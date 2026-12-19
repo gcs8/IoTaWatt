@@ -19,7 +19,7 @@ class FatFile : public File {
   }
   bool open(FatFile* dir, const char* path, int flags) {
     if(!dir->isDir() || hostReadFail) return false;
-    std::string full = std::string(dir->name()) + "/" + path;
+    std::string full = dir->fullPath() + (dir->fullPath() == "/" ? "" : "/") + path;
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {

@@ -36,7 +36,7 @@ enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH
 enum HTTPUploadStatus { UPLOAD_FILE_START, UPLOAD_FILE_WRITE, UPLOAD_FILE_END, UPLOAD_FILE_ABORTED };
 struct HTTPUpload { HTTPUploadStatus status; String filename, name, type; size_t totalSize = 0, currentSize = 0; uint8_t buf[2048]; };
 struct ESP8266WebServer {
-  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE };
+  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE, CLIENT_IS_GIVEN };
   using ContentTypeFunction = void*;
 };
 struct HostClient {

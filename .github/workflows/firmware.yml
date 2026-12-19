@@ -43,7 +43,7 @@ jobs:
           PLATFORMIO_BUILD_FLAGS: -fstack-usage -fcallgraph-info
           LC_ALL: C
         run: |
-          for target in core3 core3_160; do
+          for target in core3 core3_160 core3_xfer core3_xfer_160; do
             log="$RUNNER_TEMP/$target.log"
             pio run -e "$target" 2>&1 | tee "$log"
             python3 scripts/device_check.py "$target" "$log"
@@ -52,6 +52,13 @@ jobs:
         run: pio run -e core3_bench -e core3_bench_160
       - name: Compile time-warp firmware (build only, no artifacts)
         run: pio run --project-conf test/timewarp.ini -e core3_timewarp
+      - name: Install host test dependencies
+        shell: bash
+        run: |
+          # PlatformIO clones pinned Git libraries separately for each environment.
+          # Bound and retry the fetch once, never the build or the tests.
+          install_deps() { timeout -k 10s 90s pio pkg install -e native -e native_160; }
+          install_deps || install_deps
       - name: Host unit tests (sanitizers, real core OTA finalization)
         run: |
           # The host OTA suite signs this image with a disposable test key.

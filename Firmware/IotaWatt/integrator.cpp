@@ -3,6 +3,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include "liveLogs.h"
 #include "sdDelete.h"
 #include "monotonic.h"
  
@@ -12,7 +13,12 @@
     // takes over with direct calls to create new entries at the
     // same time as datalog records, eliminating race conditions. 
 
+#ifdef IOTAWATT_XFER
+#define INT_DIRECTORY_F LIVE_INTEGRATIONS_F
+#else
 const char intDirectory_P[] PROGMEM = IOTA_INTEGRATIONS_DIR;
+#define INT_DIRECTORY_F FPSTR(intDirectory_P)
+#endif
 
 uint32_t integrator_dispatch(struct serviceBlock* serviceBlock) {
     trace(T_integrator,0);
@@ -78,7 +84,10 @@ uint32_t integrator::ioFailed(bool nonFinite, bool alreadyLogged){
 
 // Fail before opening a truncated path if a String allocation fails.
 static bool integrationPath(String& path, const char* name){
-    return path.concat(FPSTR(intDirectory_P)) && path.concat(name) && path.concat(F(".log"));
+#ifdef IOTAWATT_XFER
+    if(Xfer::imported && (strchr(name, '/') || strchr(name, '\\'))) return false;
+#endif
+    return path.concat(INT_DIRECTORY_F) && path.concat(name) && path.concat(F(".log"));
 }
 
 uint32_t integrator::handle_initialize_s(){
@@ -95,7 +104,7 @@ uint32_t integrator::handle_initialize_s(){
     // the file is only necessary when we don't already have a handle.
     if(!_log || !_log->isOpen()){
         _baseline = -1;
-        if(!SD.exists(FPSTR(intDirectory_P)) && !SD.mkdir(FPSTR(intDirectory_P))) return ioFailed();
+        if(!SD.exists(INT_DIRECTORY_F) && !SD.mkdir(INT_DIRECTORY_F)) return ioFailed();
         String filepath;
         if(!integrationPath(filepath, _name)) return ioFailed();
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);

@@ -13,6 +13,7 @@
 static Ticker supervisor;
 
 static void startSDServices(bool upstream);
+#include "liveLogs.h"
 #include "sdMount.h"
 
 void setup()

@@ -1,3 +1,4 @@
+#include "liveLogs.h"
  /**********************************************************************************************
  * dataLog is a SERVICE that posts the raw input data from the "buckets" to a file on the SDcard.
  * The IotaLog class handles the SD file work.
@@ -81,7 +82,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       
       // Clock acquisition is independent of SD and precedes consumers.
       if(!timeValid || !sampling) return 1000;
-      if(int rtc = Current_log.begin(F(IOTA_CURRENT_LOG_PATH))){
+      if(int rtc = Current_log.begin(LIVE_CURRENT_F)){
         if(!openFailed) log("dataLog: Log file open failed. %d", rtc);
         openFailed = true;
         return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
@@ -95,7 +96,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       
       if(Current_log.fileSize() == 0){
         log("dataLog: New current log created.");
-        int rc = History_log.begin(F(IOTA_HISTORY_LOG_PATH));
+        int rc = History_log.begin(LIVE_HISTORY_F);
         if(!rc && History_log.fileSize()){
           rc = History_log.readSerial(logRecord, History_log.lastSerial());
           if(!rc) log("dataLog: Last history entry: %s", datef(UTC2Local(logRecord->UNIXtime)).c_str());

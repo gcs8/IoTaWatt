@@ -1,4 +1,5 @@
 #pragma once
+#include "liveLogs.h"
 #include <memory>
 
 // The caller restarts after rotation: every writer caches its cursor. Build
@@ -13,9 +14,9 @@ inline bool rotateLogs(uint32_t utc){
 
   // History, configured integrations (including logs not yet open), then
   // Current. A reset in between cannot seed a new Current from future data.
-  moves[0].live = F(IOTA_HISTORY_LOG_PATH);
+  moves[0].live = LIVE_HISTORY_F;
   moves[0].file = &History_log;
-  moves[last].live = F(IOTA_CURRENT_LOG_PATH);
+  moves[last].live = LIVE_CURRENT_F;
   moves[last].file = &Current_log;
   size_t index = 1;
   for(auto s = integrations ? integrations->first() : nullptr; s; s = s->next()){
@@ -23,7 +24,7 @@ inline bool rotateLogs(uint32_t utc){
     auto& m = moves[index++];
     auto in = static_cast<integrator*>(s->getParm());
     m.file = in ? in->get_log() : nullptr;
-    if(!m.live.concat(F(IOTA_INTEGRATIONS_DIR)) || !m.live.concat(s->name()) || !m.live.concat(F(".log"))) return false;
+    if(!m.live.concat(LIVE_INTEGRATIONS_F) || !m.live.concat(s->name()) || !m.live.concat(F(".log"))) return false;
   }
   for(size_t i=0; i<=last; ++i){
     auto& m = moves[i];
