@@ -51,7 +51,9 @@ jobs:
       - name: Verify lab hooks are confined to the fault rig
         shell: bash
         run: |
-          pio run -e core3_lab_160
+          # Build every target lab_check reads in this step. The stack check above sets
+          # PLATFORMIO_BUILD_FLAGS, and PlatformIO wipes .pio/build when that changes.
+          pio run -e core3 -e core3_160 -e core3_xfer -e core3_xfer_160 -e core3_lab_160
           python3 scripts/lab_check.py "$RUNNER_TEMP/unsigned/"*.unsigned.bin
       - name: Compile bare-board benchmarks (build only, no artifacts)
         run: pio run -e core3_bench -e core3_bench_160
