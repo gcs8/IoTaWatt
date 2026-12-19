@@ -1846,6 +1846,12 @@ static void formatIPv4(IPAddress ip, char out[16]){
 
 void handleStatus(){
   trace(T_WEB,0);
+  // A dedicated settings request can challenge for Digest. Mixed polls
+  // must still work for readers. With no password auth(authAdmin) allows
+  // setup, but that is not an authenticated administrator.
+  const bool passwords = server.hasArg(F("passwords"));
+  const bool showPasswords = (!server.args() || passwords) && adminH1 && auth(authAdmin);
+  if(passwords && server.args() == 1 && adminH1 && !showPasswords) return requestAuth();
   StatusStream out;
   const bool wantIntegrations = hasSD && hasFlashArg(PSTR("integrations"));
   if(!out.begin(appJson_P, !wantIntegrations)) return;
@@ -2103,7 +2109,7 @@ void handleStatus(){
     out.close('}');
   }
 
-  if(!server.args() || server.hasArg(F("passwords"))){
+  if(showPasswords){
     trace(T_WEB,19,2);
     out.object(F("passwords"));
     out.field(F("admin"), adminH1 != nullptr);

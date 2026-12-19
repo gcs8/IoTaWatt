@@ -64,7 +64,15 @@ The meter checks each record's checksum and uses the newest valid version.
 It prefers SD on a tie and logs disagreements without printing credentials.
 Restoring an older SD card does not roll back a newer password in flash.
 An unreadable or damaged pair of SD files is not trusted, even if one of
-them still contains an older password. The meter uses flash instead.
+them still contains an older password. The meter logs when it falls back
+to flash and rechecks the card so a newer copy can take over without a
+reboot. A damaged pair blocks edits. Back up the card, then remove both
+damaged credential files (``auth.a`` and ``auth.b``) and any stale
+``auth.txt`` with the power off. Keep the flash copy if you can log in.
+
+If a flash commit was interrupted, the meter may need the original card
+to verify which settings were saved. It locks and retries rather than
+using a potentially revoked password, token or open access mode.
 
 If the card goes away, the running meter keeps its login settings in memory.
 If it starts without a card, you can still log in with the same password

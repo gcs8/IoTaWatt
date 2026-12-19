@@ -77,9 +77,10 @@ inline uint8_t hostMirror[2][4096];
 #define FS_PHYS_SIZE 0xfa000u
 inline int hostFlashCut = -1;
 inline bool hostFlashReadFail = false;
+inline uint32_t hostFlashFailRead = 0;           // fail just this address, independent of marker reads
 inline uint32_t hostFlashFailWrite = 0;          // a flashWrite() starting at this address fails (0: none)
 inline unsigned hostFlashErases = 0, hostFlashWrites = 0;
-inline void hostFlashReset() { memset(hostMirror, 0xff, sizeof hostMirror); memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
+inline void hostFlashReset() { memset(hostMirror, 0xff, sizeof hostMirror); memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailRead = hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
 #define EEPROM_start (0x40200000u + 0x3fb000u)
 struct HostESP {
   uint8_t getFlashChipMode() const { return 2; } // esp12e DIO
@@ -93,7 +94,7 @@ struct HostESP {
       default: return nullptr;
     }
   }
-  bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || !flashAt(a,n)) return false; memcpy(d,flashAt(a,n),n); return true; }
+  bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || a == hostFlashFailRead || !flashAt(a,n)) return false; memcpy(d,flashAt(a,n),n); return true; }
   bool flashWrite(uint32_t a, const uint32_t* d, size_t n);
   bool flashEraseSector(uint32_t sector);
   void wdtFeed() {}

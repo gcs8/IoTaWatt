@@ -379,7 +379,12 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.create("/iotawatt/auth.txt")->size = 4;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   SD.reset(); authLoadPwds();
-  // A queued service must retire without undoing a manual reload.
+  // Flash fallback rechecks a mounted card. A successful manual reload
+  // from SD must retire the queued service without undoing that reload.
+  TEST_ASSERT_TRUE(authRetrying());
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
   TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
   auto service = hostServices.back();
   TEST_ASSERT_EQUAL_UINT(0, service->service(service));

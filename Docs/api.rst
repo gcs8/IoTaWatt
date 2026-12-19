@@ -55,9 +55,13 @@ login for reads and issue a new token looks like this:
 
    {"oldadmin":"<current password>","readMode":"login","metricsToken":"generate"}
 
-Changes need a writable SD card. If the unit reports that only the SD save
-succeeded, the change is already active. Leave that card in place and retry
-with the current password. Rotate again if you did not receive the token.
+Changes need a writable SD card. HTTP 503 ``Saved on SD only`` means the
+change is already active, but the flash copy could not be confirmed. Keep
+that card installed and retry with the **new** password if you changed it.
+Rotate again if you did not receive the token. Do not rely on the previous
+password, mode or token being replaced in flash until the save succeeds.
+If the card is unreadable at restart and a newer flash commit is pending,
+the unit locks and retries instead of using the previous settings.
 
 Data plane endpoints
 --------------------
@@ -185,9 +189,11 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
   (true for ``lan``), plus ``readMode`` (``login``, ``lan`` or ``open``)
   and ``authSource`` (``sd``, ``flash`` or ``none`` for no saved settings).
-  Both ``/status`` and ``/status?passwords`` return this section. The source
-  tells you where the active settings came from, not whether the card is
-  still present. Neither response contains credentials.
+  Only an authenticated **admin** sees this section. When an admin password
+  is set, ``/status?passwords`` alone challenges for that login. Bare and
+  mixed status requests omit the section for other callers. The source says
+  where the active settings came from, not whether the card is still present.
+  No credentials are returned.
 
 ``/query``
 ^^^^^^^^^^

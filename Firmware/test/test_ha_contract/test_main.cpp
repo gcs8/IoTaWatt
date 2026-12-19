@@ -188,9 +188,7 @@ static void test_metrics_token(){
   TEST_ASSERT_EQUAL(200,request("/status",""));
   JsonDocument doc;
   TEST_ASSERT_FALSE(deserializeJson(doc,server.content));
-  TEST_ASSERT_TRUE(doc["passwords"]["readMode"] == "open");
-  TEST_ASSERT_TRUE(doc["passwords"]["authSource"] == "flash");
-  TEST_ASSERT_EQUAL(5,doc["passwords"].size());
+  TEST_ASSERT_TRUE(doc["passwords"].isNull());
   TEST_ASSERT_EQUAL(401,request("/auth",second,HTTP_POST));
   String data;
   TEST_ASSERT_TRUE(AuthMirror::Pair().read(data));

@@ -262,7 +262,7 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("TestNet", d["wifi"]["SSID"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("192.168.1.50", d["wifi"]["IP"].as<const char*>());
   TEST_ASSERT_EQUAL_INT(-61, d["wifi"]["RSSI"].as<int>());
-  TEST_ASSERT_FALSE(d["passwords"]["admin"].as<bool>());
+  TEST_ASSERT_TRUE(d["passwords"].isNull());
   TEST_ASSERT_EQUAL_STRING("house", d["device"]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("NONE", d["device"]["update"].as<const char*>());
   // Unset STA IP while wifiConnectTime != 0 must match Core 3.1.2 IPAddress::toString().
@@ -272,6 +272,24 @@ static void test_status_stats_wifi_passwords_device(void){
   handleStatus();
   WiFi.staIP = savedIP;
   TEST_ASSERT_EQUAL_STRING("(IP unset)", lastJson()["wifi"]["IP"].as<const char*>());
+}
+
+static void test_status_password_visibility(){
+  adminH1 = new uint8_t[16]{};
+  authSource = AuthSource::Flash;
+  authOptions.mode = ReadMode::Open;
+  hostAdminResult = false;
+  request({{"passwords","yes"}}); handleStatus();
+  TEST_ASSERT_EQUAL(401,server.responses.at(0).code);
+  request({{"passwords","yes"},{"wifi","yes"}}); handleStatus();
+  hostAdminResult = true;
+  TEST_ASSERT_TRUE(lastJson()["passwords"].isNull());
+  request({{"passwords","yes"}}); handleStatus();
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(d["passwords"]["readMode"] == "open");
+  TEST_ASSERT_TRUE(d["passwords"]["authSource"] == "flash");
+  TEST_ASSERT_EQUAL(5,d["passwords"].size());
+  authSource = AuthSource::None;
 }
 
 static void test_status_inputs_and_outputs(void){
@@ -2880,6 +2898,7 @@ int main(int, char**){
   RUN_TEST(test_query_damaged_midnight);
   RUN_TEST(test_query_stream_fault_and_abort);
   RUN_TEST(test_status_stats_wifi_passwords_device);
+  RUN_TEST(test_status_password_visibility);
   RUN_TEST(test_status_inputs_and_outputs);
   RUN_TEST(test_status_uploaders_and_datalogs);
   RUN_TEST(test_vcal);

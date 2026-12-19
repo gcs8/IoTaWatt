@@ -121,7 +121,7 @@ and ``previous_boot`` in ``/status?stats``.
 Locked credentials recovery
 ---------------------------
 
-Check ``passwords.authSource`` in ``/status``. If it says ``flash``, the
+As **admin**, check ``passwords.authSource`` in ``/status``. If it says ``flash``, the
 meter is using its onboard copy. Try the same login even if the SD card is
 missing or damaged. Replacing the card with a blank one does not remove a
 password. If the meter knows it had settings but neither the card nor flash

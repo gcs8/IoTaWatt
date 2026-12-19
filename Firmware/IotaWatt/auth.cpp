@@ -11,10 +11,14 @@
 #include <Crypto.h>
 
 static bool authUnavailable = false;
-enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable, authNoSD };
+enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable,
+                          authNoSD, authFlashUnreadable, authFlashFallback };
 static authLoad authLogged = authLoaded;
-static bool authRetrying(){
+static bool sdUnreadable(){
   return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
+}
+static bool authRetrying(){
+  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback;
 }
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
@@ -438,6 +442,7 @@ bool authSavePwds(bool* mirrorFailed){
   if(!encodePasswords(data)) return false;
   Settings::Slots slots(Settings::Auth);
   AuthMirror::Pair mirror;
+  if(mirror.readError()) return false;
   uint32_t previous = slots.newest() < 0 ? 1 : slots.slot(slots.newest()).generation;
   if(mirror.generation() > previous) previous = mirror.generation();
   if(previous == UINT32_MAX || !slots.begin()) return false;
@@ -445,6 +450,7 @@ bool authSavePwds(bool* mirrorFailed){
   if(!slots.finish() || !mirror.prepare(data,previous+1) || !slots.publish(previous)) return false;
   authMarkConfigured();
   authSource = AuthSource::SDCard;
+  authLogged = authLoaded; // retire any SD fallback retry
   // The SD commit is durable. Never put the old password back in RAM
   // on a late flash failure. Tell the caller to retry with the new one.
   const bool failed = !mirror.sync(data,previous+1,true);
@@ -475,7 +481,7 @@ static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
   Choice choice = Settings::decide(slots.slot(0), slots.slot(1), mirrored || AuthMarker::isSet(), legacy);
   // Keep evidence of a real file across subsequent lookup failures. A
   // failed lookup alone says nothing about whether a password was set.
-  const authLoad lookupFailure = authRetrying() ? authLogged : authUnreadable;
+  const authLoad lookupFailure = sdUnreadable() ? authLogged : authUnreadable;
   switch(choice){
     case Choice::Locked:
       for(int i : {0,1}) if(slots.slot(i).state == State::Damaged) return authDamaged;
@@ -556,27 +562,34 @@ static authLoad installPasswords(const String& contents, bool legacy){
 
 static authLoad readPasswords(bool card){
   AuthMirror::Pair mirror;
+  // An unread sector could be the newest one, even with no marker.
+  if(mirror.readError()) return sdUnreadable() ? authLogged : authFlashUnreadable;
+  const uint32_t flashGen = mirror.generation();
+  // Losing the mount during an SD retry cannot establish a fresh unit.
+  if(!card && !flashGen && sdUnreadable()) return authLogged;
   uint32_t gen = 0;
   String data;
-  authLoad result = card ? readSD(data,gen,mirror.generation() != 0) :
+  authLoad result = card ? readSD(data,gen,flashGen != 0) :
     (AuthMarker::isSet() ? authNoSD : authLoaded);
   // CRC-valid generations only. An allocation failure is not evidence of
   // damage: never choose an older (possibly disabled) policy on OOM.
-  const uint32_t flashGen = mirror.generation();
-  if(gen && flashGen && (gen != flashGen || (result == authLoaded && !mirror.current(data,gen))))
+  if(!authRetrying() && gen && flashGen && (gen != flashGen || (result == authLoaded && !mirror.current(data,gen))))
     log("Auth: SD and flash differ (generations %u and %u).", unsigned(gen), unsigned(flashGen));
   const bool haveSD = result == authLoaded && (gen || data.length());
   if(haveSD && gen >= flashGen) result = installPasswords(data,!gen);
+  // A verified stage may precede OR follow SD publication. A readable
+  // SD pair settles that question. Never use an older flash fallback.
+  if(mirror.pending() && (!card || result != authLoaded || flashGen > gen))
+    return authFlashUnreadable;
   if(flashGen > gen || (flashGen && flashGen == gen && (result == authDamaged || !haveSD))){
     String flash;
-    if(!mirror.read(flash)) return authSlotUnreadable;
-    authLoad loaded = installPasswords(flash,false);
-    if(loaded == authLoaded){
-      authSource = AuthSource::Flash;
-      return authLoaded;
-    }
-    if(!haveSD || loaded != authDamaged || gen >= flashGen) return loaded;
-    result = installPasswords(data,false); // unusable flash payload, valid SD
+    // A CRC-valid newer format we cannot parse is not permission to
+    // install an older SD policy. Only the SD path above parses legacy.
+    if(!mirror.read(flash) || installPasswords(flash,false) != authLoaded) return authFlashUnreadable;
+    authSource = AuthSource::Flash;
+    if(card && result != authLoaded && authLogged != authFlashFallback)
+      log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
+    return card ? authFlashFallback : authLoaded;
   }
   if(result != authLoaded || !haveSD) return result;
   authSource = AuthSource::SDCard;
@@ -594,10 +607,12 @@ static authLoad readPasswords(bool card){
 }
 
 void authRetryAfterMount(){
-  if(hasSD && authRetrying()) authLoadPwds();
+  if(!authRetrying()) return;
+  if(hasSD) authLoadPwds();
+  else authNoCard();
 }
 
-// Allocate a service only while locked on I/O. Loop treats values >1000
+// Retry I/O errors and recheck SD while running on a flash fallback. Loop treats values >1000
 // as wall-clock seconds, so wait in monotonic slices even before time sync.
 static void scheduleAuthRetry(){
   static bool queued = false;
@@ -630,7 +645,7 @@ static void loadPasswords(bool card){
   authSource = AuthSource::None;
   authLoad result = readPasswords(card);
   bool retry = authRetrying();
-  authUnavailable = result != authLoaded;
+  authUnavailable = result != authLoaded && result != authFlashFallback;
   // A late card mount, a retry or physical recovery can replace the
   // current realm. It is also needed before Wi-Fi starts without a card.
   if(authRealm && strcmp(authRealm,deviceName)){
@@ -643,7 +658,8 @@ static void loadPasswords(bool card){
   authLogged = result;
   if(authRetrying()){
     scheduleAuthRetry();
-    if(!retry) log("Auth: credentials unreadable, access locked. Retrying.");
+    if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
+    else if(authUnavailable && !retry) log("Auth: credentials unreadable, access locked. Retrying.");
   }
   if(result == authNoSD) log("Auth: no SD card and no readable flash credentials, access locked.");
   if(result == authDamaged) log("Auth: credential file damaged or missing, access locked. See README: locked credentials.");

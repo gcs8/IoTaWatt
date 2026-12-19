@@ -93,7 +93,7 @@ static void putMarker(int m){
   if(m == MSet || m == MDamaged) putRecord(0, AuthMarker::SetTag);
   if(m == MClear){ putRecord(0, AuthMarker::SetTag); putRecord(1, AuthMarker::ClearTag); }
   if(m == MDamaged) markerRecord(0)[1] ^= 0x10;
-  if(m == MReadError) hostFlashReadFail = true;
+  if(m == MReadError) hostFlashFailRead = AuthMarker::base();
 }
 // The last written record, read straight from flash: 'S' or 'C' if intact,
 // 'x' if damaged, 0 if none.
@@ -665,6 +665,8 @@ static void test_mirror_reconcile(){
   hostMirror[0][16] ^= 1;
   TEST_ASSERT_EQUAL_STRING("P3",boot().c_str());
   TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  TEST_ASSERT_FALSE(authSavePwds()); // damaged pair: read-only until repaired
   hostMirror[1][16] ^= 1;
   TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
   TEST_ASSERT_FALSE(auth(authOpenMetrics));
@@ -678,26 +680,107 @@ static void test_flash_cuts_without_sd(){
     try { authSavePwds(); } catch(PowerCut&){ cut = true; }
     hostFlashCut = -1;
     authNoCard();
-    TEST_ASSERT_TRUE(outcome() == "P2" || (cut && outcome() == "P1"));
+    // Compare the raw stage with an independently checksummed record.
+    auto next = record(3,payload(1),AuthMirror::Magic);
+    if(!memcmp(hostMirror[1]+4,next.data()+4,12+payload(1).size()) && memcmp(hostMirror[1],next.data(),4))
+      TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+    else TEST_ASSERT_TRUE(outcome() == "P2" || (cut && outcome() == "P1"));
     if(!cut) break;
   }
 }
 
 static void test_newer_card_oom(){
   TEST_ASSERT_TRUE(authSavePwds()); // generation 2: explicitly disabled
-  setPw(1);
-  // SD generation 3 published, but the flash commit word was not written.
-  hostFlashFailWrite = AuthMirror::B;
-  bool failed = false;
-  TEST_ASSERT_TRUE(authSavePwds(&failed));
-  hostFlashFailWrite = 0;
-  TEST_ASSERT_TRUE(failed);
+  // An older committed mirror with no pending stage isolates the SD
+  // generation check from the separate late-commit safeguards.
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
   TEST_ASSERT_EQUAL_UINT(2,AuthMirror::Pair().generation());
   String::failConcat = 0; // the SD payload cannot be materialized after CRC verification
   TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
   hostMillis += 5000;
   TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
   TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+}
+
+// SD publishes generation 3, then the mirror commit word fails. Even if
+// invalidation also failed, the complete stage must rule out the old copy.
+static void lateFailure(int previous, bool keepStale){
+  setPw(previous); TEST_ASSERT_TRUE(authSavePwds());
+  TEST_ASSERT_EQUAL_UINT(2,AuthMirror::Pair().generation());
+  setPw(1);
+  hostFlashFailWrite = AuthMirror::B;
+  bool failed = false;
+  TEST_ASSERT_TRUE(authSavePwds(&failed));
+  hostFlashFailWrite = 0;
+  TEST_ASSERT_TRUE(failed);
+  if(keepStale) memcpy(hostMirror[0], &AuthMirror::Magic, 4);
+  hostReadFail = true;
+  auto first = boot();
+  hostReadFail = false;
+  TEST_ASSERT_EQUAL_STRING("locked",first.c_str());
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  uint32_t tag; memcpy(&tag,hostMirror[0],sizeof tag);
+  if(!keepStale) TEST_ASSERT_EQUAL_UINT32(0,tag);
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL_UINT(3,AuthMirror::Pair().generation());
+}
+static void test_disabled_not_revived(){ lateFailure(-1,false); }
+static void test_revoked_not_revived(){ lateFailure(0,true); }
+
+static void test_cardless_oom_retry(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  hasSD = false;
+  String::failConcat = 0;
+  authNoCard();
+  TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+  hostMillis += 5000;
+  auto delay = dispatchRetry();
+  hasSD = true;
+  TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
+  TEST_ASSERT_EQUAL_UINT(0,delay);
+}
+
+static void test_newer_unparseable_flash(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  TEST_ASSERT_TRUE(AuthMirror::Pair().sync(String("unknown-format"),3));
+  TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
+  TEST_ASSERT_TRUE(AuthMirror::Pair().sync(payload(1).c_str(),3));
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+}
+
+static void test_unreadable_mirror_slot(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  auto newer = record(10,payload(1),AuthMirror::Magic);
+  memcpy(hostMirror[1],newer.data(),newer.size());
+  hostFlashFailRead = AuthMirror::B;
+  auto first = boot();
+  hostFlashFailRead = 0;
+  TEST_ASSERT_EQUAL_STRING("locked",first.c_str());
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(1000,dispatchRetry()); // older card still present
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  authNoCard();
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+}
+
+static void test_flash_fallback_rechecks_sd(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
+  hostReadFail = true;
+  auto first = boot();
+  hostReadFail = false;
+  TEST_ASSERT_EQUAL_STRING("P1",first.c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
 }
 
 int main(int, char**){
@@ -721,5 +804,11 @@ int main(int, char**){
   RUN_TEST(test_mirror_reconcile);
   RUN_TEST(test_flash_cuts_without_sd);
   RUN_TEST(test_newer_card_oom);
+  RUN_TEST(test_disabled_not_revived);
+  RUN_TEST(test_revoked_not_revived);
+  RUN_TEST(test_cardless_oom_retry);
+  RUN_TEST(test_newer_unparseable_flash);
+  RUN_TEST(test_unreadable_mirror_slot);
+  RUN_TEST(test_flash_fallback_rechecks_sd);
   return UNITY_END();
 }

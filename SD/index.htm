@@ -845,8 +845,11 @@
                 }
                 if (this.status == 200) {
                     var response = JSON.parse(xmlHttp.responseText);
-                    deviceLocalAccess = response.passwords.localAccess === true;   // B122: preset, not always off
-                    if (response.passwords.admin) {
+                    // The dedicated request challenges if an admin password exists.
+                    // First-time setup gets no private status section.
+                    var settings = response.passwords || {};
+                    deviceLocalAccess = settings.localAccess === true;
+                    if (settings.admin) {
                         EbyId("pwdTable").innerHTML = "";
                         var oldAdmin = addTableRow(pwdTable, "Current Admin password", "oldAdminPwd", "input", 16);
                         oldAdmin.setAttribute("onblur", "pwdValidate();");
@@ -2340,7 +2343,7 @@
             xmlHttp.onreadystatechange = function() {
                 if (this.readyState == 4 && this.status == 200) {
                     var response = JSON.parse(xmlHttp.responseText);
-                    if (response.passwords.admin) {
+                    if (response.passwords && response.passwords.admin) {
                         EbyId("deviceName").disabled = true;
                         EbyId("deviceName").title = "Passwords must be disabled to modify device name.";
                     }
