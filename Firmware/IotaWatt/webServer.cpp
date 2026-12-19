@@ -1847,10 +1847,10 @@ static void formatIPv4(IPAddress ip, char out[16]){
 void handleStatus(){
   trace(T_WEB,0);
   // A dedicated settings request can challenge for Digest. Mixed polls
-  // must still work for readers. With no password auth(authAdmin) allows
-  // setup, but that is not an authenticated administrator.
+  // must still work for readers. auth(authAdmin) also admits first-time
+  // setup, but not a locked unit. Only expose the warning flag at setup.
   const bool passwords = server.hasArg(F("passwords"));
-  const bool showPasswords = (!server.args() || passwords) && adminH1 && auth(authAdmin);
+  const bool showPasswords = (!server.args() || passwords) && auth(authAdmin);
   if(passwords && server.args() == 1 && adminH1 && !showPasswords) return requestAuth();
   StatusStream out;
   const bool wantIntegrations = hasSD && hasFlashArg(PSTR("integrations"));
@@ -2113,12 +2113,14 @@ void handleStatus(){
     trace(T_WEB,19,2);
     out.object(F("passwords"));
     out.field(F("admin"), adminH1 != nullptr);
-    out.field(F("user"), userH1 != nullptr);
-    out.field(F("localAccess"), authOptions.mode == ReadMode::Lan);
-    out.field(F("readMode"), authOptions.mode == ReadMode::Open ? F("open") :
-                             authOptions.mode == ReadMode::Lan ? F("lan") : F("login"));
-    out.field(F("authSource"), authSource == AuthSource::Flash ? F("flash") :
-                               authSource == AuthSource::SDCard ? F("sd") : F("none"));
+    if(adminH1){
+      out.field(F("user"), userH1 != nullptr);
+      out.field(F("localAccess"), authOptions.mode == ReadMode::Lan);
+      out.field(F("readMode"), authOptions.mode == ReadMode::Open ? F("open") :
+                               authOptions.mode == ReadMode::Lan ? F("lan") : F("login"));
+      out.field(F("authSource"), authSource == AuthSource::Flash ? F("flash") :
+                                 authSource == AuthSource::SDCard ? F("sd") : F("none"));
+    }
     out.close('}');
   }
   if(!out.check()) return;

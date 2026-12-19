@@ -704,7 +704,7 @@ static void test_newer_card_oom(){
 
 // SD publishes generation 3, then the mirror commit word fails. Even if
 // invalidation also failed, the complete stage must rule out the old copy.
-static void lateFailure(int previous, bool keepStale){
+static void interruptedSave(int previous, bool keepStale){
   setPw(previous); TEST_ASSERT_TRUE(authSavePwds());
   TEST_ASSERT_EQUAL_UINT(2,AuthMirror::Pair().generation());
   setPw(1);
@@ -714,6 +714,9 @@ static void lateFailure(int previous, bool keepStale){
   hostFlashFailWrite = 0;
   TEST_ASSERT_TRUE(failed);
   if(keepStale) memcpy(hostMirror[0], &AuthMirror::Magic, 4);
+}
+static void lateFailure(int previous, bool keepStale){
+  interruptedSave(previous,keepStale);
   hostReadFail = true;
   auto first = boot();
   hostReadFail = false;
@@ -728,6 +731,29 @@ static void lateFailure(int previous, bool keepStale){
 }
 static void test_disabled_not_revived(){ lateFailure(-1,false); }
 static void test_revoked_not_revived(){ lateFailure(0,true); }
+
+// SD published P2 but power failed before the mirror commit. Interrupt
+// each step of boot repair and then restart without the card.
+static void test_cut_during_boot_resync(){
+  unsigned total = 0, stale = 0;
+  for(int k = 0; ; ++k){
+    fresh(); interruptedSave(0,true);
+    TEST_ASSERT_TRUE(AuthMirror::Pair().pending());
+    hostFlashCut = k;
+    bool cut = false;
+    try { boot(); } catch(PowerCut&){ cut = true; }
+    hostFlashCut = -1;
+    authLogged = authLoaded;
+    authNoCard();
+    auto got = outcome();
+    ++total;
+    if(got != "P2" && !(cut && got == "locked")) ++stale;
+    if(!cut) break;
+  }
+  printf("boot resync: %u cases, %u stale or unexpected\n",total,stale);
+  TEST_ASSERT_GREATER_THAN(1,total);
+  TEST_ASSERT_EQUAL_UINT(0,stale);
+}
 
 static void test_cardless_oom_retry(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
@@ -777,7 +803,20 @@ static void test_flash_fallback_rechecks_sd(){
   hostReadFail = false;
   TEST_ASSERT_EQUAL_STRING("P1",first.c_str());
   TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
-  hostMillis += 5000;
+  // First the card is unreadable, then its temporary SD buffer cannot grow.
+  // Neither should discard working flash credentials or cancel the retry.
+  for(unsigned wait : {5000u,30000u}){
+    hostReadFail = wait == 5000;
+    String::failConcat = 0;
+    hostMillis += wait;
+    auto delay = dispatchRetry();
+    String::failConcat = -1;
+    hostReadFail = false;
+    TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
+    TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+    TEST_ASSERT_EQUAL_UINT(1000,delay);
+  }
+  hostMillis += 300000;
   TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
   TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
   TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
@@ -806,6 +845,7 @@ int main(int, char**){
   RUN_TEST(test_newer_card_oom);
   RUN_TEST(test_disabled_not_revived);
   RUN_TEST(test_revoked_not_revived);
+  RUN_TEST(test_cut_during_boot_resync);
   RUN_TEST(test_cardless_oom_retry);
   RUN_TEST(test_newer_unparseable_flash);
   RUN_TEST(test_unreadable_mirror_slot);

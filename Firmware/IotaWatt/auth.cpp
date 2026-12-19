@@ -522,6 +522,18 @@ static bool hexDigits(const char* p, size_t n){
   return true;
 }
 
+static void clearPasswords(){
+  delete[] adminH1;
+  adminH1 = nullptr;
+  delete[] userH1;
+  userH1 = nullptr;
+  delete[] authRealm;
+  authRealm = nullptr;
+  authOptions = {};
+  authSource = AuthSource::None;
+}
+
+// Keep the live policy until validation and every allocation succeed.
 static authLoad installPasswords(const String& contents, bool legacy){
   if(!contents.length() || strlen(contents.c_str()) != contents.length()) return authDamaged;
   const char* bytes = contents.c_str();
@@ -536,6 +548,7 @@ static authLoad installPasswords(const String& contents, bool legacy){
   if(n && (bytes[n-1] == 1 || (!legacy && bytes[n-1] == 2))) options.mode = ReadMode(bytes[--n]);
   if(!legacy && !options.token && n == 9 && !memcmp_P(bytes,PSTR("disabled\n"),9)){
     if(authLogged == authSlotUnreadable) return authLost;
+    clearPasswords();
     authOptions = options;
     return authLoaded;
   }
@@ -553,10 +566,32 @@ static authLoad installPasswords(const String& contents, bool legacy){
   if(realm){ memcpy(realm.get(),bytes+6,start-7); realm[start-7] = 0; }
   hex2bin(admin.get(),bytes+start,16);
   if(user) hex2bin(user.get(),bytes+start+32,16);
+  clearPasswords();
   authRealm = realm.release();
   adminH1 = admin.release();
   userH1 = user.release();
   authOptions = options;
+  return authLoaded;
+}
+
+static uint32_t fallbackGen = 0;
+
+static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t gen){
+  authMarkConfigured();
+  if(!mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
+}
+
+// A periodic probe is not a boot. Never reload the working flash copy
+// just because the SD read, parse or allocation failed.
+static authLoad recheckSD(){
+  String data;
+  uint32_t gen = 0;
+  if(readSD(data,gen,true) != authLoaded || gen < fallbackGen) return authFlashFallback;
+  AuthMirror::Pair mirror;
+  if(mirror.readError() || gen < mirror.generation() || installPasswords(data,false) != authLoaded)
+    return authFlashFallback;
+  authSource = AuthSource::SDCard;
+  refreshMirror(mirror,data,gen);
   return authLoaded;
 }
 
@@ -587,7 +622,8 @@ static authLoad readPasswords(bool card){
     // install an older SD policy. Only the SD path above parses legacy.
     if(!mirror.read(flash) || installPasswords(flash,false) != authLoaded) return authFlashUnreadable;
     authSource = AuthSource::Flash;
-    if(card && result != authLoaded && authLogged != authFlashFallback)
+    fallbackGen = flashGen;
+    if(card && result != authLoaded)
       log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
     return card ? authFlashFallback : authLoaded;
   }
@@ -601,15 +637,14 @@ static authLoad readPasswords(bool card){
     }
     gen = slots.slot(slots.newest()).generation;
   }
-  authMarkConfigured();
-  if(mirror.generation() <= gen && !mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
+  refreshMirror(mirror,data,gen);
   return authLoaded;
 }
 
 void authRetryAfterMount(){
   if(!authRetrying()) return;
   if(hasSD) authLoadPwds();
-  else authNoCard();
+  else if(authLogged != authFlashFallback) authNoCard();
 }
 
 // Retry I/O errors and recheck SD while running on a flash fallback. Loop treats values >1000
@@ -635,15 +670,9 @@ static void scheduleAuthRetry(){
 }
 
 static void loadPasswords(bool card){
-  delete[] adminH1;
-  adminH1 = nullptr;
-  delete[] userH1;
-  userH1 = nullptr;
-  delete[] authRealm;
-  authRealm = nullptr;
-  authOptions = {};
-  authSource = AuthSource::None;
-  authLoad result = readPasswords(card);
+  const bool recheck = card && authLogged == authFlashFallback;
+  if(!recheck) clearPasswords();
+  authLoad result = recheck ? recheckSD() : readPasswords(card);
   bool retry = authRetrying();
   authUnavailable = result != authLoaded && result != authFlashFallback;
   // A late card mount, a retry or physical recovery can replace the

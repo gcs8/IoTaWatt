@@ -189,8 +189,9 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
   (true for ``lan``), plus ``readMode`` (``login``, ``lan`` or ``open``)
   and ``authSource`` (``sd``, ``flash`` or ``none`` for no saved settings).
-  Only an authenticated **admin** sees this section. When an admin password
-  is set, ``/status?passwords`` alone challenges for that login. Bare and
+  Without an admin password, this section contains only ``admin: false``.
+  With one set, only an authenticated **admin** sees the section.
+  ``/status?passwords`` alone challenges for that login. Bare and
   mixed status requests omit the section for other callers. The source says
   where the active settings came from, not whether the card is still present.
   No credentials are returned.

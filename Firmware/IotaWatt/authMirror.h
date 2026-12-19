@@ -92,6 +92,13 @@ public:
     if(error) return false;
     Header h = header(text,gen);
     int keep = newest();
+    // On boot, the peer may be the only evidence of a newer SD commit.
+    // Retire the old policy before erasing that evidence to stage again.
+    if(!prepared && slots[keep].generation && slots[keep].generation < gen){
+      const uint32_t zero = 0;
+      if(!ESP.flashWrite(address(keep), &zero, sizeof zero)) return false;
+      slots[keep] = {};
+    }
     for(int i : {1-keep,keep}){
       if(!prepared && matches(i,h)) continue;
       if((!prepared && !stage(i,text,h)) || !commit(i,h)){

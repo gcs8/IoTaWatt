@@ -70,16 +70,20 @@ reboot. A damaged pair blocks edits. Back up the card, then remove both
 damaged credential files (``auth.a`` and ``auth.b``) and any stale
 ``auth.txt`` with the power off. Keep the flash copy if you can log in.
 
-If a flash commit was interrupted, the meter may need the original card
-to verify which settings were saved. It locks and retries rather than
-using a potentially revoked password, token or open access mode.
+If power fails during a save, the meter may need the original SD card to
+tell whether the new settings took effect. Without that card, even with a
+blank replacement, it stays locked rather than risk accepting an old
+password or token. Access returns when the meter can read the original
+card again. If the card is lost, use ``auth clear`` over USB as described
+in :doc:`troubleshooting`.
 
 If the card goes away, the running meter keeps its login settings in memory.
-If it starts without a card, you can still log in with the same password
-and check status. Features that need the card, including historical queries,
-can still return HTTP 503. Reinsert a writable card before changing passwords,
-read mode or tokens. This keeps an edit from living only on the device while
-a removable card still has credentials you thought you had revoked.
+After a completed save, you can start without a card and still log in
+with the same password to check status. Features that need the card,
+including historical queries, can still return HTTP 503. Reinsert a writable
+card before changing passwords, read mode or tokens. This keeps an edit
+from living only on the device while a removable card still has credentials
+you thought you had revoked.
 
 A unit that has stored credentials but cannot read either copy refuses
 access. See :doc:`troubleshooting` for the physical USB recovery procedure.

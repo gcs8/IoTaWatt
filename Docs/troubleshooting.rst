@@ -121,11 +121,12 @@ and ``previous_boot`` in ``/status?stats``.
 Locked credentials recovery
 ---------------------------
 
-As **admin**, check ``passwords.authSource`` in ``/status``. If it says ``flash``, the
-meter is using its onboard copy. Try the same login even if the SD card is
-missing or damaged. Replacing the card with a blank one does not remove a
-password. If the meter knows it had settings but neither the card nor flash
-has a usable copy, it locks access rather than admitting everyone.
+As **admin**, check ``passwords.authSource`` in ``/status?passwords``.
+If it says ``flash``, the meter is using its onboard copy. Try the same
+login even if the SD card is missing or damaged. Replacing the card with
+a blank one does not remove a password. If the meter knows it had settings
+but neither the card nor flash has a usable copy, it locks access rather
+than admitting everyone.
 
 If the log says ``Auth: credentials unreadable, access locked. Retrying.``,
 leave the files in place. The unit retries after 5 seconds, then 30 seconds,

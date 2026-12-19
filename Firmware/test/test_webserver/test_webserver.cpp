@@ -262,7 +262,8 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("TestNet", d["wifi"]["SSID"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("192.168.1.50", d["wifi"]["IP"].as<const char*>());
   TEST_ASSERT_EQUAL_INT(-61, d["wifi"]["RSSI"].as<int>());
-  TEST_ASSERT_TRUE(d["passwords"].isNull());
+  TEST_ASSERT_TRUE(d["passwords"]["admin"] == false);
+  TEST_ASSERT_EQUAL(1,d["passwords"].size());
   TEST_ASSERT_EQUAL_STRING("house", d["device"]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("NONE", d["device"]["update"].as<const char*>());
   // Unset STA IP while wifiConnectTime != 0 must match Core 3.1.2 IPAddress::toString().
