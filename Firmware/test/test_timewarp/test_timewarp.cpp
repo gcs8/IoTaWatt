@@ -1,5 +1,6 @@
 #include <unity.h>
 #include "timewarp.h"
+#include "host_sdfat.h"
 using namespace Warp;
 
 static float heapMs, cycleSampleRate;
@@ -232,6 +233,71 @@ static void test_history_seed_retry(){
   });
 }
 
+// T3a: two records leave the next fill at the start of a preformatted sector.
+// Reads still work after a restart, but a half-sector can succeed in RAM alone.
+static void cachedGapFill(HostSdCard& card, int stalls){
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLogRecord seed;
+  for(uint32_t key : {base - 5, base}){
+    seed.UNIXtime = key;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&seed));
+  }
+  TEST_ASSERT_EQUAL(0, Current_log.end());
+  card.readOnly = true;
+  for(int i = 0; i < stalls; ++i){
+    Boot::restart(Boot::DataStall);
+    card.powerCut();
+    Boot::begin(Boot::Software, "warp");
+  }
+  logger(base + 300);
+  TEST_ASSERT_EQUAL_UINT32(base, Current_log.lastKey());
+  at(0);
+  TEST_ASSERT_TRUE(Boot::progress.haveRecord && card.dirty());
+  TEST_ASSERT_EQUAL_UINT32(base + 5, Current_log.lastKey());
+  TEST_ASSERT_EQUAL_UINT32(base, Current_log.durableKey());
+  at(0); // second fill completes the sector and fails the physical write
+  TEST_ASSERT_TRUE(Boot::progress.logPending && card.counts.rejected > 0);
+}
+
+static void test_cached_fill_does_not_rearm(){
+  isolated([]{
+    HostSdCard card;
+    cachedGapFill(card, 1);
+    for(unsigned ms = 5000; ms <= 300000; ms += 5000) at(ms);
+    auto rejected = card.counts.rejected;
+    Boot::supervise();
+    TEST_ASSERT_EQUAL_UINT(rejected, card.counts.rejected); // no SYS sync retry
+    TEST_ASSERT_EQUAL(2, ESP.restarts);
+    Boot::begin(Boot::Software, "warp");
+    TEST_ASSERT_EQUAL(Boot::DataStall, Boot::ledger.lastTag);
+    Boot::progress.watch(monotonicMillis());
+    advance(300000);
+    Boot::supervise();
+    TEST_ASSERT_EQUAL(2, ESP.restarts);
+    TEST_ASSERT_EQUAL(LogHealth::Degraded, logHealth().storage);
+  });
+}
+
+static void test_synced_fill_rearms(){
+  isolated([]{
+    HostSdCard card;
+    cachedGapFill(card, 2);
+    card.readOnly = false;
+    for(unsigned key = 10; key < 60; key += 5) at(5000);
+    TEST_ASSERT_EQUAL_UINT32(base + 55, Current_log.lastKey());
+    TEST_ASSERT_EQUAL_UINT32(base, Current_log.durableKey());
+    TEST_ASSERT_EQUAL(LogHealth::Degraded, logHealth().storage);
+    at(5000); // normal periodic sync covers the new minute
+    TEST_ASSERT_EQUAL_UINT32(base + 60, Current_log.durableKey());
+    TEST_ASSERT_EQUAL(LogHealth::Recording, logHealth().storage);
+    Boot::restart(Boot::DataStall);
+    Boot::begin(Boot::Software, "warp");
+    TEST_ASSERT_EQUAL(3, ESP.restarts);
+    TEST_ASSERT_TRUE(Boot::ledger.held(Boot::Ledger::StorageTried));
+    TEST_ASSERT_FALSE(Boot::ledger.held(Boot::Ledger::StorageHeld));
+  });
+}
+
 static void test_capped_open_recovers(){
   isolated([]{
     for(int i = 0; i < 2; ++i){
@@ -447,6 +513,8 @@ int main(){
   RUN_TEST(test_late_dispatch);
   RUN_TEST(test_history_seed_retry);
   RUN_TEST(test_read_only_at_start);
+  RUN_TEST(test_cached_fill_does_not_rearm);
+  RUN_TEST(test_synced_fill_rearms);
   RUN_TEST(test_capped_open_recovers);
   RUN_TEST(test_load_after_stall);
   RUN_TEST(test_decade);

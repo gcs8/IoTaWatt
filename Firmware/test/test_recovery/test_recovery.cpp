@@ -207,7 +207,7 @@ static void test_storage_restart_cap(){
   TEST_ASSERT_EQUAL(2, ESP.restarts);
   TEST_ASSERT_EQUAL(None, ledger.intent);
   TEST_ASSERT_EQUAL(Normal, ledger.tier);
-  recorded();
+  recorded(true);
   restart(DataStall);
   TEST_ASSERT_EQUAL(3, ESP.restarts);
 }
@@ -216,7 +216,7 @@ static void test_policy_restarts_are_not_crashes(){
   begin(PowerOn, "test");
   begin(Exception, "test");
   for(Tag tag : {Heap, Http, Http, DataStall, DataStall, DataStall}){
-    recorded(); // separate incidents, not a boot loop
+    recorded(true); // separate incidents, not a boot loop
     restart(tag);
     begin(Software, "test");
     TEST_ASSERT_EQUAL_UINT(Normal, ledger.tier);

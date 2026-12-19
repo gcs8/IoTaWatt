@@ -168,12 +168,14 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       return UTCtime() + Current_log.interval();
     }
     pending = false;
+    // Only a sync covering this write counts, not the tail read at startup.
+    const bool durable = Current_log.durableKey() == logRecord->UNIXtime;
 
     logtoHistory(logRecord);
     for(Script* s = integrations->first(); s; s = s->next()){
       ((integrator*)s->getParm())->newLogEntry(&oldRecord, logRecord);
     }
-    Boot::recorded();
+    Boot::recorded(durable);
   }
 
   logRecord->UNIXtime += Current_log.interval();

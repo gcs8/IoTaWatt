@@ -104,7 +104,7 @@ struct Ledger {
     intent = None;
     if(lastTag >= DataStall && lastTag <= Http && restarts(lastTag) != UINT8_MAX)
       reserved[0] += 1U << (8 * (lastTag - DataStall));
-    // Keep lifetime counters separate from consecutive stalls without progress.
+    // Keep lifetime counters separate from consecutive stalls without durable progress.
     if(lastTag == DataStall) reserved[1] |= held(StorageTried) ? StorageHeld : StorageTried;
     if(lastTag == Heap) reserved[1] |= HeapHeld;
     if(lastTag == Fragmentation){
@@ -203,7 +203,7 @@ extern Ledger ledger;
 extern Ledger previous;                   // zero if no valid warm-boot snapshot
 void begin(uint8_t reason, const char* build);
 void dispatched();
-void recorded();
+void recorded(bool durable = false);
 void retry();
 void restart(Tag tag, void (*acknowledge)(bool synced) = nullptr);
 void planUpdate(const UpdateIntent& record);

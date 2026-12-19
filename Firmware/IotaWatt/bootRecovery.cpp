@@ -113,11 +113,14 @@ static void checkHeap(bool afterWrite){
   deferred = None; // pressure cleared or the observation streak broke
 }
 
-void recorded(){
+void recorded(bool durable){
   progress.record(monotonicMillis());
   if(!restarting && ledger.intent == None){
-    ledger.clear(Ledger::StorageTried);
-    ledger.clear(Ledger::StorageHeld);
+    // Cached fills feed the watchdog even on a card that rejects every flush.
+    if(durable){
+      ledger.clear(Ledger::StorageTried);
+      ledger.clear(Ledger::StorageHeld);
+    }
     checkHeap(true);
   }
 }
