@@ -21,5 +21,7 @@ namespace Lab {
     RTC_USER_MEM[93] = ~state;
   }
   int writeRTC(bool restore, uint32_t epoch);
+  void dnsBoot();
+  uint32_t dnsPoll();
 }
 #endif

@@ -170,6 +170,16 @@ static const HostResponse& call(HTTPMethod m, const char* uri, std::initializer_
   return server.responses.back();
 }
 
+static void test_no_lab_dns_commands(){
+  for(auto action : {"dnsset", "dnsrestore"}){
+    const auto& r = !strcmp(action,"dnsset")
+      ? call(HTTP_GET, "/command", {{"lab",action},{"ip","192.0.2.53"}}, true)
+      : call(HTTP_GET, "/command", {{"lab",action}}, true);
+    TEST_ASSERT_EQUAL(400,r.code);
+    TEST_ASSERT_EQUAL_STRING("Unrecognized request",r.body.c_str());
+  }
+}
+
 static void test_changes_need_confirmation(void){
   ESP.restarts = 0;
   TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"restart", "yes"}}, false).code);
@@ -441,6 +451,7 @@ int main(int, char**){
   RUN_TEST(test_spiffs_upload_needs_confirmation);
   RUN_TEST(test_graph_routes_retired);
   RUN_TEST(test_case_insensitive_checks);
+  RUN_TEST(test_no_lab_dns_commands);
   RUN_TEST(test_changes_need_confirmation);
   RUN_TEST(test_scripts_and_typed_urls_unchanged);
   RUN_TEST(test_upload_needs_confirmation);

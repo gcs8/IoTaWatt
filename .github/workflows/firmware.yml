@@ -53,7 +53,7 @@ jobs:
         run: |
           # Build every target lab_check reads in this step. The stack check above sets
           # PLATFORMIO_BUILD_FLAGS, and PlatformIO wipes .pio/build when that changes.
-          pio run -e core3 -e core3_160 -e core3_xfer -e core3_xfer_160 -e core3_lab_160
+          pio run -e core3 -e core3_160 -e core3_xfer -e core3_xfer_160 -e core3_lab_160 -e core3_lab_dns_160
           python3 scripts/lab_check.py "$RUNNER_TEMP/unsigned/"*.unsigned.bin
       - name: Compile bare-board benchmarks (build only, no artifacts)
         run: pio run -e core3_bench -e core3_bench_160

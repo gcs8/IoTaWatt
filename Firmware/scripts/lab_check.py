@@ -11,8 +11,9 @@ from elftools.elf.elffile import ELFFile
 home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
 nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
 markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
-           b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0")
-symbols = ("Lab::", "handleLabCommand", "__wrap__ZN16DedicatedSpiCard11writeSector",
+           b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0", b"dnsset\0", b"dnsrestore\0",
+           b"lab_dns_override\0", b"lab_dns_remaining_s\0", b"lab_dns_interrupted\0")
+symbols = ("Lab::", "Lab::dnsPoll()", "handleLabCommand", "__wrap__ZN16DedicatedSpiCard11writeSector",
            "__wrap__ZN16DedicatedSpiCard12writeSectors")
 
 
@@ -24,7 +25,7 @@ def check(path, data, needles, lab=False):
 
 def check_headers():
     # An unconditional include + inlined call can leave no nm/string marker.
-    for header in ("lab.h", "labSd.h"):
+    for header in ("lab.h", "labSd.h", "labDns.h"):
         probe = f'#include "{header}"\nvoid leak(){{ Lab::setReadOnly(false); }}\n'
         result = subprocess.run(["c++", "-I", "IotaWatt", "-x", "c++", "-fsyntax-only", "-"],
                                 input=probe, capture_output=True, text=True)
@@ -68,15 +69,18 @@ def check_wrapping(elf):
 
 if __name__ == "__main__":
     check_headers()
-    for target in ("core3", "core3_160", "core3_xfer", "core3_xfer_160", "core3_lab_160"):
-        lab = target == "core3_lab_160"
+    for target in ("core3", "core3_160", "core3_xfer", "core3_xfer_160", "core3_lab_160", "core3_lab_dns_160"):
+        probe = target == "core3_lab_dns_160"
+        lab = target == "core3_lab_160" or probe
         build = Path(".pio/build") / target
         image, elf = build / "firmware.bin", build / "firmware.elf"
         check(image, image.read_bytes(), markers, lab)
         names = subprocess.check_output([nm, "-C", "--defined-only", elf], text=True)
         check(elf, names, symbols, lab)
         if lab:
-            check(elf, names, ("uploader_dispatch(", "PVoutputTick("))
+            check(elf, names, ("PVoutputTick(",))
+            check(elf, names, ("uploader_dispatch(", "Lab::DnsProbe::"), probe)
+            check(image, image.read_bytes(), (b"lab_dns_probe\0",), probe)
             check_wrapping(elf)
         print(f"{target}: lab strings and symbols {'present' if lab else 'absent'}")
     for path in map(Path, sys.argv[1:]):
