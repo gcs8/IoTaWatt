@@ -1,0 +1,32 @@
+/* Okabe-Ito phase marks supplement text labels. */
+:root { --a: #0072b2; --b: #e69f00; --c: #009e73; --pair: #cc79a7;
+  --flow: #56b4e9; --line: #8888; --link: #005a92; }
+@media (prefers-color-scheme: dark) { :root { --link: #72cdf7; } }
+:root[data-mode="light"] { --link: #005a92; }
+:root[data-mode="dark"] { --link: #72cdf7; }
+* { box-sizing: border-box; }
+body { margin: auto; max-width: 64rem; padding: 1rem; background: Canvas; color: CanvasText;
+  font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+header, nav, .row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
+header strong { font-size: 1.25rem; }
+a { color: var(--link); text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; border-bottom: 1px solid var(--line); padding: .45rem; }
+td span { white-space: nowrap; }
+td:last-child, th:last-child { text-align: right; }
+[data-phase] { border-left: .35rem solid var(--line); }
+[data-phase="A"] { border-color: var(--a); }
+[data-phase="B"] { border-color: var(--b); }
+[data-phase="C"] { border-color: var(--c); }
+[data-phase="pair"] { border-color: var(--pair); }
+input, select, button, textarea { padding: .45rem; font: inherit; max-width: 100%; }
+button, summary, select { cursor: pointer; }
+label { display: grid; gap: .2rem; min-width: 0; }
+fieldset { margin: 1rem 0; min-width: 0; border: 1px solid var(--line); }
+legend { font-weight: 600; }
+textarea { display: block; width: 100%; font: .9rem/1.5 monospace; }
+canvas { width: 100%; border-bottom: 1px solid var(--line); }
+[role="alert"] { border-left: .3rem solid var(--b); padding-left: .6rem; }
+/* No animated transitions, including under prefers-reduced-motion. */

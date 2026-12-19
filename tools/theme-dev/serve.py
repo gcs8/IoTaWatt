@@ -1,0 +1,596 @@
+"""Loopback-only theme preview. Device traffic requires explicit --device."""
+import argparse
+import base64
+import hashlib
+import hmac
+import http.client
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from email.parser import BytesParser
+from email.policy import default
+import ipaddress
+import json
+import mimetypes
+from pathlib import Path
+import re
+import secrets
+import socket
+import sys
+from threading import BoundedSemaphore, Lock, Timer
+from typing import Any
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import parse_http_list, parse_keqv_list
+
+ROOT = Path(__file__).resolve().parents[2]
+SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
+ID = re.compile('[a-z][a-z0-9-]{1,22}')
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; "
+       "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+CONFIG = '/config+1.txt'
+MAX = 1 << 20
+REQUEST_SECONDS = 20
+WORKERS = 8
+
+
+def request_json(data):
+    value = json.loads(data)
+    pending = [(value, 0)]
+    while pending:
+        node, depth = pending.pop()
+        if depth > 32:
+            raise ValueError
+        if isinstance(node, (dict, list)):
+            children = node.values() if isinstance(node, dict) else node
+            pending.extend((child, depth + 1) for child in children)
+    return value
+
+
+def encode(value):
+    if isinstance(value, bytes):
+        return value
+    if not isinstance(value, str):
+        value = json.dumps(value, separators=(',', ':'), allow_nan=False)
+    return value.encode()
+
+
+def digest(body):
+    return base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode()
+
+
+def valid_id(name, folder=None):
+    if name == 'classic':
+        return folder is not None and folder.is_dir() and folder.resolve() == ROOT / 'themes/classic'
+    return ID.fullmatch(name) and name not in ('api', 'lib', 'recovery')
+
+
+def asset(folder, name):
+    if not re.fullmatch(r'[a-z0-9._-]+(?:/[a-z0-9._-]+)?', name) or '..' in name:
+        return None
+    path = folder / name
+    if path.is_file() and path.resolve().is_relative_to(folder.resolve()):
+        return path
+
+
+def phase_tag(item):
+    return item.get('phase_tag')
+
+
+def resolve_phase(service, item, inputs):
+    """Refresh mock metadata when the editor changes a reference or a tag."""
+    if not service:
+        return 'none', 'unknown'
+    if item.get('type') == 'VT' and service == 'single':
+        return 'A', 'inferred'
+    if phase_tag(item):
+        return phase_tag(item), 'explicit'
+    if service == 'split' and item.get('double'):
+        return 'AB', 'inferred'
+    vt = inputs.get(item.get('vchan', 0), {})
+    ref = 'A' if service == 'single' else phase_tag(vt)
+    lines = {'single': 'A', 'split': 'AB', 'three': 'ABC', 'three_delta': 'ABC'}.get(service, '')
+    unknown = ('unknown', 'unknown')
+    if not ref or ref not in list(lines) or vt.get('type') != 'VT':
+        return unknown
+    offset = lines.index(ref)
+    shift = item.get('vphase', 0) % 360
+    angle = round(shift / 30) * 30
+    if abs(shift - angle) > 12:
+        return unknown
+    angle %= 360
+    scale = item.get('vmult', 1) * (2 if item.get('double') else 1)
+    if abs(scale - 1) <= .02:
+        if len(lines) < 3 and angle in (0, 180):
+            return lines[(offset + angle // 180) % len(lines)], 'inferred'
+        steps = (0, 120, 240, 180, 300, 60)
+        if len(lines) == 3 and angle in steps:
+            return lines[(offset + steps.index(angle)) % 3], 'inferred'
+    if len(lines) == 3 and abs(scale - 1.732) <= .02 and angle in (330, 90, 210):
+        return ('AB', 'BC', 'CA')[(offset + (330, 90, 210).index(angle)) % 3], 'inferred'
+    return unknown
+
+
+def metadata(template, config):
+    info = config.get('device', {})
+    service = info.get('service')
+    result = dict(template, name=info.get('name', template['name']), svc=service,
+                  ph_labels=info.get('phase_labels', []))
+    inputs = {i: x for i, x in enumerate(config.get('inputs', [])) if x}
+    result['in'] = []
+    for original in template['in']:
+        item = inputs.get(original['ch'], {})
+        phase, source = resolve_phase(service, item, inputs)
+        channel = original['ch'] if item.get('type') == 'VT' else item.get('vchan', 0)
+        flags = sum(1 << bit for bit, flag in enumerate(('double', 'signed', 'reverse')) if item.get(flag))
+        result['in'].append(dict(original, n=item.get('name', original['n']), ph=phase,
+                                 ph_src=source, role=item.get('role', 'circuit'), vc=channel, f=flags))
+    result['out'] = [dict(n=x['name'], u=x['units']) for x in config.get('outputs', [])]
+    return result
+
+
+class Device:
+    def __init__(self, args):
+        self.args = args
+        self.lock = Lock()
+        self.routes = {}
+        for line in (SCENARIOS / args.scenario / 'routes.jsonl').read_text().splitlines():
+            row = json.loads(line)
+            self.routes.setdefault(row['path'], []).append(row)
+        self.files = {}
+        self.polls = 0
+        self.started = time.monotonic()
+        self.tokens = 10
+        self.last = self.started
+        self.nonce = secrets.token_hex(16)
+        self.realm = self.routes['/status?device'][0]['body']['device']['name']
+        self.theme = 'template' if args.theme.name == '_template' else args.theme.name
+        self.restricted = args.scenario == 'restricted' or args.fault == 'restricted'
+        self.no_sd = args.scenario == 'no-sd'
+        self.locked = args.scenario == 'locked' or bool(args.digest)
+        self.config = None
+        for item in self.routes.get('/config.txt', []):
+            if item['status'] == 200:
+                self.config = encode(item['body'])
+        self.record = None
+        if args.record:
+            import os
+            self.record = open(args.record, 'x', encoding='utf8',
+                               opener=lambda path, flags: os.open(path, flags, 0o600))
+
+    def valid_theme(self, name):
+        return valid_id(name, self.args.theme.parent / name)
+
+    def folder(self, name):
+        if not self.valid_theme(name):
+            return None
+        base = self.args.theme if name == self.theme else self.args.theme.parent / name
+        if base.is_symlink() or (base / 'dist').is_symlink():
+            return None
+        if (base / 'dist').is_dir():
+            base = base / 'dist'
+        if asset(base, 'theme.json') and (asset(base, 'index.htm') or asset(base, 'index.htm.gz')):
+            return base
+
+    def selection(self, cookie):
+        device = json.loads(self.config or '{}').get('device', {})
+        configured = device.get('theme') if isinstance(device, dict) else None
+        chosen = cookie or configured or self.theme
+        reason = 'boot_tier' if self.restricted else 'no_sd' if self.no_sd else 'missing'
+        served = 'recovery'
+        if not self.restricted and not self.no_sd:
+            for candidate in (chosen, configured, self.theme):
+                if isinstance(candidate, str) and self.folder(candidate):
+                    served = candidate
+                    reason = 'ok' if chosen == candidate else 'missing'
+                    break
+        return dict(selected=chosen, served=served, default=configured or self.theme,
+                    reason=reason, override=cookie)
+
+    def throttle(self):
+        now = time.monotonic()
+        self.tokens = min(10, self.tokens + (now - self.last) / .4)
+        self.last = now
+        if self.tokens < 1:
+            return True
+        self.tokens -= 1
+        return False
+
+    def admin(self, request):
+        if not self.locked:
+            return True
+        authorization_header = request.headers.get('Authorization', '')
+        if not self.args.digest or not authorization_header.startswith('Digest '):
+            return False
+        try:
+            fields = parse_keqv_list(parse_http_list(authorization_header[7:]))
+            login, phrase = self.args.digest.split(':', 1)
+            if (fields['username'], fields['realm'], fields['uri'], fields['nonce'], fields['qop']) != (
+                    login, self.realm, request.path, self.nonce, 'auth'):
+                return False
+            def md5(*parts):
+                return hashlib.md5(':'.join(parts).encode(), usedforsecurity=False).hexdigest()
+            expected = md5(md5(login, self.realm, phrase), self.nonce, fields['nc'],
+                           fields['cnonce'], 'auth', md5(request.command, request.path))
+            return hmac.compare_digest(expected, fields['response'])
+        except (KeyError, ValueError, TypeError):
+            return False
+
+
+class Preview(ThreadingHTTPServer):
+    device: Device
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slots = BoundedSemaphore(WORKERS)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Preview
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    def expire(self):
+        for stream in (self.connection, self.upstream):
+            if stream is not None:
+                try:
+                    stream.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def handle(self):
+        # An inactivity timeout alone restarts with each byte. Start a hard
+        # deadline before reading the request line and include proxy I/O.
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        self.upstream = None
+        timer = Timer(REQUEST_SECONDS, self.expire)
+        timer.start()
+        try:
+            super().handle()
+        except OSError:
+            self.close_connection = True
+        finally:
+            timer.cancel()
+            timer.join()
+
+    def log_message(self, format, *args):
+        pass  # URLs and headers can contain private data.
+
+    def reply(self, code, body='', headers=None):
+        payload = encode(body)
+        fields = {'Content-Type': 'text/plain', 'Cache-Control': 'no-store', **(headers or {})}
+        self.send_response(code)
+        for name, value in fields.items():
+            self.send_header(name, value)
+        if code != 304:
+            self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def static(self, folder, name, recovery=False):
+        plain = asset(folder, name)
+        gz = asset(folder, name + '.gz') if not name.endswith('.gz') else None
+        accepts = re.search(r'\bgzip\b(?!\s*;\s*q=0(?:\.0*)?(?:,|$))',
+                            self.headers.get('Accept-Encoding', ''), re.I)
+        file = gz if gz and accepts else plain
+        if not file:
+            return self.reply(406, 'gzip required') if gz else self.reply(404)
+        data = file.read_bytes()
+        etag = 'W/"' + digest(data) + '"'
+        hashed = re.search(r'-[a-f0-9]{8}\.', name)
+        headers = {'ETag': etag, 'Vary': 'Accept-Encoding',
+                   'Cache-Control': 'public, max-age=31536000, immutable' if hashed else 'no-cache',
+                   'Content-Type': mimetypes.guess_type(name)[0] or 'application/octet-stream'}
+        if file == gz:
+            headers['Content-Encoding'] = 'gzip'
+        if name.endswith('.htm'):
+            headers['Content-Security-Policy'] = CSP.replace(' http:', '') if recovery else CSP
+        if self.headers.get('If-None-Match') == etag:
+            return self.reply(304, headers=headers)
+        self.reply(200, data, headers)
+
+    def proxy(self, path, writing):
+        args = self.dev.args
+        if writing:
+            if not args.allow_writes or path not in ('/command', '/edit', '/auth', CONFIG):
+                return self.reply(403)
+        elif self.command != 'GET' or not (path in ('/query', '/status', '/tables.txt')
+                or re.fullmatch('/api/v1/[a-z0-9-]+', path)
+                or (args.allow_writes and path == '/config.txt')):
+            return self.reply(403)
+        target = urlsplit(args.device)
+        conn = http.client.HTTPConnection(target.hostname, target.port, timeout=self.remaining())
+        try:
+            headers = {k: self.headers[k] for k in ('Content-Type', 'X-configSHA256',
+                       'X-IotaWatt-Request') if k in self.headers}
+            conn.connect()
+            self.upstream = conn.sock
+            self.upstream.settimeout(self.remaining())
+            conn.request(self.command, self.path, self.body or None, headers)
+            response = conn.getresponse()
+            payload = response.read(MAX + 1)
+            if len(payload) > MAX or 300 <= response.status < 400:
+                return self.reply(502)
+            headers = {k: response.getheader(k) for k in ('Content-Type', 'Retry-After',
+                       'X-configSHA256') if response.getheader(k)}
+            self.reply(response.status, payload, headers)
+        except (OSError, http.client.HTTPException):
+            self.reply(502)
+        finally:
+            conn.close()
+
+    def write_mock(self, path):
+        dev = self.dev
+        payload = self.body
+        target = path
+        if path == '/edit' and self.command == 'POST':
+            prefix = 'Content-Type: ' + self.headers.get('Content-Type', '') + '\r\n\r\n'
+            message = BytesParser(policy=default).parsebytes(prefix.encode() + payload)
+            parts = [p for p in message.iter_parts() if p.get_filename()]
+            if len(parts) != 1:
+                return self.reply(400)
+            target = '/' + (parts[0].get_filename() or '').lstrip('/')
+            payload = parts[0].get_payload(decode=True)
+            if not isinstance(payload, bytes):
+                return self.reply(400)
+        elif path == '/edit':
+            target = self.query.get('path', [''])[0]
+        elif path not in (CONFIG, '/auth', '/command'):
+            return self.reply(404)
+        headers = {}
+        previous = self.headers.get('X-configSHA256')
+        if target == CONFIG:
+            if self.command != 'POST':
+                return self.reply(405)
+            if previous != digest(dev.config or b''):
+                return self.reply(409, 'Config not current')
+            if len(payload) > 16384:
+                return self.reply(413)
+            obj = request_json(payload)
+            if not isinstance(obj, dict) or not isinstance(obj.get('device', {}), dict):
+                return self.reply(400)
+            if dev.locked and obj.get('device', {}).get('name', dev.realm) != dev.realm:
+                return self.reply(409)
+            if '/api/v1/live?meta=1' in dev.routes and dev.args.scenario != 'legacy-fw':
+                metadata(dev.routes['/api/v1/live?meta=1'][0]['body']['meta'], obj)
+            dev.config = payload
+            headers['X-configSHA256'] = digest(payload)
+        elif path == '/edit':
+            if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
+                return self.reply(403)
+            if self.command == 'DELETE':
+                dev.files.pop(target, None)
+            else:
+                dev.files[target] = payload
+        elif path == '/command':
+            if 'safemode' in self.query:
+                dev.restricted = False
+            if 'restart' in self.query:
+                dev.started = time.monotonic()
+        elif path == '/auth':
+            if len(payload) > 1024:
+                return self.reply(400)
+            fields = request_json(base64.b64decode(payload, altchars=b'-_', validate=True))
+            if not isinstance(fields, dict) or not isinstance(fields.get('newadmin'), str):
+                return self.reply(400)
+            dev.locked = bool(fields['newadmin'])
+            dev.args.digest = 'admin:' + fields['newadmin'] if dev.locked else None
+            dev.nonce = secrets.token_hex(16)
+        if dev.record:
+            event = dict(method=self.command, path=self.path, target=target,
+                         headers={'X-configSHA256': previous},
+                         body=json.loads(payload) if target == CONFIG else None)
+            print(json.dumps(event), file=dev.record, flush=True)
+        self.reply(200, 'OK', headers)
+
+    def route(self):
+        dev = self.dev
+        args = dev.args
+        path, query = self.route_path, self.query
+        cookies = SimpleCookie(self.headers.get('Cookie', ''))
+        pref = cookies.get('sf_theme')
+        selected = dev.selection(pref.value if pref and dev.valid_theme(pref.value) else None)
+        if path in ('/', '/index.htm'):
+            name = query.get('theme', [None])[0]
+            if name == 'recovery' or query.get('ui') == ['embedded']:
+                return self.reply(302, headers={'Location': '/recovery?fallback=forced_recovery'})
+            if name is not None:
+                if name and not dev.valid_theme(name):
+                    return self.reply(400)
+                age = 31536000 if name else 0
+                return self.reply(302, headers={'Location': '/', 'Set-Cookie':
+                                  f'sf_theme={name}; Path=/; SameSite=Lax; Max-Age={age}'})
+            location = '/themes/' + selected['served'] + '/'
+            if selected['served'] == 'recovery':
+                location = '/recovery'
+            if selected['reason'] != 'ok':
+                location += '?fallback=' + selected['reason']
+            return self.reply(302, headers={'Location': location})
+        if path in ('/recovery', '/steadfast-api.v1.js'):
+            name = 'index.htm' if path == '/recovery' else path[1:]
+            folder = ROOT / 'recovery'
+            if path == '/recovery' and not asset(folder, name):
+                return self.reply(200, '<h1>Recovery preview</h1><p>Recovery is not built yet.</p>'
+                                  '<a href="/themes/' + dev.theme + '/">Open starter</a>',
+                                  {'Content-Type': 'text/html', 'Content-Security-Policy': CSP.replace(' http:', '')})
+            return self.static(folder, name, True)
+        if path.startswith('/themes/') and self.command == 'GET' and path not in dev.files:
+            name, _, rel = path[8:].partition('/')
+            folder = dev.folder(name)
+            if folder and not dev.no_sd:
+                return self.static(folder, rel or 'index.htm')
+            return self.reply(404)
+        if args.fault == 'offline':
+            self.close_connection = True
+            return
+        command = path == '/command'
+        diagnostic = command and self.command == 'GET' and (
+            query.keys() == {'sample'} or
+            ('vtphase' in query and query.keys() <= {'vtphase', 'refchan', 'shift'}))
+        writing = self.command != 'GET' or (command and not diagnostic)
+        preflighted = path == '/edit' and self.command in ('PUT', 'DELETE')
+        if writing and not preflighted and self.headers.get('X-IotaWatt-Request') != '1':
+            return self.reply(403)
+        if args.device:
+            return self.proxy(path, writing or command)
+        admin = dev.admin(self)
+        if (writing or command or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+                or path.startswith('/backup/')) and not admin:
+            return self.reply(401, 'IoTaWatt-Login', {'WWW-Authenticate':
+                              f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
+        if path == '/recovery/login':
+            return self.reply(302, headers={'Location': '/'})
+        if dev.no_sd and path != '/status':
+            return self.reply(404)
+        if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
+            return self.reply(503, 'Busy', {'Retry-After': '1'})
+        if not args.fast:
+            delay = 1.3 if path == '/query' and 'select' in query else .09
+            if delay >= self.remaining():
+                raise TimeoutError
+            time.sleep(delay)
+        if diagnostic:
+            return self.reply(200, 'OK')  # no hardware sample in the mock
+        if writing:
+            return self.write_mock(path)
+        if path == '/config.txt' and dev.config is not None:
+            return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
+        if path in dev.files:
+            return self.reply(200, dev.files[path])
+        if path == '/list':
+            prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
+            return self.reply(200, [dict(name=k[len(prefix):], type='file') for k in dev.files
+                                    if k.startswith(prefix)], {'Content-Type': 'application/json'})
+        if path == '/tables.txt' and path not in dev.routes:
+            return self.reply(200, (ROOT / 'SD/tables.txt').read_bytes())
+        if path.startswith('/api/v1/') and args.scenario == 'legacy-fw':
+            return self.reply(404)
+        if path == '/api/v1/live' or (path == '/status' and 'inputs' in query):
+            dev.polls += 1
+            if (args.scenario == 'busy' or args.fault == 'busy') and dev.polls % 3 == 0:
+                return self.reply(503, 'Busy', {'Retry-After': '2'})
+        if path.startswith('/feed/') and dev.restricted:
+            return self.reply(503, 'Restricted', {'Retry-After': '5'})
+        if path == '/status':
+            merged: dict[str, Any] = {}
+            for flag in query:
+                keypath = '/status?inputs&outputs' if flag in ('inputs', 'outputs') else '/status?' + flag
+                if keypath not in dev.routes:
+                    return self.reply(404)
+                merged[flag] = dev.routes[keypath][0]['body'][flag]
+            if 'passwords' in merged:
+                merged['passwords'] = dict(merged['passwords'], admin=dev.locked)
+            if 'outputs' in merged and dev.restricted:
+                merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
+            return self.reply(200, merged, {'Content-Type': 'application/json'})
+        lookup = unquote(self.path)
+        if path == '/query' and 'select' in query:
+            lookup = next((k for k in dev.routes if k.startswith('/query?select=')
+                           and parse_qs(urlsplit(k).query) == query), '')
+        rows = dev.routes.get(lookup)
+        if not rows:
+            return self.reply(404)
+        row = rows[0]
+        body: Any = row['body']
+        if path == '/api/v1/info':
+            body = dict(body, level='admin' if admin else 'user', theme=selected, tier=int(dev.restricted))
+        if path == '/api/v1/live':
+            frames = dev.routes[path]
+            if len(frames) > 3:
+                body = dict(body, **frames[int((time.monotonic() - dev.started) / 5) % len(frames)]['body'])
+            body = dict(body, cfg=digest(dev.config or b'')[:8])
+            if dev.restricted:
+                body.update(out=[None] * len(body['out']), h=dict(body['h'], tier=1))
+            if 'meta' in body and dev.config:
+                body['meta'] = metadata(body['meta'], json.loads(dev.config))
+        self.reply(row['status'], body, row['headers'])
+
+    def do_GET(self):
+        self.dev = self.server.device
+        host = self.headers.get('Host', '')
+        if host.split(':')[0] not in ('localhost', '127.0.0.1') or self.headers.get(
+                'Origin', 'http://' + host) != 'http://' + host or self.headers.get('Sec-Fetch-Site') == 'cross-site':
+            return self.reply(403)
+        try:
+            url = urlsplit(self.path)
+            if url.scheme or url.netloc or '%' in url.path or not url.path.startswith('/'):
+                return self.reply(400)
+            self.route_path = url.path
+            self.query = parse_qs(url.query, keep_blank_values=True)
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 <= size <= MAX or 'Transfer-Encoding' in self.headers:
+                return self.reply(413)
+            self.body = self.rfile.read(size)
+            if len(self.body) != size:
+                return self.reply(400)
+            if not self.dev.lock.acquire(timeout=self.remaining()):
+                raise TimeoutError
+            try:
+                self.remaining()
+                self.route()
+            finally:
+                self.dev.lock.release()
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            self.reply(400)
+        except OSError:
+            self.close_connection = True
+
+    do_POST = do_PUT = do_DELETE = do_GET
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('theme', type=Path)
+    parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
+    parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline'])
+    parser.add_argument('--record', type=Path)
+    parser.add_argument('--bucket', action='store_true')
+    parser.add_argument('--fast', action='store_true', help='skip simulated latency')
+    parser.add_argument('--digest', metavar='USER:PASS', help='local test pair only')
+    parser.add_argument('--device', help='HTTP origin on a private network')
+    parser.add_argument('--allow-writes', action='store_true')
+    args = parser.parse_args()
+    if args.digest and (':' not in args.digest or args.device):
+        parser.error('use a test login and password with fixtures only')
+    if args.device:
+        url = urlsplit(args.device)
+        networks = ('10.0.0.0/8', '192.168.0.0/16', '172.16.0.0/12', '127.0.0.0/8')
+        if not re.fullmatch(r'http://[0-9.]+(:[0-9]+)?/?', args.device) or not any(
+                ipaddress.IPv4Address(url.hostname) in ipaddress.ip_network(n) for n in networks):
+            parser.error('expected private HTTP IPv4 origin')
+    if args.allow_writes:
+        if not args.device:
+            parser.error('--allow-writes requires --device')
+        print('\033[31mWARNING: this preview can now change the real device.\033[0m', file=sys.stderr)
+    device = Device(args)
+    if not device.folder(device.theme):
+        parser.error('expected a theme folder with manifest and entry')
+    with Preview(('127.0.0.1', args.port), Handler) as server:
+        server.device = device
+        print(f'http://127.0.0.1:{server.server_port}/', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

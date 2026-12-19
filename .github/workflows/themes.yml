@@ -1,0 +1,38 @@
+name: themes
+
+on:
+  push:
+    branches: [main]
+    paths: &theme-paths
+      - 'themes/**'
+      - 'recovery/**'
+      - 'tools/theme-dev/**'
+      - 'Firmware/IotaWatt/web*'
+      - 'Docs/themes.rst'
+      - '.github/workflows/themes.yml'
+  pull_request:
+    paths: *theme-paths
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: '3.12'
+      - name: Check phase suggestions and exercise C4/C5 rejection paths
+        run: |
+          node tools/theme-dev/test_phases.mjs
+          python3 -B tools/theme-dev/test_gates.py
+      - name: C1 manifest, C3 size, C4 local assets, C5 private data
+        shell: bash
+        run: |
+          python3 -B tools/theme-dev/check.py --compare HEAD^ | tee -a "$GITHUB_STEP_SUMMARY"
