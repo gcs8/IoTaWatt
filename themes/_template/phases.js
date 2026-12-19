@@ -4,8 +4,7 @@ export const services = {
 };
 const pairs = ['AB', 'BC', 'CA'];
 const mod = (n, base) => ((n % base) + base) % base;
-export const tag = input => typeof input.phase === 'string' ? input.phase : input.phase_tag;
-export const tagKey = input => typeof input.phase === 'number' ? 'phase_tag' : 'phase';
+export const tag = input => input.phase_tag;
 export const lines = svc => [...'ABC'].slice(0, services[svc]?.length || 0);
 export const tags = svc => [...lines(svc), ...pairs.filter(p => lines(svc).includes(p[1]) && lines(svc).includes(p[0]))];
 export const label = (phase, names) => [...lines('three'), ...pairs].includes(phase)
@@ -40,6 +39,13 @@ export function infer(svc, ct, vt) {
 }
 
 // An explicit tag does not silently change sampling. Offer a separate action.
+export function suggestion(svc, ct, vt) {
+  const next = derived(svc, tag(ct), vt);
+  if (!next || (next.vphase === (ct.vphase ?? 0) && next.vmult === (ct.vmult ?? 1) &&
+                next.double === Boolean(ct.double))) return null;
+  return next;
+}
+
 export function derived(svc, phase, vt) {
   const p = lines(svc).indexOf(reference(svc, vt));
   if (p < 0 || !tags(svc).includes(phase)) return null;

@@ -162,19 +162,21 @@ labels and unsupported tags. Ask for an explicit tag when inference fails.
 
 .. important::
 
-   The proposed per-input string ``phase`` conflicts with today's numeric
-   **sensor correction**. Do not overwrite that number. The starter and
-   mock use a temporary ``phase_tag`` alongside numeric corrections. Where
-   there is no numeric correction the examples use string ``phase``. Current
-   firmware also rejects ``vphase`` outside 90 degrees either side of zero.
-   The starter blocks new out-of-range shifts on that firmware. Firmware
-   support and the final storage migration are still pending.
+   Store conductor tags in ``phase_tag``, even when the input has no
+   calibration. Firmware uses ``phase`` for numeric sensor calibration in
+   degrees. Never change it when assigning tags. This preserves existing
+   configurations and Home Assistant compatibility. Current firmware
+   rejects ``vphase`` outside ±90 degrees. The starter blocks new shifts
+   outside that range on that firmware.
 
-An explicit tag wins, including ``none``. Otherwise split ``double`` means
-AB. For other CTs, start at the selected VT's tag P. Normalize the shift
-modulo 360 and snap to 30-degree steps within 12 degrees. A missing VT tag,
-unsupported scale or unmatched shift means ``unknown``. The starter uses
-an absolute scale tolerance of 0.02 after doubling.
+An explicit tag wins. Selecting **None (infer)** removes ``phase_tag``.
+The Apply button appears only if the tag suggests a different reference.
+Review the old and new values before confirming. Without a tag, split
+``double`` means AB. For other CTs, start at the selected VT's tag P.
+Normalize the shift modulo 360 and snap to 30-degree steps within 12
+degrees. A missing VT tag, unsupported scale or unmatched shift means
+``unknown``. The starter uses an absolute scale tolerance of 0.02 after
+doubling.
 
 * At scale 1, split shifts of 0 and 180 select P and the opposite leg.
   On three-phase service, 0, 120 and 240 select P and the next two lines
@@ -203,7 +205,8 @@ Submitting a theme
 ------------------
 
 Run ``python3 tools/theme-dev/check.py themes/workshop``. The schema lists
-the accepted SPDX licences, feature names and paths. Use lowercase names,
+the accepted SPDX licences, feature names and paths. The ID ``classic``
+is reserved for the official ``themes/classic`` directory. Use lowercase names,
 at most one subdirectory and no parent segments. ``files`` and ``size``
 are for generated manifests only. File hashes and file sizes describe
 stored bytes, including compression. Totals exclude the manifest in its

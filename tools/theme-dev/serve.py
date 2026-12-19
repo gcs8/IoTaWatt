@@ -14,8 +14,9 @@ import mimetypes
 from pathlib import Path
 import re
 import secrets
+import socket
 import sys
-from threading import Lock
+from threading import BoundedSemaphore, Lock, Timer
 from typing import Any
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -29,6 +30,21 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CONFIG = '/config+1.txt'
 MAX = 1 << 20
+REQUEST_SECONDS = 20
+WORKERS = 8
+
+
+def request_json(data):
+    value = json.loads(data)
+    pending = [(value, 0)]
+    while pending:
+        node, depth = pending.pop()
+        if depth > 32:
+            raise ValueError
+        if isinstance(node, (dict, list)):
+            children = node.values() if isinstance(node, dict) else node
+            pending.extend((child, depth + 1) for child in children)
+    return value
 
 
 def encode(value):
@@ -43,7 +59,9 @@ def digest(body):
     return base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode()
 
 
-def valid_id(name):
+def valid_id(name, folder=None):
+    if name == 'classic':
+        return folder is not None and folder.is_dir() and folder.resolve() == ROOT / 'themes/classic'
     return ID.fullmatch(name) and name not in ('api', 'lib', 'recovery')
 
 
@@ -56,8 +74,7 @@ def asset(folder, name):
 
 
 def phase_tag(item):
-    value = item.get('phase')
-    return value if isinstance(value, str) else item.get('phase_tag')
+    return item.get('phase_tag')
 
 
 def resolve_phase(service, item, inputs):
@@ -141,8 +158,11 @@ class Device:
             self.record = open(args.record, 'x', encoding='utf8',
                                opener=lambda path, flags: os.open(path, flags, 0o600))
 
+    def valid_theme(self, name):
+        return valid_id(name, self.args.theme.parent / name)
+
     def folder(self, name):
-        if not valid_id(name):
+        if not self.valid_theme(name):
             return None
         base = self.args.theme if name == self.theme else self.args.theme.parent / name
         if base.is_symlink() or (base / 'dist').is_symlink():
@@ -179,11 +199,11 @@ class Device:
     def admin(self, request):
         if not self.locked:
             return True
-        auth = request.headers.get('Authorization', '')
-        if not self.args.digest or not auth.startswith('Digest '):
+        authorization_header = request.headers.get('Authorization', '')
+        if not self.args.digest or not authorization_header.startswith('Digest '):
             return False
         try:
-            fields = parse_keqv_list(parse_http_list(auth[7:]))
+            fields = parse_keqv_list(parse_http_list(authorization_header[7:]))
             login, phrase = self.args.digest.split(':', 1)
             if (fields['username'], fields['realm'], fields['uri'], fields['nonce'], fields['qop']) != (
                     login, self.realm, request.path, self.nonce, 'auth'):
@@ -200,9 +220,58 @@ class Device:
 class Preview(ThreadingHTTPServer):
     device: Device
 
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slots = BoundedSemaphore(WORKERS)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Preview
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    def expire(self):
+        for stream in (self.connection, self.upstream):
+            if stream is not None:
+                try:
+                    stream.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def handle(self):
+        # An inactivity timeout alone restarts with each byte. Start a hard
+        # deadline before reading the request line and include proxy I/O.
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        self.upstream = None
+        timer = Timer(REQUEST_SECONDS, self.expire)
+        timer.start()
+        try:
+            super().handle()
+        except OSError:
+            self.close_connection = True
+        finally:
+            timer.cancel()
+            timer.join()
 
     def log_message(self, format, *args):
         pass  # URLs and headers can contain private data.
@@ -250,10 +319,13 @@ class Handler(BaseHTTPRequestHandler):
                 or (args.allow_writes and path == '/config.txt')):
             return self.reply(403)
         target = urlsplit(args.device)
-        conn = http.client.HTTPConnection(target.hostname, target.port, timeout=20)
+        conn = http.client.HTTPConnection(target.hostname, target.port, timeout=self.remaining())
         try:
             headers = {k: self.headers[k] for k in ('Content-Type', 'X-configSHA256',
                        'X-IotaWatt-Request') if k in self.headers}
+            conn.connect()
+            self.upstream = conn.sock
+            self.upstream.settimeout(self.remaining())
             conn.request(self.command, self.path, self.body or None, headers)
             response = conn.getresponse()
             payload = response.read(MAX + 1)
@@ -294,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, 'Config not current')
             if len(payload) > 16384:
                 return self.reply(413)
-            obj = json.loads(payload)
+            obj = request_json(payload)
             if not isinstance(obj, dict) or not isinstance(obj.get('device', {}), dict):
                 return self.reply(400)
             if dev.locked and obj.get('device', {}).get('name', dev.realm) != dev.realm:
@@ -318,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/auth':
             if len(payload) > 1024:
                 return self.reply(400)
-            fields = json.loads(base64.b64decode(payload, altchars=b'-_', validate=True))
+            fields = request_json(base64.b64decode(payload, altchars=b'-_', validate=True))
             if not isinstance(fields, dict) or not isinstance(fields.get('newadmin'), str):
                 return self.reply(400)
             dev.locked = bool(fields['newadmin'])
@@ -337,13 +409,13 @@ class Handler(BaseHTTPRequestHandler):
         path, query = self.route_path, self.query
         cookies = SimpleCookie(self.headers.get('Cookie', ''))
         pref = cookies.get('sf_theme')
-        selected = dev.selection(pref.value if pref and valid_id(pref.value) else None)
+        selected = dev.selection(pref.value if pref and dev.valid_theme(pref.value) else None)
         if path in ('/', '/index.htm'):
             name = query.get('theme', [None])[0]
             if name == 'recovery' or query.get('ui') == ['embedded']:
                 return self.reply(302, headers={'Location': '/recovery?fallback=forced_recovery'})
             if name is not None:
-                if name and not valid_id(name):
+                if name and not dev.valid_theme(name):
                     return self.reply(400)
                 age = 31536000 if name else 0
                 return self.reply(302, headers={'Location': '/', 'Set-Cookie':
@@ -371,13 +443,19 @@ class Handler(BaseHTTPRequestHandler):
         if args.fault == 'offline':
             self.close_connection = True
             return
-        writing = self.command != 'GET' or path == '/command'
-        if writing and self.headers.get('X-IotaWatt-Request') != '1':
+        command = path == '/command'
+        diagnostic = command and self.command == 'GET' and (
+            query.keys() == {'sample'} or
+            ('vtphase' in query and query.keys() <= {'vtphase', 'refchan', 'shift'}))
+        writing = self.command != 'GET' or (command and not diagnostic)
+        preflighted = path == '/edit' and self.command in ('PUT', 'DELETE')
+        if writing and not preflighted and self.headers.get('X-IotaWatt-Request') != '1':
             return self.reply(403)
         if args.device:
-            return self.proxy(path, writing)
+            return self.proxy(path, writing or command)
         admin = dev.admin(self)
-        if (writing or path in ('/config.txt', '/recovery/login', '/list') or path.startswith('/backup/')) and not admin:
+        if (writing or command or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+                or path.startswith('/backup/')) and not admin:
             return self.reply(401, 'IoTaWatt-Login', {'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
         if path == '/recovery/login':
@@ -387,7 +465,12 @@ class Handler(BaseHTTPRequestHandler):
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
             return self.reply(503, 'Busy', {'Retry-After': '1'})
         if not args.fast:
-            time.sleep(1.3 if path == '/query' and 'select' in query else .09)
+            delay = 1.3 if path == '/query' and 'select' in query else .09
+            if delay >= self.remaining():
+                raise TimeoutError
+            time.sleep(delay)
+        if diagnostic:
+            return self.reply(200, 'OK')  # no hardware sample in the mock
         if writing:
             return self.write_mock(path)
         if path == '/config.txt' and dev.config is not None:
@@ -448,7 +531,6 @@ class Handler(BaseHTTPRequestHandler):
         if host.split(':')[0] not in ('localhost', '127.0.0.1') or self.headers.get(
                 'Origin', 'http://' + host) != 'http://' + host or self.headers.get('Sec-Fetch-Site') == 'cross-site':
             return self.reply(403)
-        self.connection.settimeout(10)
         try:
             url = urlsplit(self.path)
             if url.scheme or url.netloc or '%' in url.path or not url.path.startswith('/'):
@@ -459,9 +541,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= size <= MAX or 'Transfer-Encoding' in self.headers:
                 return self.reply(413)
             self.body = self.rfile.read(size)
-            with self.dev.lock:
+            if len(self.body) != size:
+                return self.reply(400)
+            if not self.dev.lock.acquire(timeout=self.remaining()):
+                raise TimeoutError
+            try:
+                self.remaining()
                 self.route()
-        except (ValueError, TypeError, AttributeError, KeyError):
+            finally:
+                self.dev.lock.release()
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.reply(400)
         except OSError:
             self.close_connection = True

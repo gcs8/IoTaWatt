@@ -1,6 +1,5 @@
 """C5: targeted publication checks. Never print captured values or parser errors."""
 import argparse
-import hashlib
 import io
 import ipaddress
 import json
@@ -17,26 +16,32 @@ NETWORKS = tuple(map(ipaddress.ip_network, (
     '169.254.0.0/16', '0.0.0.0/32', '255.255.255.255/32',
     '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24')))
 MAC = re.compile(r'(?i)(?<![a-f0-9])(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}(?![a-f0-9])')
+HA_ID = re.compile(r'(?i)(?<![a-f0-9])[a-f0-9]{12}(?=_)')
+IPV6 = re.compile(r'(?i)(?<![\w.])(?:[a-f0-9]{1,4}:|::)[a-f0-9:.]*')
 IP = re.compile(r'(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)')
-AUTH = re.compile(r'(?i)\b(?:Basic|Bearer)[ \t]+[\w+/=.~-]+|-{5}BEGIN\b|https?://[^/\s@]+:[^/\s@]+@')
+AUTH_HEADER = re.compile(r'(?i)\b(?:Basic|Bearer)[ \t]+[\w+/=.~-]+|-{5}BEGIN\b|https?://[^/\s@]+:[^/\s@]+@')
 PAIR = re.compile(r'(?i)(?:geo|coord|location|gps|map|\()[^\n\d-]{0,24}'
                   r'(-?\d{1,3}\.\d{4,})\s*[,; ]\s*(-?\d{1,3}\.\d{4,})')
 FIELDS = {
-    'credential': ('pwd pass password token apikey api_key key authorization secret '
-                   'oldadmin newadmin newuser access_token bearer'),
+    'credential': 'pwd userid orgid authorization oldadmin newadmin newuser bearer',
     'device-number': 'serial serialnumber serial_number sn chipid flashid',
     'location': 'latitude longitude lat lon lng long zip zipcode postal postalcode postal_code',
     'network': 'ssid', 'system': 'sysid systemid', 'identifier': 'mac id bssid',
     'uploader': 'user',
 }
 KINDS = {name: kind for kind, names in FIELDS.items() for name in names.split()}
-FIELD = re.compile(r"""(?ix)(?<![\w])['"]?(""" + "|".join(KINDS) + r""")\b['"]?\s*[:=]\s*
+CREDENTIAL = r'(?:token|key|pass|passwd|password|secret|auth)'
+# Match the suffix directly, without repeatedly consuming long key prefixes.
+FIELD_NAME = r'(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
+FIELD = re.compile(r"""(?ix)(""" + FIELD_NAME + r""")\b['"]?\s*[:=]\s*
                     (?:"([^"\n]*)"|'([^'\n]*)'|([^\s,;}&\]]+))""")
 UPLOAD = re.compile(r'(?i)\b(?:influx\w*|uploaders?|emoncms|pvoutput)\b')
 
 
 def forbidden(name, value, uploader):
     kind = KINDS.get(name.lower())
+    if re.search(CREDENTIAL + r'\Z', name, re.I):
+        kind = 'credential'
     if not kind or value in ('', '<redacted>'):
         return
     if kind == 'identifier':
@@ -54,6 +59,16 @@ def matches(text):
     for match in MAC.finditer(text):
         if not match[0].replace('-', ':').lower().startswith('02:00:5e:'):
             yield 'mac', match[0]
+    for match in HA_ID.finditer(text):
+        if not match[0].lower().startswith('02005e'):
+            yield 'mac', match[0]
+    for match in IPV6.finditer(text):
+        try:
+            address = ipaddress.IPv6Address(match[0].rstrip('.'))
+        except ValueError:
+            continue
+        if address.is_global and not address.is_multicast:
+            yield 'public-ip', match[0]
     for match in IP.finditer(text):
         try:
             address = ipaddress.IPv4Address(bytes(map(int, match[0].split('.'))))
@@ -61,7 +76,7 @@ def matches(text):
             continue
         if not any(address in net for net in NETWORKS):
             yield 'public-ip', match[0]
-    for match in AUTH.finditer(text):
+    for match in AUTH_HEADER.finditer(text):
         yield 'credential', match[0]
     for match in PAIR.finditer(text):
         if abs(float(match[1])) <= 90 and abs(float(match[2])) <= 180:
@@ -154,6 +169,25 @@ def contents(name, data, depth=0):
         yield name, data.decode('utf8', 'replace')
 
 
+def datalog_bounds(row):
+    # Only the recorded datalog time bounds are non-credential *key fields.
+    # Leave strings, other routes and unknown keys subject to both scans.
+    if not row.startswith('{"method":"GET","path":"/status?datalogs",'):
+        return row
+    record = json.loads(row, object_pairs_hook=unique_fields)
+    for log in record['body']['datalogs']:
+        for field in ('firstkey', 'lastkey'):
+            if type(log.get(field)) is int and 0 <= log[field] <= 0xffffffff:
+                del log[field]
+    return json.dumps(record)
+
+
+def unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError
+    return dict(pairs)
+
+
 def findings(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
         raise ValueError
@@ -162,6 +196,8 @@ def findings(path):
         remaining -= len(text)
         if remaining < 0:
             raise ValueError
+        if name.endswith('.jsonl'):
+            text = '\n'.join(datalog_bounds(row) for row in text.splitlines())
         yield from lines(text)
         if name.endswith(('.json', '.jsonl')):
             rows = text.splitlines() if name.endswith('.jsonl') else [text]
@@ -179,9 +215,8 @@ def scan(paths):
                 continue
             count += 1
             try:
-                for number, kind, value in findings(path):
-                    digest = hashlib.sha256(value.encode()).hexdigest()[:12]
-                    print(f'{ascii(str(path))}:{number}: {kind} sha256:{digest}')
+                for number, kind, _ in findings(path):
+                    print(f'{ascii(str(path))}:{number}: {kind}')
                     failed = True
                     break
             except Exception:

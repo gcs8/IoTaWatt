@@ -28,6 +28,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: '3.12'
+      - name: Check phase suggestions and exercise C4/C5 rejection paths
+        run: |
+          node --experimental-default-type=module tools/theme-dev/test_phases.mjs
+          python3 -B tools/theme-dev/test_gates.py
       - name: C1 manifest, C3 size, C4 local assets, C5 private data
         shell: bash
         run: |

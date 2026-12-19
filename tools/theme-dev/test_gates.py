@@ -1,0 +1,78 @@
+"""Exercise the publishing gates through their CLI, including exit and diagnostic."""
+import gzip
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+TOOLS = Path(__file__).resolve().parent
+
+
+class GateTests(unittest.TestCase):
+    def invoke(self, script, path, expected=None):
+        result = subprocess.run([sys.executable, '-B', TOOLS / script, path],
+                                capture_output=True, text=True, timeout=10)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, int(expected is not None))
+        if expected:
+            self.assertIn(expected, output)
+            self.assertNotIn('sha256:', output)
+            self.assertNotIn('private-sample', output)
+
+    def test_private_data(self):
+        # Assemble synthetic identifiers here, not in publishable fixtures.
+        def field(name, value):
+            return json.dumps({name: value})
+
+        marker = 'private-sample'
+        text = b'tEXtSSID\0' + marker.encode()
+        png = (b'\x89PNG\r\n\x1a\n' + (len(text) - 4).to_bytes(4, 'big') + text
+               + zlib.crc32(text).to_bytes(4, 'big'))
+        mac = 'a4cf' + '12345678'
+        samples = [
+            ('mac', ':'.join(mac[i:i+2] for i in range(0, 12, 2))),
+            ('mac', mac + '_Main'), ('public-ip', '8.8.' + '8.8'),
+            ('public-ip', '[' + ':'.join(('2601', 'abcd', '', '1')) + ']'), ('network', png),
+            ('credential', gzip.compress(field('apikey', marker).encode())),
+            ('system', field('systemid', 12345)), ('network', field('ssid', marker)),
+            ('location', field('zip', '12345')), ('location', field('lat', 1)), ('location', field('long', 2)),
+        ]
+        for name in ('authtoken', 'userid', 'passwd', 'accessKey', 'api-key', 'db_pass',
+                     'dbPasswd', 'dbPassword', 'dbSecret', 'dbAuth', 'sessionToken'):
+            samples.append(('credential', f'const cfg = {{{name}: "{marker}"}}'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'sample.txt'
+            for index, (kind, data) in enumerate(samples):
+                with self.subTest(sample=index):
+                    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+                    self.invoke('scan_private.py', path, ': ' + kind)
+            path = path.with_suffix('.json')
+            # Escaped suffix requires decoding the nested config, not a raw text match.
+            body = field('influxdb2', dict([('authtoken', marker)])).replace('token', r'tok\u0065n')
+            path.write_text(field('body', body))
+            self.invoke('scan_private.py', path, ': credential')
+            allowed = dict([('authtoken', '<redacted>'), ('accessKey', '')])
+            path.write_text(json.dumps(dict(allowed, id='02005eabcdef_Main', addr='2001:db8::1')))
+            self.invoke('scan_private.py', path)
+
+    def test_local_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / '_template'
+            shutil.copytree(TOOLS.parents[1] / 'themes/_template', folder)
+            self.invoke('check.py', folder)
+            for sample in ('Function("code")()', 'setTimeout("code", 1)', "setInterval('code', 1)",
+                           r'const r=/\/*/; fetch("http://example.org"); const s=/x*/;'):
+                with self.subTest(sample=sample):
+                    (folder / 'probe.js').write_text(sample)
+                    self.invoke('check.py', folder, 'C4:')
+            (folder / 'probe.js').unlink()
+            (folder / 'probe.htm').write_text('<meta http-equiv=refresh content="0;url=https:example.org">')
+            self.invoke('check.py', folder, 'C4:')
+
+
+if __name__ == '__main__':
+    unittest.main()

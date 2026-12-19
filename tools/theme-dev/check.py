@@ -64,7 +64,11 @@ def unique(pairs):
 
 def manifest(path, folder):
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
-    validate(data, SCHEMA)
+    schema = SCHEMA
+    if folder == 'classic' and path.resolve() in (THEMES / 'classic/theme.json',
+                                                   THEMES / 'classic/dist/theme.json'):
+        schema = dict(SCHEMA, properties=dict(PROPS, id={'const': 'classic'}))
+    validate(data, schema)
     require(data['id'] == ('template' if folder == '_template' else folder), 'id/folder mismatch')
     require(data['api']['min'] <= data['api']['max'], 'API range')
     if data['complete']:
@@ -80,7 +84,8 @@ def manifest(path, folder):
 COMMENTS = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|/\*.*?\*/|<!--.*?-->""", re.S)
 BLOCK = re.compile(r"""(?ix)
     https?\s*:// | //(?=[a-z0-9_\[]) | (?:fetch|import)\s*\(\s*['"`]https?:
-    | new\s+(?:WebSocket|Function)\s*\( | \beval\s*\( | document\s*\.\s*write
+    | new\s+WebSocket\s*\( | \b(?:eval|Function)\s*\( | document\s*\.\s*write
+    | \b(?:setTimeout|setInterval)\s*\(\s*['"`] | <meta\b[^>]*\bhttp-equiv\s*=\s*['"]?\s*refresh\b
     | navigator\s*\.\s*sendBeacon | <script\b(?![^>]*\ssrc\s*=\s*['"]?[^\s'">])
     | /(?:feed/(?:list|data)\.json|nullreq|metrics|DSTtest)\b
 """)
@@ -92,15 +97,20 @@ def lint(name, content, recovery=False):
                       '.jpg': b'\xff\xd8', '.ico': b'\0\0\1\0'}
         require(content.startswith(signatures[Path(name).suffix]), 'invalid binary asset')
         return
-    text = html.unescape(content.decode()).replace(r'\/', '/')
-    pattern = COMMENTS
+    text = html.unescape(content.decode())
     if name.endswith(('.js', '.mjs')):
-        pattern = re.compile(COMMENTS.pattern + r'|//[^\n]*', re.S)
-    text = pattern.sub(lambda m: m[1] or '', text)
+        # A regex literal can look like the start of a block comment. Check
+        # before stripping too, ignoring only standalone comment lines.
+        text = re.sub(r'(?m)^[ \t]*//[^\r\n\u2028\u2029]*', '', text)
+        text = re.sub(r'\A\s*/\*.*?\*/', '', text, flags=re.S)
+    else:
+        text = COMMENTS.sub(lambda m: m[1] or '', text)
     text = text.replace('http://${peer}/api/v1/summary', '')
     if recovery:
         text = text.replace('https://gcs8.github.io/IoTaWatt/themes/catalog.json', '')
-    require(not BLOCK.search(text), 'C4: external URL, unsafe code or excluded route')
+    for source in (text, COMMENTS.sub(lambda m: m[1] or '', text)):
+        require(not BLOCK.search(source.replace(r'\/', '/')),
+                'C4: external URL, unsafe code or excluded route')
 
 
 def previous_size(folder, base):

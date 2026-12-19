@@ -1,18 +1,18 @@
-import {services, lines, tags, tag, tagKey, label, reference, infer, derived} from './phases.js';
+import {services, lines, tags, tag, label, reference, infer, suggestion} from './phases.js';
 
 const main = document.querySelector('main');
 const state = document.querySelector('#state');
 const appearance = document.querySelector('#appearance');
-const appearanceKey = `sf.${location.pathname.split('/').filter(Boolean)[1] || 'template'}.appearance`;
+const appearanceStorage = `sf.${location.pathname.split('/').filter(Boolean)[1] || 'template'}.appearance`;
 function applyMode() {
   document.documentElement.dataset.mode = appearance.value;
   document.querySelector('meta[name=color-scheme]').content = appearance.value;
 }
-try { appearance.value = localStorage.getItem(appearanceKey) || 'light dark'; } catch {}
+try { appearance.value = localStorage.getItem(appearanceStorage) || 'light dark'; } catch {}
 applyMode();
 appearance.onchange = () => {
   applyMode();
-  try { localStorage.setItem(appearanceKey, appearance.value); } catch {}
+  try { localStorage.setItem(appearanceStorage, appearance.value); } catch {}
 };
 
 function el(type, ...children) {
@@ -231,7 +231,7 @@ function configFields(config, panel, update) {
   for (const x of [...refs, ...inputs.filter(item => item?.type === 'CT')]) {
     const group = el('fieldset', el('legend', `${x.channel} · ${x.name}`));
     panel.append(group);
-    const setTag = value => change(x, tagKey(x), value);
+    const setTag = value => change(x, 'phase_tag', value);
     if (x.type === 'VT') {
       if (svc === 'single') group.append('Voltage reference: n/a (single phase).');
       else group.append(field(x.channel === 0 ? 'Unit voltage reference' : 'Additional voltage reference',
@@ -243,21 +243,28 @@ function configFields(config, panel, update) {
     const ph = infer(svc, x, vt);
     const p = reference(svc, vt);
     const shift = x.vphase ?? 0;
+    const scale = (x.vmult ?? 1) * (x.double ? 2 : 1);
     const roles = ['grid', 'solar', 'circuit', 'subfeed', 'none'];
     group.append(row(
-      field('Phase', select([['', 'Follow VT (infer)'], ...options(tags(svc)), ['none', 'None']],
+      field('Phase', select([['', 'None (infer)'], ...options(tags(svc))],
         tag(x) || '', setTag)),
       field('VT channel', select(vts, channel, value => change(x, 'vchan', Number(value)))),
       field('Role', select(roles.map(r => [r, r]), x.role || 'circuit', value => change(x, 'role', value)))));
     group.append(el('p', `This CT is on ${label(ph, names)} (${tag(x) ? 'explicit' : 'inferred'}). ` +
       `It uses VT ${label(p || 'unknown', names)} on channel ${channel} with a ${shift > 0 ? '+' : ''}${shift}° shift ` +
-      `and ×${(x.vmult ?? 1) * (x.double ? 2 : 1)} voltage.`));
+      `and ×${scale} voltage.`));
     if (ph === 'unknown') group.append(el('p', 'Check the reference or choose an explicit phase.'));
-    const suggested = derived(svc, tag(x) || p, vt);
-    if (suggested) group.append(button(`Apply ${suggested.vphase}° and ×${suggested.double ? 2 : suggested.vmult}`, () => {
-      Object.assign(x, suggested);
-      update();
-    }));
+    const suggested = suggestion(svc, x, vt);
+    if (suggested) {
+      const action = `Apply ${suggested.vphase}° and ×${suggested.double ? 2 : suggested.vmult}`;
+      const warning = x.double && !suggested.double ? 'Remove ×2 doubling. ' : '';
+      group.append(button(action, () => {
+        if (!confirm(`${warning}${action} to ${x.name} instead of ${shift}° and ×${scale}?`)) return;
+        Object.assign(x, suggested);
+        group.querySelector('select').focus();
+        update();
+      }));
+    }
   }
 }
 
@@ -274,8 +281,11 @@ function validateConfig(config, original) {
   for (const x of inputs.filter(Boolean)) {
     if (!Number.isInteger(x.channel) || inputs[x.channel] !== x) throw new Error('Keep channel order.');
     const previous = original.inputs[x.channel];
-    if (typeof previous?.phase === 'number' && typeof x.phase !== 'number') {
+    if (x.phase !== previous?.phase) {
       throw new Error('Keep numeric phase calibration. Use the phase selector for wiring.');
+    }
+    if (tag(x) !== undefined && !tags(svc || 'three').includes(tag(x))) {
+      throw new Error('Choose a phase tag or omit phase_tag to infer it.');
     }
     if (!info.caps.includes('phases') && x.vphase !== previous?.vphase && Math.abs(x.vphase) > 90) {
       throw new Error('This firmware rejects shifts outside ±90°. Use a direct VT or leave the shift unchanged.');
@@ -286,7 +296,7 @@ function validateConfig(config, original) {
     } else if (x.type === 'CT') {
       const vt = inputs[x.vchan ?? 0];
       if (vt?.type !== 'VT') throw new Error(`Choose a voltage reference for CT ${x.channel}.`);
-      if (![...tags(svc), 'none'].includes(infer(svc, x, vt))) {
+      if (!tags(svc).includes(infer(svc, x, vt))) {
         throw new Error(`Choose a valid phase for CT ${x.channel}.`);
       }
     }
@@ -302,7 +312,7 @@ function preserve(old, next, path = '') {
   for (const [prop, value] of Object.entries(old)) {
     if (Object.prototype.hasOwnProperty.call(next, prop)) next[prop] = preserve(value, next[prop], `${path}/${prop}`);
     else if (!(path === '/device' && ['service', 'phase_labels'].includes(prop)) &&
-             !(/^\/inputs\/\d+$/.test(path) && ['phase', 'phase_tag'].includes(prop) && typeof value === 'string')) {
+             !(/^\/inputs\/\d+$/.test(path) && prop === 'phase_tag' && typeof value === 'string')) {
       Object.defineProperty(next, prop, {value, enumerable: true, writable: true});
     }
   }
