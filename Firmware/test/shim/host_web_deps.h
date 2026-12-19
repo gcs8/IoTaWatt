@@ -44,7 +44,8 @@ struct HostClient {
   IPAddress local = WiFi.localIP();
   IPAddress localIP(){ return local; }
   const char* peekBuffer(){ return received.data(); }
-  size_t peekAvailable(){ return received.size(); }
+  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return received.size(); }
+  uint32_t idleMs = 0;
   void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
   bool gone = false;                               // a client that disappeared mid-reply (B127)
@@ -176,12 +177,20 @@ class HostWebServer {
   void setContentLength(size_t n) { contentLength = n; }
   void sendContent(const String& s) { chunkSent(); content += s.str(); hostMillis += millisPerChunk; }
   void sendContent(const char* s, size_t n) { chunkSent(); content.append(s, n); hostMillis += millisPerChunk; }
-  bool streamHeader(String& header, const char* type){
-    setContentLength(CONTENT_LENGTH_UNKNOWN);
+  void beginEdit(){ _method = HTTP_POST; reqHeaders.clear(); }
+  bool editHeader(const String& name, const String& value){ reqHeaders[name.str()] = value.str(); return true; }
+  bool allocateUpload(){ _upload = {}; return true; }
+  bool streamHeader(String& header, const char* type, size_t length){
+    setContentLength(length);
     send(200,type,"");
     _client.sink = &content;
     _client.stall = millisPerChunk;
     _client.disconnectAfter = sendsBeforeGone;
+    if(length != CONTENT_LENGTH_UNKNOWN){
+      _client.http10 = true; // decode raw body, not chunk framing
+      header = String("HTTP/1.1 200 OK\r\nContent-Length: ") + String(length) + "\r\n\r\n";
+      return false;
+    }
     header = _client.http10 ? "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n" : "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     return !_client.http10;
   }

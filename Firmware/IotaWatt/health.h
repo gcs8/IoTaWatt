@@ -2,6 +2,26 @@
 #include "bootLedger.h"
 #include "monotonic.h"
 
+// Count wall time inside samplePower, including unsuccessful visits. The
+// denominator is uptime, not the number of loop passes (web work stalls them).
+struct SamplerHealth {
+  uint64_t sampleUs = 0;
+  uint32_t maxLoopGapMs = 0;
+  uint32_t last = 0;
+  bool started = false;
+  void visit(uint32_t now){
+    uint32_t gap = now-last;
+    last = now;
+    if(started && gap > maxLoopGapMs) maxLoopGapMs = gap;
+    started = true;
+  }
+  double duty() const {
+    auto uptime = micros64();
+    return uptime ? double(sampleUs)/uptime : 0;
+  }
+};
+inline SamplerHealth samplerHealth;
+
 // Snapshot for both endpoints. Never open, sync or read a file to report health.
 struct LogHealth {
   enum State : uint8_t { Waiting, Recording, Stalled, Degraded, Offline };

@@ -1,6 +1,7 @@
 #include "IotaWatt.h"
 #include "monotonic.h"
 #include "liveLogs.h"
+#include "health.h"
 
 static serviceBlock* waitingForUTC;
 uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
@@ -20,6 +21,7 @@ void loop()
    * 
    ******************************************************************************/
 
+  samplerHealth.visit(millis());
   setLedState();
 
   // If there are Inputs and next crossing is close ("bingo time"),
@@ -44,7 +46,9 @@ void loop()
       trace(T_LOOP,2,nextChannel);
       ESP.wdtFeed();
       ++sampleAttempts;
+      uint32_t begin = micros();
       samplePower(nextChannel, 0);
+      samplerHealth.sampleUs += uint32_t(micros()-begin);
       ESP.wdtFeed();
       bingoTime = lastCrossUs + (int(frequency) > 25 ? 500000 / int(frequency) - 2000 : 6333);
 #ifdef IOTAWATT_XFER

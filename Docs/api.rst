@@ -74,7 +74,10 @@ mount. Age is NaN before the first write. The JSON key on ``/status`` remains
 Each non-ASCII byte in an input name becomes ``?`` on this endpoint only.
 Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
 counts successful cycles per second, whereas ``sample_attempts_total`` also
-counts channel visits without voltage.
+counts channel visits without voltage. ``max_loop_gap_ms`` is the longest
+interval between loop entries since boot. ``sampling_duty`` is the fraction
+of uptime spent in the sampler, including unsuccessful attempts. A high duty
+alone does not establish that the meter measured usable cycles.
 
 ``/status``
 ^^^^^^^^^^^
@@ -87,7 +90,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   commit hash), ``product`` (``Steadfast``),
   ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
   ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``, ``sample_attempts``,
-  ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
+  ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
   ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
@@ -128,7 +131,7 @@ Key limits and protections:
 
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
-* Streamed with a 3-second per-chunk stall timeout and a 60-second soft budget.
+* Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.
 * Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
   ``503`` with ``Retry-After``. Unreadable mid-stream boundaries emit ``null``
   and abort without a final chunk after three consecutive bad groups.

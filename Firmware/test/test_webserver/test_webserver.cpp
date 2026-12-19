@@ -6,6 +6,11 @@
 #include <unity.h>
 #include <new>
 
+static int failQueryAlloc = 0;
+void* operator new(size_t n, const std::nothrow_t&) noexcept {
+  if(failQueryAlloc && !--failQueryAlloc) return nullptr;
+  return ::operator new(n);
+}
 static size_t hostFailNothrowArraySize = 0;
 static unsigned hostFailedNothrowArrays = 0;
 void* operator new[](size_t n, const std::nothrow_t&) noexcept {
@@ -179,6 +184,10 @@ static void test_metrics_stream_and_access(){
     Boot::begin(Boot::Software, "test");
   }
   Boot::progress.logWriteErrors = 7;
+  samplerHealth = {};
+  samplerHealth.visit(UINT32_MAX-40);
+  samplerHealth.visit(59);
+  samplerHealth.sampleUs = micros64()/2;
   sampleAttempts = uint64_t(UINT32_MAX) + 1;
   statRecord.accum1[0] = 120.5; statRecord.accum1[1] = 912; statRecord.accum1[2] = 1.4;
   TEST_ASSERT_EQUAL(200,get());
@@ -192,6 +201,8 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_stalled 1\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_write_errors_total 7\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_storage_state 3\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_max_loop_gap_ms 100\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sampling_duty 0.5\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sample_attempts_total 4294967296\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_age_seconds NaN\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
@@ -205,6 +216,9 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(status["stats"]["pressure_degraded"] == 2);
   TEST_ASSERT_TRUE(status["stats"]["log_stalled"] == true && status["stats"]["storage_state"] == 3);
   TEST_ASSERT_TRUE(status["stats"]["log_write_errors"] == 7);
+  TEST_ASSERT_TRUE(status["stats"]["max_loop_gap_ms"] == 100);
+  TEST_ASSERT_TRUE(status["stats"]["sampling_duty"] == 0.5);
+  samplerHealth = {};
   TEST_ASSERT_TRUE(status["outputs"][0]["value"].is<double>());
   Boot::begin(Boot::PowerOn, "test");
   metricsAccess() = MetricsAccess::Off;
@@ -566,8 +580,10 @@ static void test_reset_stalled_integration(){
 static void test_message_tail(){
   auto file = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
   file.write("first\r\nlast\r\n");
+  request({});
   sendMsgFile(file, INT32_MIN);
   TEST_ASSERT_EQUAL(file.size(), server.contentLength);
+  TEST_ASSERT_EQUAL_STRING("first\r\nlast\r\n",server.content.c_str());
   file.close();
   auto full = SD.data(IOTA_MESSAGE_LOG_PATH);
   full->size = MessageFile::limit;
@@ -1308,16 +1324,57 @@ static void test_graph_progress_and_continuation(){
   printf("Graph: %zu bytes in %u ms\n",server.content.size(),millis()-start);
   TEST_ASSERT_TRUE(server.client().finalChunk && millis()-start > 3000 && server.content == expected);
   hostReadMs = 60;
+  start = millis();
   graph(1200,"json");
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000,millis()-start);
   auto d = lastJson();
   TEST_ASSERT_TRUE(server.client().finalChunk && d["timeout"] == true && d["limit"].as<uint32_t>() > T0);
+  start = millis();
   graph(1200,"csv");
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000,millis()-start);
   hostReadMs = 0;
   TEST_ASSERT_TRUE(server.client().finalChunk && server.content.find("(time limit)") != std::string::npos);
 }
 
-static void test_slow_query_setup(){
+static void test_query_oom_and_retry(){
+  for(bool series : {true, false}){
+    // Scratch space, the query itself, both columns and both endpoint records.
+    for(int k=0; k <= (series ? 1 : 5); ++k){
+      for(bool fault : {true, false}){
+        if(series) request({{"show","series"}});
+        else request({{"select","[time,Main.wh]"},{"begin","y"},{"end","s"},{"group","all"}});
+        hostFailNothrowArraySize = fault && !k ? (series ? 64 : 24) : 0;
+        failQueryAlloc = fault ? k : 0;
+        handleQuery();
+        failQueryAlloc = 0;
+        hostFailNothrowArraySize = 0;
+        TEST_ASSERT_EQUAL(1, server.responses.size());
+        TEST_ASSERT_EQUAL(fault ? 503 : 200, server.responses.front().code);
+        TEST_ASSERT_EQUAL(!fault, server.client().finalChunk);
+        if(fault) TEST_ASSERT_TRUE(server.content.empty() && !server.client().writes);
+      }
+    }
+  }
+}
+
+static void test_query_total_budget(){
   request({{"select","[Main.wh]"},{"begin","y"},{"end","s"},{"group","all"}});
+  hostReadMs = 5000;
+  handleQuery(); hostReadMs = 0;
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(server.client().writes);
+  request({{"select","[time.unix,Main.watts]"},{"begin","s-3h"},{"end","s"},{"group","5s"}});
+  server.millisPerChunk = 2400;
+  auto start = millis();
+  handleQuery();
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000, millis()-start);
+  TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+}
+
+static void test_slow_query_setup(){
+  // Two 4 s reads fit. A year-to-date request before the oldest key
+  // needs a third read, now included in the 10 s total (tested above).
+  request({{"select","[Main.wh]"},{"begin","d"},{"end","s"},{"group","all"}});
   hostReadMs = 4000;
   handleQuery(); hostReadMs = 0;
   TEST_ASSERT_TRUE(server.client().finalChunk && !server.client().stopped);
@@ -1625,7 +1682,7 @@ static void test_webui_without_gzip(void){
   SD.reset(); webuiFromSD = false;
   auto f = SD.create("/iotanav.js"); f->writeAt(0, (const uint8_t*)"plain js", 8); f->size = 8;
   request({}); server._uri = "/iotanav.js"; TEST_ASSERT_TRUE(loadFromSdCard(String("/iotanav.js")));
-  TEST_ASSERT_EQUAL_STRING("plain js", server._client.written.c_str());
+  TEST_ASSERT_EQUAL_STRING("plain js", server.content.c_str());
   TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Content-Encoding"));
   request({}); server._uri = "/index.htm"; TEST_ASSERT_TRUE(loadFromSdCard(String("/index.htm")));   // no SD copy
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
@@ -1638,7 +1695,7 @@ static void test_webui_sd_override(void){
   SD.reset(); webuiFromSD = true;
   auto f = SD.create("/index.htm"); f->writeAt(0, (const uint8_t*)"<html>custom</html>", 19); f->size = 19;
   getPath("/");
-  TEST_ASSERT_EQUAL_STRING("<html>custom</html>", server._client.written.c_str());   // streamed from SD
+  TEST_ASSERT_EQUAL_STRING("<html>custom</html>", server.content.c_str());   // streamed from SD
   TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Content-Encoding"));
   const HostResponse& r = getPath("/", {{"ui", "embedded"}});
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
@@ -1653,7 +1710,7 @@ static void test_webui_leaves_other_files_alone(void){
   SD.reset(); webuiFromSD = false;
   auto f = SD.create("/tables.txt"); f->writeAt(0, (const uint8_t*)"{}", 2); f->size = 2;
   getPath("/tables.txt");
-  TEST_ASSERT_EQUAL_STRING("{}", server._client.written.c_str());
+  TEST_ASSERT_EQUAL_STRING("{}", server.content.c_str());
   request({}); server._uri = "/favicon.ico";
   TEST_ASSERT_FALSE(loadFromSdCard(String("/favicon.ico")));          // not on SD, not embedded: 404 path
 }
@@ -1849,6 +1906,57 @@ static void test_config_upload_from_another_device(void){
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
   TEST_ASSERT_TRUE(getNewConfig);
   adminH1 = nullptr;
+}
+
+static void test_edit_request_budget(){
+  SD.reset(); webGuard = {};
+  auto post = [](size_t size, const std::string& body, const std::string& extra = ""){
+    request({}); server._uri = "/edit"; server._method = HTTP_POST;
+    auto& c = server.client();
+    c.idleMs = 1;
+    c.received = extra + "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " +
+                 std::to_string(size) + "\r\n\r\n" + body;
+    auto start = millis();
+    auto action = webRequestHook("POST", "/edit", &c, nullptr);
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, action);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000, millis()-start);
+    TEST_ASSERT_EQUAL(1, server.responses.size());
+  };
+  const std::string head = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
+  const std::string body = head + "ok\r\n--b--\r\n";
+  post(body.size(),body,"Sec-Fetch-Site: cross-site\r\n");
+  TEST_ASSERT_EQUAL(403,server.responses.front().code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt"));
+  post(32u << 20, head); // the client still has the rest of the body to send
+  TEST_ASSERT_EQUAL(413,server.responses.front().code);
+  TEST_ASSERT_TRUE(server.responses.front().body.find("/xfer/") != std::string::npos);
+  auto full = head + std::string(1u<<20,'x') + "\r\n--b--\r\n";
+  post(full.size()+1,head);
+  TEST_ASSERT_EQUAL(413,server.responses.front().code);
+  post(full.size(),full);
+  TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  TEST_ASSERT_EQUAL(1u<<20,SD.data("/keep.txt")->size);
+  post(body.size(),body);
+  TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  const auto parts = head + "partial\r\n" + body;
+  post(parts.size(),parts);
+  TEST_ASSERT_EQUAL(400, server.responses.front().code);
+  post(10000,head + std::string(4096,'x')); // stalls inside the next file block
+  TEST_ASSERT_EQUAL(503,server.responses.front().code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
+  TEST_ASSERT_EQUAL_STRING("ok", sdText("/keep.txt").c_str());
+}
+
+static void test_slow_file_streams(){
+  SD.reset(); SD.create("/long.txt")->size = 32768;
+  for(bool tail : {true,false}){
+    request({}); if(tail) server.argv["textpos"] = "0";
+    server.millisPerChunk = tail ? 2900 : 5000;
+    auto start = millis();
+    TEST_ASSERT_TRUE(loadFromSdCard("/long.txt"));
+    TEST_ASSERT_EQUAL_UINT32(tail ? 10000 : 3000, millis()-start);
+    TEST_ASSERT_TRUE(server.client().stopped && server.content.size() < 32768);
+  }
 }
 
 static void test_upload_answers(void){
@@ -2731,6 +2839,8 @@ int main(int, char**){
   RUN_TEST(test_routed_peer_before_setup);
   RUN_TEST(test_ha_with_influx);
   RUN_TEST(test_graph_progress_and_continuation);
+  RUN_TEST(test_query_oom_and_retry);
+  RUN_TEST(test_query_total_budget);
   RUN_TEST(test_slow_query_setup);
   RUN_TEST(test_stream_low_heap_stack_fallback);
   RUN_TEST(test_stream_connection_scope);
@@ -2754,6 +2864,8 @@ int main(int, char**){
   RUN_TEST(test_syslog_and_metrics_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
+  RUN_TEST(test_edit_request_budget);
+  RUN_TEST(test_slow_file_streams);
   RUN_TEST(test_upload_answers);
   RUN_TEST(test_protected_file_one_answer);
   RUN_TEST(test_password_not_string);

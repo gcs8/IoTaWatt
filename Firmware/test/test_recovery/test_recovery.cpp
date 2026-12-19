@@ -32,6 +32,7 @@ namespace Xfer {
   bool busy(){ return true; }
   void poll(uint32_t, const serviceBlock*){ ++slices; }
 }
+static struct { uint32_t durableKey() const { return 0; } } Current_log;
 #include "Loop.cpp"
 
 static void test_live_dispatch_priority(){

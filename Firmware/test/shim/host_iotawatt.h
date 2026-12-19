@@ -29,6 +29,7 @@ using std::min;
 #define memcpy_P memcpy
 #define sprintf_P sprintf
 #define snprintf_P snprintf
+#define vsnprintf_P vsnprintf
 #define pgm_read_byte(p) (*(const uint8_t*)(p))
 #define pgm_read_word(p) (*(const uint16_t*)(p))
 #define pgm_read_ptr(p) (*(const void* const*)(p))
