@@ -7,17 +7,32 @@
 struct SamplerHealth {
   uint64_t sampleUs = 0;
   uint32_t maxLoopGapMs = 0;       // /status: since boot
-  uint32_t scrapeGapMs = 0;        // /metrics: since last completed scrape
+  // /metrics reads the current and previous buckets without consuming them.
+  static constexpr uint32_t gapBucketMs = 150000;
+  uint32_t gapCur = 0, gapPrev = 0, gapBucketStart = 0;
   uint32_t last = 0;
   bool started = false;
   void visit(uint32_t now){
     uint32_t gap = now-last;
     last = now;
-    if(started){
-      if(gap > maxLoopGapMs) maxLoopGapMs = gap;
-      if(gap > scrapeGapMs) scrapeGapMs = gap;
+    if(!started){
+      started = true;
+      gapBucketStart = now;
+      return;
     }
-    started = true;
+    // Assign each gap to the bucket in which it ends. Keep boundaries
+    // aligned even when a slow pass crosses one or more of them.
+    const uint32_t age = now - gapBucketStart;
+    if(age >= gapBucketMs){
+      gapPrev = age >= 2*gapBucketMs ? 0 : gapCur;
+      gapCur = 0;
+      gapBucketStart = now - age % gapBucketMs;
+    }
+    if(gap > maxLoopGapMs) maxLoopGapMs = gap;
+    if(gap > gapCur) gapCur = gap;
+  }
+  uint32_t recentGapMs() const {
+    return gapCur > gapPrev ? gapCur : gapPrev;
   }
   double duty() const {
     auto uptime = micros64();

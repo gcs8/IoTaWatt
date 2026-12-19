@@ -186,8 +186,9 @@ static void test_metrics_stream_and_access(){
   }
   Boot::progress.logWriteErrors = 7;
   samplerHealth = {};
-  samplerHealth.visit(UINT32_MAX-40);
-  samplerHealth.visit(59);
+  const uint32_t start = UINT32_MAX-40;
+  samplerHealth.visit(start);
+  samplerHealth.visit(start+100); // first bucket spans the millis() wrap
   samplerHealth.sampleUs = micros64()/2;
   sampleAttempts = uint64_t(UINT32_MAX) + 1;
   statRecord.accum1[0] = 120.5; statRecord.accum1[1] = 912; statRecord.accum1[2] = 1.4;
@@ -209,10 +210,19 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(steadfast_input_power_watts{channel="2",name="Spare"} 0)") != std::string::npos);
   TEST_ASSERT_TRUE(statRecord.accum1[2] == 1.4);
-  samplerHealth.visit(84); // 25 ms since the last loop entry, down from 100 ms
+  // A stray GET above must not hide the stall from the next scraper.
+  samplerHealth.visit(start+125);
+  TEST_ASSERT_EQUAL(200,get());
+  TEST_ASSERT_TRUE(server.content.find("steadfast_loop_gap_max_seconds 0.1\n") != std::string::npos);
+  // Keep visiting every 25 ms. Only the previous bucket holds the stall now.
+  uint32_t elapsed = 150;
+  for(; elapsed < 300000; elapsed += 25) samplerHealth.visit(start+elapsed);
+  TEST_ASSERT_EQUAL(200,get());
+  TEST_ASSERT_TRUE(server.content.find("steadfast_loop_gap_max_seconds 0.1\n") != std::string::npos);
+  for(; elapsed <= 300125; elapsed += 25) samplerHealth.visit(start+elapsed);
   TEST_ASSERT_EQUAL(200,get(2));
   TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
-  samplerHealth.visit(89); // a failed scrape must not discard the 25 ms gap
+  samplerHealth.visit(start+300130); // a failed scrape must not discard the 25 ms gap
   TEST_ASSERT_EQUAL(200,get());
   TEST_ASSERT_TRUE(server.content.find("steadfast_loop_gap_max_seconds 0.025\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sampling_seconds_total 12345678.210000\n") != std::string::npos);

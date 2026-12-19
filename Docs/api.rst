@@ -76,10 +76,11 @@ Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
 counts successful cycles per second, whereas ``sample_attempts_total`` also
 counts channel visits without voltage.
 
-``steadfast_loop_gap_max_seconds`` is a gauge of the longest interval between
-loop entries since the last completed scrape. The first scrape covers the time
-since boot. An aborted scrape leaves the maximum intact. All scrapers share
-one window, so a manual GET also resets it if the response completes.
+``steadfast_loop_gap_max_seconds`` reports the max loop gap over the last 150-300 s.
+The main loop tracks the longest interval between entries in the current and
+previous 150 s buckets. A gap stays visible for 150-300 s after it ends.
+Scrapes never reset the gauge. To see the largest value scraped in the last
+hour, use ``max_over_time(steadfast_loop_gap_max_seconds[1h])``.
 
 ``steadfast_sampling_seconds_total`` counts seconds spent sampling since boot,
 including unsuccessful attempts. To see the fraction of uptime spent sampling
@@ -87,7 +88,7 @@ over the last five minutes, use:
 
 .. code-block:: text
 
-   rate(steadfast_sampling_seconds_total[5m]) / rate(steadfast_uptime_seconds[5m])
+   rate(steadfast_sampling_seconds_total[5m])
 
 A high duty alone does not establish that the meter measured usable cycles.
 

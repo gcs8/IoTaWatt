@@ -1754,7 +1754,7 @@ static void handleMetrics(){
   X("samples_per_cycle", "Samples per cycle.", samplesPerCycle) \
   X("sample_rate_hertz", "AC cycles per second.", cycleSampleRate) \
   X("line_frequency_hertz", "Line frequency.", frequency) \
-  X("loop_gap_max_seconds", "Longest loop interval since last completed scrape.", samplerHealth.scrapeGapMs / 1000.0) \
+  X("loop_gap_max_seconds", "Max loop gap over the last 150-300 s.", samplerHealth.recentGapMs() / 1000.0) \
   X("sampling_seconds_total", "Time spent sampling since boot.", MetricsStream::SecondsCounter{samplerHealth.sampleUs}) \
   X("sample_attempts_total", "Channel visits.", sampleAttempts, true) \
   X("sample_skips_total", "Skipped samples.", sampleSkips, true) \
@@ -1777,8 +1777,6 @@ static void handleMetrics(){
   out.inputs(channelTypePower, PSTR("input_power_watts"), PSTR("Active power."));
   out.inputs(channelTypeVoltage, PSTR("input_voltage_volts"), PSTR("RMS voltage."));
   out.finish();
-  // Loop visits cannot interleave with this synchronous handler.
-  if(out.ok()) samplerHealth.scrapeGapMs = 0;
 }
 
 static void emitBootStats(StatusStream& out, const Boot::Ledger& boot){
