@@ -1,13 +1,17 @@
 """Check linked firmware, with the lab build as a required positive control."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+
+from elftools.elf.elffile import ELFFile
 
 
 home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
 nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
-markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0")
+markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
+           b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0")
 symbols = ("Lab::", "handleLabCommand", "__wrap__ZN16DedicatedSpiCard11writeSector",
            "__wrap__ZN16DedicatedSpiCard12writeSectors")
 
@@ -18,7 +22,52 @@ def check(path, data, needles, lab=False):
             raise SystemExit(f"{path}: {'missing' if lab else 'unexpected'} lab marker {needle!r}")
 
 
+def check_headers():
+    # An unconditional include + inlined call can leave no nm/string marker.
+    for header in ("lab.h", "labSd.h"):
+        probe = f'#include "{header}"\nvoid leak(){{ Lab::setReadOnly(false); }}\n'
+        result = subprocess.run(["c++", "-I", "IotaWatt", "-x", "c++", "-fsyntax-only", "-"],
+                                input=probe, capture_output=True, text=True)
+        if not result.returncode or f'#error "{header} requires IOTAWATT_LAB"' not in result.stderr:
+            raise SystemExit(f"{header}: missing non-lab compile interlock: {result.stderr}")
+
+
+def check_wrapping(elf):
+    # Xtensa can use direct calls or l32r + callx/jx. Resolve the literal
+    # from the ELF, not objdump's nearest symbol for the pool address.
+    dis = subprocess.check_output([nm.with_name("xtensa-lx106-elf-objdump"), "-d", elf], text=True)
+    labels = re.findall(r"^([0-9a-f]+) <(\w+)>:", dis, re.M)
+    targets = {int(addr, 16): name for addr, name in labels if "DedicatedSpiCard1" in name and "writeSector" in name}
+    callers = {name: set() for name in targets.values()}
+    with elf.open("rb") as f:
+        loads = [(s["p_vaddr"], s.data()) for s in ELFFile(f).iter_segments(type="PT_LOAD")]
+    owner = None
+    for line in dis.splitlines():
+        if line.endswith(">:"):
+            owner = line.split("<", 1)[1][:-2]
+            continue
+        ref = re.search(r"\t(call0|j|l32r)\t(?:a\d+, )?([0-9a-f]+)\b", line)
+        if not ref:
+            continue
+        addr = int(ref[2], 16)
+        if ref[1] == "l32r":
+            addr = next((int.from_bytes(data[addr-base:addr-base+4], "little") for base, data in loads
+                         if base <= addr <= base + len(data) - 4), None)
+        if addr in targets:
+            callers[targets[addr]].add(owner)
+    single = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
+    multi = "_ZN16DedicatedSpiCard12writeSectorsEjPKhj"
+    # SdSpiCard.cpp:700 delegates internally to writeSectors(..., 1).
+    # That call has already passed the single-sector wrapper.
+    for real, internal in ((single, set()), (multi, {single})):
+        wrapper = "__wrap_" + real
+        if callers.get(real) != {wrapper} | internal or "_ZN7FatFile5writeEPKvj" not in callers.get(wrapper, set()):
+            raise SystemExit(f"{elf}: sector routing failed: {callers}")
+    print(f"{elf}: all external sector writes go through the wrappers")
+
+
 if __name__ == "__main__":
+    check_headers()
     for target in ("core3", "core3_160", "core3_xfer", "core3_xfer_160", "core3_lab_160"):
         lab = target == "core3_lab_160"
         build = Path(".pio/build") / target
@@ -26,6 +75,9 @@ if __name__ == "__main__":
         check(image, image.read_bytes(), markers, lab)
         names = subprocess.check_output([nm, "-C", "--defined-only", elf], text=True)
         check(elf, names, symbols, lab)
+        if lab:
+            check(elf, names, ("uploader_dispatch(", "PVoutputTick("))
+            check_wrapping(elf)
         print(f"{target}: lab strings and symbols {'present' if lab else 'absent'}")
     for path in map(Path, sys.argv[1:]):
         check(path, path.read_bytes(), markers)

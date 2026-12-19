@@ -225,6 +225,8 @@ static bool applyConfig(ConfigFile& config){
     trace(T_CONFIG,30,3);
   }
   
+#ifndef IOTAWATT_LAB
+    // Never start an uploader on scratch records, including on config reload.
     // *************************** configure Uploader based uploaders ***********************
 
   {
@@ -277,6 +279,7 @@ static bool applyConfig(ConfigFile& config){
     }    
   }
 
+#endif
       //***************************************** configure simsolar ***************************************
 
     trace(T_CONFIG,55);

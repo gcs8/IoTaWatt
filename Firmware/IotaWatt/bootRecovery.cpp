@@ -36,6 +36,10 @@ static void save(){
   slot ^= 1;
   volatile uint32_t* dest = address(slot);
   for(int i = 0; i < 16; i++) dest[i] = words[i];    // CRC last; previous slot remains valid
+#ifdef IOTAWATT_LAB
+  RTC_USER_MEM[90] = __crc_val;
+  RTC_USER_MEM[91] = ledger.crc;
+#endif
 }
 
 // Use an existing CRC-covered spare. Cleared by Ledger::begin on power-on.
@@ -48,9 +52,6 @@ void setRtcLow(bool low){
 }
 
 void begin(uint8_t reason, const char* build){
-#ifdef IOTAWATT_LAB
-  if(reason == PowerOn) Lab::setReadOnly(false);
-#endif
   Ledger slots[2];
   for(int i = 0; i < 2; i++){
     uint32_t words[16];
@@ -63,6 +64,12 @@ void begin(uint8_t reason, const char* build){
   ledger = known ? slots[slot] : Ledger{};
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
+#ifdef IOTAWATT_LAB
+  if(reason != Software || !known || RTC_USER_MEM[90] != __crc_val || RTC_USER_MEM[91] != previous.crc){
+    Lab::setReadOnly(false);
+    Lab::setRtcInjected(true); // unknown provenance: require a new pair, never trust a power cycle
+  }
+#endif
   const uint8_t start = traceStart(RTC_USER_MEM + 96);
   traceUnion last;
   last.traceWord = RTC_USER_MEM[96 + ((start + 31) % 32)];

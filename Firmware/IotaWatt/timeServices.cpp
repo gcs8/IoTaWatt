@@ -160,7 +160,13 @@ int Lab::writeRTC(bool restore, uint32_t epoch){
     epoch = target / 1000;
   }
   if(epoch >= 4102444800u || !calendar.contains(int64_t(epoch) * 1000)) return 400;
-  if(!beginBus() || !rtc.isPCF8525() || !rtc.adjust(DateTime(epoch))) return 503;
+  if(!beginBus() || !rtc.isPCF8525()) return 503;
+  // Even a failed adjust can change the battery-backed date. Invalidate
+  // the old sample before I/O so a later pair cannot clear against it.
+  Lab::setRtcInjected(true);
+  RTCrunning = false;
+  rtcSample = 0;
+  if(!rtc.adjust(DateTime(epoch))) return 503;
   bool low = false, switched = false;
   uint32_t check;
   if(!rtc.readTime(check, low, switched) || check < epoch || check - epoch > 1) return 503;
@@ -306,6 +312,12 @@ static bool consume(uint64_t now, uint32_t elapsed){
   if(!p.status.conflict) clocks.disputeMinutes = 5;
   if(d.writeRTC) disciplineRTC(d.target / 1000, now, d.markLow);
   else if(d.pair && RTCrunning) Boot::setRtcLow(false); // confirmed without a write
+#ifdef IOTAWATT_LAB
+  // Only this accepted two-IP decision counts, never a cached pair or
+  // a trim just performed (disciplineRTC requires a new running sample).
+  if(d.pair && !p.status.conflict && RTCrunning && TP::magnitude(d.target - rtcAt(now)) <= 2000)
+    Lab::setRtcInjected(false);
+#endif
   bool weak = p.status.source == TP::Ntp1 || p.status.source == TP::RtcLow || Boot::rtcLow();
   clocks.probeDue = !d.pair && !clocks.extra && (weak || p.status.ahead) &&
                     ntpSyncDue(clocks.lastSync, clocks.lastExtra, syncInterval());

@@ -1821,7 +1821,11 @@ void handleStatus(){
     out.close('}');
   }
 
-  if(!hasSD || server.hasArg(F("stats"))){
+  if(!hasSD || server.hasArg(F("stats"))
+#ifdef IOTAWATT_LAB
+     || !server.args() // also expose flash interlocks on bare /status
+#endif
+  ){
     trace(T_WEB,14);
     out.object(F("stats"));
     trace(T_WEB,14);
@@ -1874,6 +1878,8 @@ void handleStatus(){
 #ifdef IOTAWATT_LAB
     out.field(F("lab_scratch"), hasSD && Lab::scratch);
     out.field(F("lab_sdro"), Lab::readOnly());
+    out.field(F("lab_rtc_injected"), Lab::rtcInjected());
+    out.field(F("lab_uploaders_suppressed"), true);
 #endif
 #endif
     const auto health = logHealth();
@@ -2374,7 +2380,11 @@ void handleWifiScan(){
  * runs before the dispatcher and must also check at START, before writing to SD.
  ****************************************************************************************************/
 
-enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUpdateNotLoggedIn, localUpdateNoHeader };
+enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUpdateNotLoggedIn, localUpdateNoHeader,
+#ifdef IOTAWATT_LAB
+  localUpdateLabFault,
+#endif
+};
 
         // S37: the login is the request's own decision (made once, before any work): with an admin
         // password set, auth(authAdmin) means a real admin Digest login, since "Unrestricted LAN access"
@@ -2384,6 +2394,9 @@ static localUpdateRefusal localUpdateCheck(){
   if( ! adminH1) return localUpdateNoAdminPassword;
   if( ! auth(authAdmin)) return localUpdateNotLoggedIn;
   if(server.header(F("X-IotaWatt-Update")) != F("1")) return localUpdateNoHeader;
+#ifdef IOTAWATT_LAB
+  if(Lab::rtcInjected() || Lab::readOnly()) return localUpdateLabFault;
+#endif
   return localUpdateOK;
 }
 
@@ -2392,6 +2405,11 @@ static localUpdateRefusal localUpdateCheck(){
 static bool localUpdateAnswer(localUpdateRefusal refusal){
   switch(refusal){
     case localUpdateOK: return false;
+#ifdef IOTAWATT_LAB
+    case localUpdateLabFault:
+      server.send(409, txtPlain_P, F("Clear sdro and verify RTC with two NTP addresses before updating."));
+      break;
+#endif
     case localUpdateNoAdminPassword:
       server.send(403, txtPlain_P, F("Set an admin password before using local updates."));
       break;

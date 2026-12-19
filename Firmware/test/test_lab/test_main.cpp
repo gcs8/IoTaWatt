@@ -7,6 +7,7 @@
 #include <unity.h>
 #include "host_web_deps.h"
 #include "host_datalog_deps.h"
+#include "host_sdfat.h"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
 #include "timeRules.cpp"
@@ -28,17 +29,26 @@
 void authRequestReset(){}
 String authChallenge(){ return "challenge"; }
 bool auth(authLevel level){ return level == authAdmin && hostAuthResult; }
+uint32_t __crc_val = 42;
 void setUp(){}
 void tearDown(){}
 
+static uint8_t login[16]{};
+static int command(const char* action, const char* key=nullptr, const char* value=nullptr, bool confirm=true);
 static void test_scratch(){
+  HostSdCard card;
   SD.reset();
   SD.mkdir(IMPORT_DIR);
-  SD.open(Xfer::choice, FILE_WRITE).write(uint8_t(1));
+  auto selector = SD.open(Xfer::choice, FILE_WRITE);
+  selector.write(uint8_t(1));
+  selector.close();
   uint8_t bytes[512];
   memset(bytes, 0x5a, sizeof bytes);
-  for(auto path : {IMPORT_CURRENT, IMPORT_HISTORY, IMPORT_RECEIPT})
-    TEST_ASSERT_EQUAL(sizeof bytes, SD.open(path, FILE_WRITE).write(bytes,sizeof bytes));
+  for(auto path : {IMPORT_CURRENT, IMPORT_HISTORY, IMPORT_RECEIPT}){
+    auto file = SD.open(path, FILE_WRITE);
+    TEST_ASSERT_EQUAL(sizeof bytes, file.write(bytes,sizeof bytes));
+    file.close();
+  }
   TEST_ASSERT_TRUE(Xfer::boot() && Xfer::imported);
   serviceBlock sb;
   integrations = new ScriptSet();
@@ -51,6 +61,23 @@ static void test_scratch(){
   }
   historyLog(&sb);
   TEST_ASSERT_TRUE(IotaLog::syncAll());
+  adminH1 = login;
+  const auto before = Current_log.durableKey();
+  for(const char* on : {"1", "0"}){
+    TEST_ASSERT_EQUAL(200,command("sdro","on",on));
+    card.readOnly = Lab::readOnly(); // apply the wrapper decision at the model's sector boundary
+    for(int i=0; i<8; ++i){
+      dataLog(&sb);
+      hostMillis += 5000;
+      hostUTC += 5;
+    }
+    if(*on == '1'){
+      TEST_ASSERT_TRUE(card.counts.rejected && Boot::progress.logPending);
+      TEST_ASSERT_EQUAL_UINT32(before,Current_log.durableKey());
+    }
+  }
+  TEST_ASSERT_FALSE(Boot::progress.logPending);
+  TEST_ASSERT_TRUE(Current_log.durableKey() > before);
   for(auto path : {IMPORT_CURRENT, IMPORT_HISTORY, IMPORT_RECEIPT}){
     auto file = SD.open(path);
     uint8_t actual[512];
@@ -67,7 +94,6 @@ static void test_scratch(){
 // Stand in only for the physical sector writes and time service (real
 // PCF8523 and NTP paths in test_ntp). Count attempts past the wrappers.
 static unsigned sectors, rtcCalls;
-static uint8_t login[16]{};
 extern "C" bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(void*,uint32_t,const uint8_t*){
   ++sectors; return true;
 }
@@ -78,7 +104,7 @@ int Lab::writeRTC(bool restore, uint32_t epoch){
   ++rtcCalls;
   return restore || epoch == 2087942400 ? 200 : 400;
 }
-static int command(const char* action, const char* key=nullptr, const char* value=nullptr, bool confirm=true){
+static int command(const char* action, const char* key, const char* value, bool confirm){
   server.reset(); webGuard = {};
   server._uri = "/command";
   server.argv["lab"] = action;
@@ -114,11 +140,30 @@ static void test_interlocks(){
   TEST_ASSERT_EQUAL(200,command("rtcrestore"));
   TEST_ASSERT_EQUAL(2,rtcCalls);
 }
+static void test_no_transfer(){
+  WiFiClient client;
+  for(auto method : {"GET", "PUT", "POST"})
+    for(auto url : {"/xfer/test", "/xfer/test/0", "/xfer/test/discard", "/xfer/current", "/xfer/activate"})
+      TEST_ASSERT_EQUAL(409,Xfer::take(method,url,client));
+  TEST_ASSERT_FALSE(Xfer::busy());
+}
+static void refusedUpdates(){
+  for(auto handler : {handleUpdateSD,handleUpdateMode,handleUpdateUpload,handleUpdateUploadDone}){
+    server.reset();
+    server.reqHeaders["X-IotaWatt-Update"] = "1";
+    server.upload().status = UPLOAD_FILE_START;
+    handler();
+    TEST_ASSERT_EQUAL(1,server.responses.size());
+    TEST_ASSERT_EQUAL(409,server.responses.front().code);
+  }
+}
 static void test_sector_rejection(){
   adminH1 = login;
   TEST_ASSERT_TRUE(Xfer::boot());
   Boot::begin(Boot::Software,"test");
+  Lab::setRtcInjected(false);
   TEST_ASSERT_EQUAL(200,command("sdro","on","1"));
+  refusedUpdates();
   for(int i=0; i<3; ++i){
     TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(nullptr,1,nullptr));
     TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(nullptr,1,nullptr,2));
@@ -132,14 +177,34 @@ static void test_sector_rejection(){
   TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(nullptr,1,nullptr,2));
   TEST_ASSERT_EQUAL(3,sectors);
   TEST_ASSERT_EQUAL(200,command("sdro","on","1"));
+  --RTC_USER_MEM[91]; // intervening non-lab boot: lab checkpoint no longer matches ledger
+  Boot::begin(Boot::Software,"test");
+  TEST_ASSERT_FALSE(Lab::readOnly());
+  Lab::setReadOnly(true);
+  ++__crc_val; // different image, same git build ID
+  Boot::begin(Boot::Software,"test");
+  TEST_ASSERT_FALSE(Lab::readOnly());
+  TEST_ASSERT_TRUE(Lab::rtcInjected());
+  Boot::begin(Boot::Software,"test");
+  refusedUpdates();
+  server.reset();
+  handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"lab_rtc_injected\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("\"lab_uploaders_suppressed\":true") != std::string::npos);
+  server.reqHeaders["X-IotaWatt-Update"] = "1";
+  Lab::setRtcInjected(false);
+  TEST_ASSERT_EQUAL(localUpdateOK,localUpdateCheck());
+  Lab::setReadOnly(true);
   Boot::begin(Boot::PowerOn,"test");
   TEST_ASSERT_FALSE(Lab::readOnly());
+  TEST_ASSERT_TRUE(Lab::rtcInjected());
 }
 
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
   RUN_TEST(test_interlocks);
+  RUN_TEST(test_no_transfer);
   RUN_TEST(test_sector_rejection);
   return UNITY_END();
 }
