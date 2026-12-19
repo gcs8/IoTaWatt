@@ -5,6 +5,10 @@
 #include "serviceBlock.h"
 #include <bearssl/bearssl_hash.h>
 #endif
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+bool Lab::scratch;
+#endif
 namespace Xfer {
 constexpr uint32_t Record = 256, Sector = 512, MaxBody = 8u * 1024 * 1024;
 static_assert(sizeof(IotaLogRecord) == Record, "check transfer alignment");
@@ -57,7 +61,17 @@ bool boot(){
   const bool ok = readSelector();
   if(!ok && !selectorError) log("SD mount blocked: invalid or unreadable " IMPORT_DIR "/active");
   selectorError = !ok;
+#ifdef IOTAWATT_LAB
+  Lab::scratch = false;
+  if(!ok || (!SD.exists(LAB_DIR) && !SD.mkdir(LAB_DIR))) return false;
+  FatFile dir;
+  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
+  bool directory = dir.isDir();
+  Lab::scratch = dir.close() && directory;
+  return Lab::scratch;
+#else
   return ok;
+#endif
 }
 static bool ensureDir(){
   return SD.exists(IMPORT_DIR) || SD.mkdir(IMPORT_DIR);
@@ -386,6 +400,9 @@ bool busy(){ return bool(session); }
 bool probing(){ return busy() && noSignal(); }
 
 static int take(const String& method, const String& url, WiFiClient& client){
+#ifdef IOTAWATT_LAB
+  return 409; // even a test/status probe can change the imported directory sector
+#endif
   uint32_t peer = uint32_t(client.remoteIP());
   if(busy() || !hasSD || !validConfig ||
      webGuardCheck(webGuard,webHeavy,ESP.getFreeHeap(),millis(),peer,false,

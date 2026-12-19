@@ -250,7 +250,10 @@ static bool clearOrigin(FatFile& file, const char* path){
 
 // Opening, quarantining, rotating and deleting Current must all address
 // the receipt belonging to the selected pair, even before the log opens.
-#ifdef IOTAWATT_XFER
+#ifdef IOTAWATT_LAB
+static constexpr size_t receiptBytes = sizeof(LAB_DIR "/config.log");
+#define LIVE_RECEIPT_P PSTR(LAB_DIR "/config.log")
+#elif defined(IOTAWATT_XFER)
 static constexpr size_t receiptBytes = sizeof(IMPORT_RECEIPT);
 #define LIVE_RECEIPT_P (Xfer::imported ? PSTR(IMPORT_RECEIPT) : PSTR("/iotawatt/config.log"))
 #else
@@ -293,7 +296,9 @@ int IotaLog::openCurrent(){
 	// A failed read/open is not permission to import. Exclusive create
 	// also rules out a marker that was present but could not be opened.
 	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return _physicalSize ? rc : IO_ERROR;
-#ifdef IOTAWATT_XFER
+#ifdef IOTAWATT_LAB
+	upstream = false;
+#elif defined(IOTAWATT_XFER)
 	// Explicit activation is the one-time handoff for a staged upstream
 	// pair. Only an exclusive create of its own receipt may arm inference.
 	upstream |= Xfer::imported;

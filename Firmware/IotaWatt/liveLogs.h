@@ -17,12 +17,26 @@ namespace Xfer {
   bool probing();
   void poll(uint32_t deadline, const serviceBlock* queue);
 }
+#ifdef IOTAWATT_LAB
+// This image has no runtime path back to either real pair. Keep the
+// selector for transfer sealing, never for choosing the logger's files.
+#define LAB_DIR "/iotawatt/lab"
+#define LIVE_INTEGRATIONS_F F(LAB_DIR "/integrations/")
+#define LIVE_CURRENT LAB_DIR "/iotalog.log"
+#define LIVE_HISTORY LAB_DIR "/histlog.log"
+#define LIVE_CURRENT_F F(LIVE_CURRENT)
+#define LIVE_HISTORY_F F(LIVE_HISTORY)
+#else
 #define LIVE_INTEGRATIONS_F (Xfer::imported ? F(IMPORT_INTEGRATIONS) : F(IOTA_INTEGRATIONS_DIR))
 #define LIVE_CURRENT (Xfer::imported ? IMPORT_CURRENT : IOTA_CURRENT_LOG_PATH)
 #define LIVE_HISTORY (Xfer::imported ? IMPORT_HISTORY : IOTA_HISTORY_LOG_PATH)
 #define LIVE_CURRENT_F (Xfer::imported ? F(IMPORT_CURRENT) : F(IOTA_CURRENT_LOG_PATH))
 #define LIVE_HISTORY_F (Xfer::imported ? F(IMPORT_HISTORY) : F(IOTA_HISTORY_LOG_PATH))
+#endif
 #else
+#ifdef IOTAWATT_LAB
+#error "Lab requires the transfer selector"
+#endif
 #define LIVE_INTEGRATIONS_F F(IOTA_INTEGRATIONS_DIR)
 #define LIVE_CURRENT IOTA_CURRENT_LOG_PATH
 #define LIVE_HISTORY IOTA_HISTORY_LOG_PATH

@@ -41,6 +41,8 @@ uint32_t local2UTC(uint32_t v){ return v; }
 static int rotations;
 static bool rotateLogs(uint32_t){ ++rotations; return true; }
 namespace Boot { static bool low; bool rtcLow(){ return low; } void setRtcLow(bool v){ low = v; } }
+#define IOTAWATT_LAB
+static uint32_t RTC_USER_MEM[128];
 #include "timeServices.cpp"
 
 static uint32_t ntpOf(uint64_t unixTime){ return (uint32_t)(unixTime + TP::ntpUnixOffset); }
@@ -502,6 +504,49 @@ static void test_low_provenance_and_offline_slew(){
   WiFi.connected = true;
 }
 
+static void test_lab_restore_disputed_rtc(){
+  restartClock(); Wire = {};
+  TEST_ASSERT_EQUAL(400,Lab::writeRTC(false,4102444800u));
+  TEST_ASSERT_EQUAL(400,Lab::writeRTC(false,1));
+  rtc = RTC{}; Wire.m41 = true;
+  TEST_ASSERT_EQUAL(503,Lab::writeRTC(false,2087942400));
+  rtc = RTC{}; Wire = {};
+  Lab::setRtcInjected(false);
+  TEST_ASSERT_EQUAL(200,Lab::writeRTC(false,2087942400));
+  TEST_ASSERT_TRUE(Lab::rtcInjected());
+  restartClock();
+  TEST_ASSERT_TRUE(checkRTC()); hostMillis += 1000; ++Wire.reg[3];
+  TEST_ASSERT_TRUE(checkRTC());
+  TEST_ASSERT_EQUAL_UINT32(2087942401,UTCtime());
+  TEST_ASSERT_EQUAL(409,Lab::writeRTC(true,0)); // never restore from injected UTC
+  timeSync(nullptr); reply(1,1800000000);
+  hostMillis += 5000; timeSync(nullptr); reply(2,1800000005);
+  TEST_ASSERT_TRUE(timeStatus().conflict && UTCtime() > 2087942400);
+  hostMillis += 2000;
+  TEST_ASSERT_TRUE(Lab::rtcInjected());
+  TEST_ASSERT_EQUAL(200,Lab::writeRTC(true,0));
+  TEST_ASSERT_TRUE(Lab::rtcInjected());
+  bool low, switched; uint32_t epoch;
+  TEST_ASSERT_TRUE(rtc.readTime(epoch,low,switched));
+  TEST_ASSERT_EQUAL_UINT32(1800000007,epoch);
+  hostMillis += 15 * TP::minute;
+  TEST_ASSERT_EQUAL(409,Lab::writeRTC(true,0));
+  // A successful restore, a single IP, and even two agreeing IPs more
+  // than 2 s off the RTC must all leave the interlock in place.
+  for(unsigned skew : {2500u, 2000u}){
+    restartClock();
+    TEST_ASSERT_TRUE(checkRTC()); hostMillis += 1000; ++Wire.reg[3];
+    TEST_ASSERT_TRUE(checkRTC());
+    uint32_t start = UTCtime() + skew / 1000;
+    uint32_t fraction = skew % 1000 ? 0x80000000u : 0;
+    timeSync(nullptr); reply(1,start,fraction);
+    TEST_ASSERT_TRUE(Lab::rtcInjected());
+    hostMillis += 5000; timeSync(nullptr); reply(2,start+5,fraction);
+    TEST_ASSERT_EQUAL(TP::Ntp2,timeStatus().source);
+    TEST_ASSERT_EQUAL(skew > 2000,Lab::rtcInjected());
+  }
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_default_servers_rotate);
@@ -523,5 +568,6 @@ int main(int, char**){
   RUN_TEST(test_dispute_revisits_pool);
   RUN_TEST(test_ntp_boundary_pairs);
   RUN_TEST(test_rtc_boundary_restart);
+  RUN_TEST(test_lab_restore_disputed_rtc);
   return UNITY_END();
 }

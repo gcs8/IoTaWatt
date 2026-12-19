@@ -65,6 +65,21 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_wifiroam` | Multi-AP roaming (off by default), hour-long outage without device resets, AP+STA setup hotspot windows and subnet isolation, credential rollback, two-phase ARP watchdog, stuck-radio backoff, and mDNS/LLMNR refresh after IP or SD recovery. |
 | `test_xurl` | Uploader URL splitting, rejects, round trips, and 20,000 fuzzed URLs. |
 
+## Fault rig only
+
+`pio run -e core3_lab_160` builds an unsigned, isolated test image. Never sign or distribute it. `IOTAWATT_LAB` fixes the logger, receipt, rotation, deletion and integrations under `/iotawatt/lab/` for the entire boot. An invalid transfer selector or inaccessible scratch directory blocks the mount. All `/xfer/*` routes return 409, even test and status requests. The image starts no uploader services, regardless of settings, and leaves the uploader configuration intact. Use backed-up media and keep other SD activity idle. Scratch logs share a card with settings and messages. This is not a filesystem sandbox.
+
+Check `lab_scratch=true`, `lab_uploaders_suppressed=true` and `lab_sdro=false` in `/status?stats` before starting. These GET commands require a configured admin Digest login and `X-IotaWatt-Request: 1`. Run one fault at a time.
+
+* `/command?lab=sdro&on=1` rejects single and multi-sector writes, including syncs. Cached writes may still appear to succeed. Reads are not intercepted, though a dirty cache can block further filesystem operations. **All** message appends to SD are dropped while armed. Serial and configured syslog still receive messages. Check `storage_state`, `log_stalled` and `last_durable_key`. Clear with `/command?lab=sdro&on=0` without rebooting and wait for durable progress.
+* `/command?lab=rtcset&utc=2087942400` writes UTC Unix seconds (March 1, 2036), verifies the PCF8523 and restarts. Check `rtc_ok`, `time_source` and advancing scratch keys. `/command?lab=rtcrestore` writes the current estimate from two agreeing NTP addresses, verifies and restarts. A 409 means no recent pair. Retry after the next pair. A 503 can mean a partial clock write. Neither a successful restore nor a failed write clears `lab_rtc_injected`.
+
+A warm software restart with a matching lab sketch and boot ledger preserves both flags. Power-on, other resets, image changes or an unverifiable checkpoint clear `sdro` (RTC words 94 and 95) but **set** `lab_rtc_injected` as a precaution. The battery-backed RTC can retain the injected date after ESP memory is lost. Only a fresh pair from two different NTP addresses agreeing with the running RTC within 2 seconds, with no time conflict, clears that flag.
+
+**Before every image change**, including a serial flash, read `/status?stats` after a fresh lab boot. Require `lab_rtc_injected=false`, `lab_sdro=false`, `rtc_ok=true`, `time_conflict=false` and verify the actual date against an independent clock. The Firmware Update page's upload, mode change and SD install requests return 409 while either lab flag is set. Serial reflashing bypasses the interlock and can let release firmware append future records to the imported logs. `log_ahead` after restoration can refer to the disposable scratch pair. Do not reactivate or delete the imported files.
+
+`test_lab` covers both loggers, a sealed import, sector failures and live recovery, reset handling, command admission and update refusals. `test_auth` checks real Digest and LAN access. `test_ntp` exercises the RTC driver over fake Wire and disputed NTP pairs. These tests do not prove hardware recovery.
+
 ## Sampling notes
 
 `pio test -e native -f test_sampling` clocks the production zero-crossing, phase interpolation, and bucket code with synthetic ADC replies. The 42 load and frequency pairs compare W and Wh against the continuous sine product (0.02% tolerance, or 2 mW absolute for the three-count signal, scaled by elapsed hours). The near-zero case includes the one-count deadband. A biased or railed CT is detected, whereas a disconnected CT sitting at midscale is electrically indistinguishable from no load; no minimum current is required.

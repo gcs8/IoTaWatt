@@ -282,6 +282,16 @@ static void test_lan_access_reads_only(void){
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_TRUE_MESSAGE(auth(authUser), "LAN access: a local read needed a login");
   TEST_ASSERT_FALSE_MESSAGE(auth(authAdmin), "LAN access opened the admin level");
+  for(auto action : {"rtcset", "rtcrestore", "sdro"}){
+    server.reset(); server._uri = "/command"; server.argv["lab"] = action;
+    server.reqHeaders["X-IotaWatt-Request"] = "1";
+    server._client.ip = IPAddress(192, 168, 0, 77);
+    TEST_ASSERT_TRUE(auth(authUser));
+    TEST_ASSERT_FALSE(auth(authAdmin));
+  }
+  Login lab;
+  lab.path = "/command"; lab.uri = "/command?lab=sdro&on=1";
+  TEST_ASSERT_TRUE(login(challenge(), lab));
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 5, 77);
   TEST_ASSERT_FALSE_MESSAGE(auth(authUser), "LAN access opened reads to another subnet");
   TEST_ASSERT_TRUE(auth(authOpenMetrics));

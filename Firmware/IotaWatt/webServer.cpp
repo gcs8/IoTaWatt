@@ -142,6 +142,9 @@ bool requestChangesState(const String& uri){
   }
   if(server.method() == HTTP_GET){
     if(uri == F("/command")){
+#ifdef IOTAWATT_LAB
+      if(hasFlashArg(PSTR("lab"))) return true;
+#endif
       return server.hasArg(F("restart")) || server.hasArg(F("disconnect")) ||
              server.hasArg(F("deletelog")) || server.hasArg(F("rotatelogs")) || server.hasArg(F("safemode")) ||
              hasFlashArg(PSTR("resetintegration"));
@@ -676,6 +679,9 @@ static String contentType(const String& path, const String& fallback){
 }
 
 static bool protectedSettings(const String& lower){
+#ifdef IOTAWATT_LAB
+  if(lower == F(LAB_DIR) || lower.startsWith(F(LAB_DIR "/"))) return true;
+#endif
 #ifdef IOTAWATT_XFER
   if(lower == F(IMPORT_DIR) || lower.startsWith(F(IMPORT_DIR "/"))) return true;
 #endif
@@ -1815,7 +1821,11 @@ void handleStatus(){
     out.close('}');
   }
 
-  if(!hasSD || server.hasArg(F("stats"))){
+  if(!hasSD || server.hasArg(F("stats"))
+#ifdef IOTAWATT_LAB
+     || !server.args() // also expose flash interlocks on bare /status
+#endif
+  ){
     trace(T_WEB,14);
     out.object(F("stats"));
     trace(T_WEB,14);
@@ -1865,6 +1875,12 @@ void handleStatus(){
     out.field(F("sd_ok"), hasSD);
 #ifdef IOTAWATT_XFER
     out.field(F("xfer_selector_error"), Xfer::selectorError);
+#ifdef IOTAWATT_LAB
+    out.field(F("lab_scratch"), hasSD && Lab::scratch);
+    out.field(F("lab_sdro"), Lab::readOnly());
+    out.field(F("lab_rtc_injected"), Lab::rtcInjected());
+    out.field(F("lab_uploaders_suppressed"), true);
+#endif
 #endif
     const auto health = logHealth();
     out.field(F("log_stalled"), health.stalled);
@@ -2069,7 +2085,38 @@ void handleVcal(){
   server.send(200, txtJson_P, response);  
 }
 
+#ifdef IOTAWATT_LAB
+static void handleLabCommand(){
+  if(!adminH1 || !auth(authAdmin) || server.header(F("X-IotaWatt-Request")) != F("1"))
+    return returnFail(F("Confirmed admin login required"), 403);
+  if(!hasSD || !Lab::scratch) return returnFail(F("Scratch logs required"), 409);
+  const String& action = server.arg(F("lab"));
+  if(action == F("sdro")){
+    const String& on = server.arg(F("on"));
+    if(server.args() != 2 || (on != F("1") && on != F("0")))
+      return returnFail(F("Expected on=1 or on=0"), 400);
+    Lab::setReadOnly(on == F("1"));
+    return returnOK();
+  }
+  const bool restore = action == F("rtcrestore") && server.args() == 1;
+  uint32_t epoch = 0;
+  if(!restore){
+    const String& utc = server.arg(F("utc"));
+    if(action != F("rtcset") || server.args() != 2 || !parseUnixSeconds(utc.c_str(), utc.length(), epoch))
+      return returnFail(F("Invalid lab command"), 400);
+  }
+  int code = Lab::writeRTC(restore, epoch);
+  if(code != 200) return returnFail(code == 409 ? F("Need recent NTP pair") : F("RTC not set"), code);
+  returnOK();
+  delay(100);
+  Boot::restart(Boot::Admin);
+}
+#endif
+
 void handleCommand(){
+#ifdef IOTAWATT_LAB
+  if(hasFlashArg(PSTR("lab"))) return handleLabCommand();
+#endif
   if(hasFlashArg(PSTR("resetintegration"))){
     if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
     const String& name = server.arg(0);
@@ -2333,7 +2380,11 @@ void handleWifiScan(){
  * runs before the dispatcher and must also check at START, before writing to SD.
  ****************************************************************************************************/
 
-enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUpdateNotLoggedIn, localUpdateNoHeader };
+enum localUpdateRefusal { localUpdateOK = 0, localUpdateNoAdminPassword, localUpdateNotLoggedIn, localUpdateNoHeader,
+#ifdef IOTAWATT_LAB
+  localUpdateLabFault,
+#endif
+};
 
         // S37: the login is the request's own decision (made once, before any work): with an admin
         // password set, auth(authAdmin) means a real admin Digest login, since "Unrestricted LAN access"
@@ -2343,6 +2394,9 @@ static localUpdateRefusal localUpdateCheck(){
   if( ! adminH1) return localUpdateNoAdminPassword;
   if( ! auth(authAdmin)) return localUpdateNotLoggedIn;
   if(server.header(F("X-IotaWatt-Update")) != F("1")) return localUpdateNoHeader;
+#ifdef IOTAWATT_LAB
+  if(Lab::rtcInjected() || Lab::readOnly()) return localUpdateLabFault;
+#endif
   return localUpdateOK;
 }
 
@@ -2351,6 +2405,11 @@ static localUpdateRefusal localUpdateCheck(){
 static bool localUpdateAnswer(localUpdateRefusal refusal){
   switch(refusal){
     case localUpdateOK: return false;
+#ifdef IOTAWATT_LAB
+    case localUpdateLabFault:
+      server.send(409, txtPlain_P, F("Clear sdro and verify RTC with two NTP addresses before updating."));
+      break;
+#endif
     case localUpdateNoAdminPassword:
       server.send(403, txtPlain_P, F("Set an admin password before using local updates."));
       break;
