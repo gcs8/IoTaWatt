@@ -251,7 +251,7 @@ class File {
 
 class SDClass {
  public:
-  unsigned opens = 0;
+  unsigned opens = 0, directoryScans = 0;
   void (*onOpen)() = nullptr;
   File open(const char* path, int mode = FILE_READ) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
@@ -314,6 +314,7 @@ class SDClass {
     std::string pre = p + "/"; for (auto& f : _files) if (f.first.rfind(pre, 0) == 0) return true; return false;
   }
   std::vector<HostDirEntry> list(const std::string& dir) {
+    ++directoryScans;
     std::string pre = dir == "/" ? "/" : dir + "/"; std::map<std::string, bool> seen;
     for (auto& f : _files) if (f.first.rfind(pre, 0) == 0) { std::string rest = f.first.substr(pre.size()); size_t s = rest.find('/');
       if (s == std::string::npos) seen[rest] = seen.count(rest) ? seen[rest] : false; else seen[rest.substr(0, s)] = true; }

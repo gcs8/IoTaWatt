@@ -5,14 +5,20 @@
 // between directory-sector writes can leave two names on the same chain.
 // Check *all* siblings (even two quarantines) and every owned log handle.
 // No name/suffix matching, allocation walk, or attempt to repair the FAT.
-inline bool sdUnique(const String& path, const IotaLog* except = nullptr){
+// Only the message writer can reuse a positive sibling scan. Always reopen
+// the entry and recheck live owners. The caller invalidates on failure.
+inline bool sdUnique(const String& path, const IotaLog* except = nullptr, uint32_t* checked = nullptr){
   FatFile entry;
   if(!entry.open(path.c_str(), O_RDONLY)) return false;
   uint32_t sector = entry.firstSector();
   bool empty = !sector && !entry.fileSize();
   if(!entry.close()) return false;
-  if(!sector) return empty;
+  if(!sector){
+    if(checked) *checked = 0;
+    return empty;
+  }
   if(IotaLog::ownsSector(sector, except)) return false;
+  if(checked && *checked == sector) return true;
 
   int slash = path.lastIndexOf('/');
   String parent = slash > 0 ? path.substring(0,slash) : String("/");
@@ -25,7 +31,9 @@ inline bool sdUnique(const String& path, const IotaLog* except = nullptr){
     ok = entry.close() && matches <= 1;
   }
   ok = ok && !dir.getError() && matches == 1;
-  return dir.close() && ok;
+  if(!dir.close() || !ok) return false;
+  if(checked) *checked = sector;
+  return true;
 }
 
 inline bool sdCanRemove(const String& path, const IotaLog* except = nullptr){

@@ -952,23 +952,27 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	rec.serial = serial;
 	if(!seekTo(pos) || IotaFile.curPosition() != pos) return ioError();
 	_resync = _partial = capacity != 0;
-	if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
-	remember();
-	_partial = false;
-	if(!capacity && pos == _physicalSize && _preformat){
-		rec = IotaLogRecord();
-		for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
-			pos += _recordSize;
-			if(IotaFile.curPosition() != pos || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
-			remember();
+	bool syncDue;
+	{
+		// Suppress SdFat's directory-dirty timestamp only for complete records within
+		// the published extent (including preformatted slots). A partial tail grows.
+		Settings::NoTimestamp guard(pos <= _physicalSize && _recordSize <= _physicalSize - pos);
+		if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+		remember();
+		_partial = false;
+		if(!capacity && pos == _physicalSize && _preformat){
+			rec = IotaLogRecord();
+			for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
+				pos += _recordSize;
+				if(IotaFile.curPosition() != pos || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+				remember();
+			}
 		}
-	}
 
-	// File growth must publish the new extent. Overwrites need a directory
-	// update only once per minute of data (12 Current records, one History).
-	bool syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
-	if(_lastKey != _syncedKey) _resync = true;
-	if(syncDue && !IotaFile.sync()) return ioError();
+		syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
+		if(_lastKey != _syncedKey) _resync = true;
+		if(syncDue && !IotaFile.sync()) return ioError();
+	}
 
 	if(capacity){
 		// Restore the writer position without walking the FAT back after the probe.

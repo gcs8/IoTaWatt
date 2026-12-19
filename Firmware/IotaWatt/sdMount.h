@@ -1,4 +1,5 @@
 #pragma once
+#include "messageFile.h"
 
 static const uint8_t sdRatesMHz[] PROGMEM = {25, 8, 4};
 
@@ -13,6 +14,7 @@ static bool mountSDAt(uint8_t rate){
   digitalWrite(pin_CS_SDcard, HIGH);
   const uint32_t hz = SD_SCK_MHZ(pgm_read_byte(sdRatesMHz + rate));
   SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
+  MessageFile::invalidate();  // another card can reuse the very same first sector
   bool mounted = SDFS.begin();
 #ifdef IOTAWATT_XFER
   if(mounted && !Xfer::boot()){

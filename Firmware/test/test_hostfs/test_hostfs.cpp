@@ -179,55 +179,48 @@ static void test_card_replaced_under_open_handle(void){
   TEST_ASSERT_EQUAL_UINT8(1, b[0]);              // the original card never saw the later writes
 }
 
-// F-H15 / P0-2: once Current has wrapped it never grows, so its per-minute sync should not rewrite the
-// /iotawatt/ directory sector (which also holds config.a/b, auth.a/b and trust.a/b). Today every
-// wrapped minute does, because IotaLog::write keeps SDFS's clock callback installed (IotaLog.cpp:936).
-static unsigned wrappedMinuteDirWrites(bool noTimestamp, unsigned minutes, unsigned* growthDir){
-  SD.reset();
+// One hour of growth (including preformatted slots), then a day of steady overwrites.
+// Count directory-sector writes to the card, not sync() calls. Keep the real record sizes and cadences.
+static void checkWear(const char* path, unsigned bytes, unsigned seconds, unsigned preformat){
   HostSdCard card;
   TEST_ASSERT_TRUE(SD.mkdir("/iotawatt"));
   File settings = SD.open("/iotawatt/config.a", FILE_WRITE);
   settings.write((const uint8_t*)"{}", 2);
   settings.close();
-  IotaLog log(256, 5, 0, 32);                    // Current's record and preformat; one hour of ring
-  TEST_ASSERT_EQUAL_INT(0, log.begin(IOTA_CURRENT_LOG_PATH));
-  TEST_ASSERT_EQUAL_UINT32(card.entrySectorOf("/iotawatt/config.a"), card.entrySectorOf(IOTA_CURRENT_LOG_PATH));
+  SD.open(path, FILE_WRITE).close();             // exclude creation of the empty directory entry
+  IotaLog log(bytes, seconds, 0, preformat);
+  TEST_ASSERT_EQUAL_INT(0, log.begin(path));
+  TEST_ASSERT_EQUAL_UINT32(card.entrySectorOf("/iotawatt/config.a"), card.entrySectorOf(path));
   uint32_t key = T0;
+  const unsigned slots = 3600 / seconds;
   unsigned before = card.dirWritesIn("/iotawatt");
-  while(log.fileSize() < 720u * 256 || log.firstSerial() == 0) TEST_ASSERT_EQUAL_INT(0, put(log, key += 5));
-  *growthDir = card.dirWritesIn("/iotawatt") - before;
-  // P0-2 holds the guard around every write that does not extend the file, i.e. all of them from here.
-  auto wrappedPut = [&](){
-    if(!noTimestamp) return put(log, key += 5);
-    Settings::NoTimestamp guard;
-    return put(log, key += 5);
-  };
-  while((key + 5 - T0) % 60) TEST_ASSERT_EQUAL_INT(0, wrappedPut());   // align to the minute sync
-  Delta d(card);
-  unsigned dir = card.dirWritesIn("/iotawatt");
-  for(unsigned i = 0; i < 12 * minutes; i++) TEST_ASSERT_EQUAL_INT(0, wrappedPut());
-  TEST_ASSERT_EQUAL_UINT32(720u * 256, log.fileSize());
-  TEST_ASSERT_EQUAL_UINT(6 * minutes, d.data()); // 12 records = 6 sectors, each written once
+  for(unsigned i = 0; i < slots; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, key += seconds));
+  unsigned growth = card.dirWritesIn("/iotawatt") - before;
+  uint32_t modified = card.modified(path);
+  Delta day(card);
+  before = card.dirWritesIn("/iotawatt");
+  for(unsigned i = 0; i < 86400 / seconds; ++i) TEST_ASSERT_EQUAL_INT(0, put(log, key += seconds));
+  unsigned wrapped = card.dirWritesIn("/iotawatt") - before;
+  char msg[128];
+  snprintf(msg, sizeof msg, "%s: %u directory writes filling ring, %u per wrapped day, %u per 3652 days",
+           path, growth, wrapped, wrapped * 3652);
+  TEST_MESSAGE(msg);
+  TEST_ASSERT_EQUAL_UINT(0, wrapped);
+  TEST_ASSERT_NOT_EQUAL(0, modified);
+  TEST_ASSERT_EQUAL_UINT32(modified, card.modified(path));
+  TEST_ASSERT_EQUAL_UINT((slots + preformat) / (preformat + 1), growth);
+  TEST_ASSERT_EQUAL_UINT32(slots * bytes, log.fileSize());
+  if(bytes == 256 && seconds == 5) TEST_ASSERT_EQUAL_UINT(6 * 1440, day.data());
+  TEST_ASSERT_TRUE(FsDateTime::callback == hostStamp);
   TEST_ASSERT_TRUE(card.consistent());
-  return card.dirWritesIn("/iotawatt") - dir;
+  hostSDSpace = 0;
+  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, key + seconds));
+  hostSDSpace = -1;
+  TEST_ASSERT_TRUE(FsDateTime::callback == hostStamp);
 }
-
-// XFAIL (F-H15 / P0-2): want 0 directory-sector writes per wrapped Current minute; about 1 today.
-// When P0-2 lands this test fails with XPASS: replace it with TEST_ASSERT_EQUAL_UINT(0, dir).
-static void test_wrapped_current_minute_rewrites_directory_xfail(void){
-  const unsigned minutes = 10;
-  unsigned growth, dir = wrappedMinuteDirWrites(false, minutes, &growth);
-  TEST_ASSERT_TRUE(growth > 0);                  // growth still publishes the size
-  if(dir == 0) TEST_FAIL_MESSAGE("XPASS F-H15/P0-2: wrapped minutes no longer rewrite /iotawatt/; make this a plain assertion");
-  TEST_ASSERT_EQUAL_UINT_MESSAGE(minutes, dir, "XFAIL F-H15/P0-2 expects exactly one directory write per wrapped minute");
-  TEST_MESSAGE("XFAIL F-H15/P0-2: 1 directory-sector write per wrapped Current minute (want 0)");
-}
-
-// The control for the expected failure: the same run with P0-2's guard held around each write.
-static void test_wrapped_minute_with_no_timestamp_writes_no_directory(void){
-  unsigned growth;
-  TEST_ASSERT_EQUAL_UINT(0, wrappedMinuteDirWrites(true, 10, &growth));
-}
+static void test_current_wear(){ checkWear(IOTA_CURRENT_LOG_PATH, 256, 5, 32); }
+static void test_history_wear(){ checkWear(IOTA_HISTORY_LOG_PATH, 256, 60, 48); }
+static void test_integration_wear(){ checkWear("/iotawatt/int.log", 32, 5, 32); }
 
 // Power cut between the data and the directory write, at every durable prefix of one logged record:
 // growth (the size is published last) and a wrapped overwrite (the data is already in place).
@@ -247,11 +240,14 @@ static void test_power_cut_between_data_and_directory(void){
       TEST_ASSERT_EQUAL_INT(0, put(log, key += 5)); // a growth write, or the 12th of a wrapped minute
       j = card.journal;
     }
-    TEST_ASSERT_TRUE(j.size() >= 2);
-    // P0-2 must update the wrapped case: once wrapped puts hold Settings::NoTimestamp, the journal of
-    // a wrapped minute is data only (no trailing directory write). Keep the growth case as it is.
-    TEST_ASSERT_EQUAL(HostSdCard::Dir, j.back().kind);
-    TEST_ASSERT_EQUAL(HostSdCard::Data, j[j.size() - 2].kind);
+    if(wrapped){
+      TEST_ASSERT_EQUAL_UINT(1, j.size());
+      TEST_ASSERT_EQUAL(HostSdCard::Data, j.back().kind);
+    } else {
+      TEST_ASSERT_TRUE(j.size() >= 2);
+      TEST_ASSERT_EQUAL(HostSdCard::Dir, j.back().kind);
+      TEST_ASSERT_EQUAL(HostSdCard::Data, j[j.size() - 2].kind);
+    }
     for(size_t k = 0; k <= j.size(); k++){
       card.crashAt(k);
       IotaLog log(256, 5, 0, 0);
@@ -260,7 +256,7 @@ static void test_power_cut_between_data_and_directory(void){
       // Growth: every record is synced, and exists only once the directory says so. Wrapped: the record
       // lands with its data sector. The 11th record of the minute shared that sector and was acknowledged
       // from the cache (IotaLog syncs once a minute), so it goes with it.
-      bool landed = wrapped ? k >= j.size() - 1 : k == j.size();
+      bool landed = k == j.size();
       uint32_t previous = wrapped ? key - 10 : key - 5;
       TEST_ASSERT_EQUAL_UINT32_MESSAGE(landed ? key : previous, log.lastKey(), msg);
       IotaLogRecord r; r.UNIXtime = previous;
@@ -531,8 +527,9 @@ int main(int, char**){
   RUN_TEST(test_rename_crash_points);
   RUN_TEST(test_full_and_read_only_cards);
   RUN_TEST(test_card_replaced_under_open_handle);
-  RUN_TEST(test_wrapped_current_minute_rewrites_directory_xfail);
-  RUN_TEST(test_wrapped_minute_with_no_timestamp_writes_no_directory);
+  RUN_TEST(test_current_wear);
+  RUN_TEST(test_history_wear);
+  RUN_TEST(test_integration_wear);
   RUN_TEST(test_power_cut_between_data_and_directory);
   RUN_TEST(test_read_only_card_keeps_log_intact);
   RUN_TEST(test_failed_close_syncs_once);

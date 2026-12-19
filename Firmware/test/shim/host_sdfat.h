@@ -116,6 +116,10 @@ class HostSdCard : public HostCardHooks {
   uint32_t entrySectorOf(const std::string& path) const {
     Found f; return path != "/" && resolve(path, &f) ? entrySector(f.dir, f.index) : 0;
   }
+  uint32_t modified(const std::string& path) const {
+    Found f; if (!resolve(path, &f) || f.type != FileEntry) return 0;
+    return get32(logical(entrySector(f.dir, f.index)).data() + (f.index % 16) * 32 + 16);
+  }
   bool dirty() const { return _cache.status & DIRTY; }
 
   void startJournal() { _snapshot = _media->sectors; journal.clear(); _journaling = true; }

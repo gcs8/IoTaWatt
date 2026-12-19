@@ -57,7 +57,7 @@ inline uint32_t crc32(uint32_t crc, const void* bytes, size_t length){
 // Suppress it only during the synchronous overwrite; restore on every exit.
 struct NoTimestamp {
   decltype(FsDateTime::callback) saved = FsDateTime::callback;
-  NoTimestamp(){ FsDateTime::callback = nullptr; }
+  explicit NoTimestamp(bool suppress = true){ if(suppress) FsDateTime::callback = nullptr; }
   ~NoTimestamp(){ FsDateTime::callback = saved; }
 };
 
@@ -241,7 +241,7 @@ public:
     // Never overwrite credential evidence the policy locks on.
     if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){
-      if(!SD.exists(F("/iotawatt")) && !SD.mkdir("/iotawatt")) return false;
+      if(!SD.exists(F("/iotawatt")) && !SD.mkdir(F("/iotawatt"))) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
     }
     int current = newest();
