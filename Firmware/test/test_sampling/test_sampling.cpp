@@ -2,6 +2,7 @@
 // Drive the real acquisition loop at the FIFO boundary. One V/I pair per
 // 26 us; the I conversion sits midway between consecutive voltage reads.
 #include "host_iotawatt.h"
+#include "messageFile.h"
 #include "iotaInputChannel.cpp"
 #define IotaWatt_h
 #include "samplePower.h"
@@ -89,6 +90,8 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
 
 void setUp(){ hostMillis=spiSkips=sampleSkips=pendingFaults=0; hostLog.clear(); wave(); }
 void tearDown(){ TEST_ASSERT_EQUAL(0,transactions); }
+
+bool IotaLog::quarantine(const char* path, const char* backup){ return SD.rename(path, backup); }
 
 // Exercise the mount service on the same bus as the real acquisition loop.
 namespace sdRecovery {
@@ -184,6 +187,25 @@ static void missing_card_yields_between_rates(){
   TEST_ASSERT_EQUAL(1,refreshes);
   TEST_ASSERT_EQUAL(Off,led);
   SDFS.onBegin=nullptr;
+}
+static void remount_rechecks_message_chain(){
+  SD.reset();
+  auto append=[](){ return MessageFile::append((const uint8_t*)"line",4); };
+  auto first = SD.create(IOTA_MESSAGE_LOG_PATH);
+  first->size = 1;
+  TEST_ASSERT_TRUE(append());
+  // Replacement card: same sector number, but a cut left two names on one chain.
+  SD.reset();
+  auto second = SD.create(IOTA_MESSAGE_LOG_PATH);
+  second->sector = first->sector;
+  second->size = 1;
+  SD.renameAcrossSectors(IOTA_MESSAGE_LOG_PATH,"/iotawatt/iotamsgs.old",1);
+  SDFS.onBegin=[](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(mountSDAt(0));
+  SDFS.onBegin=nullptr;
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(1,second->size);
+  TEST_ASSERT_TRUE(SD.open("/iotawatt/iotamsgs.alt").readString() == "line");
 }
 } // namespace sdRecovery
 
@@ -654,6 +676,7 @@ int main(){
 #if F_CPU == 80000000L
   RUN_TEST(sdRecovery::bad_selector_unmounts);
 #endif
+  RUN_TEST(sdRecovery::remount_rechecks_message_chain);
   RUN_TEST(bus_exclusion_and_timeout);
 #if F_CPU > 80000000L
   RUN_TEST(completed_spi_survives_a_late_deadline_check);

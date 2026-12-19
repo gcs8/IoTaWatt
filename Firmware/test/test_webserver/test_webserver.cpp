@@ -2249,6 +2249,27 @@ static void test_nested_message(){
   TEST_ASSERT_TRUE(body.endsWith("outer\r\n") && body.indexOf("nested") < 0);
 }
 
+static void test_message_scan_cache(){
+  SD.reset();
+  auto append = []{ return MessageFile::append((const uint8_t*)"log", 3); };
+  auto current = SD.create(IOTA_MESSAGE_LOG_PATH);
+  current->size = 1;
+  unsigned scans = SD.directoryScans;
+  for(unsigned i = 0; i < 100; ++i) TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(1, SD.directoryScans - scans);
+  TEST_ASSERT_EQUAL_UINT(301, current->size);
+
+  // A failed rename may already have linked .old. Retry on the same mount must see the twin.
+  current->size = MessageFile::limit - 3;
+  SD.failRename = true;
+  TEST_ASSERT_FALSE(MessageFile::append((const uint8_t*)"long", 4));
+  SD.failRename = false;
+  SD.renameAcrossSectors(IOTA_MESSAGE_LOG_PATH, "/iotawatt/iotamsgs.old", 1);
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_TRUE(SD.open("/iotawatt/iotamsgs.alt").readString() == "log");
+  TEST_ASSERT_EQUAL_UINT(MessageFile::limit - 3, current->size);
+}
+
 static void test_message_tail_after_transient_failure(){
   SD.reset();
   auto append = [](const char* line){ return MessageFile::append((const uint8_t*)line, strlen(line)); };
@@ -2762,6 +2783,7 @@ int main(int, char**){
   RUN_TEST(test_recovery_routes);
   RUN_TEST(test_previous_boot_stats);
   RUN_TEST(test_message_tail);
+  RUN_TEST(test_message_scan_cache);
   RUN_TEST(test_torn_message_rename);
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
