@@ -1,0 +1,347 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Developing themes (draft) &mdash; Steadfast latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=e59714d7" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=c6e86fd7"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="HTTPS Proxy Server" href="HTTPSproxy.html" />
+    <link rel="prev" title="HTTP API for integrations" href="api.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            Steadfast
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a></li>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="connectWiFi.html">Connecting to WiFi</a></li>
+<li class="toctree-l1"><a class="reference internal" href="devConfig.html">Device Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="VTconfig.html">VT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTconfig.html">CT Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="status.html">Status Display</a></li>
+<li class="toctree-l1"><a class="reference internal" href="outputs.html">Outputs</a></li>
+<li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a></li>
+<li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a></li>
+<li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a></li>
+<li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a></li>
+<li class="toctree-l1"><a class="reference internal" href="passConfig.html">Setting up Passwords</a></li>
+<li class="toctree-l1"><a class="reference internal" href="backupRestore.html">Backup and restore</a></li>
+<li class="toctree-l1"><a class="reference internal" href="firmwareUpdate.html">Firmware update</a></li>
+<li class="toctree-l1"><a class="reference internal" href="threePhase.html">Three-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fileManager.html">File Manager and Editor</a></li>
+<li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">HTTP API for integrations</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Developing themes (draft)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#try-the-example">Try the example</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#selection-installation-and-trust">Selection, installation and trust</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#access-and-requests">Access and requests</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#saving-configuration">Saving configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#services-and-references">Services and references</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#submitting-a-theme">Submitting a theme</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="HTTPSproxy.html">HTTPS Proxy Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="messageLog.html">Message Log</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="dotlocal.html">Accessing iotawatt.local</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">Steadfast</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Developing themes (draft)</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/themes.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="developing-themes-draft">
+<h1>Developing themes (draft)<a class="headerlink" href="#developing-themes-draft" title="Link to this heading"></a></h1>
+<p>A theme is a static site that runs in the browser. The firmware serves its
+files and answers API calls. It does not load theme code or interpret the
+manifest. This draft describes the author contract. It does not change the
+firmware or replace the current UI.</p>
+<section id="try-the-example">
+<h2>Try the example<a class="headerlink" href="#try-the-example" title="Link to this heading"></a></h2>
+<p>From the repository root, with Python 3.12:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">cp</span> <span class="o">-</span><span class="n">R</span> <span class="n">themes</span><span class="o">/</span><span class="n">_template</span> <span class="n">themes</span><span class="o">/</span><span class="n">workshop</span>
+<span class="c1"># Change the id in themes/workshop/theme.json to workshop.</span>
+<span class="n">python3</span> <span class="n">tools</span><span class="o">/</span><span class="n">theme</span><span class="o">-</span><span class="n">dev</span><span class="o">/</span><span class="n">serve</span><span class="o">.</span><span class="n">py</span> <span class="n">themes</span><span class="o">/</span><span class="n">workshop</span> <span class="o">--</span><span class="n">scenario</span> <span class="n">mains</span><span class="o">-</span><span class="mi">72</span>
+</pre></div>
+</div>
+<p>Open the address it prints. The preview binds to loopback. Edit a file and
+reload. Try <code class="docutils literal notranslate"><span class="pre">--scenario</span> <span class="pre">legacy-fw</span></code> for current routes or <code class="docutils literal notranslate"><span class="pre">--scenario</span>
+<span class="pre">three-wye</span></code> for derived references. The preview substitutes a notice for
+Recovery until the real files exist. It serves the chosen theme as the
+built-in example, not as a change to the planned device default.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">--fault</span> <span class="pre">busy</span></code> returns 503 on every third poll. <code class="docutils literal notranslate"><span class="pre">offline</span></code> closes the
+connection and <code class="docutils literal notranslate"><span class="pre">restricted</span></code> disables output values. Use the direct
+theme URL to inspect a restricted boot after the dispatcher falls back.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--digest</span> <span class="pre">USER:PASS</span></code> enables a browser Digest challenge for admin
+requests. Use throwaway values only. Command lines are visible to other
+processes. <code class="docutils literal notranslate"><span class="pre">--bucket</span></code> starts with ten requests and replenishes one
+every 400 ms. <code class="docutils literal notranslate"><span class="pre">--fast</span></code> skips simulated latency.</p></li>
+<li><p>Writes affect memory only. <code class="docutils literal notranslate"><span class="pre">--record</span> <span class="pre">out.jsonl</span></code> creates a private file
+with request paths, config hashes and submitted configs. Keep it outside
+the repository. The mock does not run scripts or recompute power.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--device</span></code> replaces fixture data with reads from a unit you own. It
+accepts a private HTTP IPv4 origin. Only GET requests to <code class="docutils literal notranslate"><span class="pre">/status</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> and v1 data routes pass by default. The
+optional <code class="docutils literal notranslate"><span class="pre">--allow-writes</span></code> permits real changes and config reads. Do
+not use it with untrusted code. The proxy does not relay browser logins.</p></li>
+</ul>
+<p>Today’s firmware has no dispatcher, gallery or shared module. A plain copy
+of the starter can run from an SD directory with its own <code class="docutils literal notranslate"><span class="pre">index.htm</span></code>,
+JavaScript and CSS. Use a direct directory URL with a trailing slash.
+Current folder permissions still apply. The built-in UI is at
+<code class="docutils literal notranslate"><span class="pre">/?ui=embedded</span></code>. An older firmware release can require login even for
+reads. The preview is the safer place to try configuration changes.</p>
+</section>
+<section id="selection-installation-and-trust">
+<h2>Selection, installation and trust<a class="headerlink" href="#selection-installation-and-trust" title="Link to this heading"></a></h2>
+<p>The plan is to ship Board as the default, with Instrument, Loadcenter,
+Home and optional Classic on SD. Classic is never the theme default. A
+small <code class="docutils literal notranslate"><span class="pre">Basic</span></code> view in flash will show live inputs, outputs, phases and health
+read-only. Recovery will also live in flash so a missing card or a broken
+theme cannot block repairs. The combined target is 20 to 25 KiB compressed.</p>
+<p>A first-run picker will offer live previews. Any viewer may select a theme
+for this browser with <code class="docutils literal notranslate"><span class="pre">/?theme=workshop</span></code>. An empty value clears the
+<code class="docutils literal notranslate"><span class="pre">sf_theme</span></code> cookie. The cookie takes priority over <code class="docutils literal notranslate"><span class="pre">device.theme</span></code>.
+Only an admin can change the device default on a protected unit. The
+planned dispatcher redirects to <code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> or reports why it fell
+back. <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> will work independently of the selected theme.</p>
+<p>Recovery and theme settings will offer a GitHub Pages gallery with one-click
+installation. Recovery will also accept a zip. The browser will check file
+hashes and upload the entry last. Official themes will carry a <strong>signed</strong>
+badge. Unsigned themes are allowed. A signature identifies the publisher;
+it does not make code safe.</p>
+<p>A theme runs with the viewer’s authority. With an admin session it can
+change passwords, overwrite configuration or delete logs. The firmware
+still rejects unsigned firmware images. Install only code you trust.
+Keep secrets out of user-readable theme directories. Keep SD backups in
+admin-only <code class="docutils literal notranslate"><span class="pre">/backup/</span></code>, never <code class="docutils literal notranslate"><span class="pre">/user/</span></code>. Treat downloaded configs as
+private. A content security policy is not a sandbox.</p>
+</section>
+<section id="access-and-requests">
+<h2>Access and requests<a class="headerlink" href="#access-and-requests" title="Link to this heading"></a></h2>
+<p>With no admin password, the device is open for all operations, including
+theme installation. With a password, show readings first and require an
+admin login for every write, including commands, file operations, updates
+and theme changes on the device. Do not fetch config just to discover
+permissions. Offer <strong>Log in as admin</strong> before opening the editor. The
+browser handles Digest. Close the browser to clear a cached login. A
+skippable first-login password prompt and a public <code class="docutils literal notranslate"><span class="pre">Basic</span></code> status switch are
+planned. UI checks do not replace server authorization.</p>
+<p>Start with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/v1/info</span></code>. Check <code class="docutils literal notranslate"><span class="pre">api_min</span></code>, <code class="docutils literal notranslate"><span class="pre">api</span></code>, <code class="docutils literal notranslate"><span class="pre">caps</span></code> and
+<code class="docutils literal notranslate"><span class="pre">level</span></code>. A 404 means API 0 and no capabilities. Other failures do not
+mean API 0. For a viewer or an older unit, read <code class="docutils literal notranslate"><span class="pre">/status?passwords</span></code>.
+Only an explicit false <code class="docutils literal notranslate"><span class="pre">passwords.admin</span></code> means no password. If the
+answer is missing, stay read-only. The starter requests the admin-only
+config after a login click. The planned Recovery login route will support
+top-level navigation. Existing firmware restrictions still apply, including
+real admin authentication for signed updates and integration resets.</p>
+<p>Use these routes. See <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a> and <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for current details.</p>
+<ul class="simple">
+<li><p>Fetch <code class="docutils literal notranslate"><span class="pre">/api/v1/live?meta=1</span></code> when live data and metadata are available.
+Poll <code class="docutils literal notranslate"><span class="pre">/api/v1/live</span></code> and refresh metadata when <code class="docutils literal notranslate"><span class="pre">cfg</span></code> changes. Inputs
+are rows of channel, volts and Hz for a VT, or channel, watts and VA for
+a CT. A fault code may follow. Output values follow config order. Null
+means unavailable. Ignore unknown fields and extra trailing elements.</p></li>
+<li><p>Otherwise use <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> and <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code>.
+Request <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> once, never on a timer. Other status flags are
+<code class="docutils literal notranslate"><span class="pre">wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">datalogs</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">passwords</span></code>, <code class="docutils literal notranslate"><span class="pre">integrations</span></code> and
+<code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Mask network identifiers. Refresh uploaders only while
+visible and at most once every 30 seconds. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
+<li><p>Keep history queries to 300 rows and eight columns. Serialize requests
+per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
+back off on other failures. Never retry an uncertain write automatically.</p></li>
+<li><p>Send <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> on same-origin requests. Only the planned
+peer <code class="docutils literal notranslate"><span class="pre">/api/v1/summary</span></code> may be read across origins, without credentials
+or custom headers. Discover peers through <code class="docutils literal notranslate"><span class="pre">/api/v1/peers</span></code> if advertised.</p></li>
+<li><p>Admin routes include <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">/edit</span></code>, <code class="docutils literal notranslate"><span class="pre">/list</span></code>, <code class="docutils literal notranslate"><span class="pre">/command</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/vcal</span></code>, <code class="docutils literal notranslate"><span class="pre">/auth</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi/scan</span></code> and the three update
+routes <code class="docutils literal notranslate"><span class="pre">/update/upload</span></code>, <code class="docutils literal notranslate"><span class="pre">/update/mode</span></code> and <code class="docutils literal notranslate"><span class="pre">/update/sd</span></code>. Limit
+message reads to <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt?textpos=-10000</span></code>. Burden data
+lives at <code class="docutils literal notranslate"><span class="pre">/esp_spiffs/config/device/burden.txt</span></code>. Calibration and phase
+checks run only on request. Do not use diagnostics, compatibility feeds,
+metrics, lab import routes or undocumented flags.</p></li>
+</ul>
+<p>Frozen responses stay unchanged. Within v1, additions must not remove or
+retype existing data. A breaking change requires a new major. The plan is
+to keep both versions for at least 24 months and four releases, announce
+retirement a release ahead and report deprecations in <code class="docutils literal notranslate"><span class="pre">info.deprecated</span></code>.</p>
+</section>
+<section id="saving-configuration">
+<h2>Saving configuration<a class="headerlink" href="#saving-configuration" title="Link to this heading"></a></h2>
+<p>Read the whole tree and its <code class="docutils literal notranslate"><span class="pre">X-configSHA256</span></code>. Preserve unknown keys,
+including keys inside arrays, output scripts and other themes’ settings.
+Warn about affected Home Assistant entities before renaming inputs or
+outputs. Keep shared tariff, cadence and color settings in <code class="docutils literal notranslate"><span class="pre">ui</span></code>. Limit
+<code class="docutils literal notranslate"><span class="pre">ui.t.&lt;id&gt;</span></code> to 256 bytes and <code class="docutils literal notranslate"><span class="pre">ui</span></code> to 2 KiB. Store browser preferences
+under <code class="docutils literal notranslate"><span class="pre">sf.&lt;id&gt;.</span></code>. Do not put credentials there.</p>
+<p>Download a backup first. Re-read before saving. Post one multipart file
+named <code class="docutils literal notranslate"><span class="pre">/config+1.txt</span></code> to <code class="docutils literal notranslate"><span class="pre">/edit</span></code> with the original hash header. A 409
+means the config is stale or a restart is pending. Reload rather than
+forcing a write. A 413 means the config exceeds 16 KiB. Read the result
+back before reporting success. The starter implements this locally. The
+planned optional <code class="docutils literal notranslate"><span class="pre">/steadfast-api.v1.js</span></code> will add automatic backups.</p>
+</section>
+<section id="services-and-references">
+<h2>Services and references<a class="headerlink" href="#services-and-references" title="Link to this heading"></a></h2>
+<p>Without <code class="docutils literal notranslate"><span class="pre">device.service</span></code> the phase display is off. <code class="docutils literal notranslate"><span class="pre">single</span></code> has A only
+and needs no leg selection. <code class="docutils literal notranslate"><span class="pre">split</span></code> has A, B and the 240 V pair AB.
+<code class="docutils literal notranslate"><span class="pre">three</span></code> means four-wire wye with a neutral. <code class="docutils literal notranslate"><span class="pre">three_delta</span></code> means
+three-wire delta without one. Both use A, B, C and line pairs AB, BC, CA.
+Store canonical tags, not display names. <code class="docutils literal notranslate"><span class="pre">device.phase_labels</span></code> defaults
+to L1, L1/L2 or A/B/C. Three-phase owners can use L1/L2/L3 instead.</p>
+<p>Channel 0 is the unit’s reference VT. Assign a phase to each additional
+VT too. A CT selects a VT by <code class="docutils literal notranslate"><span class="pre">vchan</span></code>. Show its channel, <code class="docutils literal notranslate"><span class="pre">vphase</span></code> in
+degrees and effective <code class="docutils literal notranslate"><span class="pre">vmult</span></code>. A tag describes wiring; changing it must
+not silently change a measurement. For example, a CT on B can use VT A
+with a +120 degree shift, or VT B directly with zero shift. Let the owner
+apply a derived shift separately. Reject missing references, conflicting
+labels and unsupported tags. Ask for an explicit tag when inference fails.</p>
+<div class="admonition important">
+<p class="admonition-title">Important</p>
+<p>Store conductor tags in <code class="docutils literal notranslate"><span class="pre">phase_tag</span></code>, even when the input has no
+calibration. Firmware uses <code class="docutils literal notranslate"><span class="pre">phase</span></code> for numeric sensor calibration in
+degrees. Never change it when assigning tags. This preserves existing
+configurations and Home Assistant compatibility. Current firmware
+rejects <code class="docutils literal notranslate"><span class="pre">vphase</span></code> outside ±90 degrees. The starter blocks new shifts
+outside that range on that firmware.</p>
+</div>
+<p>An explicit tag wins. Selecting <strong>None (infer)</strong> removes <code class="docutils literal notranslate"><span class="pre">phase_tag</span></code>.
+The Apply button appears only if the tag suggests a different reference.
+Review the old and new values before confirming. Without a tag, split
+<code class="docutils literal notranslate"><span class="pre">double</span></code> means AB. For other CTs, start at the selected VT’s tag P.
+Normalize the shift modulo 360 and snap to 30-degree steps within 12
+degrees. A missing VT tag, unsupported scale or unmatched shift means
+<code class="docutils literal notranslate"><span class="pre">unknown</span></code>. The starter uses an absolute scale tolerance of 0.02 after
+doubling.</p>
+<ul class="simple">
+<li><p>At scale 1, split shifts of 0 and 180 select P and the opposite leg.
+On three-phase service, 0, 120 and 240 select P and the next two lines
+in cyclic order. Shifts of 180, 300 and 60 reverse sign on those same
+lines. Neither <code class="docutils literal notranslate"><span class="pre">reverse</span></code> nor automatic <code class="docutils literal notranslate"><span class="pre">reversed</span></code> changes a tag.</p></li>
+<li><p>At scale 1.732, shifts of -30, +90 and -150 select AB, BC and CA when
+the reference is A. Rotate the pairs for B or C.</p></li>
+<li><p>Planned live metadata carries <code class="docutils literal notranslate"><span class="pre">svc</span></code>, <code class="docutils literal notranslate"><span class="pre">ph_labels</span></code> and each input’s
+<code class="docutils literal notranslate"><span class="pre">ph</span></code> and <code class="docutils literal notranslate"><span class="pre">ph_src</span></code> (explicit, inferred or unknown). Peer summaries
+use <code class="docutils literal notranslate"><span class="pre">svc</span></code>, <code class="docutils literal notranslate"><span class="pre">V</span></code> and <code class="docutils literal notranslate"><span class="pre">phW</span></code> keyed by tag. Omit unknown values rather
+than reporting zero. Discovery advertises <code class="docutils literal notranslate"><span class="pre">svc</span></code> and channel 0 <code class="docutils literal notranslate"><span class="pre">ph</span></code>.</p></li>
+</ul>
+<p>Render one, two or three lines. Count only <code class="docutils literal notranslate"><span class="pre">grid</span></code> CTs in service totals,
+not <code class="docutils literal notranslate"><span class="pre">subfeed</span></code>, <code class="docutils literal notranslate"><span class="pre">solar</span></code>, <code class="docutils literal notranslate"><span class="pre">circuit</span></code> or <code class="docutils literal notranslate"><span class="pre">none</span></code>. Split line-to-line
+watts equally and mark the result approximate. Count unknown and unassigned
+CTs separately. Only tagged VTs measure voltage. Label derived values as
+assumed equal. A loose-neutral warning needs at least two measured phases.</p>
+<p>Hide balance for single phase. Otherwise show imbalance only when every
+line exceeds 50 W. Divide the largest absolute deviation from mean power
+by that mean and display a percentage. Label neutral current an estimate:
+the absolute current difference for split, or the magnitude of the vector
+sum at 0, -120 and +120 degrees for wye. Hide it for single and delta.</p>
+</section>
+<section id="submitting-a-theme">
+<h2>Submitting a theme<a class="headerlink" href="#submitting-a-theme" title="Link to this heading"></a></h2>
+<p>Run <code class="docutils literal notranslate"><span class="pre">python3</span> <span class="pre">tools/theme-dev/check.py</span> <span class="pre">themes/workshop</span></code>. The schema lists
+the accepted SPDX licences, feature names and paths. The ID <code class="docutils literal notranslate"><span class="pre">classic</span></code>
+is reserved for the official <code class="docutils literal notranslate"><span class="pre">themes/classic</span></code> directory. Use lowercase names,
+at most one subdirectory and no parent segments. <code class="docutils literal notranslate"><span class="pre">files</span></code> and <code class="docutils literal notranslate"><span class="pre">size</span></code>
+are for generated manifests only. File hashes and file sizes describe
+stored bytes, including compression. Totals exclude the manifest in its
+own size fields. CI counts the manifest against the device budget.</p>
+<p>Use relative assets and external script files on the same origin. Do not
+use CDNs, dynamic evaluation or inline scripts. Keep a literal Recovery
+link in the entry. Declare routes as hash paths, for example
+<code class="docutils literal notranslate"><span class="pre">setup.inputs</span></code> at <code class="docutils literal notranslate"><span class="pre">#/setup/inputs</span></code>. Mark partial themes incomplete.
+Check phone widths, keyboard navigation and both color schemes. The static
+checks do not prove that a page works or that a theme is trustworthy.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="api.html" class="btn btn-neutral float-left" title="HTTP API for integrations" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="HTTPSproxy.html" class="btn btn-neutral float-right" title="HTTPS Proxy Server" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2017-2021, IoTaWatt, Inc. (Bob Lemaire); IoTaWatt Reimagined contributors; Steadfast changes 2026 gcs8.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
