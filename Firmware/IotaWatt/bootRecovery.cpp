@@ -113,9 +113,16 @@ static void checkHeap(bool afterWrite){
   deferred = None; // pressure cleared or the observation streak broke
 }
 
-void recorded(){
+void recorded(bool durable){
   progress.record(monotonicMillis());
-  if(!restarting) checkHeap(true);
+  if(!restarting && ledger.intent == None){
+    // Cached fills feed the watchdog even on a card that rejects every flush.
+    if(durable){
+      ledger.clear(Ledger::StorageTried);
+      ledger.clear(Ledger::StorageHeld);
+    }
+    checkHeap(true);
+  }
 }
 
 void dispatched(){
@@ -166,6 +173,7 @@ bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
 
 void restart(Tag tag, void (*acknowledge)(bool)){
   if(restarting) return;
+  if(tag == DataStall && (ledger.held(Ledger::StorageHeld) || ledger.intent == Update)) return;
   const bool fromSys = tag == DataStall || tag == Supervisor;
   // Don't inhibit the supervisor or publish an intent while SD can stall.
   // Only pressure policies may wait. A sticky SD error must never veto
@@ -192,6 +200,8 @@ void restart(Tag tag, void (*acknowledge)(bool)){
 
 void supervise(){
   // Cover setup and yielding handlers even before logging starts. Allow the bounded OTA lease.
-  if(monotonicMillis() - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
+  const uint64_t now = monotonicMillis();
+  if(now - progress.dispatched >= 15 * Progress::minute) restart(Supervisor);
+  else if(progress.logExpected && now - progress.logWatch >= 5 * Progress::minute) restart(DataStall);
 }
 }

@@ -196,10 +196,27 @@ static void test_reset_classes(){
   TEST_ASSERT_EQUAL_UINT(Restricted, ledger.tier);
 }
 
+static void test_storage_restart_cap(){
+  begin(PowerOn, "test");
+  ESP.restarts = 0;
+  for(int i = 0; i < 2; ++i){
+    restart(DataStall);
+    begin(Software, "test");
+  }
+  restart(DataStall);
+  TEST_ASSERT_EQUAL(2, ESP.restarts);
+  TEST_ASSERT_EQUAL(None, ledger.intent);
+  TEST_ASSERT_EQUAL(Normal, ledger.tier);
+  recorded(true);
+  restart(DataStall);
+  TEST_ASSERT_EQUAL(3, ESP.restarts);
+}
+
 static void test_policy_restarts_are_not_crashes(){
   begin(PowerOn, "test");
   begin(Exception, "test");
   for(Tag tag : {Heap, Http, Http, DataStall, DataStall, DataStall}){
+    recorded(true); // separate incidents, not a boot loop
     restart(tag);
     begin(Software, "test");
     TEST_ASSERT_EQUAL_UINT(Normal, ledger.tier);
@@ -427,6 +444,7 @@ int main(int, char**){
   RUN_TEST(test_rtc_slots);
   RUN_TEST(test_reset_classes);
   RUN_TEST(test_policy_restarts_are_not_crashes);
+  RUN_TEST(test_storage_restart_cap);
   RUN_TEST(test_heap_reboot_requires_recovery_to_rearm);
   RUN_TEST(test_fragmentation_waits_for_write);
   RUN_TEST(test_long_build_keeps_streak);

@@ -12,6 +12,7 @@
 #include "unixSeconds.h"
 #include "liveLogs.h"
 #include "monotonic.h"
+#include "health.h"
 #include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
@@ -1494,6 +1495,7 @@ static void handleMetrics(){
   out.labels(PSTR("{version=")); out.scalar(F(IOTAWATT_VERSION));
   out.flash(PSTR(",build=")); out.label(boot.build);
   out.flash(PSTR(",cpu_mhz=\"")); out.scalar(ESP.getCpuFreqMHz()); out.flash(PSTR("\"} 1\n"));
+  const auto health = logHealth();
   const double age = Boot::progress.haveRecord ? double((monotonicMillis()-Boot::progress.written)/1000) : NAN;
   // One packed flash table. Generate the calls from the same rows so names and
   // values cannot get out of sync, without a second array on the stack.
@@ -1512,6 +1514,10 @@ static void handleMetrics(){
   X("wifi_reconnects_total", "Wi-Fi reconnects.", wifiReconnects, true) \
   X("wifi_restarts_total", "Radio restarts.", wifiRestarts, true) \
   X("sd_ok", "Mounted at boot.", int(hasSD)) \
+  X("log_stalled", "Current stalled.", int(health.stalled)) \
+  X("log_write_errors_total", "Failed Current writes.", health.writeErrors, true) \
+  X("last_durable_key", "Synced Current Unix time or 0.", uint64_t(health.durableKey)) \
+  X("storage_state", "0 waiting, 1 recording, 2 stalled, 3 degraded, 4 offline.", int(health.storage)) \
   X("log_pending", "Write pending.", int(Boot::progress.logPending)) \
   X("log_failed", "Terminal failure.", int(logFailed)) \
   X("log_age_seconds", "Last write age or NaN.", age) \
@@ -1628,6 +1634,11 @@ void handleStatus(){
 #ifdef IOTAWATT_XFER
     out.field(F("xfer_selector_error"), Xfer::selectorError);
 #endif
+    const auto health = logHealth();
+    out.field(F("log_stalled"), health.stalled);
+    out.field(F("log_write_errors"), health.writeErrors);
+    out.field(F("last_durable_key"), health.durableKey);
+    out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);

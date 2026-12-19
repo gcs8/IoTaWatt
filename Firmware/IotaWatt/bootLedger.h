@@ -63,7 +63,7 @@ struct Ledger {
 
   // Schema 1: four saturating byte counters and recovery latches. The high
   // byte of each word stays zero: they can never mimic an OTA checksum pair.
-  enum Flag : uint32_t { ScriptFault = 1, HeapHeld = 2, FragmentHeld = 4 };
+  enum Flag : uint32_t { ScriptFault = 1, HeapHeld = 2, FragmentHeld = 4, StorageTried = 8, StorageHeld = 16 };
   bool updatePair() const { return reserved[0] == ~reserved[1]; }
   uint8_t restarts(Tag tag) const {
     if(updatePair()) return 0;
@@ -104,6 +104,8 @@ struct Ledger {
     intent = None;
     if(lastTag >= DataStall && lastTag <= Http && restarts(lastTag) != UINT8_MAX)
       reserved[0] += 1U << (8 * (lastTag - DataStall));
+    // Keep lifetime counters separate from consecutive stalls without durable progress.
+    if(lastTag == DataStall) reserved[1] |= held(StorageTried) ? StorageHeld : StorageTried;
     if(lastTag == Heap) reserved[1] |= HeapHeld;
     if(lastTag == Fragmentation){
       reserved[1] |= FragmentHeld;
@@ -133,12 +135,21 @@ inline int newest(const Ledger& a, const Ledger& b){
 // Advance only on completed dispatches. A gap in either stream starts a new interval.
 struct Progress {
   uint64_t since, dispatched, written;
-  bool tracking, haveRecord, logPending;
+  uint64_t logWatch;                        // independent of unrelated dispatch progress
+  uint32_t logWriteErrors, feedStart;
+  bool tracking, haveRecord, logPending, logExpected, feeding;
   static constexpr uint32_t minute = 60000;
   static constexpr uint32_t healthyInterval = 10 * minute;
   static constexpr uint32_t recent = 30000;     // normally one record every five seconds
 
+  void watch(uint64_t now){
+    logWatch = now;
+    logExpected = true;
+    feeding = false;
+  }
+
   void record(uint64_t now){
+    watch(now);
     if(now - written > recent) tracking = false;
     written = now;
     haveRecord = true;
@@ -192,7 +203,7 @@ extern Ledger ledger;
 extern Ledger previous;                   // zero if no valid warm-boot snapshot
 void begin(uint8_t reason, const char* build);
 void dispatched();
-void recorded();
+void recorded(bool durable = false);
 void retry();
 void restart(Tag tag, void (*acknowledge)(bool synced) = nullptr);
 void planUpdate(const UpdateIntent& record);

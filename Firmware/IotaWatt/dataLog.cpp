@@ -25,249 +25,161 @@
 #else
 #include "IotaWatt.h"
 #endif
- #define GapFill 600           // Fill in gaps of less than this seconds
- void dataLogWDT();
- void logtoHistory(IotaLogRecord* logRecord);
+#include "statCursor.h"
+#include "monotonic.h"
 
-        // B147: the datalog watchdog, at file scope so dataLogWDTFeed() can reach it. logWDTFedMs is
-        // 0 while nothing is feeding it; dataLog() clears it when logging resumes.
+static constexpr uint32_t GapFill = 600;
+void logtoHistory(IotaLogRecord* logRecord);
 
-static Ticker logWDT;
-static uint32_t logWDTFedMs = 0;         // when feeding began (0: not feeding)
-static uint32_t logWDTLastFeedMs = 0;    // at most one re-arm a second
-
-        // B147: hold the datalog watchdog off while a firmware upload is received and flashed. That
-        // request is served inside one server.handleClient() call, so logging is paused, and the WDT
-        // (300 s since the last log entry) would otherwise restart the device in the middle of the
-        // flash -- the old firmware keeps running and the client never gets an answer. That happened
-        // on 1 Dec 2026 (a 268 s upload; the restart came 21 s into the flash). Bob's release
-        // download avoids this with HTTPlock; the upload path calls this instead. Bounded: only
-        // while the WDT is armed, at most once a second, and for at most ten minutes from the first
-        // feed, so a stuck loop that keeps calling it still restarts the device, and normal logging
-        // ends the feeding at once.
-
+// B147: the upload handler can occupy the loop for longer than five minutes.
+// Extend only an active deadline, at most once a second for ten minutes.
 void dataLogWDTFeed(){
-  if( ! logWDT.active()) return;
-  uint32_t now = millis();
-  if( ! logWDTFedMs){
-    logWDTFedMs = now;
+  auto& p = Boot::progress;
+  if(!p.logExpected) return;
+  const uint64_t now = monotonicMillis();
+  if(!p.feeding){
+    p.feedStart = now;
+    p.feeding = true;
+  } else if(uint32_t(now) - p.feedStart > 10 * Boot::Progress::minute || now - p.logWatch < 1000) return;
+  p.logWatch = now;
+}
+
+// Read the exact tail. A failed read is never evidence of an empty log.
+static int seedCurrent(IotaLogRecord* record){
+  if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
+  IotaLog* source = &Current_log;
+  if(!Current_log.fileSize()){
+    if(int rc = History_log.begin(LIVE_HISTORY_F)) return rc;
+    source = &History_log;
   }
-  else if(now - logWDTFedMs > 10UL * 60UL * 1000UL){
-    return;                              // past the bound: the WDT counts down as usual
+  if(source->fileSize()){
+    if(int rc = source->readSerial(record, source->lastSerial())) return rc;
+    log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
   }
-  if(logWDTLastFeedMs && now - logWDTLastFeedMs < 1000UL) return;
-  logWDTLastFeedMs = now;
-  logWDT.detach();
-  logWDT.attach(300, dataLogWDT);
+  if(source == &History_log) log("dataLog: New current log created.");
+  return 0;
 }
 
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
-  enum states {initialize, synchronize, logData};
+  enum states {initialize, seed, logData};
   static states state = initialize;
   static IotaLogRecord* logRecord = new IotaLogRecord;
-  static double accum1Then [MAXINPUTS];
-  static double accum2Then [MAXINPUTS];
-  static uint32_t msThen = 0;
-  static bool clockBehind = false;
+  static IotaLogRecord oldRecord;
+  static uint32_t msThen;
+  static bool clockBehind;
+  static uint8_t retry;
   bool& pending = Boot::progress.logPending;
-  static bool openFailed = false;
-  static IotaLogRecord* oldRecord = nullptr;
-#ifdef IOTAWATT_HOST_TEST
-  hostLogWDT = &logWDT;                 // host tests watch the watchdog
-#endif
 
-  switch(state){
-
-    case initialize: {
-      
-      // Clock acquisition is independent of SD and precedes consumers.
-      if(!timeValid || !sampling) return 1000;
-      if(int rtc = Current_log.begin(LIVE_CURRENT_F)){
-        if(!openFailed) log("dataLog: Log file open failed. %d", rtc);
-        openFailed = true;
-        return rtc == IotaLog::CORRUPT ? 0 : UTCtime() + 5;
-      }
-      openFailed = false;
-      log("dataLog: service started.");
-      *logRecord = IotaLogRecord();
-
-      // If it's a new log,
-      // Check to see if there is a history log for context.
-      
-      if(Current_log.fileSize() == 0){
-        log("dataLog: New current log created.");
-        int rc = History_log.begin(LIVE_HISTORY_F);
-        if(!rc && History_log.fileSize()){
-          rc = History_log.readSerial(logRecord, History_log.lastSerial());
-          if(!rc) log("dataLog: Last history entry: %s", datef(UTC2Local(logRecord->UNIXtime)).c_str());
-        }
-        if(rc) log("dataLog: History unavailable (%d), starting without context", rc);
-      }
-      
-      // If it's not a new log, get the last entry.
-
-      else {
-        logRecord->UNIXtime = Current_log.lastKey();
-        if(Current_log.readKey(logRecord)) return UTCtime() + 5;
-        log("dataLog: Last log entry %s", datef(UTC2Local(Current_log.lastKey())).c_str());
-      }
- 
-        // Start measuring now (B133). After a new log or a gap of more than GapFill, the first entry is the
-        // next interval boundary (the time is advanced at the end) and holds the part of the interval
-        // measured; after a shorter gap, the gap is filled first and the first entry at or after now gets
-        // everything since this snapshot. A check
-        // here meant to wait for the boundary first was never true ("! UTCtime() % interval" is
-        // (!UTCtime()) % interval, always 0): removed rather than fixed, since waiting would only drop
-        // that part of the interval.
-
-      state = synchronize;
-
-    }
-
-    case synchronize: {
-      
-      // Initialize local accumulators
-      
+  if(state != logData){
+    if(!timeValid || !sampling) return 1000;
+    if(state == initialize){
+      if(!Boot::progress.logExpected) Boot::progress.watch(monotonicMillis());
+      // Meter through open/read retries. Never drain again until the first
+      // non-fill snapshot, even if neither log could be opened at boot.
       msThen = millis();
-      for(int i=0; i<maxInputs; i++){
-        IotaInputChannel* _input = inputChannel[i];
-        if(_input){
-          inputChannel[i]->ageBuckets(msThen);
-          accum1Then[i] = inputChannel[i]->dataBucket.accum1;
-          accum2Then[i] = inputChannel[i]->dataBucket.accum2;
+      for(int i = 0; i < maxInputs; ++i){
+        if(auto input = inputChannel[i]){
+          input->ageBuckets(msThen);
+          StatCursor::at(i).drain(input->dataBucket);
         }
       }
-
-      // If it's been a long time since last entry, skip ahead.
-      
-      // Unsigned both ways: UNIX times pass INT32_MAX in 2038, and a new log's last entry is 0 (B67).
-
-      uint32_t now = UTCtime();
-      uint32_t last = logRecord->UNIXtime;
-      if(last > now && last - now > 2 * Current_log.interval()){       // RTC behind the log: wait for it
-        log("dataLog: clock is %us behind the last log entry, logging resumes at %s", last - now,
-            datef(UTC2Local(last + Current_log.interval())).c_str());
-        clockBehind = true;
-      }
-      if(now > last && now - last > GapFill){                          // a clock behind isn't a gap
-        logRecord->UNIXtime = UTCtime();
-        logRecord->UNIXtime -= logRecord->UNIXtime % Current_log.interval();
-      }
-
-      // Set state to log on subsequent calls.
-
-      state = logData;
-      _serviceBlock->priority = priorityHigh;
-      break;
+      state = seed;
     }
- 
-    case logData: {
+    if(int rc = seedCurrent(logRecord)){
+      if(!retry) log("dataLog: cannot load log baseline (%d)", rc);
+      if(rc == IotaLog::CORRUPT && !Current_log.isOpen()) return 0;
+      retry = retry ? min(60, 2 * retry) : 5;
+      return UTCtime() + retry;
+    }
+    log("dataLog: service started.");
+    // Unsigned both ways: UNIX times pass INT32_MAX in 2038, and a new log's last entry is 0 (B67).
 
-      // If this seems premature.... get outta here.
+    uint32_t now = UTCtime();
+    uint32_t last = logRecord->UNIXtime;
+    if(last > now && last - now > 2 * Current_log.interval()){       // RTC behind the log: wait for it
+      log("dataLog: clock is %us behind the last log entry, logging resumes at %s", last - now,
+          datef(UTC2Local(last + Current_log.interval())).c_str());
+      clockBehind = true;
+    }
+    if(now > last && now - last > GapFill){                          // a clock behind isn't a gap
+      logRecord->UNIXtime = now - now % Current_log.interval();
+    }
 
-      // The clock can be behind the next entry: a restart whose RTC is behind the log, or an NTP
-      // correction of a fast clock. Entries can't go before the last one, so wait for the clock,
-      // checking every few seconds (not spinning) and keeping the watchdog fed: this isn't a hang.
+    state = logData;
+    _serviceBlock->priority = priorityHigh;
+  } else {
 
-      if(UTCtime() < logRecord->UNIXtime){
-        uint32_t behind = logRecord->UNIXtime - UTCtime();
-        if(behind > 2 * Current_log.interval()){
-          if( ! clockBehind){
-            log("dataLog: clock is %us behind the last log entry, logging resumes at %s", behind,
-                datef(UTC2Local(logRecord->UNIXtime)).c_str());
-            clockBehind = true;
-          }
-          logWDT.detach();
-          logWDT.attach(300, dataLogWDT);
-          logWDTFedMs = 0;                // B147: logging is in charge of the WDT again
-          return UTCtime() + Current_log.interval();
+    // The clock can be behind the next entry: a restart whose RTC is behind the log, or an NTP
+    // correction of a fast clock. Entries can't go before the last one, so wait for the clock,
+    // checking every few seconds (not spinning) and keeping the watchdog fed: this isn't a hang.
+
+    const uint32_t now = UTCtime();
+    if(now < logRecord->UNIXtime){
+      uint32_t behind = logRecord->UNIXtime - now;
+      if(behind > 2 * Current_log.interval()){
+        if( ! clockBehind){
+          log("dataLog: clock is %us behind the last log entry, logging resumes at %s", behind,
+              datef(UTC2Local(logRecord->UNIXtime)).c_str());
+          clockBehind = true;
         }
-        return logRecord->UNIXtime;
-      }
-      clockBehind = false;
-
-      // Apply the startup gap limit to live clock steps too. Don't monopolize
-      // the high-priority queue writing empty intervals, or relabel a retry.
-      uint32_t now = UTCtime();
-      if(!pending && now > logRecord->UNIXtime && now - logRecord->UNIXtime > GapFill){
-        logRecord->UNIXtime = now - now % Current_log.interval();
-      }
-
-      // Save the old record if there are integration logs to update
-
-      if(!pending && integrations->count()){
-        oldRecord = new IotaLogRecord;
-        memcpy(oldRecord, logRecord, sizeof(IotaLogRecord));
-        oldRecord->UNIXtime -= Current_log.interval();
-      }
-
-      // If log is up to date, update the entry with latest data.
-
-      if(!pending && logRecord->UNIXtime >= UTCtime()){
-        uint32_t msNow = millis();
-        double elapsedHrs = double((uint32_t)(msNow - msThen)) / MS_PER_HOUR;
-        for(int i=0; i<maxInputs; i++){
-          IotaInputChannel* _input = inputChannel[i];
-          if(_input){
-            _input->ageBuckets(msNow);
-            logRecord->accum1[i] += _input->dataBucket.accum1 - accum1Then[i];
-            if(logRecord->accum1[i] != logRecord->accum1[i]) logRecord->accum1[i] = 0;
-            accum1Then[i] = _input->dataBucket.accum1;
-            logRecord->accum2[i] += _input->dataBucket.accum2 - accum2Then[i];
-            if(logRecord->accum2[i] != logRecord->accum2[i]) logRecord->accum2[i] = 0;
-            accum2Then[i] = _input->dataBucket.accum2;
-          }
-          else {
-            accum1Then[i] = 0;
-            accum2Then[i] = 0;
-          }
-        }
-        msThen = msNow;
-        logRecord->logHours += elapsedHrs;
-      }
-
-      // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
-      if(int rc = Current_log.write(logRecord)){
-        if(!pending) log("dataLog: write failed (%d), retrying", rc);
-        pending = true;
+        Boot::progress.watch(monotonicMillis());
         return UTCtime() + Current_log.interval();
       }
-      pending = false;
-
-      // Courtesy call to History Log handler.
-      // Will write appropriate records when synchronized.
-
-      logtoHistory(logRecord);
-
-      // If there are integrations,
-      // Call their handlers to add new integration records.
-
-      if(oldRecord){
-        Script *integration = integrations->first();
-        while(integration){ 
-          ((integrator*)integration->getParm())->newLogEntry(oldRecord, logRecord);
-          integration = integration->next();
-        }
-        delete oldRecord;
-        oldRecord = nullptr;
-      }
-
-      // Logging data is the primary purpose of IoTaWatt.
-      // Set a WDT to make sure it continues.
-
-      logWDT.detach();
-      logWDT.attach(300, dataLogWDT);
-      Boot::recorded();                 // write() succeeded, including any required sync
-      logWDTFedMs = 0;                    // B147: logging is in charge of the WDT again
-
-      break;
+      return logRecord->UNIXtime;
     }
+    clockBehind = false;
+
+    // Apply the startup gap limit to live clock steps too. Don't monopolize
+    // the high-priority queue writing empty intervals, or relabel a retry.
+    if(!pending && now > logRecord->UNIXtime && now - logRecord->UNIXtime > GapFill){
+      logRecord->UNIXtime = now - now % Current_log.interval();
+    }
+
+    // Preserve both records across retries, including integration deltas.
+    if(!pending){
+      oldRecord = *logRecord;
+      oldRecord.UNIXtime -= Current_log.interval();
+    }
+
+    // Only older missed boundaries are fills. Consume elapsed time exactly
+    // once at the newest due key, even if dispatch is a few seconds late.
+    if(!pending && now - logRecord->UNIXtime < Current_log.interval()){
+      uint32_t msNow = millis();
+      for(int i = 0; i < maxInputs; ++i){
+        if(auto input = inputChannel[i]){
+          input->ageBuckets(msNow);
+          auto& bucket = input->dataBucket;
+          logRecord->accum1[i] += bucket.accum1;
+          logRecord->accum2[i] += bucket.accum2;
+          if(std::isnan(logRecord->accum1[i])) logRecord->accum1[i] = 0;
+          if(std::isnan(logRecord->accum2[i])) logRecord->accum2[i] = 0;
+          StatCursor::at(i).drain(bucket);
+        }
+      }
+      logRecord->logHours += double(msNow - msThen) / MS_PER_HOUR;
+      msThen = msNow;
+    }
+
+    // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
+    if(int rc = Current_log.write(logRecord)){
+      if(!pending) log("dataLog: write failed (%d), retrying", rc);
+      ++Boot::progress.logWriteErrors;
+      pending = true;
+      return UTCtime() + Current_log.interval();
+    }
+    pending = false;
+    // Only a sync covering this write counts, not the tail read at startup.
+    const bool durable = Current_log.durableKey() == logRecord->UNIXtime;
+
+    logtoHistory(logRecord);
+    for(Script* s = integrations->first(); s; s = s->next()){
+      ((integrator*)s->getParm())->newLogEntry(&oldRecord, logRecord);
+    }
+    Boot::recorded(durable);
   }
 
-  // Advance the time and return.
-  
   logRecord->UNIXtime += Current_log.interval();
-  return logRecord->UNIXtime;
+  return clockBehind ? UTCtime() + Current_log.interval() : logRecord->UNIXtime;
 }
 
 // Pass through retry deadlines. Only a failed quarantine retires the service.
@@ -278,10 +190,6 @@ uint32_t dataLog(serviceBlock* service){
   return next;
 }
 
-// Ticker runs in SYS context. Do not enter the SD/message logger, allocate, or suspend here.
-void dataLogWDT(){
-  Boot::restart(Boot::DataStall);
-}
 /******************************************************************************
  * logReadKey(iotaLogRecord) - read a keyed record from the combined log
  * 

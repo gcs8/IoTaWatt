@@ -174,6 +174,11 @@ static void test_metrics_stream_and_access(){
     Boot::restart(Boot::Fragmentation);
     Boot::begin(Boot::Software, "test");
   }
+  for(int i = 0; i < 2; ++i){
+    Boot::restart(Boot::DataStall);
+    Boot::begin(Boot::Software, "test");
+  }
+  Boot::progress.logWriteErrors = 7;
   sampleAttempts = uint64_t(UINT32_MAX) + 1;
   statRecord.accum1[0] = 120.5; statRecord.accum1[1] = 912; statRecord.accum1[2] = 1.4;
   TEST_ASSERT_EQUAL(200,get());
@@ -184,6 +189,9 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(server.responses.back().type == "text/plain; version=0.0.4; charset=utf-8");
   TEST_ASSERT_TRUE(validMetrics(server.content));
   TEST_ASSERT_TRUE(server.content.find("steadfast_pressure_degraded 2\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_log_stalled 1\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_log_write_errors_total 7\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_storage_state 3\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sample_attempts_total 4294967296\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_age_seconds NaN\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
@@ -192,8 +200,12 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_EQUAL(200,get(2));
   TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
   ESP.freeHeap = 40000; hostAdminResult = true; webGuard = {};
-  request({{"stats", ""}}); server._uri = "/status"; handleRequest();
-  TEST_ASSERT_TRUE(lastJson()["stats"]["pressure_degraded"] == 2);
+  request({{"stats", ""}, {"outputs", "yes"}}); server._uri = "/status"; handleRequest();
+  auto status = lastJson();
+  TEST_ASSERT_TRUE(status["stats"]["pressure_degraded"] == 2);
+  TEST_ASSERT_TRUE(status["stats"]["log_stalled"] == true && status["stats"]["storage_state"] == 3);
+  TEST_ASSERT_TRUE(status["stats"]["log_write_errors"] == 7);
+  TEST_ASSERT_TRUE(status["outputs"][0]["value"].is<double>());
   Boot::begin(Boot::PowerOn, "test");
   metricsAccess() = MetricsAccess::Off;
 }
@@ -294,6 +306,7 @@ static void test_previous_boot_stats(){
   hostMillis += 45000; Boot::dispatched();  // stale for recovery, still useful for diagnostics
   request({{"stats", ""}}); handleStatus();
   TEST_ASSERT_TRUE(lastJson()["stats"]["log_age_s"] == 45);
+  TEST_ASSERT_TRUE(lastJson()["stats"]["log_stalled"] == true);
 }
 
 static void test_recovery_routes(){
