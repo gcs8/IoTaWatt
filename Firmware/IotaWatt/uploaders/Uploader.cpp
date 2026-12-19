@@ -213,6 +213,7 @@ uint32_t Uploader::handle_HTTPpost_s(){
     if( ! _HTTPtoken){
         return 15;
     }
+    _HTTPstart = millis();
 
     // Setup request.
 
@@ -267,6 +268,9 @@ uint32_t Uploader::handle_HTTPpost_s(){
     if(_useProxyServer){
         _request->setReqHeader(F("X-proxypass"),  _url->build().c_str());
     }
+    _request->setRxLimit();             // P0-6: each request starts bounded and without a reader;
+    _request->onData(nullptr);          // the request object is reused for every query and write
+    setResponseReader();
     bool sent = true;
     if(_POSTrequest->method == method_GET){
         trace(T_uploader,124,1);
@@ -296,6 +300,14 @@ uint32_t Uploader::handle_HTTPpost_s(){
 
 uint32_t Uploader::handle_HTTPwait_s(){
     trace(T_uploader,90);
+    if(_request && _request->readyState() != 4 && millis() - _HTTPstart >= HTTP_REQUEST_DEADLINE_MS){
+        // P0-6 (F-H9): an unanswered lookup or connect held the only HTTP token. Abandon the request
+        // (abort() finishes it with a negative code and detaches a client still resolving, so nothing
+        // is deleted under a pending lookup); the completion state backs off as for any failure.
+        trace(T_uploader,94);
+        log("%s: no HTTP reply in %lu s, abandoned", _id, HTTP_REQUEST_DEADLINE_MS / 1000);
+        _request->abort();
+    }
     if(_request && _request->readyState() == 4){
         HTTPrelease(_HTTPtoken);
         trace(T_uploader,91);

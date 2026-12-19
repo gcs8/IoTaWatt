@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <type_traits>
 typedef uint8_t byte;
 typedef bool boolean;
 inline uint64_t hostMillis = 0;                    // tests advance this
@@ -19,9 +20,12 @@ inline long hostYields = 0;   // counted: long loops must yield (B111)
 inline void yield() { hostYields++; }
 #include "host_string.h"                 // ::String, which ArduinoJson uses (ARDUINOJSON_ENABLE_ARDUINO_STRING)
 
+struct ip_addr;                                    // lwIP's address: test/alloc/test_transport/fake/lwip
 struct IPAddress {
   uint8_t b[4] = {0, 0, 0, 0};
   IPAddress() {}
+  template <class A, typename std::enable_if<std::is_same<A, ip_addr>::value, int>::type = 0>
+  IPAddress(const A* ip) : IPAddress(uint32_t(ip->addr)) {}   // as the core's (from lwIP's ip_addr_t)
   IPAddress(uint32_t addr) { memcpy(b, &addr, sizeof b); }
   IPAddress(uint8_t a, uint8_t c, uint8_t d, uint8_t e) { b[0] = a; b[1] = c; b[2] = d; b[3] = e; }
   bool isSet() const { return uint32_t(*this) != 0; }

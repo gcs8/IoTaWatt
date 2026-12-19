@@ -2,6 +2,7 @@
 #include "IotaWatt.h"
 #endif
 #include "PVoutput_uploader.h"
+#include <new>
 
 /******************************************************************************************************
 *    PVoutput server class, modeled after framework by Brendon Costa and updated to
@@ -635,6 +636,7 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     if( ! _HTTPtoken){
         return 15;
     }
+    _HTTPstart = millis();
 
     if( ! request){
         request = new asyncHTTPrequest;
@@ -655,7 +657,7 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
         char postBuf[5];
         strcpy_P(postBuf, PSTR("POST"));
         if( ! request->open(postBuf, URL.c_str())){
-            HTTPrelease(_HTTPtoken);
+            releaseHTTP();
             return UTCtime() + 10;
         }
     }
@@ -668,10 +670,17 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     if(_POSTrequest->contentType){
         request->setReqHeader(FPSTR(reqHeaderContentType), _POSTrequest->contentType);
     }
-    if(reqData.available()){
-        request->send(&reqData, reqData.available());
-    } else {
-        request->send();
+    bool sent = reqData.available() ? request->send(&reqData, reqData.available()) : request->send();
+    if( ! sent){
+        // P0-6: the result was ignored and the wait went on holding the only HTTP token. Fail it like a
+        // lost connection: the completion state rebuilds and resends (send() consumed reqData).
+        request->abort();
+        releaseHTTP();
+        _HTTPresponse = HTTP_FAILURE;
+        _state = _POSTrequest->completionState;
+        delete _POSTrequest;
+        _POSTrequest = nullptr;
+        return UTCtime() + 10;
     }
     _state = HTTPwait;
     return 1;
@@ -680,9 +689,16 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
 uint32_t PVoutput_uploader::handle_HTTPwait_s(){
     trace(T_PVoutput,120);
     if(request->readyState() != 4){
-        return 1;
+        if(millis() - _HTTPstart < HTTP_REQUEST_DEADLINE_MS){
+            return 10;                      // P0-6: was 1, a busy poll for the whole transaction
+        }
+        // P0-6 (F-H9): as Uploader::handle_HTTPwait_s. abort() finishes it with a negative code, which
+        // is HTTP_FAILURE below: token released, retried later.
+        trace(T_PVoutput,125);
+        log("%s: no HTTP reply in %lu s, abandoned", _id, HTTP_REQUEST_DEADLINE_MS / 1000);
+        request->abort();
     }
-    HTTPrelease(_HTTPtoken);
+    releaseHTTP();
     _state = _POSTrequest->completionState;
     delete _POSTrequest;
     _POSTrequest = nullptr;
@@ -722,6 +738,13 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
     delete response;
     response = new PVresponse(request); 
     trace(T_PVoutput,122);
+    if( ! response->ok()){
+        // P0-6: no heap to copy the reply. It was a throwing new[]: the core's OOM panic and a reset.
+        delete response;
+        response = nullptr;
+        _HTTPresponse = HTTP_FAILURE;
+        return UTCtime() + 3;
+    }
 
             // Interpret response code.
 
@@ -866,9 +889,11 @@ bool PVoutput_uploader::config(const char* configObj){
 //******************************************************************************************************************
 
 PVresponse::PVresponse(asyncHTTPrequest* request){
-    _response = new char[request->available()+1];
-    _response[request->available()] = 0;
-    request->responseRead((uint8_t*)_response, request->available());
+    size_t length = request->available();
+    _response = new (std::nothrow) char[length + 1];   // P0-6: up to the transport's limit (4 KiB)
+    if( ! _response) return;
+    _response[length] = 0;
+    request->responseRead((uint8_t*)_response, length);
 }
 
 PVresponse::~PVresponse(){

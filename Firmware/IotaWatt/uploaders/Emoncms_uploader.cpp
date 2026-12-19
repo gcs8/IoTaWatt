@@ -69,8 +69,25 @@ uint32_t Emoncms_uploader::handle_query_s(){
     String endpoint(F("/input/get?node="));
     endpoint += _node;
     _encrypted = false;
+    _resumeScan.reset();
     HTTPGet(endpoint.c_str(), checkQuery_s);
     return 1;
+}
+
+        // P0-6: the reply lists every input on the node and can be far larger than the transport's
+        // limit on unread bytes (HTTP_DEFAULT_RX_LIMIT). Read the query's reply as it arrives.
+
+void Emoncms_uploader::setResponseReader(){
+    if(_POSTrequest->completionState != checkQuery_s) return;
+    _request->onData([](void* uploader, asyncHTTPrequest*, size_t){
+        static_cast<Emoncms_uploader*>(uploader)->readQuery();
+    }, this);
+}
+
+void Emoncms_uploader::readQuery(){
+    if(_request->responseHTTPcode() != 200) return;     // an error page stays under the limit
+    char buf[64];
+    while(size_t n = _request->responseRead((uint8_t*)buf, sizeof buf)) _resumeScan.feed(buf, n);
 }
 
 /*****************************************************************************************
@@ -83,39 +100,20 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
         delay(5, query_s);
         return 15;
     }
-    String response = _request->responseText();
+    readQuery();                // what onData() left, or the whole reply
     uint32_t resume = _uploadStartDate;
-    if (response.startsWith(F("\"Node does not exist\""))){
+    if (_resumeScan.nodeMissing()){
         trace(T_Emoncms,31);
         log("%s: No existing inputs found for node %s.", _id, _node);
         if(!resume) resume = Current_log.lastKey();
     }
     else {
         trace(T_Emoncms,32);
-        int pos = 0;
-        while((pos = response.indexOf(F("\"time\""), pos)) >= 0){
-            pos += 6;
-            const char* p = response.c_str() + pos;
-            while(isspace((unsigned char)*p)) ++p;
-            if(*p != ':') continue; // a string value, not the field name
-            ++p;
-            while(isspace((unsigned char)*p)) ++p;
-            if(*p == '{') continue; // an input named "time"
-            uint32_t stamp = 0;
-            bool valid = true;
-            if(!strncmp_P(p, PSTR("null"), 4)) p += 4; // input has no last sample
-            else {
-                const char* digits = p;
-                while(*p >= '0' && *p <= '9') ++p;
-                valid = parseUnixSeconds(digits, p - digits, stamp);
-            }
-            while(isspace((unsigned char)*p)) ++p;
-            if(!valid || (*p != ',' && *p != '}')){
-                delay(5, query_s); // don't replay from a partial or wrapped cursor
-                return 15;
-            }
-            resume = MAX(resume, stamp);
+        if(!_resumeScan.finish()){
+            delay(5, query_s);  // don't replay from a partial or wrapped cursor
+            return 15;
         }
+        resume = MAX(resume, _resumeScan.latest());
     }
     resume = MAX(resume, Current_log.firstKey());
     resume -= resume % _interval;

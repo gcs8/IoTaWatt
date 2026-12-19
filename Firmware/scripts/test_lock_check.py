@@ -7,6 +7,7 @@ import contextlib, io, json, os, shutil, tempfile, unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lock_check.py")
 VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "prism.min.js"]
+VENDORED_TREES = ["lib/ESPAsyncTCP", "lib/asyncHTTPrequest"]
 
 
 class FakePlatform:
@@ -49,6 +50,10 @@ class LockCheck(unittest.TestCase):
         os.makedirs(sd)
         for name in VENDORED:
             with open(os.path.join(sd, name), "w") as fh:
+                fh.write(name)
+        for name in VENDORED_TREES:
+            os.makedirs(os.path.join(self.root, "Firmware", name, "src"))
+            with open(os.path.join(self.root, "Firmware", name, "src", "a.cpp"), "w") as fh:
                 fh.write(name)
         pkg = os.path.join(self.root, "packages", "toolchain")
         os.makedirs(pkg)
@@ -111,6 +116,20 @@ class LockCheck(unittest.TestCase):
         code, text = self.run_check()
         self.assertNotEqual(code, 0, "a vendored file the lock doesn't record passed")
         self.assertIn("SD/prism.min.js", text)
+
+    # P0-6: the uploader transport is vendored and patched in Firmware/lib. An edit that bypasses the lock
+    # (PATCHES.md says to record it) or a deleted library must fail the build.
+    def test_vendored_tree_changed_or_missing(self):
+        self.run_check(update=True)
+        source = os.path.join(self.root, "Firmware", "lib", "asyncHTTPrequest", "src", "a.cpp")
+        with open(source, "a") as fh:
+            fh.write("// unrecorded patch")
+        code, text = self.run_check()
+        self.assertNotEqual(code, 0, "an unrecorded change to a vendored library passed")
+        self.assertIn("vendored lib/asyncHTTPrequest: not the recorded content", text)
+        shutil.rmtree(os.path.join(self.root, "Firmware", "lib", "ESPAsyncTCP"))
+        code, text = self.run_check()
+        self.assertIn("vendored lib/ESPAsyncTCP: missing", text)
 
     # B141: an update under core3_local (custom_lock_env = core3) recorded core3's entry from core3_local's
     # own library directory.

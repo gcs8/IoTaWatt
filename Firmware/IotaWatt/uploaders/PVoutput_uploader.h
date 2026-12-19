@@ -8,6 +8,7 @@ bool delete_uploader(const char *ID);
 #include "Uploader_Registry.h"
 #endif
 #include "logReadRetry.h"
+#include "httpDeadline.h"
 
 //********************************************************************************************************
 // PVoutput class
@@ -51,6 +52,7 @@ class PVresponse {
     public:
         PVresponse(asyncHTTPrequest* request);
         ~PVresponse();
+        bool        ok() const { return _response; }            // false: no heap for the reply
         size_t      sections();                                 // number of sections in response
         size_t      items(int section=0);                       // number of items in given section
         int32_t     parsel(int section, int item);              // parse a given section/item as a long
@@ -106,6 +108,7 @@ public:
 
     ~PVoutput_uploader(){
         if(PVoutput == this) PVoutput = nullptr;       // end() deletes this instance: don't leave the global dangling
+        releaseHTTP();                                  // P0-6: deleted holding the HTTP token (not by end())
         delete[] _apiKey;
         delete[] _systemID;
         delete[] _statusMessage;
@@ -204,7 +207,10 @@ private:
     bool        _end;                       // End the service and delete the instance of PVoutput ASAP
     bool        _donator;                   // PVoutput indicates donation made in getSystemService
     bool        _reload;                    // Reload all PVoutput data from _beginPosting as appropriate             
-    uint32_t    _HTTPtoken;                 // Token used as identifier for HTTP subsystem resource          
+    uint32_t    _HTTPstart = 0;             // millis() when the transaction began (httpDeadline.h)
+    uint32_t    _HTTPtoken;                 // Token used as identifier for HTTP subsystem resource
+                                            // P0-6: nonzero only while this instance holds it
+    void        releaseHTTP(){ HTTPrelease(_HTTPtoken); _HTTPtoken = 0; }
     ScriptSet*  _outputs;                   // Output scripts
     asyncHTTPrequest* request;              // Instance of asyncHTTPrequest used for HTTP GET/PUT
     PVresponse* response;                   // Instance of response class used to parse response data

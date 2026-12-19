@@ -7,6 +7,7 @@
 #include "IotaWatt.h"
 #endif
 #include "Uploader.h"
+#include "emoncmsResume.h"
 
 //extern uint32_t emoncms_dispatch(struct serviceBlock *serviceBlock);
 extern Uploader*emoncms;
@@ -50,6 +51,7 @@ class Emoncms_uploader : public Uploader
         bool _encrypt;
         uint32_t _lastSaved = 0;                // last position saved to the SD card (encrypted mode)
         bool _encrypted;
+        EmoncmsResumeScan _resumeScan;          // the query reply, read as it arrives (P0-6)
 
         void     queryLast();
         uint32_t handle_query_s();
@@ -59,6 +61,8 @@ class Emoncms_uploader : public Uploader
         bool     configCB(JsonObject &);
 
         void     setRequestHeaders();
+        void     setResponseReader();
+        void     readQuery();
         int      scriptCompare(Script *a, Script *b);
 };
 

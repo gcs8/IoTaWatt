@@ -8,6 +8,12 @@ from pathlib import Path
 if env.get("PIOTEST_RUNNING_NAME", "").startswith("alloc/"):
     env.Append(CCFLAGS=["-fno-builtin-malloc", "-fno-builtin-free", "-fno-builtin-realloc"],
                LINKFLAGS=["-Wl,--wrap=malloc,--wrap=realloc,--wrap=free"])
+    if env["PIOTEST_RUNNING_NAME"] == "alloc/test_transport":
+        # The vendored uploader transport over a fake raw lwIP (P0-6). native ignores both libraries
+        # (lib_ignore), so their sources are #included by the test; the fake shadows lwIP's headers.
+        project = Path(env.subst("$PROJECT_DIR"))
+        env.Prepend(CPPPATH=[str(project / d) for d in
+                             ("test/alloc/test_transport/fake", "lib/ESPAsyncTCP/src", "lib/asyncHTTPrequest/src")])
     home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
     source = home / "packages/framework-arduinoespressif8266/cores/esp8266/umm_malloc"
     if source.is_dir() or os.environ.get("IOTA_CORE_TEST") == "1":

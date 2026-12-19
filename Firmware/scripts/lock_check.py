@@ -1,5 +1,6 @@
-# Dependency lock (supply chain): before a build, check that every package and library it uses, and the
-# vendored web files, are exactly the ones recorded in Firmware/dependencies.lock. A mismatch fails the build.
+# Dependency lock (supply chain): before a build, check that every package and library it uses, the
+# vendored web files and the vendored uploader transport (Firmware/lib, see lib/PATCHES.md) are exactly the
+# ones recorded in Firmware/dependencies.lock. A mismatch fails the build.
 #
 # What is hashed: each package and library directory as a tree (relative paths and SHA-256 of the
 # contents; PlatformIO's own .piopm notes, .git and caches left out), so a changed, added or removed file
@@ -29,6 +30,7 @@ CACHE = os.path.join(env.subst("$PROJECT_WORKSPACE_DIR"), "lock-cache.json")
 SKIP_DIRS = {".git", "__pycache__", ".pio", ".github"}
 SKIP_FILES = {".piopm"}
 VENDORED = ["bootstrap.min.css", "bootstrap.min.js", "prism.min.js"]
+VENDORED_TREES = ["lib/ESPAsyncTCP", "lib/asyncHTTPrequest"]   # whole directories under Firmware, patches included
 
 
 def walk(path):
@@ -134,7 +136,15 @@ def current_state():
 
 def vendored_state():
     sd = os.path.normpath(os.path.join(PROJECT, "..", "SD"))
-    return {name: file_hash(os.path.join(sd, name)) for name in VENDORED if os.path.isfile(os.path.join(sd, name))}
+    state = {name: file_hash(os.path.join(sd, name)) for name in VENDORED if os.path.isfile(os.path.join(sd, name))}
+    for name in VENDORED_TREES:
+        if os.path.isdir(os.path.join(PROJECT, name)):
+            state[name] = tree_hash(os.path.join(PROJECT, name))
+    return state
+
+
+def vendored_label(name):
+    return name if name in VENDORED_TREES else "SD/" + name
 
 
 def differences(want, have):
@@ -175,16 +185,17 @@ else:
         problems.append("no entry for %s: record it with IOTAWATT_LOCK_UPDATE=1" % key)
     else:
         problems += differences(lock["envs"][key], have)
-    for name in sorted(set(VENDORED) | set(lock.get("vendored", {}))):   # B141: a file added to VENDORED
-        want = lock.get("vendored", {}).get(name)                          # but not yet in the lock was never
-        if want != vend.get(name):                                         # looked at
-            problems.append("vendored SD/%s: %s" % (name, "not the recorded file" if vend.get(name) else "missing"))
+    for name in sorted(set(VENDORED) | set(VENDORED_TREES) | set(lock.get("vendored", {}))):   # B141: a file
+        want = lock.get("vendored", {}).get(name)          # added to VENDORED but not yet in the lock was never
+        if want != vend.get(name):                         # looked at
+            problems.append("vendored %s: %s" % (vendored_label(name),
+                                                 "not the recorded content" if vend.get(name) else "missing"))
     if problems:
         sys.stderr.write("lock_check: the dependencies don't match dependencies.lock (%s):\n  %s\n"
                          "If a version was changed on purpose, record it (see scripts/lock_check.py).\n"
                          % (key, "\n  ".join(problems)))
         env.Exit(1)
-    print("lock_check: %s matches dependencies.lock (%d packages, %d libraries, %d vendored files)"
+    print("lock_check: %s matches dependencies.lock (%d packages, %d libraries, %d vendored entries)"
           % (key, len(have["packages"]), len(have["libraries"]), len(vend)))
 
 os.makedirs(os.path.dirname(CACHE), exist_ok=True)

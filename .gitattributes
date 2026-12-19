@@ -1,0 +1,4 @@
+# Vendored third-party sources stay byte-for-byte comparable with upstream (Firmware/lib/PATCHES.md):
+# don't flag their original whitespace.
+Firmware/lib/ESPAsyncTCP/** -whitespace
+Firmware/lib/asyncHTTPrequest/** -whitespace

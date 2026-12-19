@@ -7,6 +7,7 @@
 #endif
 #include "xurl.h"
 #include "logReadRetry.h"
+#include "httpDeadline.h"
 
 #define DEFAULT_BUFFER_LIMIT 4000
 
@@ -79,6 +80,7 @@ class Uploader
         virtual void stop();
         virtual void end();
         virtual void setRequestHeaders();
+        virtual void setResponseReader(){}  // P0-6: an onData() reader for this request (Emoncms query)
         virtual char *id() { return _id; };
 
         virtual uint32_t handle_initialize_s();
@@ -148,6 +150,7 @@ class Uploader
         uint32_t _lastSent;
         uint32_t _lastPost;
         uint32_t _HTTPtoken;
+        uint32_t _HTTPstart = 0;    // millis() when the transaction began (httpDeadline.h)
         char *_id;
         char *_statusMessage;
         POSTrequest *_POSTrequest;

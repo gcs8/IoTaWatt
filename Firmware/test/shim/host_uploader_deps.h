@@ -8,7 +8,9 @@
 #include <functional>
 #include <map>
 #include "host_iotawatt.h"
+#ifndef IOTA_REAL_HTTP                               // test/alloc/test_transport links the vendored transport
 #include "host_xbuf.h"
+#endif
 #include "host_script_deps.h"
 #include "jsonUtil.h"
 #include "IotaLog.h"
@@ -59,9 +61,10 @@ struct HostWiFi {
   void disconnect(bool = false) { disconnects++; }
 };
 inline HostWiFi WiFi;
-inline int hostHttpTokens = 0;
-inline uint32_t HTTPreserve(uint16_t, bool = false) { return ++hostHttpTokens; }
-inline void HTTPrelease(uint32_t) {}
+inline int hostHttpTokens = 0;                       // tokens issued
+inline int hostHttpHeld = 0;                         // issued and not yet released
+inline uint32_t HTTPreserve(uint16_t, bool = false) { ++hostHttpHeld; return ++hostHttpTokens; }
+inline void HTTPrelease(uint32_t token) { if (token) --hostHttpHeld; }
 
 #ifndef IOTAWATT_HOST_TIMEWARP
 enum priorities : uint8_t { priorityLow = 1, priorityMed = 2, priorityHigh = 3 };
@@ -87,22 +90,29 @@ inline uint8_t* hostFillRandom(uint8_t* buf, size_t len) {
   return buf;
 }
 
+#ifndef IOTA_REAL_HTTP
 // ---- fake HTTP ----
 struct HostHttpRequest { std::string method, url, body; std::map<std::string, std::string> headers; };
 struct HostHttpReply { int code; std::string text; std::map<std::string, std::string> headers = {}; };
 inline std::vector<HostHttpRequest> hostHttpLog;
-inline std::deque<HostHttpReply> hostHttpReplies;
+inline std::deque<HostHttpReply> hostHttpReplies;    // code 0: the request is never answered
+inline int hostHttpAborts = 0;
 class asyncHTTPrequest {
  public:
   bool open(const char* method, const char* url) { _cur = HostHttpRequest(); _cur.method = method; _cur.url = url; _state = 1; return true; }
   void setReqHeader(const char* n, const char* v) { _cur.headers[n] = v ? v : ""; }
   void setTimeout(int) {}
+  void setRxLimit(size_t = 0) {}
+  // The whole reply is ready at once here, so a reader set with onData() is never called: the
+  // uploader reads it all at completion. test/alloc/test_transport covers the real callback.
+  void onData(std::function<void(void*, asyncHTTPrequest*, size_t)>, void* = nullptr) {}
   void setDebug(bool) {}
   bool debug() { return false; }
   bool send() { return finish(); }
   bool send(const char* body) { _cur.body = body ? body : ""; return finish(); }
   bool send(xbuf* b, size_t n) { std::string s(n, 0); b->read((uint8_t*)&s[0], n); _cur.body = s; return finish(); }
   int  readyState() { return _state; }
+  void abort() { hostHttpAborts++; if (_state != 4) { _state = 4; _code = -11; } }   // HTTPCODE_TIMEOUT
   int  responseHTTPcode() { return _code; }
   String responseText() { return String(_text); }
   size_t available() { return _text.size() - _readPos; }
@@ -118,6 +128,7 @@ class asyncHTTPrequest {
   bool finish() {
     hostHttpLog.push_back(_cur);
     if (hostHttpReplies.empty()) { _code = -4; _text = ""; }     // no reply scripted: like a timeout
+    else if (hostHttpReplies.front().code == 0) { hostHttpReplies.pop_front(); _code = 0; _state = 1; return true; }  // never answered
     else { _code = hostHttpReplies.front().code; _text = hostHttpReplies.front().text; _hdrs = hostHttpReplies.front().headers; hostHttpReplies.pop_front(); }
     _readPos = 0;
     _state = 4; return true;
@@ -125,3 +136,4 @@ class asyncHTTPrequest {
   HostHttpRequest _cur; int _state = 0, _code = 0; std::string _text; size_t _readPos = 0;
   std::map<std::string, std::string> _hdrs;
 };
+#endif

@@ -59,6 +59,5 @@ vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wu
 vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
 vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
 vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
-vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'client' [-Wunused-parameter]
 vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'len' [-Wunused-parameter]
 vendor/asyncHTTPrequest/src/asyncHTTPrequest.cpp: unused parameter 'time' [-Wunused-parameter]

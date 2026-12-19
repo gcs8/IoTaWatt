@@ -180,7 +180,8 @@ static const uint16_t kMonth2Date[13] PROGMEM = {0,31,59,90,120,151,181,212,243,
 static const uint16_t kMonth2LeapDate[13] PROGMEM = {0,31,60,91,121,152,182,213,244,274,305,335,366};
 
 uint32_t Unixtime(int year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second){
-    if(year < 1970 || month > 12 || day > 31 || hour > 23 || minute > 59 || second > 59 ) return 0;
+    // P0-6: month 0 read kMonth2Date[-1]; day 0 gave the previous day (a garbled PVOutput date).
+    if(year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ) return 0;
     uint32_t unixdays = (year-1970) * 365 + ((year-1969)/4);
     unixdays += pgm_read_word(&kMonth2Date[month-1]) + (day-1) + ((year % 4 == 0 && month > 2) ? 1 : 0);
     return unixdays * 86400 + hour * 3600 + minute * 60 + second;
