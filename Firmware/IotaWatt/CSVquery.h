@@ -7,7 +7,6 @@
 #else
 #include "host_query_deps.h"            // host unit tests (Firmware/test/shim)
 #endif
-#include "host_xbuf.h"
 #else
 #include "IotaWatt.h"
 #endif
@@ -22,10 +21,12 @@ class  CSVquery {
         // Allow for the in-flight frame and the final continuation frame.
         void    frameTime(uint32_t ms){ if(ms > _frameMs) _frameMs = ms; }
         bool    expired() const { return uint32_t(millis()-_startMs) >= budgetMs; }
+        bool    rowDeadlineReached() const { return uint32_t(millis()-_startMs) >= budgetMs - 2u*_frameMs; }
         size_t  readResult(uint8_t* buf, int len);
         bool    isJson();
         bool    timedOut(){return _timedOut;}   // caller must abort the transfer (output is incomplete)
         bool    unavailable(){return _unavailable;}
+        bool    bufferFailed() const { return _buffer.failed; }
         String  failReason();
         static void formatISO8601(uint32_t epoch, char out[20]);
 

@@ -74,10 +74,22 @@ mount. Age is NaN before the first write. The JSON key on ``/status`` remains
 Each non-ASCII byte in an input name becomes ``?`` on this endpoint only.
 Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
 counts successful cycles per second, whereas ``sample_attempts_total`` also
-counts channel visits without voltage. ``max_loop_gap_ms`` is the longest
-interval between loop entries since boot. ``sampling_duty`` is the fraction
-of uptime spent in the sampler, including unsuccessful attempts. A high duty
-alone does not establish that the meter measured usable cycles.
+counts channel visits without voltage.
+
+``steadfast_loop_gap_max_seconds`` is a gauge of the longest interval between
+loop entries since the last completed scrape. The first scrape covers the time
+since boot. An aborted scrape leaves the maximum intact. All scrapers share
+one window, so a manual GET also resets it if the response completes.
+
+``steadfast_sampling_seconds_total`` counts seconds spent sampling since boot,
+including unsuccessful attempts. To see the fraction of uptime spent sampling
+over the last five minutes, use:
+
+.. code-block:: text
+
+   rate(steadfast_sampling_seconds_total[5m]) / rate(steadfast_uptime_seconds[5m])
+
+A high duty alone does not establish that the meter measured usable cycles.
 
 ``/status``
 ^^^^^^^^^^^
@@ -101,6 +113,10 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   trust fields (``update_mode``, ``update_release_key``,
   ``update_persistent_unsigned``, and optional ``update_warning``,
   ``update_window``, ``update_pin``, ``update_also_release``).
+  ``max_loop_gap_ms`` is the longest interval between loop entries in
+  milliseconds since boot. ``sampling_duty``
+  is the fraction of uptime spent sampling, including unsuccessful attempts.
+  Scraping ``/metrics`` does not reset either status value.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
@@ -132,9 +148,10 @@ Key limits and protections:
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
 * Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.
-* Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
-  ``503`` with ``Retry-After``. Unreadable mid-stream boundaries emit ``null``
-  and abort without a final chunk after three consecutive bad groups.
+* Setup taking 9.8 seconds or more, unreadable endpoints, a missing clock
+  or log, and safe mode tier 1 return ``503`` with ``Retry-After``.
+  Unreadable mid-stream boundaries emit ``null`` and abort without a final
+  chunk after three consecutive bad groups.
 
 ``/feed/list.json`` and ``/feed/data.json``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

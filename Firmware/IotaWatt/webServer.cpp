@@ -1680,6 +1680,17 @@ public:
   void single(int32_t v){ startSingle(); value(v); }
   void single(uint64_t v, bool counter = false){ startSingle(counter); value(v); }
   void single(double v){ startSingle(); value(v); }
+  // Keep fractional seconds even after months of uptime. Rounding a large
+  // counter through the float formatter can look like a reset to Prometheus.
+  struct SecondsCounter { uint64_t us; };
+  void single(SecondsCounter v){
+    startSingle(true);
+    write(' ');
+    scalar(v.us / 1000000);
+    ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
+    json.writeDecimals(v.us % 1000000, 6);
+    write('\n');
+  }
   void logs(PGM_P id, PGM_P help, uint32_t current, uint32_t history){
     family(id, help);
     labels(PSTR("{log=\"Current\"}")); value(uint64_t(current));
@@ -1743,8 +1754,8 @@ static void handleMetrics(){
   X("samples_per_cycle", "Samples per cycle.", samplesPerCycle) \
   X("sample_rate_hertz", "AC cycles per second.", cycleSampleRate) \
   X("line_frequency_hertz", "Line frequency.", frequency) \
-  X("max_loop_gap_ms", "Longest loop interval since boot in ms.", uint64_t(samplerHealth.maxLoopGapMs)) \
-  X("sampling_duty", "Fraction of uptime spent sampling.", samplerHealth.duty()) \
+  X("loop_gap_max_seconds", "Longest loop interval since last completed scrape.", samplerHealth.scrapeGapMs / 1000.0) \
+  X("sampling_seconds_total", "Time spent sampling since boot.", MetricsStream::SecondsCounter{samplerHealth.sampleUs}) \
   X("sample_attempts_total", "Channel visits.", sampleAttempts, true) \
   X("sample_skips_total", "Skipped samples.", sampleSkips, true) \
   X("spi_skips_total", "Skipped SPI ops.", spiSkips, true) \
@@ -1766,6 +1777,8 @@ static void handleMetrics(){
   out.inputs(channelTypePower, PSTR("input_power_watts"), PSTR("Active power."));
   out.inputs(channelTypeVoltage, PSTR("input_voltage_volts"), PSTR("RMS voltage."));
   out.finish();
+  // Loop visits cannot interleave with this synchronous handler.
+  if(out.ok()) samplerHealth.scrapeGapMs = 0;
 }
 
 static void emitBootStats(StatusStream& out, const Boot::Ledger& boot){
@@ -2233,7 +2246,10 @@ void handleQuery(){
   std::unique_ptr<CSVquery> query(new (std::nothrow) CSVquery());
   if(!query) return unavailable();
   bool ready = query->setup(start);
-  if(query->expired()) return transferLimit(503);
+  if(query->rowDeadlineReached()){
+    server.sendHeader(F("Retry-After"), F("60"));
+    return server.send(503, txtPlain_P, F("Query timed out. Try a smaller range or a coarser group."));
+  }
   if(!ready){
     trace(T_WEB,51);
     if(query->unavailable()){
@@ -2269,7 +2285,8 @@ void handleQuery(){
       }
       if(stream.stalled || query->timedOut() || query->unavailable()){
         stream.abort();
-        if(query->unavailable()) log("query: log read failed, transfer aborted.");
+        if(query->bufferFailed()) log("query: field buffer failed, transfer aborted.");
+        else if(query->unavailable()) log("query: log read failed, transfer aborted.");
         else log("query: time limit reached, transfer aborted.");
       } else if(!finalized) stream.finish();
     }

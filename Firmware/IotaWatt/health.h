@@ -6,13 +6,17 @@
 // denominator is uptime, not the number of loop passes (web work stalls them).
 struct SamplerHealth {
   uint64_t sampleUs = 0;
-  uint32_t maxLoopGapMs = 0;
+  uint32_t maxLoopGapMs = 0;       // /status: since boot
+  uint32_t scrapeGapMs = 0;        // /metrics: since last completed scrape
   uint32_t last = 0;
   bool started = false;
   void visit(uint32_t now){
     uint32_t gap = now-last;
     last = now;
-    if(started && gap > maxLoopGapMs) maxLoopGapMs = gap;
+    if(started){
+      if(gap > maxLoopGapMs) maxLoopGapMs = gap;
+      if(gap > scrapeGapMs) scrapeGapMs = gap;
+    }
     started = true;
   }
   double duty() const {

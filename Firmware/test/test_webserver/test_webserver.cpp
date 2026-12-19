@@ -146,6 +146,7 @@ static void test_metrics_stream_and_access(){
     request({}); server._uri = "/metrics"; server.client().shortAt = shortAt;
     handleRequest(); return server.responses.back().code;
   };
+  hostMillis = 24691356420ULL; // half the uptime is 12345678.210000 seconds
   webGuard = {};
   TEST_ASSERT_EQUAL(404,get());
   metricsAccess() = MetricsAccess::User;
@@ -201,15 +202,20 @@ static void test_metrics_stream_and_access(){
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_stalled 1\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_write_errors_total 7\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_storage_state 3\n") != std::string::npos);
-  TEST_ASSERT_TRUE(server.content.find("steadfast_max_loop_gap_ms 100\n") != std::string::npos);
-  TEST_ASSERT_TRUE(server.content.find("steadfast_sampling_duty 0.5\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("# TYPE steadfast_loop_gap_max_seconds gauge\nsteadfast_loop_gap_max_seconds 0.1\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("# TYPE steadfast_sampling_seconds_total counter\nsteadfast_sampling_seconds_total 12345678.210000\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sample_attempts_total 4294967296\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_log_age_seconds NaN\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(\"\\\nload??"} 912)") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find(R"(steadfast_input_power_watts{channel="2",name="Spare"} 0)") != std::string::npos);
   TEST_ASSERT_TRUE(statRecord.accum1[2] == 1.4);
+  samplerHealth.visit(84); // 25 ms since the last loop entry, down from 100 ms
   TEST_ASSERT_EQUAL(200,get(2));
   TEST_ASSERT_TRUE(server.client().stopped && !server.client().finalChunk);
+  samplerHealth.visit(89); // a failed scrape must not discard the 25 ms gap
+  TEST_ASSERT_EQUAL(200,get());
+  TEST_ASSERT_TRUE(server.content.find("steadfast_loop_gap_max_seconds 0.025\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sampling_seconds_total 12345678.210000\n") != std::string::npos);
   ESP.freeHeap = 40000; hostAdminResult = true; webGuard = {};
   request({{"stats", ""}, {"outputs", "yes"}}); server._uri = "/status"; handleRequest();
   auto status = lastJson();
@@ -1363,6 +1369,7 @@ static void test_query_total_budget(){
   handleQuery(); hostReadMs = 0;
   TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
   TEST_ASSERT_FALSE(server.client().writes);
+  TEST_ASSERT_TRUE(server.sentHeaders.count("Retry-After"));
   request({{"select","[time.unix,Main.watts]"},{"begin","s-3h"},{"end","s"},{"group","5s"}});
   server.millisPerChunk = 2400;
   auto start = millis();
@@ -1372,13 +1379,25 @@ static void test_query_total_budget(){
 }
 
 static void test_slow_query_setup(){
-  // Two 4 s reads fit. A year-to-date request before the oldest key
-  // needs a third read, now included in the 10 s total (tested above).
-  request({{"select","[Main.wh]"},{"begin","d"},{"end","s"},{"group","all"}});
-  hostReadMs = 4000;
-  handleQuery(); hostReadMs = 0;
-  TEST_ASSERT_TRUE(server.client().finalChunk && !server.client().stopped);
+  // A single group prefetches both endpoints before committing to a 200.
+  auto query = [](uint32_t readMs){
+    request({{"select","[Main.wh]"},{"begin","d"},{"end","s"},{"group","all"}});
+    hostReadMs = readMs;
+    uint32_t start = millis();
+    handleQuery(); hostReadMs = 0;
+    TEST_ASSERT_EQUAL_UINT32(2*readMs, millis()-start);
+    TEST_ASSERT_EQUAL(1,server.responses.size());
+  };
+  query(4899);
   TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.client().finalChunk && !server.client().stopped);
+  for(auto delayMs : {4950, 4900}){
+    query(delayMs);
+    TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+    TEST_ASSERT_FALSE(server.client().writes);
+    TEST_ASSERT_EQUAL_STRING("60",server.sentHeaders["Retry-After"].c_str());
+    TEST_ASSERT_TRUE(server.responses.at(0).body.find("/xfer/") == std::string::npos);
+  }
 }
 
 static void test_stream_low_heap_stack_fallback(){

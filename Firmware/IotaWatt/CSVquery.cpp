@@ -4,7 +4,6 @@
 #else
 #include "host_query_deps.h"            // host unit tests (Firmware/test/shim)
 #endif
-#include "host_xbuf.h"
 #include "CSVquery.h"
 #else
 #include "IotaWatt.h"
@@ -643,8 +642,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
                     // Leave room for a final frame. A peer can stall even on
                     // the continuation marker; WebStream enforces the hard cap.
-                else if(_newRec->UNIXtime >= _end || _limit == 0 ||
-                        uint32_t(millis() - _startMs) >= budgetMs - 2u*_frameMs){
+                else if(_newRec->UNIXtime >= _end || _limit == 0 || rowDeadlineReached()){
                     trace(T_CSVquery,45);
                     bool timeUp = _newRec->UNIXtime < _end && _limit != 0;
                     if(timeUp && _format == formatJson && ! _header){
