@@ -277,11 +277,13 @@ public:
   }
   void abandon(){ if(out) out.close(); }
 
-  bool publish(){
+  bool publish(uint32_t floor = 0){
     int current = newest();
     // Reserve generation 1 for the seed copy, so damage to that copy
     // cannot be mistaken for loss of the most recent password.
-    if(!commit(current < 0 ? 2u : generation[current]+1)) return false;
+    uint32_t previous = current < 0 ? 1u : generation[current];
+    if(floor > previous) previous = floor; // auth: the mirror may be newer than a restored card
+    if(previous == UINT32_MAX || !commit(previous + 1)) return false;
     // The first copy is already durable. Failure to seed its twin must
     // not report the whole operation as failed and undo a password in RAM.
     if(current < 0 && !seedTwin()) log("Settings: only one initial copy saved.");

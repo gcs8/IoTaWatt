@@ -76,7 +76,7 @@ static std::string b64(const std::string& s){            // standard base64 (as 
 void setUp(void){
   RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
-  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
+  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
 }
 void tearDown(void){
   hostPortal = false; WiFi = {};
@@ -162,7 +162,7 @@ static void test_metrics_stream_and_access(){
   hostAuthResult = true; hostAdminResult = false;
   int authenticated = get();
   hasSD = true;
-  TEST_ASSERT_EQUAL(authUser,noCardLevel);
+  TEST_ASSERT_EQUAL(authMetrics,noCardLevel);
   TEST_ASSERT_EQUAL(401,anonymous);
   TEST_ASSERT_EQUAL(503,authenticated);
   metricsAccess() = MetricsAccess::User;
@@ -834,7 +834,7 @@ static void test_passwords(void){
   postPasswords("{\"newadmin\":\"secret\",\"newuser\":\"viewer\",\"localAccess\":\"true\"}");   // no admin yet
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
-  TEST_ASSERT_TRUE(localAccess);                                       // quoted "true" (jBool)
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);                                       // quoted "true" (jBool)
   TEST_ASSERT_EQUAL_INT(1, hostSavedPwds);
   TEST_ASSERT_EQUAL_STRING(calcH1("admin", deviceName, "secret").c_str(), bin2hex(adminH1, 16).c_str());
   postPasswords("{\"newadmin\":\"x\"}");                               // B10: current password required
@@ -846,7 +846,7 @@ static void test_passwords(void){
   SD.failCreate = false;
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
   TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
-  TEST_ASSERT_TRUE(localAccess);
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);
   postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\"}");       // correct: clears the passwords
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NULL(adminH1); TEST_ASSERT_NULL(userH1);

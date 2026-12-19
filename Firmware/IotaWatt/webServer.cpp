@@ -195,7 +195,7 @@ static const char rUpdSD[]    PROGMEM = "/update/sd";
 
 static const webRoute webRoutes[] PROGMEM = {
   {rStatus,   HTTP_GET,    authUser,  handleStatus},
-  {rMetrics,  HTTP_GET,    authUser,  handleMetrics},
+  {rMetrics,  HTTP_GET,    authMetrics, handleMetrics},
   {rVcal,     HTTP_GET,    authAdmin, handleVcal},
   {rCommand,  HTTP_GET,    authAdmin, handleCommand},
   {rList,     HTTP_GET,    authAdmin, printDirectory},        // control plane (Files): see Docs/api.rst
@@ -400,9 +400,14 @@ void handleRequest(){
   } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
   if(!hasSD){
-    // The password file is on the card. Only public, embedded assets and diagnostics are available.
+    // A flash login can use RAM diagnostics. SD-dependent work still
+    // returns 503; in particular never accept a cardless password edit.
     if(method == HTTP_GET && uri == F("/status")){
       if(!webGuardRefuse(uri)) handleStatus();
+    }
+    else if(method == HTTP_GET && uri == F("/metrics") &&
+            (authOptions.token || authOptions.mode == ReadMode::Open)){
+      if(!webGuardRefuse(uri)) handleMetrics();
     }
     else if(method != HTTP_GET || !loadFromSdCard(uri)) unavailable();
     return;
@@ -1384,20 +1389,29 @@ void printDirectory() {
  * Following handlers added to WebServer for IotaWatt specific requests
  * 
  **********************************************************************************************/
+static bool makePassword(std::unique_ptr<uint8_t[]>& dest, const char* name, const char* password){
+  String digest = calcH1(name,deviceName,password);
+  dest.reset(new (std::nothrow) uint8_t[16]);
+  if(!dest || digest.length() != 32) return false;
+  hex2bin(dest.get(),digest.c_str(),16);
+  return true;
+}
+
 void handlePasswords(){
   trace(T_WEB,21);
-  int len = server.arg(F("plain")).length();
+  const String& encoded = server.arg(F("plain"));
+  int len = encoded.length();
   if(len > 1024){                           // B140: a password request is a few hundred bytes at most (three
     server.send(400, txtPlain_P, F("Request too large."));   // long passphrases); larger only costs heap
     return;
   }
-  char* buff = new char[(len + 2) * 3 / 4];
-  len = base64_decode_chars(server.arg(F("plain")).c_str(), len, buff);
-  buff[len] = 0;
-  String body = buff;
-  delete[] buff;
+  std::unique_ptr<char[]> body(new (std::nothrow) char[(len + 2) * 3 / 4 + 1]);
+  if(!body) return unavailable();
+  len = base64_decode_chars(encoded.c_str(), len, body.get());
+  if(len <= 0) return server.send(400, txtPlain_P, F("Json parse failed."));
+  body[len] = 0;
   JsonDocument Json;
-  DeserializationError parseError = deserializeJson(Json, body);
+  DeserializationError parseError = deserializeJson(Json, body.get(), size_t(len));
   JsonObject request = Json.as<JsonObject>();
   if(parseError || request.isNull()){
     server.send(400, txtPlain_P, F("Json parse failed."));
@@ -1425,46 +1439,68 @@ void handlePasswords(){
     server.send(400, txtPlain_P, F("Invalid new user password."));
     return;
   }
-  if( ! request[F("newadmin")].isNull()){
-    uint8_t* oldAdmin = adminH1;
-    uint8_t* oldUser = userH1;
-    bool oldLocal = localAccess;
-    adminH1 = userH1 = nullptr;
-    const char* newAdmin = request[F("newadmin")].as<const char*>();
-    if(*newAdmin){
-      String newAdminH1 = calcH1("admin", deviceName, newAdmin);
-      adminH1 = new uint8_t[16];
-      hex2bin(adminH1, newAdminH1.c_str(), 16);
-    } 
-    if(adminH1 && !request[F("newuser")].isNull()){
-      const char* newUser = request[F("newuser")].as<const char*>();
-      if(*newUser){
-        String newUserH1 = calcH1("user", deviceName, newUser);
-        userH1 = new uint8_t[16];
-        hex2bin(userH1, newUserH1.c_str(), 16);
-      } 
-    }
-    if( ! request[F("localAccess")].isNull()){
-      localAccess = jBool(request[F("localAccess")]);
-    }
-    if(authSavePwds()){
-      delete[] oldAdmin;
-      delete[] oldUser;
-      server.send(200, txtPlain_P, F("Passwords reset."));
-      log("New passwords saved.");
-    } else {
-      delete[] adminH1;
-      delete[] userH1;
-      adminH1 = oldAdmin;
-      userH1 = oldUser;
-      localAccess = oldLocal;
-      server.send(400, txtPlain_P, F("Error saving passwords."));
-      log("Password save failed.");
-    } 
-  } else {
-    server.send(200, txtPlain_P, "");
-  } 
-  return;
+  AuthOptions next = authOptions;
+  const bool passwords = !request[F("newadmin")].isNull();
+  const bool mode = !request[F("readMode")].isNull();
+  const bool token = !request[F("metricsToken")].isNull();
+  if(!passwords && !mode && !token) return server.send(200, txtPlain_P, "");
+  if(mode){
+    JsonString value = request[F("readMode")].as<JsonString>();
+    if(value.size() == 5 && !strcmp_P(value.c_str(),PSTR("login"))) next.mode = ReadMode::Login;
+    else if(value.size() == 3 && !strcmp_P(value.c_str(),PSTR("lan"))) next.mode = ReadMode::Lan;
+    else if(value.size() == 4 && !strcmp_P(value.c_str(),PSTR("open"))) next.mode = ReadMode::Open;
+    else return server.send(400, txtPlain_P, F("Invalid read mode."));
+  } else if(passwords && !request[F("localAccess")].isNull()){
+    next.mode = jBool(request[F("localAccess")]) ? ReadMode::Lan : ReadMode::Login;
+  }
+  const char* newAdmin = request[F("newadmin")].as<const char*>();
+  const bool enabled = passwords ? *newAdmin != 0 : adminH1 != nullptr;
+  char issued[33]{};
+  if(token){
+    JsonString action = request[F("metricsToken")].as<JsonString>();
+    if(action.size() == 5 && !strcmp_P(action.c_str(),PSTR("clear"))) next.token = false;
+    else if(enabled && ((action.size() == 8 && !strcmp_P(action.c_str(),PSTR("generate"))) ||
+                        (action.size() == 6 && !strcmp_P(action.c_str(),PSTR("rotate"))))){
+      uint8_t random[16];
+      if(!ESP.random(random,sizeof random)) return unavailable();
+      bin2hex(random,sizeof random,issued);
+      metricsHash(issued,next.hash);
+      next.token = true;
+    } else return server.send(400, txtPlain_P, F("Invalid token action or no admin password."));
+  }
+  if(!enabled) next.token = false;
+  if(!next.token) memset(next.hash,0,sizeof next.hash);
+
+  std::unique_ptr<uint8_t[]> admin, user;
+  if(passwords && enabled){
+    if(!makePassword(admin,"admin",newAdmin)) return unavailable();
+    const char* newUser = request[F("newuser")].as<const char*>();
+    if(newUser && *newUser && !makePassword(user,"user",newUser)) return unavailable();
+  }
+  // Keep both current logins for mode/token-only edits and on save failure.
+  auto old = authOptions;
+  uint8_t* oldAdmin = adminH1;
+  uint8_t* oldUser = userH1;
+  if(passwords){ adminH1 = admin.get(); userH1 = user.get(); }
+  authOptions = next;
+  bool mirrorFailed = false;
+  if(!authSavePwds(&mirrorFailed)){
+    adminH1 = oldAdmin;
+    userH1 = oldUser;
+    authOptions = old;
+    return server.send(400, txtPlain_P, F("Error saving passwords."));
+  }
+  if(passwords){
+    admin.release(); user.release();
+    delete[] oldAdmin; delete[] oldUser;
+  }
+  log("Auth: settings saved.");
+  if(mirrorFailed) return server.send(503, txtPlain_P, F("Saved on SD only. Keep card installed and retry."));
+  if(*issued){
+    server.sendHeader(F("Cache-Control"),F("no-store"));
+    return server.send(200, txtPlain_P, issued);
+  }
+  server.send(200, txtPlain_P, F("Passwords reset."));
 }
 
 static auto timeSourceName(TimePolicy::Source source){
@@ -1722,7 +1758,7 @@ public:
 };
 
 static void handleMetrics(){
-  if(metricsAccess() != MetricsAccess::User && metricsAccess() != MetricsAccess::Open)
+  if(hasSD && metricsAccess() != MetricsAccess::User && metricsAccess() != MetricsAccess::Open)
     return server.send(404, txtPlain_P, F("Not found"));
   const auto& boot = Boot::ledger;
   const uint32_t heap = ESP.getFreeHeap(), block = ESP.getMaxFreeBlockSize();
@@ -2067,12 +2103,16 @@ void handleStatus(){
     out.close('}');
   }
 
-  if(server.hasArg(F("passwords"))){
+  if(!server.args() || server.hasArg(F("passwords"))){
     trace(T_WEB,19,2);
     out.object(F("passwords"));
     out.field(F("admin"), adminH1 != nullptr);
     out.field(F("user"), userH1 != nullptr);
-    out.field(F("localAccess"), localAccess);
+    out.field(F("localAccess"), authOptions.mode == ReadMode::Lan);
+    out.field(F("readMode"), authOptions.mode == ReadMode::Open ? F("open") :
+                             authOptions.mode == ReadMode::Lan ? F("lan") : F("login"));
+    out.field(F("authSource"), authSource == AuthSource::Flash ? F("flash") :
+                               authSource == AuthSource::SDCard ? F("sd") : F("none"));
     out.close('}');
   }
   if(!out.check()) return;

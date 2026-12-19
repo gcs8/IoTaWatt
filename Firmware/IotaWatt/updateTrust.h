@@ -14,6 +14,7 @@
 namespace OTA {
 using Intent = Boot::UpdateIntent;
 constexpr uint32_t MaxBytes = 1044464 + 516; // board limit plus RSA-4096 and length
+static_assert(MaxBytes <= 0x100000, "OTA staging must not reach auth mirror B below 0x200000");
 // Cache only display metadata alongside the RAM-only window deadline.
 // Installations always load the saved policy and PEM from disk.
 struct Summary {

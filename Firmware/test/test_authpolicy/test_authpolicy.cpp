@@ -135,7 +135,7 @@ static std::string outcome(){
 }
 static std::string boot(){ authUnavailable = false; authLogged = authLoaded; hostLog.clear(); authLoadPwds(); return outcome(); }
 static void setPw(int i){
-  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
+  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
   if(i >= 0 && i < 4){ adminH1 = new uint8_t[16]; hex2bin(adminH1, h1(i).c_str(), 16); }
 }
 static void legacyFile(){ File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE); f.write(h1(3).c_str()); f.close(); }
@@ -279,6 +279,7 @@ static void test_retry_backoff_and_reboots(){
   authRetryAfterMount();
   TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
   TEST_ASSERT_TRUE(AuthMarker::isSet());
+  memset(hostMirror,0,sizeof hostMirror);          // no usable flash fallback
   SD.remove(B);                                  // stale callback must not reload
   TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
   TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
@@ -391,7 +392,7 @@ static void test_power_cuts(){
   cuts("save after migration", []{ fresh(); legacyFile(); boot(); }, save(1), {"PL", "P2"});
   // Recovery on a wiped card: torn clears keep the lock; a full clear opens.
   cuts("console clear", []{ fresh(); setPw(0); authSavePwds(); SD.reset(); SD.mkdir("/iotawatt"); boot(); },
-       []{ Serial.input = "auth clear\n"; authConsole(); }, {"locked", "open"});
+       []{ Serial.input = "auth clear\n"; authConsole(); }, {"P1", "locked", "open"});
   printf("power cuts: %u runs, bad %u\n", cutRuns, cutBad);
   TEST_ASSERT_GREATER_THAN(1000, cutRuns);
   TEST_ASSERT_EQUAL_UINT(0, cutBad);
@@ -549,12 +550,12 @@ static void test_compaction_restores_calibration_on_write_failure(){
 static void test_console_clear(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   SD.reset(); SD.mkdir("/iotawatt");                  // card wiped
-  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  TEST_ASSERT_EQUAL_STRING("P1", boot().c_str());
   for(const char* noise : {"auth clea\n", "auth  clear\n", "xauth clearx", "AUTH CLEAR\n", "noise auth clear\n",
                            "auth clear x\r\n", " auth clear\n"}){
     Serial.input = noise; authConsole();
     TEST_ASSERT_TRUE_MESSAGE(AuthMarker::isSet(), noise);
-    TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+    TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   }
   Serial.input = "auth clear"; authConsole();         // a line is judged only when it ends
   TEST_ASSERT_TRUE(AuthMarker::isSet());
@@ -570,10 +571,10 @@ static void test_console_clear(){
   TEST_ASSERT_EQUAL_UINT(writes, hostFlashWrites);
   TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
   TEST_ASSERT_EQUAL_STRING("P2", outcome().c_str());
-  // Damaged slots stay locked whatever the marker says.
+  // Damaged SD still uses the mirror until a physical clear.
   SD.data(A)->writeAt(20, (const uint8_t*)"!", 1);
   SD.data(B)->writeAt(20, (const uint8_t*)"!", 1);
-  TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
+  TEST_ASSERT_EQUAL_STRING("P2", boot().c_str());
   Serial.input = "auth clear\n"; authConsole();
   TEST_ASSERT_FALSE(AuthMarker::isSet());
   TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
@@ -605,7 +606,7 @@ static void test_console_clear_without_card(){
   hasSD = false; hostReadFail = true;
   authUnavailable = false; authLogged = authLoaded;
   authNoCard();
-  TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
+  TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   Serial.input = "auth clear\n"; authConsole();
   bool open = outcome() == "open", cleared = !AuthMarker::isSet();
   hasSD = true; hostReadFail = false;
@@ -613,7 +614,7 @@ static void test_console_clear_without_card(){
   TEST_ASSERT_TRUE(open);
 }
 
-// A card that does not mount at boot: locked if a password was ever set here.
+// The flash copy survives a lost card, but the marker alone cannot authenticate.
 static void test_no_card_at_boot(){
   authUnavailable = false; authLogged = authLoaded; hostLog.clear();
   authNoCard();
@@ -622,15 +623,64 @@ static void test_no_card_at_boot(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   setPw(-1); authUnavailable = false; authLogged = authLoaded;   // reboot without the card
   authNoCard(); authNoCard();
-  TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
-  TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
+  TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
   authLoadPwds();                                     // the card mounts (probeSD)
   TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   SD.data(A)->writeAt(20, (const uint8_t*)"!", 1);   // a later boot finds it damaged: its own log line
   authUnavailable = false; authLogged = authLoaded; hostLog.clear();
+  memset(hostMirror,0,sizeof hostMirror);
   authNoCard(); authLoadPwds();
   TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
   TEST_ASSERT_EQUAL_UINT(2, hostLog.size());
+}
+
+static void test_mirror_reconcile(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  uint8_t saved[sizeof hostMirror];
+  memcpy(saved,hostMirror,sizeof saved);
+  setPw(1); TEST_ASSERT_TRUE(authSavePwds());
+  memcpy(hostMirror,saved,sizeof saved); // newer SD
+  TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  hostMirror[0][8] ^= 1; hostMirror[1][20] ^= 1; // damaged length and payload
+  TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
+  // Restoring an older card must not roll back the password or counter.
+  SD.reset(); SD.mkdir("/iotawatt"); putSlot(A,7); putSlot(B,7);
+  TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  TEST_ASSERT_FALSE(hostLog.empty());
+  hasSD = false; setPw(2); TEST_ASSERT_FALSE(authSavePwds()); authNoCard();
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  hasSD = true; setPw(2); TEST_ASSERT_TRUE(authSavePwds());
+  TEST_ASSERT_EQUAL_UINT(4,AuthMirror::Pair().generation());
+  hostReadFail = true; // removed while running, before hasSD changes
+  TEST_ASSERT_EQUAL_STRING("P3",outcome().c_str());
+  TEST_ASSERT_FALSE(authSavePwds());
+  authLoadPwds(); hostReadFail = false;
+  TEST_ASSERT_EQUAL_STRING("P3",outcome().c_str());
+  SD.data(B)->writeAt(20,(const uint8_t*)"!",1);
+  hostMirror[0][16] ^= 1;
+  TEST_ASSERT_EQUAL_STRING("P3",boot().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  hostMirror[1][16] ^= 1;
+  TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
+  TEST_ASSERT_FALSE(auth(authOpenMetrics));
+}
+
+static void test_flash_cuts_without_sd(){
+  for(int k = 0; ; ++k){
+    fresh(); setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+    setPw(1); hostFlashCut = k;
+    bool cut = false;
+    try { authSavePwds(); } catch(PowerCut&){ cut = true; }
+    hostFlashCut = -1;
+    authNoCard();
+    TEST_ASSERT_TRUE(outcome() == "P2" || (cut && outcome() == "P1"));
+    if(!cut) break;
+  }
 }
 
 int main(int, char**){
@@ -651,5 +701,7 @@ int main(int, char**){
   RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);
   RUN_TEST(test_power_cuts);
+  RUN_TEST(test_mirror_reconcile);
+  RUN_TEST(test_flash_cuts_without_sd);
   return UNITY_END();
 }

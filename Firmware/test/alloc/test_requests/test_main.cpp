@@ -1,7 +1,7 @@
 #include <unity.h>
 #include "host_alloc.h"
 #define IOTAWATT_HOST_FEED
-#include "host_web_deps.h"
+#include "host_auth_deps.h"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
 #include "timeRules.cpp"
@@ -10,6 +10,26 @@
 #include "iotaInputChannel.cpp"
 #include "webGuard.cpp"
 #include "GetFeedData.cpp"
+#include "xurl.cpp"
+#include "auth.cpp"
+
+static void test_auth_oom(){
+  String record = String("realm:test\n") + calcH1("admin","test","fixture") + calcH1("user","test","reader");
+  for(unsigned k : {1,2,3}){
+    Alloc::Counter c;
+    authLoad result;
+    {
+      Alloc::Scope fail(c,k);
+      result = installPasswords(record,false);
+    }
+    TEST_ASSERT_EQUAL(1,c.failures);
+    TEST_ASSERT_EQUAL(0,c.panics);
+    TEST_ASSERT_EQUAL(authSlotUnreadable,result);
+    TEST_ASSERT_NULL(adminH1);
+    TEST_ASSERT_NULL(userH1);
+    TEST_ASSERT_NULL(authRealm);
+  }
+}
 
 void setUp(){}
 void tearDown(){}
@@ -200,6 +220,7 @@ static void test_heap_pressure_after_shedding(){
 
 int main(){
   UNITY_BEGIN();
+  RUN_TEST(test_auth_oom);
   RUN_TEST(test_feed_busy_and_recovery);
   RUN_TEST(test_frame_oom_falls_back_to_stack);
   RUN_TEST(test_realloc_failure_keeps_ownership);

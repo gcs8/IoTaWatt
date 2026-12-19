@@ -121,12 +121,11 @@ and ``previous_boot`` in ``/status?stats``.
 Locked credentials recovery
 ---------------------------
 
-Passwords live in preallocated A/B slots (``/iotawatt/auth.a`` and
-``/iotawatt/auth.b``) paired with an append-only "auth configured" marker in
-ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
-slot next to a missing or unfinished peer, or missing slots while the flash
-marker is set locks every authenticated route (including the password page) so
-SD damage never fails open.
+Check ``passwords.authSource`` in ``/status``. If it says ``flash``, the
+meter is using its onboard copy. Try the same login even if the SD card is
+missing or damaged. Replacing the card with a blank one does not remove a
+password. If the meter knows it had settings but neither the card nor flash
+has a usable copy, it locks access rather than admitting everyone.
 
 If the log says ``Auth: credentials unreadable, access locked. Retrying.``,
 leave the files in place. The unit retries after 5 seconds, then 30 seconds,
@@ -144,8 +143,8 @@ Recovery from damaged or missing credentials requires physical access:
 3. Connect USB, open a serial terminal at 115200 baud, and power up.
 4. Send the exact line ``auth clear`` and press Enter (if nothing prints, press
    Enter once and type it again).
-5. The unit replies ``auth marker cleared``, logs the event, and reloads
-   credentials. With no auth files present it opens like a new unit. Set an
+5. The unit erases its flash credentials, replies ``auth marker cleared``
+   and reloads credentials. With no auth files present it opens like a new unit. Set an
    admin password immediately.
 
 ``auth clear`` replies ``auth marker kept`` if a slot is valid or an I/O error

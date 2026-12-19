@@ -31,36 +31,55 @@ such as Home Assistant, Node-RED, Telegraf, and scripts. The username is
 files under ``/user/``. It cannot access configuration, passwords, the file
 manager, or admin commands. See :doc:`api`.
 
-Unrestricted LAN access
------------------------
+Read access
+-----------
 
-Enabling **Unrestricted LAN access** lets clients on the IoTaWatt's own IPv4
-subnet read the data plane without a password. Control-plane actions still
-require the **admin** login. Requests from other subnets, VLANs, or routed
-networks still require authentication.
+Set an admin password before sharing a read-only view. Without one, anyone
+who can reach the unit can also change settings, whatever mode you choose.
+With an admin password, choose one of these modes through :doc:`api`:
 
-Fail-closed credential storage
-------------------------------
+* ``login`` (default): sign in as **user** or **admin** to see readings.
+* ``lan``: anyone on the meter's IPv4 subnet can read. This is the existing
+  **Unrestricted LAN access** checkbox. Other subnets still need a login.
+* ``open``: anyone who can reach the meter can read, including from a
+  different subnet. This includes status, input names, usage history,
+  network details and files normally available to **user**.
 
-Passwords are stored in two preallocated 1 KiB A/B slot files
-(``/iotawatt/auth.a`` and ``/iotawatt/auth.b``) with CRC32 checksums and
-STAGING/COMMITTED headers, paired with an append-only "auth configured" marker
-in ESP flash (bytes 2048 to 4095 of the EEPROM sector). Legacy
-``/iotawatt/auth.txt`` is imported once at boot and is not updated afterward.
+None of these modes gives a viewer permission to change settings. If only
+Prometheus needs access from another subnet, leave the mode at ``login``
+and issue a token for ``GET /metrics`` instead. Copy the token when it
+appears. The meter keeps only a hash. If you lose it, rotate it.
 
-If a slot is damaged, if a valid slot sits next to a missing or unfinished
-peer, or if slots are missing while the flash marker is set, the unit boots
-locked and refuses every authenticated request rather than failing open. See
-:doc:`troubleshooting` for the physical SD and USB ``auth clear`` recovery
-procedure.
+SD card and flash recovery
+--------------------------
 
-Keep ``auth.a``, ``auth.b``, and any legacy ``auth.txt`` files private because
-they contain password hashes.
+The meter saves the device name (the Digest realm), password
+hashes, read mode and optional metrics token hash in two files on the SD
+card (``/iotawatt/auth.a`` and ``/iotawatt/auth.b``) and in onboard flash.
+Keep the card and any backups private. The old ``/iotawatt/auth.txt`` is
+imported once and is not kept up to date. After upgrading, boot with the
+working card installed once so the meter can make the flash copy.
+
+The meter checks each record's checksum and uses the newest valid version.
+It prefers SD on a tie and logs disagreements without printing credentials.
+Restoring an older SD card does not roll back a newer password in flash.
+An unreadable or damaged pair of SD files is not trusted, even if one of
+them still contains an older password. The meter uses flash instead.
+
+If the card goes away, the running meter keeps its login settings in memory.
+If it starts without a card, you can still log in with the same password
+and check status. Features that need the card, including historical queries,
+can still return HTTP 503. Reinsert a writable card before changing passwords,
+read mode or tokens. This keeps an edit from living only on the device while
+a removable card still has credentials you thought you had revoked.
+
+A unit that has stored credentials but cannot read either copy refuses
+access. See :doc:`troubleshooting` for the physical USB recovery procedure.
 
 Request enforcement
 -------------------
 
-When an admin password is set, requests without valid credentials receive HTTP
+When a login is required, requests without valid credentials receive HTTP
 401 before the body is read, and connections carrying unauthenticated bodies
 are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
 receive HTTP 413). Browser state-changing requests from another web site are

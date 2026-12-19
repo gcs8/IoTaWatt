@@ -272,7 +272,6 @@ extern uint8_t*   adminH1;                // H1 digest md5("admin":"admin":passw
 extern uint8_t*   userH1;                 // H1 digest md5("user":"user":password)
 extern authSession* authSessions;         // authSessions list head; 
 extern uint16_t   authTimeout;            // Timeout interval of authSession in seconds
-extern bool       localAccess;            // true if password not required for local access
 
 // ****************************** Timing and time data *************************
 #define  SECONDS_PER_SEVENTY_YEARS 2208988800UL
