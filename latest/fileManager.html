@@ -142,6 +142,14 @@ share a starting FAT sector with an active log or sibling directory entry.</p>
 <p>Click <strong>Upload</strong> (or drop a file on the toolbar or a folder) to upload into the
 current folder. Overwriting an existing file requires confirmation. <strong>New
 file</strong> and <strong>New folder</strong> create entries in the current folder.</p>
+<p>The meter pauses sampling during legacy transfers. <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/edit</span></code> accepts a
+single named multipart file with a Content-Length. The upload limit is 1 MiB
+(16 KiB for configuration). Allow 10 seconds per upload or SD file download,
+including the text preview. Oversized uploads return 413. A timeout before
+streaming returns 503. A slow download closes early if a write stalls for
+3 seconds or the total budget runs out. Check the received length before
+using a download. For bulk log imports, use <code class="docutils literal notranslate"><span class="pre">/xfer/</span></code> on the separate
+transfer build. That route is not available on release firmware.</p>
 </section>
 <section id="protected-files">
 <h2>Protected files<a class="headerlink" href="#protected-files" title="Link to this heading"></a></h2>

@@ -179,6 +179,18 @@ Each non-ASCII byte in an input name becomes <code class="docutils literal notra
 Scripted outputs require evaluation and are not scraped. <code class="docutils literal notranslate"><span class="pre">sample_rate_hertz</span></code>
 counts successful cycles per second, whereas <code class="docutils literal notranslate"><span class="pre">sample_attempts_total</span></code> also
 counts channel visits without voltage.</p>
+<p><code class="docutils literal notranslate"><span class="pre">steadfast_loop_gap_max_seconds</span></code> reports the max loop gap over the last 150-300 s.
+The main loop tracks the longest interval between entries in the current and
+previous 150 s buckets. A gap stays visible for 150-300 s after it ends.
+Scrapes never reset the gauge. To see the largest value scraped in the last
+hour, use <code class="docutils literal notranslate"><span class="pre">max_over_time(steadfast_loop_gap_max_seconds[1h])</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">steadfast_sampling_seconds_total</span></code> counts seconds spent sampling since boot,
+including unsuccessful attempts. To see the fraction of uptime spent sampling
+over the last five minutes, use:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>rate(steadfast_sampling_seconds_total[5m])
+</pre></div>
+</div>
+<p>A high duty alone does not establish that the meter measured usable cycles.</p>
 </section>
 <section id="status">
 <h3><code class="docutils literal notranslate"><span class="pre">/status</span></code><a class="headerlink" href="#status" title="Link to this heading"></a></h3>
@@ -190,7 +202,7 @@ sections (for example <code class="docutils literal notranslate"><span class="pr
 commit hash), <code class="docutils literal notranslate"><span class="pre">product</span></code> (<code class="docutils literal notranslate"><span class="pre">Steadfast</span></code>),
 <code class="docutils literal notranslate"><span class="pre">starttime</span></code>, <code class="docutils literal notranslate"><span class="pre">currenttime</span></code>, <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap bytes),
 <code class="docutils literal notranslate"><span class="pre">frequency</span></code>, <code class="docutils literal notranslate"><span class="pre">cyclerate</span></code>, <code class="docutils literal notranslate"><span class="pre">chanrate</span></code>, <code class="docutils literal notranslate"><span class="pre">spi_skips</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_skips</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_attempts</span></code>,
-<code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code>, <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>,
+<code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>, <code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code>, <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>,
 <code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>, <code class="docutils literal notranslate"><span class="pre">time_source</span></code>, <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>, <code class="docutils literal notranslate"><span class="pre">time_step</span></code>,
 <code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>, <code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">log_failed</span></code>, <code class="docutils literal notranslate"><span class="pre">log_pending</span></code>, <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>,
 <code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code>, <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code>,
@@ -200,7 +212,11 @@ commit hash), <code class="docutils literal notranslate"><span class="pre">produ
 <code class="docutils literal notranslate"><span class="pre">stats</span></code>, <code class="docutils literal notranslate"><span class="pre">update</span></code>, or bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> also includes top-level update
 trust fields (<code class="docutils literal notranslate"><span class="pre">update_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">update_release_key</span></code>,
 <code class="docutils literal notranslate"><span class="pre">update_persistent_unsigned</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">update_warning</span></code>,
-<code class="docutils literal notranslate"><span class="pre">update_window</span></code>, <code class="docutils literal notranslate"><span class="pre">update_pin</span></code>, <code class="docutils literal notranslate"><span class="pre">update_also_release</span></code>).</p></li>
+<code class="docutils literal notranslate"><span class="pre">update_window</span></code>, <code class="docutils literal notranslate"><span class="pre">update_pin</span></code>, <code class="docutils literal notranslate"><span class="pre">update_also_release</span></code>).
+<code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code> is the longest interval between loop entries in
+milliseconds since boot. <code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>
+is the fraction of uptime spent sampling, including unsuccessful attempts.
+Scraping <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> does not reset either status value.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Array of active inputs in channel order. Includes <code class="docutils literal notranslate"><span class="pre">channel</span></code>
 plus voltage fields (<code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>) or power fields (<code class="docutils literal notranslate"><span class="pre">Watts</span></code>
 string, <code class="docutils literal notranslate"><span class="pre">Pf</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>, <code class="docutils literal notranslate"><span class="pre">lastphase</span></code>, optional <code class="docutils literal notranslate"><span class="pre">reversed</span></code>). Includes
@@ -231,10 +247,11 @@ Key limits and protections:</p>
 <ul class="simple">
 <li><p>Maximum 64 columns, 4,096-byte <code class="docutils literal notranslate"><span class="pre">select</span></code> argument, 128 bytes per selector.</p></li>
 <li><p>Minimum <code class="docutils literal notranslate"><span class="pre">group</span></code> is 5 seconds (<code class="docutils literal notranslate"><span class="pre">group=1s</span></code> to <code class="docutils literal notranslate"><span class="pre">4s</span></code> return <code class="docutils literal notranslate"><span class="pre">400</span></code>).</p></li>
-<li><p>Streamed with a 3-second per-chunk stall timeout and a 60-second soft budget.</p></li>
-<li><p>Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
-<code class="docutils literal notranslate"><span class="pre">503</span></code> with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>. Unreadable mid-stream boundaries emit <code class="docutils literal notranslate"><span class="pre">null</span></code>
-and abort without a final chunk after three consecutive bad groups.</p></li>
+<li><p>Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.</p></li>
+<li><p>Setup taking 9.8 seconds or more, unreadable endpoints, a missing clock
+or log, and safe mode tier 1 return <code class="docutils literal notranslate"><span class="pre">503</span></code> with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>.
+Unreadable mid-stream boundaries emit <code class="docutils literal notranslate"><span class="pre">null</span></code> and abort without a final
+chunk after three consecutive bad groups.</p></li>
 </ul>
 </section>
 <section id="feed-list-json-and-feed-data-json">

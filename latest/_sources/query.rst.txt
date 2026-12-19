@@ -118,19 +118,25 @@ If the row limit is reached, output stops cleanly on a row boundary and appends
 ``"limit":<UTCtime>`` (JSON with ``header=yes``) or
 ``Limit exceeded at <UTCtime>`` (CSV).
 
-Streaming deadlines and 60-second budget
+Streaming deadlines and 10-second budget
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Regardless of ``limit`` (including ``limit=none``), queries have a 60-second
-soft budget so a query cannot starve sampling. When reached, JSON with
+The 10 seconds cover setup, log reads and writes to the client, even with
+``limit=none``. The meter reserves 200 ms for the first and final frames.
+If setup takes 9.8 seconds or more, it returns HTTP 503 with ``Retry-After``
+before starting the stream. Wait that many seconds, then try a smaller range
+or a coarser ``group``. Once streaming starts, the meter stops adding rows
+early to leave time for a continuation marker.
+The timestamp is the next group's start: pass it as ``begin``. JSON with
 ``header=yes`` includes ``"limit":<UTCtime>`` and ``"timeout":true``, and CSV
 appends ``Limit exceeded at <UTCtime> (time limit)``. Headerless JSON has no
 continuation field and aborts incomplete; use ``header=yes`` or CSV for long
 queries.
 
 Streaming writes also enforce a 3-second per-chunk stall timeout (reset on
-every completed write, not a 3-second total query timeout). If a peer stops
-reading or a short write occurs, the connection closes without a final chunk.
+every completed write). If a write fails or the total budget expires before
+completion, the connection closes without a final HTTP/1.1 chunk. Discard
+that response, even if the last CSV line looks complete. Retry a shorter range.
 
 Time specifiers
 ---------------
@@ -183,8 +189,8 @@ Responses
   ``{"error":"..."}``.
 * **503 Service Unavailable.** Returned with ``Retry-After`` when free heap or
   largest free block is below the admission limit, per-IP rate limits trigger,
-  the unit is in safe mode tier 1, or configuration, clock, log, or requested
-  endpoints cannot be read (including a stalled log).
+  setup times out, the unit is in safe mode tier 1, or configuration, clock,
+  log, or requested endpoints cannot be read (including a stalled log).
 
 Example CSV query and response::
 

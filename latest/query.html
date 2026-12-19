@@ -80,7 +80,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#missing-null-skip-zero"><code class="docutils literal notranslate"><span class="pre">missing={null|skip|zero}</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#resolution-low-high"><code class="docutils literal notranslate"><span class="pre">resolution={low|high}</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#limit-n-none"><code class="docutils literal notranslate"><span class="pre">limit={&lt;n&gt;|none}</span></code></a></li>
-<li class="toctree-l3"><a class="reference internal" href="#streaming-deadlines-and-60-second-budget">Streaming deadlines and 60-second budget</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#streaming-deadlines-and-10-second-budget">Streaming deadlines and 10-second budget</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#time-specifiers">Time specifiers</a></li>
@@ -227,17 +227,23 @@ running, so start with short ranges.</p>
 <code class="docutils literal notranslate"><span class="pre">&quot;limit&quot;:&lt;UTCtime&gt;</span></code> (JSON with <code class="docutils literal notranslate"><span class="pre">header=yes</span></code>) or
 <code class="docutils literal notranslate"><span class="pre">Limit</span> <span class="pre">exceeded</span> <span class="pre">at</span> <span class="pre">&lt;UTCtime&gt;</span></code> (CSV).</p>
 </section>
-<section id="streaming-deadlines-and-60-second-budget">
-<h3>Streaming deadlines and 60-second budget<a class="headerlink" href="#streaming-deadlines-and-60-second-budget" title="Link to this heading"></a></h3>
-<p>Regardless of <code class="docutils literal notranslate"><span class="pre">limit</span></code> (including <code class="docutils literal notranslate"><span class="pre">limit=none</span></code>), queries have a 60-second
-soft budget so a query cannot starve sampling. When reached, JSON with
+<section id="streaming-deadlines-and-10-second-budget">
+<h3>Streaming deadlines and 10-second budget<a class="headerlink" href="#streaming-deadlines-and-10-second-budget" title="Link to this heading"></a></h3>
+<p>The 10 seconds cover setup, log reads and writes to the client, even with
+<code class="docutils literal notranslate"><span class="pre">limit=none</span></code>. The meter reserves 200 ms for the first and final frames.
+If setup takes 9.8 seconds or more, it returns HTTP 503 with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>
+before starting the stream. Wait that many seconds, then try a smaller range
+or a coarser <code class="docutils literal notranslate"><span class="pre">group</span></code>. Once streaming starts, the meter stops adding rows
+early to leave time for a continuation marker.
+The timestamp is the next group’s start: pass it as <code class="docutils literal notranslate"><span class="pre">begin</span></code>. JSON with
 <code class="docutils literal notranslate"><span class="pre">header=yes</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;limit&quot;:&lt;UTCtime&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;timeout&quot;:true</span></code>, and CSV
 appends <code class="docutils literal notranslate"><span class="pre">Limit</span> <span class="pre">exceeded</span> <span class="pre">at</span> <span class="pre">&lt;UTCtime&gt;</span> <span class="pre">(time</span> <span class="pre">limit)</span></code>. Headerless JSON has no
 continuation field and aborts incomplete; use <code class="docutils literal notranslate"><span class="pre">header=yes</span></code> or CSV for long
 queries.</p>
 <p>Streaming writes also enforce a 3-second per-chunk stall timeout (reset on
-every completed write, not a 3-second total query timeout). If a peer stops
-reading or a short write occurs, the connection closes without a final chunk.</p>
+every completed write). If a write fails or the total budget expires before
+completion, the connection closes without a final HTTP/1.1 chunk. Discard
+that response, even if the last CSV line looks complete. Retry a shorter range.</p>
 </section>
 </section>
 <section id="time-specifiers">
@@ -300,8 +306,8 @@ boundary).</p></li>
 <code class="docutils literal notranslate"><span class="pre">{&quot;error&quot;:&quot;...&quot;}</span></code>.</p></li>
 <li><p><strong>503 Service Unavailable.</strong> Returned with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> when free heap or
 largest free block is below the admission limit, per-IP rate limits trigger,
-the unit is in safe mode tier 1, or configuration, clock, log, or requested
-endpoints cannot be read (including a stalled log).</p></li>
+setup times out, the unit is in safe mode tier 1, or configuration, clock,
+log, or requested endpoints cannot be read (including a stalled log).</p></li>
 </ul>
 <p>Example CSV query and response:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span>/query?select=[time.iso,Heat_Pump,misc]&amp;begin=d-1d&amp;end=d&amp;group=h&amp;format=csv&amp;header=yes
