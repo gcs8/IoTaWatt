@@ -43,6 +43,7 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
     File Manager and Editor <fileManager>
     Query API <query>
     HTTP API for integrations <api>
+    Developing themes (draft) <themes>
     HTTPS Proxy Server <HTTPSproxy>
     Message Log <messageLog>
     Troubleshooting <troubleshooting>

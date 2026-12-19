@@ -1,0 +1,28 @@
+{
+  "future": "root",
+  "device": {
+    "future": "device"
+  },
+  "inputs": [
+    null,
+    {
+      "future": "input"
+    }
+  ],
+  "outputs": [
+    {
+      "future": "output"
+    }
+  ],
+  "influxdb": {
+    "future": "uploader"
+  },
+  "ui": {
+    "future": "ui",
+    "t": {
+      "other": {
+        "future": "private"
+      }
+    }
+  }
+}
