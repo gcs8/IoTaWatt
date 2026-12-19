@@ -1,4 +1,5 @@
 #include "IotaWatt.h"
+#include "statCursor.h"
 
 /******************************************************************************************************** 
  * All of the other SERVICEs that harvest values from the main "buckets" do so for their own selfish 
@@ -10,8 +11,6 @@
 uint32_t statService(struct serviceBlock* _serviceBlock) { 
   static boolean started = false;
   static uint32_t timeThen = millis();        
-  static double accum1Then[MAXINPUTS];
-  static double accum2Then[MAXINPUTS];
   uint32_t timeNow = millis();
 
   trace(T_stats, 0);
@@ -21,8 +20,8 @@ uint32_t statService(struct serviceBlock* _serviceBlock) {
     log("statService: started.");
     started = true;
     for(int i=0; i<maxInputs; i++){
-      accum1Then[i] = inputChannel[i]->dataBucket.accum1;
-      accum2Then[i] = inputChannel[i]->dataBucket.accum2;
+      const auto& bucket = inputChannel[i]->dataBucket;
+      StatCursor::at(i) = {bucket.accum1, bucket.accum2};
       statRecord.accum1[i] = 0.0;
       statRecord.accum2[i] = 0.0;
     }
@@ -34,17 +33,18 @@ uint32_t statService(struct serviceBlock* _serviceBlock) {
   for(int i=0; i<maxInputs; i++){
     trace(T_stats, 2);
     inputChannel[i]->ageBuckets(timeNow);
-    double newValue = (inputChannel[i]->dataBucket.accum1 - accum1Then[i]) / elapsedHrs;
+    const auto& bucket = inputChannel[i]->dataBucket;
+    auto& cursor = StatCursor::at(i);
+    double newValue = (bucket.accum1 - cursor.first) / elapsedHrs;
     float damping = .75;
     if((newValue / statRecord.accum1[i]) < .98 || (newValue / statRecord.accum1[i]) > 1.02){
       damping = 0.0;
     }
     statRecord.accum1[i] = damping * statRecord.accum1[i] + (1.0 - damping) * newValue;
-    newValue = (inputChannel[i]->dataBucket.accum2 - accum2Then[i]) / elapsedHrs;
+    newValue = (bucket.accum2 - cursor.second) / elapsedHrs;
     statRecord.accum2[i] = damping * statRecord.accum2[i] + (1.0 - damping) * newValue;
     trace(T_stats, 3);
-    accum1Then[i] = inputChannel[i]->dataBucket.accum1;
-    accum2Then[i] = inputChannel[i]->dataBucket.accum2;
+    cursor = {bucket.accum1, bucket.accum2};
   }
   trace(T_stats, 4);
   cycleSampleRate = .25 * cycleSampleRate + (1.0 - .25) * float(cycleSamples * 1000) / float((uint32_t)(timeNow - timeThen));

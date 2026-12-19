@@ -24,19 +24,16 @@ struct Run { uint32_t calls = 0; uint32_t maxWdtGap = 0; };
 // Run the service as the scheduler would until UTC reaches `until`: 1 = now, <=1000 = that many ms,
 // else a UTC time. Tracks the longest stretch (in simulated seconds) with the watchdog not re-armed.
 static Run runUntil(serviceBlock* sb, uint32_t until, uint32_t callCap = 200000){
-  Run r; uint32_t lastArm = hostUTC;
+  Run r;
   while(hostUTC < until && r.calls < callCap){
-    size_t arms = hostLogWDT ? hostLogWDT->armedAt.size() : 0;
     uint32_t t = sb->service(sb); r.calls++;
-    if(hostLogWDT && hostLogWDT->armedAt.size() != arms) lastArm = hostUTC;
-    if(hostLogWDT && hostLogWDT->armed) r.maxWdtGap = std::max(r.maxWdtGap, hostUTC - lastArm);
     if(t == 0) break;
     if(t == 1) simMs += 1;
     else if(t <= 1000) simMs += t;
     else if(t > hostUTC) simMs += (uint64_t)(t - hostUTC) * 1000;
     else simMs += 1;
     syncClock();
-    if(hostLogWDT && hostLogWDT->armed) r.maxWdtGap = std::max(r.maxWdtGap, hostUTC - lastArm);
+    if(Boot::progress.logExpected) r.maxWdtGap = std::max(r.maxWdtGap, uint32_t((simMs - Boot::progress.logWatch) / 1000));
   }
   return r;
 }
@@ -94,41 +91,39 @@ static void test_clock_steps_forward(void){
 // never arms a watchdog that isn't armed, re-arms at most once a second, stops after ten minutes so a stuck
 // loop still restarts the device, and normal logging takes the watchdog back.
 static void test_watchdog_feed(void){
-  Ticker* wdt = hostLogWDT;
-  TEST_ASSERT_NOT_NULL(wdt);
-  bool was = wdt->armed;
-  wdt->detach();
-  size_t arms = wdt->armedAt.size();
+  auto& p = Boot::progress;
+  p.logExpected = false;
   dataLogWDTFeed();
-  TEST_ASSERT_FALSE_MESSAGE(wdt->armed, "the feed armed a watchdog that wasn't armed");
-  TEST_ASSERT_EQUAL_UINT32(arms, wdt->armedAt.size());
-  wdt->attach(300, dataLogWDT);                                  // logging armed it; now an upload pauses logging
-  arms = wdt->armedAt.size();
-  dataLogWDTFeed();
-  TEST_ASSERT_EQUAL_UINT32_MESSAGE(arms + 1, wdt->armedAt.size(), "the feed didn't re-arm the watchdog");
-  dataLogWDTFeed();
-  TEST_ASSERT_EQUAL_UINT32_MESSAGE(arms + 1, wdt->armedAt.size(), "re-armed twice within a second");
-  for(int s = 1; s <= 601; s++){ simMs += 1000; syncClock(); dataLogWDTFeed(); }   // ten minutes, fed every second
-  size_t atBound = wdt->armedAt.size();
-  for(int s = 0; s < 120; s++){ simMs += 1000; syncClock(); dataLogWDTFeed(); }    // a stuck caller keeps feeding
-  TEST_ASSERT_EQUAL_UINT32_MESSAGE(atBound, wdt->armedAt.size(), "the feed held the watchdog off past ten minutes");
-  TEST_ASSERT_TRUE(wdt->armed);
-  hostLog.clear();
-  runUntil(sb, hostUTC + 30);                                    // logging resumes and takes the watchdog back
-  arms = wdt->armedAt.size();
+  TEST_ASSERT_FALSE(p.logExpected);
+  p.watch(simMs);
   simMs += 2000; syncClock();
   dataLogWDTFeed();
-  TEST_ASSERT_EQUAL_UINT32_MESSAGE(arms + 1, wdt->armedAt.size(), "after logging resumed, a new upload couldn't feed it");
+  TEST_ASSERT_EQUAL_UINT64(simMs, p.logWatch);
+  simMs += 500; syncClock();
+  dataLogWDTFeed();
+  TEST_ASSERT_EQUAL_UINT64(simMs - 500, p.logWatch);
+  simMs += 500;
+  for(int s = 1; s <= 600; s++){ syncClock(); dataLogWDTFeed(); simMs += 1000; }
+  TEST_ASSERT_EQUAL_UINT64(simMs - 1000, p.logWatch);
+  const auto bound = p.logWatch;
+  for(int s = 0; s < 120; ++s){ simMs += 1000; syncClock(); dataLogWDTFeed(); }
+  TEST_ASSERT_EQUAL_UINT64(bound, p.logWatch);
+  runUntil(sb, hostUTC + 30);
+  simMs += 2000; syncClock();
+  dataLogWDTFeed();
+  TEST_ASSERT_EQUAL_UINT64(simMs, p.logWatch);
   hostLog.clear();
   ESP.restarts = 0;
-  wdt->fn();
+  simMs += 300000; syncClock();
+  Boot::dispatched();
+  Boot::supervise();
   TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
   TEST_ASSERT_TRUE_MESSAGE(hostLog.empty(), "SYS watchdog must not enter the message log");
   Boot::begin(Boot::Software, "test");
   TEST_ASSERT_EQUAL_UINT(Boot::DataStall, Boot::ledger.lastTag);
   TEST_ASSERT_EQUAL_UINT(0, Boot::ledger.streak);
   TEST_ASSERT_EQUAL_UINT(1, Boot::ledger.restarts(Boot::DataStall));
-  if( ! was) wdt->detach();
+  runUntil(sb, hostUTC + 30);
 }
 
 static void test_failed_write_retries_same_interval(void){
@@ -136,7 +131,7 @@ static void test_failed_write_retries_same_interval(void){
   TEST_ASSERT_EQUAL_UINT32(0, historyLog(nullptr));
   uint32_t minute = History_log.lastKey() + 60;
   runUntil(sb, minute);
-  size_t arms = hostLogWDT->armedAt.size();
+  const auto watch = Boot::progress.logWatch;
   uint32_t lastProgress = Boot::progress.written;
   TEST_ASSERT_NOT_EQUAL(hostMillis, lastProgress);
   hostSDSpace = 17;
@@ -144,14 +139,14 @@ static void test_failed_write_retries_same_interval(void){
   hostSDSpace = -1;
   TEST_ASSERT_TRUE(retry > hostUTC);
   TEST_ASSERT_EQUAL_UINT32(minute - 5, Current_log.lastKey());
-  TEST_ASSERT_EQUAL_UINT32(arms, hostLogWDT->armedAt.size());
+  TEST_ASSERT_EQUAL_UINT64(watch, Boot::progress.logWatch);
   TEST_ASSERT_TRUE(Boot::progress.logPending);
   TEST_ASSERT_EQUAL_UINT32(lastProgress, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute - 60, History_log.lastKey());
   simMs += uint64_t(retry - hostUTC) * 1000;
   syncClock();
   sb->service(sb);
-  TEST_ASSERT_EQUAL_UINT32(arms + 1, hostLogWDT->armedAt.size());
+  TEST_ASSERT_EQUAL_UINT64(simMs, Boot::progress.logWatch);
   TEST_ASSERT_FALSE(Boot::progress.logPending);
   TEST_ASSERT_EQUAL_UINT32(hostMillis, Boot::progress.written);
   TEST_ASSERT_EQUAL_UINT32(minute, Current_log.lastKey());

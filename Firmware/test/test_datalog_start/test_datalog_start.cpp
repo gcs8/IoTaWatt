@@ -32,13 +32,14 @@ static void runUntil(serviceBlock* sb, uint32_t until){
 
 static void test_failed_quarantine_stops_logging(){
   serviceBlock service;
+  hostUTC = T0 + 3; hostMillis = 10000;
   uint8_t torn[17] = {};
   SD.open(IOTA_CURRENT_LOG_PATH, FILE_WRITE).write(torn, sizeof torn);
   SD.failRename = true;
   TEST_ASSERT_EQUAL_UINT32(0, dataLog(&service));
   bool stopped = logFailed;
   TEST_ASSERT_FALSE(History_log.isOpen());
-  TEST_ASSERT_FALSE(hostLogWDT->armed);
+  TEST_ASSERT_TRUE(Boot::progress.logExpected);
   Current_log.end();
   SD.reset();
   logFailed = false;
@@ -50,27 +51,11 @@ static void test_failed_quarantine_stops_logging(){
 // for the boundary first, "! UTCtime() % interval", was never true; waiting would only drop those 2 s.)
 static void test_start_between_interval_boundaries(void){
   serviceBlock* sb = new serviceBlock(); sb->service = dataLog;
-  hostUTC = T0 - 12; hostMillis = 10000;
-  SD.failCreate = true;
-  for(int i = 0; i < 3; i++){
-    TEST_ASSERT_EQUAL_UINT32(hostUTC + 5, sb->service(sb));
-    TEST_ASSERT_FALSE(logFailed);
-    TEST_ASSERT_FALSE(Current_log.isOpen());
-    TEST_ASSERT_FALSE(History_log.isOpen());
-    TEST_ASSERT_FALSE(hostLogWDT->armed);
-    hostUTC += 5; hostMillis += 5000;
-  }
-  SD.failCreate = false;                // the same service must still initialize and log
-  History_log.begin(IOTA_HISTORY_LOG_PATH);
-  IotaLogRecord prior; prior.UNIXtime = T0; prior.logHours = 123;
-  History_log.write(&prior);
+  hostUTC = T0 + 3; hostMillis = 10000;
   timeValid = false;
-  uint32_t wait = sb->service(sb);
-  bool opened = Current_log.isOpen();
+  TEST_ASSERT_EQUAL_UINT32(1000, sb->service(sb));
+  TEST_ASSERT_FALSE(Current_log.isOpen());
   timeValid = true;
-  TEST_ASSERT_EQUAL_UINT32(1000, wait);
-  TEST_ASSERT_FALSE(opened);
-  SD.data(IOTA_HISTORY_LOG_PATH)->shortRead = true; // optional context unavailable
   uint32_t next = sb->service(sb);                            // initialize
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(T0 + 5, next, "the first entry isn't the next boundary");
   hostMillis += 2000; hostUTC = T0 + 5;

@@ -14,7 +14,13 @@ inline uint32_t integrationsGeneration = 0;        // B124: setConfig bumps it w
 #include "integrator.h"
 #else
 struct integrator {
-  template <class R> void newLogEntry(R*, R*) {}      // dataLog's hook (integrator.cpp isn't under test)
+  unsigned entries = 0;
+  double previousWh = 0, currentWh = 0;
+  template <class R> void newLogEntry(R* before, R* after){
+    ++entries;
+    previousWh = before->accum1[0];
+    currentWh = after->accum1[0];
+  }
   double value = 0;
   char lastMethod = 0;
   units lastUnits = unitsNone;

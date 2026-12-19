@@ -2,6 +2,14 @@
 #include "timewarp.h"
 using namespace Warp;
 
+static float heapMs, cycleSampleRate;
+static uint32_t heapMsPeriod, statServiceInterval = 1;
+static int16_t cycleSamples;
+static IotaLogRecord statRecord;
+static void reportSampleFaults(){}
+#include "statService.cpp"
+#include "health.h"
+
 void setUp(){}
 void tearDown(){}
 
@@ -99,18 +107,39 @@ static void test_retry_identity(){
   isolated([]{
     logger();
     at(5000);
+    JsonDocument cfg;
+    deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+    ScriptSet scripts(cfg.as<JsonArray>());
+    integrator in;
+    scripts.first()->setParm(&in);
+    integrations = &scripts;
+    statService(nullptr);
     hostSDSpace = 17;
     at(10000);
     TEST_ASSERT_TRUE(Boot::progress.logPending);
+    TEST_ASSERT_EQUAL(0, in.entries);
+    TEST_ASSERT_EQUAL(1, logHealth().writeErrors);
+    TEST_ASSERT_EQUAL_UINT32(base + 5, logHealth().durableKey);
     TEST_ASSERT_EQUAL_UINT64(5000, Boot::progress.written);
     record(base + 5, 5);
     hostSDSpace = -1;
     at(15000);
     record(base + 10, 10);
+    TEST_ASSERT_EQUAL(1, in.entries);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 5, in.previousWh);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 10, in.currentWh);
     TEST_ASSERT_FALSE(Boot::progress.logPending);
     TEST_ASSERT_EQUAL_UINT64(15000, Boot::progress.written);
     at(15000);
     record(base + 15, 15);
+    TEST_ASSERT_EQUAL(2, in.entries);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 10, in.previousWh);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 15, in.currentWh);
+    integrations = nullptr;
+    TEST_ASSERT_EQUAL_UINT32(base + 5, logHealth().durableKey); // cached inside the extent
+    statService(nullptr); // span two bucket drains and a retry
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3600, statRecord.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3600, statRecord.accum2[0]);
   });
 }
 
@@ -123,7 +152,7 @@ static void test_backward_steps(){
       at(10000 + i * 5000);
       record(base + 5, 5);
       TEST_ASSERT_EQUAL_UINT64(5000, Boot::progress.written);
-      TEST_ASSERT_TRUE(hostLogWDT && hostLogWDT->armed);
+      TEST_ASSERT_TRUE(Boot::progress.logExpected);
     }
     for(int ms = 20000; ms <= 35000; ms += 5000) at(ms);
     record(base + 10, 35);
@@ -166,29 +195,81 @@ static void test_late_dispatch(){
   isolated([]{
     logger();
     visitMs = 1000;
-    bool allFlat = true;
-    IotaLogRecord late[3];
-    unsigned s = 0;
-    for(auto& r : late){
-      s += 5;
+    for(unsigned s : {5, 10, 15}){
       at(s * 1000);
       TEST_ASSERT_EQUAL_UINT64((s + 1) * 1000, Boot::progress.dispatched);
-      r = latest(base + s);
-      allFlat &= r.accum1[0] == 0 && r.logHours == 0;
+      record(base + s, s + 1);
     }
     visitMs = 0;
     at(20000);
     record(base + 20, 20);
-    if(!strict()){
-      TEST_ASSERT_TRUE_MESSAGE(allFlat, "#64 signature changed: investigate or remove the known-failure gate");
-      exit(77);
+  });
+}
+
+static void test_history_seed_retry(){
+  isolated([]{
+    step(base);
+    TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+    IotaLogRecord seed;
+    seed.UNIXtime = base;
+    seed.accum1[0] = 320;
+    seed.logHours = 9;
+    TEST_ASSERT_EQUAL(0, History_log.write(&seed));
+    auto disk = SD.data(IOTA_HISTORY_LOG_PATH);
+    disk->shortRead = true;
+    installLogger();
+    loop();
+    disk->shortRead = false;
+    at(5000); // recover the tail
+    at(5000); // first due write
+    at(10000);
+    auto r = latest(base + 10);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 330, r.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 10, (r.logHours - 9) * 3600);
+    r = {};
+    TEST_ASSERT_EQUAL(0, Current_log.readSerial(&r, 0));
+    TEST_ASSERT_TRUE(r.accum1[0] >= 320 && r.logHours >= 9);
+  });
+}
+
+static void test_capped_open_recovers(){
+  isolated([]{
+    for(int i = 0; i < 2; ++i){
+      Boot::restart(Boot::DataStall);
+      Boot::begin(Boot::Software, "warp");
     }
-    for(auto& r : late){
-      auto elapsed = r.UNIXtime - base + 1;
-      TEST_ASSERT_DOUBLE_WITHIN(1e-6, elapsed, r.accum1[0]);
-      TEST_ASSERT_DOUBLE_WITHIN(1e-6, elapsed, r.logHours * 3600);
+    step(base);
+    SD.failCreate = true;
+    installLogger();
+    for(unsigned ms = 0; ms < 1200000; ms += 5000){
+      at(ms);
+      Boot::supervise();
     }
-  }, "#64: late dispatch writes flat totals until the next on-time visit");
+    TEST_ASSERT_EQUAL(2, ESP.restarts);
+    TEST_ASSERT_TRUE(Boot::ledger.held(Boot::Ledger::StorageHeld));
+    TEST_ASSERT_FALSE(Current_log.isOpen());
+    SD.failCreate = false;
+    for(unsigned ms = 1200000; ms <= 1265000; ms += 5000) at(ms);
+    record(base + 1265, 1265);
+    TEST_ASSERT_FALSE(Boot::ledger.held(Boot::Ledger::StorageHeld));
+  });
+}
+
+static void test_read_only_at_start(){
+  isolated([]{
+    step(base);
+    SD.create(IOTA_CURRENT_LOG_PATH)->readOnly = true;
+    installLogger();
+    for(unsigned ms = 0; ms <= 300000; ms += 5000){
+      at(ms);
+      Boot::supervise();
+      TEST_ASSERT_EQUAL(ms > 30000, logHealth().stalled);
+      if(ms < 300000) TEST_ASSERT_EQUAL(0, ESP.restarts);
+    }
+    TEST_ASSERT_EQUAL(1, ESP.restarts);
+    TEST_ASSERT_EQUAL(Boot::DataStall, Boot::ledger.intent);
+    TEST_ASSERT_FALSE(Boot::progress.haveRecord);
+  });
 }
 
 static void stall(float initial){
@@ -364,6 +445,9 @@ int main(){
   RUN_TEST(test_dst_gap_and_fold);
   RUN_TEST(test_stalled_visit);
   RUN_TEST(test_late_dispatch);
+  RUN_TEST(test_history_seed_retry);
+  RUN_TEST(test_read_only_at_start);
+  RUN_TEST(test_capped_open_recovers);
   RUN_TEST(test_load_after_stall);
   RUN_TEST(test_decade);
   RUN_TEST(test_calendar_restart);

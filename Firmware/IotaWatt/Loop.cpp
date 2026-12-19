@@ -103,6 +103,8 @@ void loop()
     AddService(pending);
   }
   const uint64_t now = monotonicMillis();
+  // Arm even if the logger never wins a dispatch. No SD services before mount.
+  if(!Boot::progress.logExpected && hasSD && timeValid && sampling) Boot::progress.watch(now);
   if(int32_t(bingoTime - micros()) > 0 && serviceQueue && serviceQueue->scheduleTime <= now){
     serviceBlock** selected = &serviceQueue;
     for(auto link = &serviceQueue; *link && (*link)->scheduleTime <= now; link = &(*link)->next){

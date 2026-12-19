@@ -17,25 +17,16 @@ static int64_t  utcBase = 0;
 static void syncClock(){ hostMillis = (uint32_t)simMs; hostUTC = (uint32_t)(utcBase + (int64_t)(simMs / 1000)); }
 static void setUTC(uint32_t t){ utcBase = (int64_t)t - (int64_t)(simMs / 1000); syncClock(); }   // a clock step
 
-struct Run { uint32_t calls = 0; uint32_t maxWdtGap = 0; };
-// Run the service as the scheduler would until UTC reaches `until`: 1 = now, <=1000 = that many ms,
-// else a UTC time. Tracks the longest stretch (in simulated seconds) with the watchdog not re-armed.
-static Run runUntil(serviceBlock* sb, uint32_t until, uint32_t callCap = 200000){
-  Run r; uint32_t lastArm = hostUTC;
-  while(hostUTC < until && r.calls < callCap){
-    size_t arms = hostLogWDT ? hostLogWDT->armedAt.size() : 0;
-    uint32_t t = sb->service(sb); r.calls++;
-    if(hostLogWDT && hostLogWDT->armedAt.size() != arms) lastArm = hostUTC;
-    if(hostLogWDT && hostLogWDT->armed) r.maxWdtGap = std::max(r.maxWdtGap, hostUTC - lastArm);
+static void runUntil(serviceBlock* sb, uint32_t until, uint32_t callCap){
+  while(hostUTC < until && callCap--){
+    uint32_t t = sb->service(sb);
     if(t == 0) break;
     if(t == 1) simMs += 1;
     else if(t <= 1000) simMs += t;
     else if(t > hostUTC) simMs += (uint64_t)(t - hostUTC) * 1000;
     else simMs += 1;
     syncClock();
-    if(hostLogWDT && hostLogWDT->armed) r.maxWdtGap = std::max(r.maxWdtGap, hostUTC - lastArm);
   }
-  return r;
 }
 static bool logged(const char* s){ for(auto& l : hostLog) if(l.find(s) != std::string::npos) return true; return false; }
 
@@ -47,8 +38,12 @@ static serviceBlock* sb;
 // Logging starts at the current time, without a "clock behind" message, instead of filling in from 1970.
 static void test_new_log_after_2038(void){
   hostLog.clear();
-  SD.create(IOTA_HISTORY_LOG_PATH)->size = 1; // no complete records, cannot quarantine
+  SD.create(IOTA_HISTORY_LOG_PATH)->size = 1;
   SD.failRename = true;
+  runUntil(sb, hostUTC + 30, 20000);
+  TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize()); // quarantine failed, not a known empty History
+  History_log.end();
+  SD.failRename = false;
   runUntil(sb, hostUTC + 30, 20000);
   TEST_ASSERT_TRUE(logged("New current log created"));
   TEST_ASSERT_FALSE(logged("behind the last log entry"));

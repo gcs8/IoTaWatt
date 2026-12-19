@@ -121,6 +121,8 @@ class IotaLog
     uint32_t firstKey();
     int32_t  firstSerial();
     uint32_t lastKey();
+    // Conservative watermark: never claim a cached append as durable.
+    uint32_t durableKey() const { return IotaFile ? _syncedKey : 0; }
     int32_t  lastSerial();
     uint32_t fileSize();
     uint32_t interval();
