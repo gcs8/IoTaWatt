@@ -1,6 +1,9 @@
 #include "IotaWatt.h"
 #include "messageFile.h"
 #include "remoteLog.h"
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+#endif
 
 void messageLog::flushBuffer(bool final){
     flushing = true;
@@ -9,7 +12,13 @@ void messageLog::flushBuffer(bool final){
     RemoteLog::sender.append(buf+prefix, length-prefix, final);
     prefix = 0;
     Serial.write(buf, length);
+#ifdef IOTAWATT_LAB
+    // A failed early append leaves SdFat's shared cache dirty. Preserve
+    // boot reads of credentials/config so the admin can clear the fault.
+    if(hasSD && !Lab::readOnly()) MessageFile::append(buf, length);
+#else
     if(hasSD) MessageFile::append(buf, length);
+#endif
     flushing = false;
 }
 

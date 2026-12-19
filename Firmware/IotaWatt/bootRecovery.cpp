@@ -8,6 +8,10 @@
 
 WebGuard webGuard;
 
+#ifdef IOTAWATT_LAB
+#include "labSd.h"
+#endif
+
 namespace Boot {
 Ledger ledger;
 Ledger previous;
@@ -44,6 +48,9 @@ void setRtcLow(bool low){
 }
 
 void begin(uint8_t reason, const char* build){
+#ifdef IOTAWATT_LAB
+  if(reason == PowerOn) Lab::setReadOnly(false);
+#endif
   Ledger slots[2];
   for(int i = 0; i < 2; i++){
     uint32_t words[16];

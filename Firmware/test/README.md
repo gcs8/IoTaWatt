@@ -65,6 +65,19 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_wifiroam` | Multi-AP roaming (off by default), hour-long outage without device resets, AP+STA setup hotspot windows and subnet isolation, credential rollback, two-phase ARP watchdog, stuck-radio backoff, and mDNS/LLMNR refresh after IP or SD recovery. |
 | `test_xurl` | Uploader URL splitting, rejects, round trips, and 20,000 fuzzed URLs. |
 
+## Fault rig only
+
+`pio run -e core3_lab_160` builds an unsigned, isolated test image. Never sign or distribute it. `IOTAWATT_LAB` is the scratch switch: the logger, receipt, rotation, deletion and integrations use `/iotawatt/lab/` for the entire boot, including after restarts. The transfer selector still seals an activated import. An invalid selector or inaccessible scratch directory blocks the mount, never a fallback to live logs. Use backed-up media, turn off external uploaders and keep other SD activity idle. Scratch logs share a card with settings and messages; this is not a filesystem sandbox.
+
+Check `lab_scratch=true` and `lab_sdro=false` in `/status?stats` before starting. These GETs require a configured admin Digest login and `X-IotaWatt-Request: 1`. Run one fault at a time.
+
+* `/command?lab=sdro&on=1` rejects physical single and multi-sector writes, including syncs. Cached writes may still appear to succeed. Reads are not intercepted, though a dirty cache can block further filesystem operations. The fault survives warm restarts. Check `storage_state`, `log_stalled` and `last_durable_key`. Clear with `/command?lab=sdro&on=0` without rebooting and wait for durable progress. Power-on clears the marker as a last resort.
+* `/command?lab=rtcset&utc=2087942400` writes UTC Unix seconds (March 1, 2036), verifies the PCF8523 and restarts. Check `rtc_ok`, `time_source` and advancing scratch keys. `/command?lab=rtcrestore` writes the current estimate from two agreeing NTP addresses, verifies and restarts. A 409 means no recent pair; retry after the next pair or set a known correct UTC value explicitly. A 503 can mean a partial clock write. Never assume a failed request left the RTC untouched.
+
+**Before changing firmware**, verify the actual date against an independent clock after a fresh lab boot, with `rtc_ok` true and no time conflict. A battery-backed future date survives reflashing. `log_ahead` after restoration can refer to the disposable scratch pair; do not reactivate or delete the imported files.
+
+`test_lab` runs both loggers against a sealed import, tests command admission and drives both card wrappers across simulated warm restarts. `test_ntp` exercises the real RTC driver over fake Wire with a disputed NTP pair. Neither proves hardware recovery.
+
 ## Sampling notes
 
 `pio test -e native -f test_sampling` clocks the production zero-crossing, phase interpolation, and bucket code with synthetic ADC replies. The 42 load and frequency pairs compare W and Wh against the continuous sine product (0.02% tolerance, or 2 mW absolute for the three-count signal, scaled by elapsed hours). The near-zero case includes the one-count deadband. A biased or railed CT is detected, whereas a disconnected CT sitting at midscale is electrically indistinguishable from no load; no minimum current is required.

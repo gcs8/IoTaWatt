@@ -84,7 +84,9 @@ uint32_t integrator::ioFailed(bool nonFinite, bool alreadyLogged){
 
 // Fail before opening a truncated path if a String allocation fails.
 static bool integrationPath(String& path, const char* name){
-#ifdef IOTAWATT_XFER
+#ifdef IOTAWATT_LAB
+    if(strchr(name, '/') || strchr(name, '\\')) return false;
+#elif defined(IOTAWATT_XFER)
     if(Xfer::imported && (strchr(name, '/') || strchr(name, '\\'))) return false;
 #endif
     return path.concat(INT_DIRECTORY_F) && path.concat(name) && path.concat(F(".log"));

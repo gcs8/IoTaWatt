@@ -217,7 +217,9 @@ inline IotaLogRecord statRecord;
 inline uint64_t  spiSkips = 0, sampleSkips = 0;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;
 inline uint32_t  programStartTime = 0, wifiConnectTime = 0;
+#ifndef IOTAWATT_HOST_HISTORY
 inline bool      RTCrunning = true;
+#endif
 inline bool      RTClowBat = false, localAccess = false;
 inline uint8_t*  adminH1 = nullptr;
 inline uint8_t*  userH1 = nullptr;
@@ -226,7 +228,9 @@ inline ScriptSet* outputs = new ScriptSet();
 // ---- hooks the handlers call (recorded) ----
 inline bool hostAuthResult = true;
 inline std::vector<uint32_t> hostWDTFeeds;        // B147: dataLogWDTFeed() calls during uploads (the real
+#ifndef IOTAWATT_HOST_HISTORY
 inline void dataLogWDTFeed(){ hostWDTFeeds.push_back(hostMillis); }   // one is dataLog.cpp's, tested there)
+#endif
 #ifndef IOTAWATT_HOST_AUTH                         // these come from the real auth.cpp in its own tests
 inline int hostSavedPwds = 0;
 inline bool authSavePwds() { hostSavedPwds++; return !SD.failCreate; }
@@ -290,6 +294,8 @@ class PVoutput_uploader {
   void getStatusJson(JsonObject& s) { s["id"] = "PVoutput"; s["status"] = "stopped"; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
+#ifndef IOTAWATT_HOST_HISTORY
 inline unsigned hostReadMs = 0;
 inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open
 inline uint32_t logFirstKey() { return Current_log.firstKey(); }
+#endif

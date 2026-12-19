@@ -5,6 +5,10 @@
 #include "serviceBlock.h"
 #include <bearssl/bearssl_hash.h>
 #endif
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+bool Lab::scratch;
+#endif
 namespace Xfer {
 constexpr uint32_t Record = 256, Sector = 512, MaxBody = 8u * 1024 * 1024;
 static_assert(sizeof(IotaLogRecord) == Record, "check transfer alignment");
@@ -57,7 +61,17 @@ bool boot(){
   const bool ok = readSelector();
   if(!ok && !selectorError) log("SD mount blocked: invalid or unreadable " IMPORT_DIR "/active");
   selectorError = !ok;
+#ifdef IOTAWATT_LAB
+  Lab::scratch = false;
+  if(!ok || (!SD.exists(LAB_DIR) && !SD.mkdir(LAB_DIR))) return false;
+  FatFile dir;
+  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
+  bool directory = dir.isDir();
+  Lab::scratch = dir.close() && directory;
+  return Lab::scratch;
+#else
   return ok;
+#endif
 }
 static bool ensureDir(){
   return SD.exists(IMPORT_DIR) || SD.mkdir(IMPORT_DIR);

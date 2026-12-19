@@ -146,6 +146,29 @@ static void disciplineRTC(uint32_t epoch, uint64_t now, bool low){
   rtcSampleMs = now;
 }
 
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+int Lab::writeRTC(bool restore, uint32_t epoch){
+  if(restore){
+    // UTCtime() may itself be the injected date. Use the policy's recent
+    // two-address observation even while the boot RTC vetoes a large step.
+    const auto& p = clocks.policy;
+    const uint64_t now = monotonicMillis();
+    if(!p.pairOffset || now - p.lastPair >= 15 * TP::minute) return 409;
+    const int64_t target = p.pairOffset + int64_t(now);
+    if(!calendar.contains(target)) return 409;
+    epoch = target / 1000;
+  }
+  if(epoch >= 4102444800u || !calendar.contains(int64_t(epoch) * 1000)) return 400;
+  if(!beginBus() || !rtc.isPCF8525() || !rtc.adjust(DateTime(epoch))) return 503;
+  bool low = false, switched = false;
+  uint32_t check;
+  if(!rtc.readTime(check, low, switched) || check < epoch || check - epoch > 1) return 503;
+  Boot::setRtcLow(false);
+  return 200; // handler restarts before another timeSync can trim the RTC
+}
+#endif
+
 static void checkLogs(uint64_t now){
   auto& p = clocks.policy;
   bool wasAhead = p.status.ahead;
