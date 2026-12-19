@@ -81,7 +81,27 @@ public:
 #ifdef IOTAWATT_BENCH
   void benchArgs(const String& args){ _currentVersion = 1; _parseArguments(args); }
 #endif
-  bool streamHeader(String& header, const char* type){
+  // The hook runs after the core clears collected headers and sets the URI,
+  // but before it initializes the method, body, and response framing.
+  void beginEdit(){
+    _currentMethod = HTTP_POST;
+    _keepAlive = false;
+    _contentLength = CONTENT_LENGTH_NOT_SET;
+    _currentUpload.reset();
+  }
+  bool editHeader(const String& name, const String& value){
+    return !_collectHeader(name.c_str(), value.c_str()) || header(name) == value;
+  }
+  bool allocateUpload(){
+    _currentUpload.reset(new (std::nothrow) HTTPUpload());
+    return bool(_currentUpload);
+  }
+  bool streamHeader(String& header, const char* type, size_t length){
+    if(length != CONTENT_LENGTH_UNKNOWN){
+      setContentLength(length);
+      _prepareHeader(header, 200, type, length);
+      return false;
+    }
     if(!_currentVersion){ // close-delimited, without changing the server's keep-alive flag
       header = F("HTTP/1.0 200 OK\r\nContent-Type: ");
       header += FPSTR(type);

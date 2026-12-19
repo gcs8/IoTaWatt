@@ -557,11 +557,15 @@ webHeaders webPeekHeaders(const char* block, size_t len){
         // it was just sent (a browser then shows "connection reset" instead of asking for the password).
         // Only what is already here: nothing more of the body is waited for.
 
-void webCloseRefused(WiFiClient& client){
+static void drainReceived(WiFiClient& client){
   uint8_t drop[128];
   for(int i = 0; i < 64 && client.available() > 0; i++){  // at most 8 KB: a few packets
     if(client.read(drop, sizeof drop) <= 0) break;
   }
+}
+
+void webCloseRefused(WiFiClient& client){
+  drainReceived(client);
   client.stop();
 }
 
@@ -601,6 +605,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
 #include "xfer.h"
 #endif
 #ifdef CORE_3_0
+static void editRequest(WiFiClient& client);
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
   authRequestReset();                                   // a new request: nothing of the last one carries over
@@ -622,6 +627,10 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
     return ESP8266WebServer::CLIENT_MUST_STOP;
   }
 #endif
+  if(method == F("POST") && url == F("/edit")){
+    editRequest(*client);
+    return ESP8266WebServer::CLIENT_MUST_STOP;
+  }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
                                         (uint32_t)client->remoteIP(), headerLength);
@@ -672,6 +681,44 @@ static bool protectedSettings(const String& lower){
 #endif
   return lower.startsWith(F("/iotawatt/auth.")) || lower.startsWith(F("/iotawatt/config.")) ||
          lower.startsWith(F("/iotawatt/trust.")) || lower.startsWith(F("/iotawatt/update."));
+}
+
+static void transferLimit(int code){
+  server.send(code, txtPlain_P, F("Transfer limit. Use /xfer/ on the xfer build for bulk imports."));
+}
+
+// Keep Content-Length (including Safari's partial message tail) so a cut
+// connection is detectable even on HTTP/1.0. No chunk terminator or forced
+// close on success. Scanning to the next newline spends the same budget.
+static void streamFile(File& file, const char* type, int32_t relPos = 0){
+  WebStream out(millis(), 10000);
+  uint32_t size = file.size();
+  uint32_t pos = relPos < 0 ? size - MIN(size, 0U - uint32_t(relPos)) : MIN(size, uint32_t(relPos));
+  if(file.position() != pos && !file.seek(pos)) return unavailable();
+  if(pos){
+    while(pos < size){
+      if(out.expired()) return transferLimit(503);
+      int ch = file.read();
+      if(ch < 0) return unavailable();
+      ++pos;
+      if(ch == '\n') break;
+      if(!(pos % 512)) yield();
+    }
+  }
+  if(out.expired()) return transferLimit(503);
+  if(!out.begin(type, true, size-pos)) return;
+  while(pos < size){
+    if(out.expired()){ out.abort(true); return; }
+    size_t n = MIN(out.payloadCap(), size-pos);
+    if(file.read(out.payloadBuf(), n) != int(n)){ out.abort(); return; }
+    if(!out.sendPayload(n)) return;
+    pos += n;
+    yield();
+  }
+}
+
+void sendMsgFile(File& file, int32_t relPos){
+  streamFile(file, txtPlain_P, relPos);
 }
 
 bool loadFromSdCard(String path){
@@ -796,10 +843,9 @@ bool loadFromSdCard(String path){
   }
 
   else {
-    size_t sent = server.streamFile(dataFile, dataType);
-    if ( sent != dataFile.size()) {
-      Serial.printf_P(PSTR("Server: sent less data than expected. file %s, sent %u, expected %u\r\n"), dataFile.name(), unsigned(sent), unsigned(dataFile.size()));
-    }
+    if(path.endsWith(F(".gz")) && dataType != F("application/octet-stream"))
+      server.sendHeader(F("Content-Encoding"), F("gzip"));
+    streamFile(dataFile, dataType.c_str());
   }
   dataFile.close();
   return true;
@@ -849,6 +895,175 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
+#ifdef CORE_3_0
+// The core's _uploadReadByte waits forever between two bytes, even when
+// the last WRITE callback checked a deadline. Own POST /edit from the
+// request hook. Files and config each send a single named multipart file.
+// Keep PUT, DELETE and the separate firmware updater on the core parser.
+class EditRequest {
+  static constexpr uint32_t maxBytes = 1024*1024;
+  WiFiClient& client;
+  const uint32_t start = millis();
+  uint32_t left = 4096; // total request headers, then remaining Content-Length
+  int error = 400;
+
+  // Reserve the last 300 ms for the reply (header/body) and TCP close.
+  bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
+  size_t ready(){
+    while(!expired()){
+      size_t n = client.peekAvailable();
+      if(n) return MIN(n, left);
+      if(!client.connected()) return 0;
+      yield();
+    }
+    error = 503;
+    return 0;
+  }
+
+  bool line(String& text){
+    text.remove(0);
+    while(left){
+      size_t n = ready();
+      if(!n) return false;
+      const char* p = client.peekBuffer();
+      auto end = static_cast<const char*>(memchr(p, '\n', n));
+      if(end) n = end-p+1;
+      if(text.length()+n > 1024 || memchr(p, 0, n) || !text.concat(p,n)) return false;
+      client.peekConsume(n);
+      left -= n;
+      if(end){
+        if(text.length()<2 || text[text.length()-2]!='\r') return false;
+        text.remove(text.length()-2);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Keep a possible split delimiter in the upload buffer. Only publish
+  // after the closing boundary, never on a disconnect or a second part.
+  bool receive(HTTPUpload& u, const String& marker){
+    const size_t keep = marker.length()+4; // -- and optional CRLF
+    while(left){
+      size_t n = ready();
+      if(!n) return false;
+      n = MIN(n, sizeof u.buf-u.currentSize);
+      memcpy(u.buf+u.currentSize, client.peekBuffer(), n);
+      client.peekConsume(n);
+      left -= n;
+      u.currentSize += n;
+      if(left && u.currentSize < sizeof u.buf) continue;
+      size_t bytes = u.currentSize;
+      if(!left){
+        if(bytes >= 2 && u.buf[bytes-2]=='\r' && u.buf[bytes-1]=='\n') bytes -= 2;
+        if(bytes < keep-2 || u.buf[bytes-1]!='-' || u.buf[bytes-2]!='-') return false;
+        bytes -= keep-2;
+        if(memcmp(u.buf+bytes, marker.c_str(), marker.length())) return false;
+      } else bytes -= keep;
+      for(size_t i=0; i<bytes; ++i){
+        if(u.buf[i]=='\r' && !memcmp(u.buf+i, marker.c_str(), marker.length())) return false;
+      }
+      if(expired()) return false;
+      if(bytes > maxBytes-u.totalSize){ error = 413; return false; }
+      u.status = UPLOAD_FILE_WRITE;
+      u.currentSize = bytes;
+      handleFileUpload();
+      if(!uploadAccepted || uploadFailed) return false;
+      u.totalSize += bytes;
+      if(left) memmove(u.buf, u.buf+bytes, keep);
+      u.currentSize = left ? keep : 0;
+      yield();
+    }
+    return !expired();
+  }
+
+  void refuse(){
+    if(expired() || error == 503) return transferLimit(503);
+    if(error == 413) return transferLimit(413);
+    returnFail(F("Expected one multipart file"), 400);
+  }
+
+public:
+  explicit EditRequest(WiFiClient& c): client(c) {}
+  void run(){
+    server.beginEdit();
+    if(!hasSD) return unavailable();
+    String text, boundary;
+    uint32_t length = 0;
+    bool haveLength = false;
+    while(true){
+      if(!line(text)) return refuse();
+      if(!text.length()) break;
+      int colon = text.indexOf(':');
+      if(colon <= 0) return refuse();
+      String name = text.substring(0,colon), value = text.substring(colon+1);
+      if(name.length()+value.length()+1 != text.length()) return unavailable();
+      value.trim();
+      if(!server.editHeader(name,value)) return unavailable();
+      if(name.equalsIgnoreCase(F("Transfer-Encoding"))) return refuse();
+      if(name.equalsIgnoreCase(F("Content-Length"))){
+        if(haveLength || !value.length()) return refuse();
+        haveLength = true;
+        for(unsigned i=0; i<value.length(); ++i){
+          char c = value[i];
+          if(c<'0' || c>'9') return refuse();
+          if(length <= maxBytes+4096) length = length*10 + c-'0';
+        }
+      } else if(name.equalsIgnoreCase(F("Content-Type"))){
+        int at = value.indexOf(F("boundary="));
+        if(at >= 0 && value.startsWith(F("multipart/form-data;"))){
+          boundary = value.substring(at+9);
+          if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
+            boundary = boundary.substring(1,boundary.length()-1);
+        }
+      }
+    }
+    if(!authenticate(authAdmin) || !requestConfirmed()) return;
+    if(length > maxBytes+4096) return transferLimit(413);
+    if(!length || !boundary.length() || boundary.length()>70) return refuse();
+    left = length;
+    String marker = String(F("\r\n--")) + boundary;
+    if(marker.length()!=boundary.length()+4 || !line(text) || text != marker.substring(2)) return refuse();
+    if(!line(text) || strncasecmp_P(text.c_str(), PSTR("Content-Disposition:"),20)) return refuse();
+    int at = text.indexOf(F("filename=\""));
+    if(at < 0 || !text.endsWith(F("\"")) || unsigned(at)+11 >= text.length()) return refuse();
+    if(webGuardRefuse(webHeavy,false)) return;
+    if(!server.allocateUpload()) return unavailable();
+    HTTPUpload& u = server.upload();
+    u.filename = text.substring(at+10,text.length()-1);
+    if(u.filename.length()+at+11 != text.length()) return unavailable();
+    if(u.filename.indexOf('"') != -1) return refuse();
+    do {
+      if(!line(text) || length-left>4096) return refuse();
+    } while(text.length());
+    if(left < marker.length()+2 || expired()) return refuse();
+    if(left > maxBytes+marker.length()+4) return transferLimit(413);
+    u.status = UPLOAD_FILE_START;
+    handleFileUpload();
+    if(!uploadAccepted){ handleUploadDone(); return; }
+    if(!receive(u,marker)){
+      bool answer = uploadAccepted;
+      bool failed = uploadFailed;
+      u.status = UPLOAD_FILE_ABORTED;
+      handleFileUpload();
+      if(!answer) return;
+      if(failed) return returnFail(F("Upload write failed"));
+      return refuse();
+    }
+    u.status = UPLOAD_FILE_END;
+    handleFileUpload();
+    handleUploadDone();
+  }
+};
+
+static void editRequest(WiFiClient& client){
+  client.setTimeout(100);
+  EditRequest(client).run();
+  drainReceived(client);
+  client.stop(100);
+}
+#endif
+
 static void finishConfigUpload(Settings::Slots& slots){
   ConfigFile parsed;
   if(slots.length() && (!slots.finish() || !parsed.open(slots.staging(),slots.length()))){
@@ -888,12 +1103,12 @@ static void finishConfigUpload(Settings::Slots& slots){
 // Shared between handleFileUpload() and handleUpdateUpload(); ESP8266WebServer
 // services one request at a time, and both close any open handle at UPLOAD_FILE_START.
 static File uploadFile;
+static std::unique_ptr<Settings::Slots> pendingConfig;
 
 void handleFileUpload(){
   trace(T_WEB, 11);
-  static std::unique_ptr<Settings::Slots> pendingConfig;
-  static String partPath;
   HTTPUpload& upload = server.upload();
+  String& partPath = upload.name; // unused form field name, owned for this file
   trace(T_WEB, 11, upload.status);
   if(upload.status == UPLOAD_FILE_START){
     if(pendingConfig) pendingConfig->abandon();
@@ -905,6 +1120,7 @@ void handleFileUpload(){
   }
   if(upload.filename.startsWith(F("/esp_spiffs/"))){
     handleSpiffsUpload();
+    if(upload.status == UPLOAD_FILE_ABORTED) uploadAccepted = uploadFailed = uploadStarted = false;
     return;
   }
   
@@ -943,6 +1159,7 @@ void handleFileUpload(){
       return;
     }
     partPath = upload.filename + F(".part");
+    if(partPath.length() != upload.filename.length()+5) return unavailable();
     if(!sdRemove(partPath)) return returnFail(F("Unsafe SD delete"), 409);
     if( ! (uploadFile = SD.open(partPath.c_str(), FILE_WRITE))){
       server.send(500, txtPlain_P, F("Couldn't create the file."));
@@ -1463,6 +1680,17 @@ public:
   void single(int32_t v){ startSingle(); value(v); }
   void single(uint64_t v, bool counter = false){ startSingle(counter); value(v); }
   void single(double v){ startSingle(); value(v); }
+  // Keep fractional seconds even after months of uptime. Rounding a large
+  // counter through the float formatter can look like a reset to Prometheus.
+  struct SecondsCounter { uint64_t us; };
+  void single(SecondsCounter v){
+    startSingle(true);
+    write(' ');
+    scalar(v.us / 1000000);
+    ArduinoJson::detail::TextFormatter<StatusStream&> json(*this);
+    json.writeDecimals(v.us % 1000000, 6);
+    write('\n');
+  }
   void logs(PGM_P id, PGM_P help, uint32_t current, uint32_t history){
     family(id, help);
     labels(PSTR("{log=\"Current\"}")); value(uint64_t(current));
@@ -1526,6 +1754,8 @@ static void handleMetrics(){
   X("samples_per_cycle", "Samples per cycle.", samplesPerCycle) \
   X("sample_rate_hertz", "AC cycles per second.", cycleSampleRate) \
   X("line_frequency_hertz", "Line frequency.", frequency) \
+  X("loop_gap_max_seconds", "Max loop gap over the last 150-300 s.", samplerHealth.recentGapMs() / 1000.0) \
+  X("sampling_seconds_total", "Time spent sampling since boot.", MetricsStream::SecondsCounter{samplerHealth.sampleUs}) \
   X("sample_attempts_total", "Channel visits.", sampleAttempts, true) \
   X("sample_skips_total", "Skipped samples.", sampleSkips, true) \
   X("spi_skips_total", "Skipped SPI ops.", spiSkips, true) \
@@ -1595,6 +1825,8 @@ void handleStatus(){
     out.field(F("spi_skips"), spiSkips);
     out.field(F("sample_skips"), sampleSkips);
     out.field(F("sample_attempts"), sampleAttempts);
+    out.field(F("max_loop_gap_ms"), samplerHealth.maxLoopGapMs);
+    out.field(F("sampling_duty"), samplerHealth.duty());
     trace(T_WEB,14);
     out.field(F("starttime"), programStartTime);
     trace(T_WEB,14);
@@ -2001,44 +2233,24 @@ void handleGetFeedData(){
   return;
 }
 
-// Had to roll our own streamFile function so we can set the actual partial
-// file length rather than the total file length.  Safari won't work otherwise.
-// No big deal.  BTW/ This instance of Client.send is depricated in the newer
-// ESP8266WiFiClient, so probably change at some point. (Remove buffer size parameter).
-
-void sendMsgFile(File &dataFile, int32_t relPos){
-    trace(T_WEB,20);
-    uint32_t size = dataFile.size();
-    uint32_t pos = relPos < 0 ? size - MIN(size, 0U - uint32_t(relPos)) : MIN(size, uint32_t(relPos));
-    if(!dataFile.seek(pos)) return unavailable();
-    while(pos && dataFile.available()){
-      int ch = dataFile.read();
-      if(ch < 0) return unavailable();
-      if(ch == '\n') break;
-    }
-    server.setContentLength(size - dataFile.position());
-    server.send(200, txtPlain_P, "");
-    WiFiClient _client = server.client();
-#ifdef CORE_3_0
-    dataFile.sendAll(_client);                // core 3: WiFiClient::write(Stream&) is deprecated
-#else
-    _client.write(dataFile);
-#endif
-}
-
-
 void handleQuery(){
+  const uint32_t start = millis();
   // Also reached through the legacy ?download=yes alias.
   if(!hasSD || !validConfig) return unavailable();
   // Series discovery uses configuration only, even during log recovery.
   if(strcasecmp_P(server.arg(F("show")).c_str(), PSTR("series")) != 0 &&
      (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
   trace(T_WEB,50);
-  CSVquery* query = new CSVquery();
-  if( ! query->setup()){
+  std::unique_ptr<CSVquery> query(new (std::nothrow) CSVquery());
+  if(!query) return unavailable();
+  bool ready = query->setup(start);
+  if(query->rowDeadlineReached()){
+    server.sendHeader(F("Retry-After"), F("60"));
+    return server.send(503, txtPlain_P, F("Query timed out. Try a smaller range or a coarser group."));
+  }
+  if(!ready){
     trace(T_WEB,51);
     if(query->unavailable()){
-      delete query;
       return unavailable();
     }
     String response(F("{\"error\":\"invalid query. "));
@@ -2049,7 +2261,7 @@ void handleQuery(){
     trace(T_WEB,52);
     const char* type = server.hasArg(F("download")) ? PSTR("application/octet-stream") :
                        query->isJson() ? appJson_P : txtPlain_P;
-    WebStream stream;
+    WebStream stream(start, CSVquery::budgetMs);
     if(stream.begin(type)){
       bool finalized = false;
       while(true){
@@ -2057,10 +2269,12 @@ void handleQuery(){
         size_t n = query->readResult(stream.payloadBuf(), int(cap));
         if(!n) break;
         bool eof = n < cap && !query->timedOut() && !query->unavailable();
+        uint32_t sending = millis();
         if(!stream.sendPayload(n, eof)){
           finalized = true;
           break;
         }
+        query->frameTime(millis()-sending);
         if(eof){
           finalized = true;
           break;
@@ -2069,12 +2283,12 @@ void handleQuery(){
       }
       if(stream.stalled || query->timedOut() || query->unavailable()){
         stream.abort();
-        if(query->unavailable()) log("query: log read failed, transfer aborted.");
+        if(query->bufferFailed()) log("query: field buffer failed, transfer aborted.");
+        else if(query->unavailable()) log("query: log read failed, transfer aborted.");
         else log("query: time limit reached, transfer aborted.");
       } else if(!finalized) stream.finish();
     }
   }
-  delete query;
   trace(T_WEB,59);
 }
 

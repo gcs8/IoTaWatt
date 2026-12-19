@@ -36,7 +36,7 @@ void tearDown(void){}
 
 static std::string run(CSVquery& q){
   std::string out; uint8_t buf[1440]; size_t n; int guard = 0;
-  // Each buffer takes time on the device: advance millis() so the 60 s budget (B27) behaves as there.
+  // Each buffer takes time on the device: advance millis() so the 10 s budget (B27) behaves as there.
   while((n = q.readResult(buf, sizeof buf)) && guard++ < 20000){ out.append((char*)buf, n); hostMillis += 10; }
   if(guard >= 20000){
     std::string a; for(auto& kv : server.args) a += kv.first + "=" + kv.second + " ";
@@ -139,7 +139,7 @@ static void test_unsigned_continuations(void){
     CSVquery second; TEST_ASSERT_TRUE(second.setup());
     out = run(second);
     TEST_ASSERT_TRUE_MESSAGE(out.find(fmt[0] == 'c' ? "\r\n2147483655" : "[[2147483655]]") != std::string::npos, out.c_str());
-    CSVquery slow; TEST_ASSERT_TRUE(slow.setup()); hostMillis += 61000;
+    CSVquery slow; TEST_ASSERT_TRUE(slow.setup()); hostMillis += 10000;
     out = run(slow);
     TEST_ASSERT_TRUE_MESSAGE(out.find(fmt[0] == 'c' ? "Limit exceeded at 2147483655 (time limit)" : "\"limit\":2147483655,\"timeout\":true") != std::string::npos, out.c_str());
   }
@@ -186,7 +186,7 @@ static void test_time_budget(void){
     server.args = {{"select", "[time.utc.unix,Main.watts]"}, {"begin", U(T0)}, {"end", U(T0 + 86400)}, {"group", "1h"},
                    {"limit", "none"}, {"format", mode == 0 ? "csv" : "json"}, {"header", mode == 2 ? "no" : "yes"}};
     CSVquery q; TEST_ASSERT_TRUE(q.setup());
-    hostMillis += 61000;                                                   // past the 60 s budget
+    hostMillis += 10000;                                                   // at the 10 s budget
     std::string out = run(q);
     if(mode == 0) TEST_ASSERT_TRUE_MESSAGE(out.find("Limit exceeded at ") != std::string::npos && out.find(" (time limit)") != std::string::npos, out.c_str());   // the row-limit prefix clients match
     if(mode == 1){ JsonDocument d; TEST_ASSERT_FALSE(deserializeJson(d, out)); TEST_ASSERT_TRUE(d["timeout"].as<bool>()); }

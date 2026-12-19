@@ -64,9 +64,11 @@ jobs:
           # The host OTA suite signs this image with a disposable test key.
           mkdir -p .pio/build/core3
           cp "$RUNNER_TEMP/unsigned/"*-80mhz.unsigned.bin .pio/build/core3/firmware.bin
-          export IOTA_HA_CAPTURE="$RUNNER_TEMP/native.jsonl"
-          IOTA_CORE_TEST=1 pio test -e native -e native_160
-          diff -u test/ha/golden.jsonl "$IOTA_HA_CAPTURE"
+          for target in native native_160; do
+            export IOTA_HA_CAPTURE="$RUNNER_TEMP/$target.jsonl"
+            IOTA_CORE_TEST=1 pio test -e "$target" -f '*'
+            diff -u test/ha/golden.jsonl "$IOTA_HA_CAPTURE"
+          done
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7
         with:
           python-version: "3.13"  # ha-iotawattpy requires >=3.13
@@ -76,7 +78,9 @@ jobs:
           client="$RUNNER_TEMP/ha/bin/python"
           "$client" -m pip install --only-binary=:all: --require-hashes -r test/ha/requirements.txt
           "$client" -m pip check
-          "$client" -I test/ha/contract.py "$RUNNER_TEMP/native.jsonl"
+          for target in native native_160; do
+            "$client" -I test/ha/contract.py "$RUNNER_TEMP/$target.jsonl"
+          done
       - name: Report image size
         run: ls -l "$RUNNER_TEMP/unsigned/"*.bin
       - name: Save unsigned comparison set

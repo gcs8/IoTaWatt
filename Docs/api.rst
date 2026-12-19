@@ -76,6 +76,22 @@ Scripted outputs require evaluation and are not scraped. ``sample_rate_hertz``
 counts successful cycles per second, whereas ``sample_attempts_total`` also
 counts channel visits without voltage.
 
+``steadfast_loop_gap_max_seconds`` reports the max loop gap over the last 150-300 s.
+The main loop tracks the longest interval between entries in the current and
+previous 150 s buckets. A gap stays visible for 150-300 s after it ends.
+Scrapes never reset the gauge. To see the largest value scraped in the last
+hour, use ``max_over_time(steadfast_loop_gap_max_seconds[1h])``.
+
+``steadfast_sampling_seconds_total`` counts seconds spent sampling since boot,
+including unsuccessful attempts. To see the fraction of uptime spent sampling
+over the last five minutes, use:
+
+.. code-block:: text
+
+   rate(steadfast_sampling_seconds_total[5m])
+
+A high duty alone does not establish that the meter measured usable cycles.
+
 ``/status``
 ^^^^^^^^^^^
 
@@ -87,7 +103,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   commit hash), ``product`` (``Steadfast``),
   ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
   ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``, ``sample_attempts``,
-  ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
+  ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
   ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
@@ -98,6 +114,10 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   trust fields (``update_mode``, ``update_release_key``,
   ``update_persistent_unsigned``, and optional ``update_warning``,
   ``update_window``, ``update_pin``, ``update_also_release``).
+  ``max_loop_gap_ms`` is the longest interval between loop entries in
+  milliseconds since boot. ``sampling_duty``
+  is the fraction of uptime spent sampling, including unsuccessful attempts.
+  Scraping ``/metrics`` does not reset either status value.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
@@ -128,10 +148,11 @@ Key limits and protections:
 
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
-* Streamed with a 3-second per-chunk stall timeout and a 60-second soft budget.
-* Unreadable endpoint reads, missing clock/log, or safe mode tier 1 return
-  ``503`` with ``Retry-After``. Unreadable mid-stream boundaries emit ``null``
-  and abort without a final chunk after three consecutive bad groups.
+* Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.
+* Setup taking 9.8 seconds or more, unreadable endpoints, a missing clock
+  or log, and safe mode tier 1 return ``503`` with ``Retry-After``.
+  Unreadable mid-stream boundaries emit ``null`` and abort without a final
+  chunk after three consecutive bad groups.
 
 ``/feed/list.json`` and ``/feed/data.json``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

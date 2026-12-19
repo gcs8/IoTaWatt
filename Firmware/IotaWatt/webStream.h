@@ -69,6 +69,8 @@ public:
   bool stalled = false;
 
   WebStream() = default;
+  WebStream(uint32_t start, uint32_t limit): streamStart(start), streamLimit(limit) {}
+  bool expired() const { return frameBudget(millis()) == 0; }
   WebStream(const WebStream&) = delete;
   WebStream& operator=(const WebStream&) = delete;
   ~WebStream(){
@@ -88,9 +90,9 @@ public:
     return false;
   }
 
-  bool begin(const char* type, bool allowHeapFrame = true){
+  bool begin(const char* type, bool allowHeapFrame = true, size_t length = CONTENT_LENGTH_UNKNOWN){
     String header;
-    chunked = server.streamHeader(header, type);
+    chunked = server.streamHeader(header, type, length);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
     if(allowHeapFrame && ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
       heapBuf.reset(new (std::nothrow) uint8_t[heapCap]);
@@ -102,7 +104,7 @@ public:
     server.client().setNoDelay(true);
     const size_t hLen = header.length();
     const size_t overhead = chunked ? (prefixReserve + trailerReserve + 16) : 16;
-    if(heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
+    if(length == CONTENT_LENGTH_UNKNOWN && heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
       memcpy(buf, header.c_str(), hLen);
       pendingHeader = hLen;
       return true;

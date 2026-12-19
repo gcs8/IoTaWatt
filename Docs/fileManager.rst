@@ -40,6 +40,15 @@ Click **Upload** (or drop a file on the toolbar or a folder) to upload into the
 current folder. Overwriting an existing file requires confirmation. **New
 file** and **New folder** create entries in the current folder.
 
+The meter pauses sampling during legacy transfers. ``POST /edit`` accepts a
+single named multipart file with a Content-Length. The upload limit is 1 MiB
+(16 KiB for configuration). Allow 10 seconds per upload or SD file download,
+including the text preview. Oversized uploads return 413. A timeout before
+streaming returns 503. A slow download closes early if a write stalls for
+3 seconds or the total budget runs out. Check the received length before
+using a download. For bulk log imports, use ``/xfer/`` on the separate
+transfer build. That route is not available on release firmware.
+
 Protected files
 ---------------
 

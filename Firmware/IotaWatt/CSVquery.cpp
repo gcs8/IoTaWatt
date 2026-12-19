@@ -4,7 +4,6 @@
 #else
 #include "host_query_deps.h"            // host unit tests (Firmware/test/shim)
 #endif
-#include "host_xbuf.h"
 #include "CSVquery.h"
 #else
 #include "IotaWatt.h"
@@ -44,10 +43,52 @@ CSVquery::~CSVquery(){
     trace(T_CSVquery,1,3);
 }
 
-#define QUERY_TIME_BUDGET_MS 60000UL
+bool CSVquery::FieldBuffer::reserve(size_t n){
+    if(failed) return false;
+    if(n <= capacity) return true;
+    if(n > UINT16_MAX){ failed = true; return false; }
+    auto next = new (std::nothrow) char[n];
+    if(!next){ failed = true; return false; }
+    if(used) memcpy(next, data.get(), used);
+    data.reset(next);
+    capacity = n;
+    return true;
+}
+
+void CSVquery::FieldBuffer::write(const uint8_t* s, size_t n){
+    if(!reserve(used+n)) return;
+    memcpy(data.get()+used, s, n);
+    used += n;
+}
+
+void CSVquery::FieldBuffer::print(const __FlashStringHelper* s){
+    auto p = reinterpret_cast<const char*>(s);
+    size_t n = strlen_P(p);
+    if(!reserve(used+n)) return;
+    memcpy_P(data.get()+used, p, n);
+    used += n;
+}
+
+void CSVquery::FieldBuffer::printf_P(const char* format, ...){
+    if(failed) return;
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf_P(data.get()+used, capacity-used, format, args);
+    va_end(args);
+    if(n < 0){ failed = true; return; }
+    if(size_t(n) >= size_t(capacity-used)){
+        if(!reserve(used+n+1)) return;
+        va_start(args, format);
+        failed = vsnprintf_P(data.get()+used, capacity-used, format, args) != n;
+        va_end(args);
+    }
+    used += n;
+}
+
 #define QUERY_MAX_COLUMNS 64              // S33: far more than any graph or integration asks for
 
-bool CSVquery::setup(){
+bool CSVquery::setup(uint32_t start){
+    _startMs = start;
     trace(T_CSVquery,10);
 
                 // query - show=series
@@ -56,7 +97,7 @@ bool CSVquery::setup(){
         if(strcasecmp_P(server.arg(F("show")).c_str(), PSTR("series")) == 0){
             _format = formatJson;
             _query = show;
-            _startMs = millis();
+            if(!_buffer.reserve(64)){ _unavailable = true; return false; }
             _buffer.print(F("{\"series\":["));
             _output = outputs->first();
             return true;
@@ -73,6 +114,7 @@ bool CSVquery::setup(){
     }
     if( ! (parseRange() && parseGroup() && parseOptions() && parseColumns())) return false;
 
+    if(!_buffer.reserve(_header ? 64 : 24)){ _unavailable = true; return false; }
     trace(T_CSVquery,19);
     if(_header){
         _labels = true;
@@ -80,9 +122,11 @@ bool CSVquery::setup(){
         if(_format == formatJson) _buffer.printf_P(PSTR("{\"range\":[%u,%u],\"labels\":["), _begin, _end);
     } else if(_format == formatJson) _buffer.print('[');
     skipToData();
-    _oldRec = new IotaLogRecord;
-    _newRec = new IotaLogRecord;
+    _oldRec = new (std::nothrow) IotaLogRecord;
+    if(_oldRec) _newRec = new (std::nothrow) IotaLogRecord;
+    if(!_newRec){ _unavailable = true; return false; }
     _newValid = readEndpoint(_newRec, _begin);
+    if(expired()){ _timedOut = true; return false; }
     // A one-row client (notably Home Assistant) can still get a retryable
     // HTTP error. Keep both reads for readResult; never re-read after the 200.
     uint32_t end = nextGroup(_begin, _groupUnits, _groupMult);
@@ -99,7 +143,6 @@ bool CSVquery::setup(){
         _prefetched = true;
     }
     trace(T_CSVquery,20);
-    _startMs = millis(); // endpoint prefetch precedes the response budget
     _query = select;
     return true;
 }
@@ -113,7 +156,7 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     uint32_t last = Current_log.lastKey();
     if(last && key > last) record->UNIXtime = last;
     int rc = logReadKey(record);
-    if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey()){
+    if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey() && !expired()){
         record->UNIXtime = logFirstKey();
         rc = logReadKey(record);
     }
@@ -280,7 +323,8 @@ bool CSVquery::parseColumns(){
             _failReason = F("Too many columns selected");
             return false;
         }
-        column* col = new column;
+        column* col = new (std::nothrow) column;
+        if(!col){ _unavailable = true; return false; }
         *tail = col;                                // linked before parsing, so ~CSVquery frees it on failure
         tail = &col->next;
         if( ! parseColumn(element, col)) return false;
@@ -510,7 +554,7 @@ void CSVquery::printValue(const double value, const int8_t decimals){
     while(str[--len] == '0');
     if(str[len] == '.') --len;
     str[len+1] = 0;
-    _buffer.write(str);
+    _buffer.print(str);
 }
 
 //*****************************************************************************************
@@ -536,7 +580,8 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
             int written = 0;
             while(true){
                 trace(T_CSVquery,41);
-                if(_query == show && uint32_t(millis() - _startMs) >= QUERY_TIME_BUDGET_MS){
+                if(_buffer.failed){ _unavailable = true; return 0; }
+                if((_query == show || (_field && !_labels)) && expired()){
                     _timedOut = true;
                     return written;
                 }
@@ -595,12 +640,9 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     // If at end of range, or limit reached
                     // Finish output stream and break.
 
-                    // The query runs synchronously in the main loop, which stops sampling and
-                    // the datalog; past 300 s the datalog WDT restarts the device. End a query
-                    // that runs longer than QUERY_TIME_BUDGET_MS the same way as a reached limit,
-                    // so the client gets the usual "limit" marker and can continue from there.
-
-                else if(_newRec->UNIXtime >= _end || _limit == 0 || (millis() - _startMs) > QUERY_TIME_BUDGET_MS){
+                    // Leave room for a final frame. A peer can stall even on
+                    // the continuation marker; WebStream enforces the hard cap.
+                else if(_newRec->UNIXtime >= _end || _limit == 0 || rowDeadlineReached()){
                     trace(T_CSVquery,45);
                     bool timeUp = _newRec->UNIXtime < _end && _limit != 0;
                     if(timeUp && _format == formatJson && ! _header){
