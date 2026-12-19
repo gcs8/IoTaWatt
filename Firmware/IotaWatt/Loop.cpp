@@ -2,6 +2,9 @@
 #include "monotonic.h"
 #include "liveLogs.h"
 #include "health.h"
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+#endif
 
 static serviceBlock* waitingForUTC;
 uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
@@ -106,6 +109,9 @@ void loop()
     waitingForUTC = pending->next;
     AddService(pending);
   }
+#ifdef IOTAWATT_LAB
+  Lab::dnsPoll();
+#endif
   const uint64_t now = monotonicMillis();
   // Arm even if the logger never wins a dispatch. No SD services before mount.
   if(!Boot::progress.logExpected && hasSD && timeValid && sampling) Boot::progress.watch(now);

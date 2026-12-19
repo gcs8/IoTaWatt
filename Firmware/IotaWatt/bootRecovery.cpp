@@ -65,6 +65,7 @@ void begin(uint8_t reason, const char* build){
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
 #ifdef IOTAWATT_LAB
+  Lab::dnsBoot();
   if(reason != Software || !known || RTC_USER_MEM[90] != __crc_val || RTC_USER_MEM[91] != previous.crc){
     Lab::setReadOnly(false);
     Lab::setRtcInjected(true); // unknown provenance: require a new pair, never trust a power cycle

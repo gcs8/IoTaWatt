@@ -20,6 +20,9 @@
 #include "sdDelete.h"
 #include "updateImage.h"
 #include "webStream.h"
+#ifdef IOTAWATT_LAB
+#include "labDns.h"
+#endif
 
 
 /*
@@ -1879,7 +1882,16 @@ void handleStatus(){
     out.field(F("lab_scratch"), hasSD && Lab::scratch);
     out.field(F("lab_sdro"), Lab::readOnly());
     out.field(F("lab_rtc_injected"), Lab::rtcInjected());
+    const auto remaining = Lab::dnsPoll();
+    out.field(F("lab_dns_override"), remaining != 0);
+    if(remaining) out.field(F("lab_dns_remaining_s"), remaining);
+    out.field(F("lab_dns_interrupted"), Lab::lease.interrupted);
+#ifdef IOTAWATT_LAB_INFLUX
+    out.field(F("lab_uploaders_suppressed"), !remaining);
+    out.field(F("lab_dns_probe"), true);
+#else
     out.field(F("lab_uploaders_suppressed"), true);
+#endif
 #endif
 #endif
     const auto health = logHealth();
@@ -1989,6 +2001,9 @@ void handleStatus(){
       Uploader* uploader = get_uploader_instance(*name);
       if(uploader && !emit(uploader)) return;
     }
+#if defined(IOTAWATT_LAB) && defined(IOTAWATT_LAB_INFLUX)
+    if(Lab::probe && !emit(Lab::probe)) return;
+#endif
     if(PVoutput && !emit(PVoutput)) return;
     out.close(']');
   }
@@ -2091,6 +2106,22 @@ static void handleLabCommand(){
     return returnFail(F("Confirmed admin login required"), 403);
   if(!hasSD || !Lab::scratch) return returnFail(F("Scratch logs required"), 409);
   const String& action = server.arg(F("lab"));
+  if(action == F("dnsrestore") && server.args() == 1){
+    Lab::restoreDns();
+    return returnOK();
+  }
+  if(action == F("dnsset")){
+    uint32_t minutes = 30;
+    const bool timed = hasFlashArg(PSTR("minutes"));
+    const String& duration = server.arg(F("minutes"));
+    if(server.args() != (timed ? 3 : 2) ||
+       (timed && !parseUnixSeconds(duration.c_str(), duration.length(), minutes)))
+      return returnFail(F("Invalid DNS command"), 400);
+    int code = Lab::startDns(server.arg(F("ip")), minutes);
+    if(code != 200) return returnFail(F("Cannot arm lab DNS"), code);
+    return returnOK();
+  }
+  if(Lab::dnsPoll()) return returnFail(F("Restore DNS first"), 409);
   if(action == F("sdro")){
     const String& on = server.arg(F("on"));
     if(server.args() != 2 || (on != F("1") && on != F("0")))
@@ -2395,7 +2426,7 @@ static localUpdateRefusal localUpdateCheck(){
   if( ! auth(authAdmin)) return localUpdateNotLoggedIn;
   if(server.header(F("X-IotaWatt-Update")) != F("1")) return localUpdateNoHeader;
 #ifdef IOTAWATT_LAB
-  if(Lab::rtcInjected() || Lab::readOnly()) return localUpdateLabFault;
+  if(Lab::rtcInjected() || Lab::readOnly() || Lab::dnsPoll()) return localUpdateLabFault;
 #endif
   return localUpdateOK;
 }
@@ -2407,7 +2438,7 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
     case localUpdateOK: return false;
 #ifdef IOTAWATT_LAB
     case localUpdateLabFault:
-      server.send(409, txtPlain_P, F("Clear sdro and verify RTC with two NTP addresses before updating."));
+      server.send(409, txtPlain_P, F("Restore DNS, clear sdro and verify RTC with two NTP addresses before updating."));
       break;
 #endif
     case localUpdateNoAdminPassword:

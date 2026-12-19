@@ -1,6 +1,7 @@
 // One boot with a sealed import. Exercise the real selector, logger and command router.
 #define IOTAWATT_XFER
 #define IOTAWATT_LAB
+#define IOTAWATT_LAB_INFLUX
 #define IOTAWATT_HOST_HISTORY
 #define CORE_3_0
 #define IOTAWATT_HOST_WEB
@@ -22,6 +23,13 @@
 #include "dataLog.cpp"
 #include "CSVquery.cpp"
 #include "webGuard.cpp"
+constexpr int DNS_MAX_SERVERS = 2;
+#include <lwip/udp.h>
+static ip_addr_t servers[2];
+static const ip_addr_t* dns_getserver(unsigned i){ return &servers[i]; }
+static void dns_setserver(unsigned i, const ip_addr_t* ip){ servers[i] = *ip; }
+static bool ip_addr_cmp(const ip_addr_t* a, const ip_addr_t* b){ return !memcmp(a,b,sizeof *a); }
+static bool ip_addr_isany(const ip_addr_t* a){ return !(a->a | a->b | a->c | a->d); }
 #include "webServer.cpp"
 #include "webui.cpp"
 #include "historyLog.cpp"
@@ -34,7 +42,7 @@ void setUp(){}
 void tearDown(){}
 
 static uint8_t login[16]{};
-static int command(const char* action, const char* key=nullptr, const char* value=nullptr, bool confirm=true);
+static int command(const char* action, const char* key=nullptr, const char* value=nullptr, bool confirm=true, const char* minutes=nullptr);
 static void test_scratch(){
   HostSdCard card;
   SD.reset();
@@ -104,11 +112,12 @@ int Lab::writeRTC(bool restore, uint32_t epoch){
   ++rtcCalls;
   return restore || epoch == 2087942400 ? 200 : 400;
 }
-static int command(const char* action, const char* key, const char* value, bool confirm){
+static int command(const char* action, const char* key, const char* value, bool confirm, const char* minutes){
   server.reset(); webGuard = {};
   server._uri = "/command";
   server.argv["lab"] = action;
   if(key) server.argv[key] = value;
+  if(minutes) server.argv["minutes"] = minutes;
   if(confirm) server.reqHeaders["X-IotaWatt-Request"] = "1";
   handleRequest();
   return server.responses.size() == 1 ? server.responses.front().code : -1;
@@ -200,11 +209,90 @@ static void test_sector_rejection(){
   TEST_ASSERT_TRUE(Lab::rtcInjected());
 }
 
+static void drainProbe(){
+  TEST_ASSERT_EQUAL(1,hostServices.size());
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(0,sb->service(sb));
+  delete sb;
+  hostServices.clear();
+}
+
+static void test_dns_override(){
+  Boot::begin(Boot::PowerOn,"test");
+  Lab::setRtcInjected(false);
+  TEST_ASSERT_TRUE(Xfer::boot());
+  const ip_addr_t first{192,0,2,11}, second{192,0,2,22}, target{192,0,2,53}, empty{};
+  servers[0] = first; servers[1] = second;
+  auto arm = [](const char* minutes=nullptr){ return command("dnsset","ip","192.0.2.53",true,minutes); };
+  adminH1 = nullptr;
+  TEST_ASSERT_EQUAL(403,arm());
+  adminH1 = login;
+  hostAuthResult = false;
+  TEST_ASSERT_EQUAL(401,arm());
+  hostAuthResult = true;
+  TEST_ASSERT_EQUAL(403,command("dnsset","ip","192.0.2.53",false));
+  WiFi.connected = false;
+  TEST_ASSERT_EQUAL(409,arm());
+  WiFi.connected = true;
+  TEST_ASSERT_EQUAL(409,command("dnsset","ip","192.0.2.22"));
+  for(auto bad : {"0", "61", "1x", "", "4294967297"}) TEST_ASSERT_EQUAL(400,arm(bad));
+  for(auto bad : {"0.0.0.0", "256.2.3.4", "1.2.3", "1..2.3", "1.2.3.4."})
+    TEST_ASSERT_EQUAL(400,command("dnsset","ip",bad));
+  TEST_ASSERT_TRUE(ip_addr_cmp(&first,&servers[0])); TEST_ASSERT_TRUE(ip_addr_cmp(&second,&servers[1]));
+  TEST_ASSERT_TRUE(hostServices.empty());
+  hostMillis = UINT32_MAX - 500;
+  TEST_ASSERT_EQUAL(200,arm());
+  refusedUpdates();
+  TEST_ASSERT_EQUAL(409,command("sdro","on","1"));
+  TEST_ASSERT_EQUAL(409,arm("60"));
+  TEST_ASSERT_EQUAL(403,command("dnsrestore",nullptr,nullptr,false));
+  server.reset(); handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"lab_dns_override\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("\"lab_dns_remaining_s\":1800") != std::string::npos);
+  TEST_ASSERT_TRUE(ip_addr_cmp(&target,&servers[0])); TEST_ASSERT_TRUE(ip_addr_cmp(&target,&servers[1]));
+  hostHttpReplies.push_back({0,""});
+  auto sb = hostServices.back();
+  for(int i=0;i<5 && hostHttpLog.empty();++i) sb->service(sb);
+  TEST_ASSERT_EQUAL(1,hostHttpLog.size());
+  TEST_ASSERT_TRUE(hostHttpLog.back().url.find(".invalid:8086/query") != std::string::npos);
+  TEST_ASSERT_EQUAL(1,hostHttpHeld);
+  servers[1] = first; // DHCP replaced the secondary during a pending lookup
+  hostMillis += 1799999;
+  TEST_ASSERT_EQUAL(1,Lab::dnsPoll());
+  TEST_ASSERT_TRUE(ip_addr_cmp(&target,&servers[1]));
+  server.reset(); handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"lab_dns_interrupted\":true") != std::string::npos);
+  ++hostMillis;
+  TEST_ASSERT_EQUAL(0,Lab::dnsPoll()); // no HTTP client to trigger expiry
+  TEST_ASSERT_TRUE(ip_addr_cmp(&first,&servers[0])); TEST_ASSERT_TRUE(ip_addr_cmp(&second,&servers[1]));
+  TEST_ASSERT_EQUAL(0,hostHttpHeld);
+  drainProbe();
+  servers[1] = empty;
+  TEST_ASSERT_EQUAL(200,arm("60"));
+  TEST_ASSERT_EQUAL(3600,Lab::dnsPoll());
+  TEST_ASSERT_EQUAL(200,command("dnsrestore"));
+  TEST_ASSERT_TRUE(ip_addr_cmp(&first,&servers[0])); TEST_ASSERT_TRUE(ip_addr_cmp(&empty,&servers[1]));
+  drainProbe();
+  TEST_ASSERT_EQUAL(200,arm());
+  // Discard the host scheduler as the device does on reboot, without restoring DNS.
+  Lab::probe->end();
+  drainProbe();
+  Boot::begin(Boot::Software,"test");
+  servers[0] = second; servers[1] = first; // new boot's DHCP, not the previous snapshot
+  TEST_ASSERT_EQUAL(0,Lab::dnsPoll());
+  TEST_ASSERT_EQUAL(200,command("dnsrestore"));
+  TEST_ASSERT_TRUE(ip_addr_cmp(&second,&servers[0])); TEST_ASSERT_TRUE(ip_addr_cmp(&first,&servers[1]));
+  server.reset(); handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"lab_dns_override\":false") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("lab_dns_remaining_s") == std::string::npos);
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
   RUN_TEST(test_interlocks);
   RUN_TEST(test_no_transfer);
   RUN_TEST(test_sector_rejection);
+  RUN_TEST(test_dns_override);
   return UNITY_END();
 }
