@@ -23,9 +23,11 @@
 
 #define PRINT(txt,val) Serial.print(txt); Serial.print(val);      // Quick debug aids
 #define PRINTL(txt,val) Serial.print(txt); Serial.println(val);
-#define MIN(a,b) ((a<b)?a:b)
-#define MAX(a,b) ((a>b)?a:b)
-#define RANGE(x,min,max) (x<=min?min:(x>=max?max:x))
+// Arguments are grouped so expressions (e.g. a ?: operand) compare as written,
+// matching the native test shim (test/shim/host_iotawatt.h).
+#define MIN(a,b) (((a)<(b))?(a):(b))
+#define MAX(a,b) (((a)>(b))?(a):(b))
+#define RANGE(x,min,max) ((x)<=(min)?(min):((x)>=(max)?(max):(x)))
 
 #include <Arduino.h>
 #include <time.h>

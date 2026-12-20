@@ -590,7 +590,7 @@ static uint32_t fallbackGen = 0;
 // settles a stage: its publication never completed there.
 static uint32_t maxSeen(const AuthMirror::Pair& mirror, uint32_t sdGen, bool settled){
   authSeen = MAX(authSeen, MAX(sdGen, mirror.generation()));
-  return MAX(authSeen, settled ? 0 : mirror.stagedGeneration());
+  return settled ? authSeen : MAX(authSeen, mirror.stagedGeneration());
 }
 
 // The newest record is unavailable: never report success or a fallback.
@@ -628,7 +628,12 @@ static authLoad recheckSD(){
 static authLoad readPasswords(bool card){
   AuthMirror::Pair mirror;
   // An unread sector could be the newest one, even with no marker.
-  if(mirror.readError()) return sdUnreadable() ? authLogged : authFlashUnreadable;
+  // A verified slot still counts when its peer cannot be read: never let a
+  // later attempt install anything older than what was already verified.
+  if(mirror.readError()){
+    authSeen = MAX(authSeen, mirror.generation());
+    return sdUnreadable() ? authLogged : authFlashUnreadable;
+  }
   const uint32_t flashGen = mirror.generation();
   // Losing the mount during an SD retry cannot establish a fresh unit.
   if(!card && !flashGen && sdUnreadable()) return authLogged;
@@ -745,7 +750,7 @@ static void authClearMarker(){
   if(cleared) log("Auth: configured marker cleared from the serial console.");
   else log("Auth: could not clear the configured marker.");
   Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
-  authSeen = 0;                                 // physical recovery forgets earlier records
+  if(cleared) authSeen = 0;                     // only a completed physical recovery forgets earlier records
   authLogged = authLoaded;                      // re-evaluate and log afresh
   if(hasSD) authLoadPwds();
   else { authUnavailable = false; authNoCard(); }

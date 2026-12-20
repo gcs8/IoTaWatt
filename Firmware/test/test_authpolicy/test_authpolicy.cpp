@@ -972,6 +972,43 @@ static void test_unreadable_mirror_slot(){
   TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
 }
 
+// Astra review of 2ce16a29: a verified slot still sets the floor when its
+// peer read fails, so a later attempt can never install anything older.
+static void test_partial_mirror_read_keeps_floor(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  uint32_t g; int keep;
+  { AuthMirror::Pair p; g = p.generation(); keep = p.newest(); }
+  TEST_ASSERT_TRUE(g > 0);
+  hostFlashFailRead = keep == 0 ? AuthMirror::B : AuthMirror::A;
+  auto first = boot();
+  hostFlashFailRead = 0;
+  TEST_ASSERT_EQUAL_STRING("locked",first.c_str());
+  TEST_ASSERT_EQUAL_UINT(g,authSeen);
+  hostMillis += 5000;                           // the read recovers: the retry self-heals
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
+}
+
+// Only a completed physical recovery forgets earlier generations.
+static void test_failed_console_clear_keeps_floor(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds()); setPw(-1);
+  uint32_t g = AuthMirror::Pair().generation();
+  hasSD = false; authSeen = g;
+  hostFlashFailRead = AuthMirror::A;            // clear() cannot read slot A
+  Serial.input = "auth clear\n"; authConsole();
+  bool marker = AuthMarker::isSet();
+  uint32_t seen = authSeen;
+  hostFlashFailRead = 0;
+  hostMillis += 5000;                           // cardless retry reloads the flash copy
+  unsigned next = dispatchRetry();
+  std::string after = outcome();
+  hasSD = true;
+  TEST_ASSERT_TRUE(marker);
+  TEST_ASSERT_EQUAL_UINT(g,seen);
+  TEST_ASSERT_EQUAL_UINT(0,next);
+  TEST_ASSERT_EQUAL_STRING("P1",after.c_str());
+}
+
 static void test_flash_fallback_rechecks_sd(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
@@ -1040,5 +1077,7 @@ int main(int, char**){
   RUN_TEST(test_newer_unparseable_flash);
   RUN_TEST(test_unreadable_mirror_slot);
   RUN_TEST(test_flash_fallback_rechecks_sd);
+  RUN_TEST(test_partial_mirror_read_keeps_floor);
+  RUN_TEST(test_failed_console_clear_keeps_floor);
   return UNITY_END();
 }
