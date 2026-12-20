@@ -133,13 +133,14 @@ static std::string outcome(){
   for(int i=0; i<4; ++i) if(bin2hex(adminH1, 16) == h1(i)) return open ? std::string("OPEN-WITH-") + names[i] : names[i];
   return "unknown";
 }
-static std::string boot(){ authUnavailable = false; authLogged = authLoaded; hostLog.clear(); authLoadPwds(); return outcome(); }
+// A reboot: RAM state, including the generation seen since boot, is gone.
+static std::string boot(){ authUnavailable = false; authLogged = authLoaded; authSeen = 0; hostLog.clear(); authLoadPwds(); return outcome(); }
 static void setPw(int i){
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
   if(i >= 0 && i < 4){ adminH1 = new uint8_t[16]; hex2bin(adminH1, h1(i).c_str(), 16); }
 }
 static void legacyFile(){ File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE); f.write(h1(3).c_str()); f.close(); }
-static void fresh(){ SD.reset(); SD.mkdir("/iotawatt"); hostFlashReset(); setPw(-1); authUnavailable = false; authLogged = authLoaded; }
+static void fresh(){ SD.reset(); SD.mkdir("/iotawatt"); hostFlashReset(); setPw(-1); authUnavailable = false; authLogged = authLoaded; authSeen = 0; }
 static State classOf(Kind k){
   return k == Missing ? State::Missing : k == Empty ? State::Empty : k == Staging ? State::Staging :
          k == Valid ? State::Valid : State::Damaged;
@@ -604,7 +605,7 @@ static void test_console_clear_during_io_error(){
 static void test_console_clear_without_card(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds()); setPw(-1);
   hasSD = false; hostReadFail = true;
-  authUnavailable = false; authLogged = authLoaded;
+  authUnavailable = false; authLogged = authLoaded; authSeen = 0;
   authNoCard();
   TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   Serial.input = "auth clear\n"; authConsole();
@@ -616,19 +617,19 @@ static void test_console_clear_without_card(){
 
 // The flash copy survives a lost card, but the marker alone cannot authenticate.
 static void test_no_card_at_boot(){
-  authUnavailable = false; authLogged = authLoaded; hostLog.clear();
+  authUnavailable = false; authLogged = authLoaded; authSeen = 0; hostLog.clear();
   authNoCard();
   TEST_ASSERT_EQUAL_STRING("open", outcome().c_str());   // never configured: as main
   TEST_ASSERT_TRUE(hostLog.empty());
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
-  setPw(-1); authUnavailable = false; authLogged = authLoaded;   // reboot without the card
+  setPw(-1); authUnavailable = false; authLogged = authLoaded; authSeen = 0;   // reboot without the card
   authNoCard(); authNoCard();
   TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
   authLoadPwds();                                     // the card mounts (probeSD)
   TEST_ASSERT_EQUAL_STRING("P1", outcome().c_str());
   SD.data(A)->writeAt(20, (const uint8_t*)"!", 1);   // a later boot finds it damaged: its own log line
-  authUnavailable = false; authLogged = authLoaded; hostLog.clear();
+  authUnavailable = false; authLogged = authLoaded; authSeen = 0; hostLog.clear();
   memset(hostMirror,0,sizeof hostMirror);
   authNoCard(); authLoadPwds();
   TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
@@ -743,7 +744,7 @@ static void test_cut_during_boot_resync(){
     bool cut = false;
     try { boot(); } catch(PowerCut&){ cut = true; }
     hostFlashCut = -1;
-    authLogged = authLoaded;
+    authLogged = authLoaded; authSeen = 0;
     authNoCard();
     auto got = outcome();
     ++total;
@@ -753,6 +754,182 @@ static void test_cut_during_boot_resync(){
   printf("boot resync: %u cases, %u stale or unexpected\n",total,stale);
   TEST_ASSERT_GREATER_THAN(1,total);
   TEST_ASSERT_EQUAL_UINT(0,stale);
+}
+
+// Codex 4990780967: SD holds a CRC-valid generation 3 newer than flash
+// generation 2, but its peer slot is damaged, missing or unreadable, so
+// the pair cannot be used. The older flash policy (revoked P1 or
+// "disabled") must not be installed in its place.
+static void test_newer_card_with_lost_peer(){
+  for(int older : {0,-1}) for(int peer = 0; peer < 3; ++peer){
+    fresh(); setPw(older); TEST_ASSERT_TRUE(authSavePwds());
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));   // B: generation 3
+    TEST_ASSERT_EQUAL_UINT(2,AuthMirror::Pair().generation());
+    TEST_ASSERT_FALSE(AuthMirror::Pair().pending());
+    std::string intact(SD.data(A)->size, '\0');
+    SD.data(A)->readAt(0,(uint8_t*)&intact[0],intact.size());
+    if(peer == 0) SD.data(A)->writeAt(20,(const uint8_t*)"!",1);
+    else if(peer == 1) SD.remove(A);
+    else SD.data(A)->badSectors.insert(0);
+    auto got = boot();
+    bool admin = auth(authAdmin), metrics = auth(authOpenMetrics);
+    if(got != "locked") printf("older %s, peer %s: got %s\n", older < 0 ? "disabled" : "P1",
+                               peer == 0 ? "damaged" : peer == 1 ? "missing" : "unreadable", got.c_str());
+    TEST_ASSERT_EQUAL_STRING("locked",got.c_str());
+    TEST_ASSERT_FALSE(admin);
+    TEST_ASSERT_FALSE(metrics);
+    // Repairing the pair recovers the newer policy.
+    if(peer == 2) SD.data(A)->badSectors.clear();
+    else { auto d = SD.create(A); d->writeAt(0,(const uint8_t*)intact.data(),intact.size()); d->size = intact.size(); }
+    TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+    TEST_ASSERT_EQUAL_UINT(3,AuthMirror::Pair().generation());
+  }
+}
+
+// ---- generation invariant: save cut x boot-resync cut x follow-up boot ----------------
+// Never install a policy older than the newest generation verified on the media
+// the boot can see. The oracle parses the raw SD and flash bytes with zlib's CRC.
+static uint32_t rawGen(const uint8_t* rec, uint32_t& magic){
+  uint32_t h[4]; memcpy(h, rec, 16);
+  magic = h[0];
+  if(!h[1] || !h[2] || h[2] > 1024) return 0;
+  uLong crc = crc32(crc32(0, (const Bytef*)&h[1], 8), rec + 16, h[2]);
+  return crc == h[3] ? h[1] : 0;
+}
+static uint32_t sdGen(const char* path){
+  auto d = SD.data(path);
+  if(!d || d->size != 1040 || !d->badSectors.empty()) return 0;
+  uint8_t rec[1040]; d->readAt(0, rec, sizeof rec);
+  uint32_t magic, gen = rawGen(rec, magic);
+  return magic == Settings::AuthCommitted ? gen : 0;
+}
+// Committed and staged (complete but erased or torn magic) flash generations.
+static void flashGens(uint32_t& committed, uint32_t& staged){
+  committed = staged = 0;
+  for(auto& slot : hostMirror){
+    uint32_t magic, gen = rawGen(slot, magic);
+    if((magic & AuthMirror::Magic) != AuthMirror::Magic) continue;
+    uint32_t& to = magic == AuthMirror::Magic ? committed : staged;
+    to = MAX(to, gen);
+  }
+}
+struct SlotImage { bool present; std::string bytes; };
+static SlotImage slotImage(const char* path){
+  auto d = SD.data(path);
+  if(!d) return {false, ""};
+  std::string s(d->size, '\0'); d->readAt(0, (uint8_t*)&s[0], s.size());
+  return {true, s};
+}
+static void putImage(const char* path, const SlotImage& img){
+  SD.remove(path);
+  if(!img.present) return;
+  auto d = SD.create(path);
+  d->writeAt(0, (const uint8_t*)img.bytes.data(), img.bytes.size());
+  d->size = img.bytes.size();
+}
+
+static unsigned invPairs, invBoots, invLocks, invBad;
+// Save P2 (generation 3) over generation 2 with a flash cut at cutAt or a
+// write failure at failAt, then cut each flash step of the next card boot,
+// then boot without the card, with an SD I/O error, with each SD slot
+// damaged, missing or unreadable, and normally. Returns false once cutAt
+// is past the last flash step of the save. sdOnly writes P2 to the card
+// alone, as firmware without the mirror would (a downgrade and upgrade),
+// so flash holds no evidence of it.
+static bool invariantCase(int older, int cutAt, uint32_t failAt, const char* label, bool sdOnly = false){
+  enum Follow { Cardless, IOError, Damaged, Missing, Unreadable, Normal };
+  static const char* followNames[] = {"cardless", "SD I/O error", "damaged", "missing", "unreadable", "normal"};
+  const std::string olderName = older < 0 ? "open" : "P1";
+  fresh(); setPw(older); TEST_ASSERT_TRUE(authSavePwds());
+  setPw(1);
+  hostFlashCut = cutAt; hostFlashFailWrite = failAt;
+  bool cut = false;
+  try {
+    if(sdOnly) TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
+    else authSavePwds();
+  } catch(PowerCut&){ cut = true; }
+  hostFlashCut = -1; hostFlashFailWrite = 0;
+  if(cutAt >= 0 && !cut) return false;
+  const uint32_t truth = MAX(sdGen(A), sdGen(B));   // the newest record the save made durable
+  const SlotImage savedA = slotImage(A), savedB = slotImage(B);
+  static uint8_t savedMirror[sizeof hostMirror], savedMarker[4096], mirror[sizeof hostMirror], marker[4096];
+  memcpy(savedMirror, hostMirror, sizeof hostMirror); memcpy(savedMarker, hostFlash, 4096);
+  std::vector<std::pair<Follow,const char*>> follows = {{Cardless,nullptr}, {IOError,nullptr}};
+  for(const char* slot : {A, B}) for(Follow f : {Damaged, Missing, Unreadable}) follows.push_back({f, slot});
+  follows.push_back({Normal, nullptr});
+  for(int k = 0; ; ++k){
+    SD.reset(); SD.mkdir("/iotawatt"); putImage(A, savedA); putImage(B, savedB);
+    memcpy(hostMirror, savedMirror, sizeof hostMirror); memcpy(hostFlash, savedMarker, 4096);
+    hostFlashCut = k;
+    bool bootCut = false;
+    try { boot(); } catch(PowerCut&){ bootCut = true; }
+    hostFlashCut = -1;
+    ++invPairs;
+    memcpy(mirror, hostMirror, sizeof hostMirror); memcpy(marker, hostFlash, 4096);
+    for(auto& fu : follows){
+      memcpy(hostMirror, mirror, sizeof hostMirror); memcpy(hostFlash, marker, 4096);
+      SlotImage img = fu.second ? slotImage(fu.second) : SlotImage{};
+      if(fu.first == Damaged) SD.data(fu.second)->writeAt(20, (const uint8_t*)"!", 1);
+      if(fu.first == Missing) SD.remove(fu.second);
+      if(fu.first == Unreadable) SD.data(fu.second)->badSectors.insert(0);
+      // What this boot can verify. Only a clean, readable pair at or above
+      // the committed flash copy shows that a staged record never published.
+      uint32_t committed, staged; flashGens(committed, staged);
+      const uint32_t sd = fu.first == Cardless || fu.first == IOError ? 0 : MAX(sdGen(A), sdGen(B));
+      const bool settled = fu.first == Normal && sd >= committed;
+      const uint32_t maxSeen = MAX(MAX(sd, committed), settled ? 0 : staged);
+      std::string got;
+      if(fu.first == Cardless){
+        hasSD = false; authUnavailable = false; authLogged = authLoaded; authSeen = 0;
+        authNoCard(); got = outcome(); hasSD = true;
+      } else {
+        hostReadFail = fu.first == IOError;
+        got = boot();
+        hostReadFail = false;
+      }
+      if(fu.second) putImage(fu.second, img);
+      ++invBoots;
+      const uint32_t gen = got == "P2" ? 3 : got == olderName ? 2 : got == "locked" ? 0 : UINT32_MAX;
+      // A mirror-aware save also leaves flash evidence of what SD made durable.
+      // A card written without the mirror cannot: the documented trade-off.
+      bool ok = gen != UINT32_MAX && (!gen || (gen == maxSeen && (sdOnly || gen >= truth)));
+      if(!gen) ++invLocks;
+      if(fu.first == Normal){          // liveness: a healthy card loads and resynchronizes flash
+        AuthMirror::Pair after;
+        ok = ok && gen == truth && after.generation() == truth && !after.pending();
+      }
+      else if(maxSeen && maxSeen == committed) ok = ok && gen == committed;   // nothing newer: flash loads
+      if(!ok && ++invBad <= 10)
+        printf("older %s, save %s, boot cut %d%s, %s%s: got %s, maxSeen %u (sd %u, flash %u, staged %u), truth %u\n",
+               olderName.c_str(), label, k, bootCut ? "" : " (completed)", followNames[fu.first],
+               fu.second ? (fu.second == A ? " A" : " B") : "", got.c_str(), (unsigned)maxSeen,
+               (unsigned)sd, (unsigned)committed, (unsigned)staged, (unsigned)truth);
+    }
+    if(!bootCut) return true;
+  }
+}
+
+static void test_generation_invariant_matrix(){
+  invPairs = invBoots = invLocks = invBad = 0;
+  unsigned saves = 0;
+  for(int older : {0,-1}){              // generation 2: P1, or explicitly disabled
+    char label[32];
+    for(int k = 0; ; ++k, ++saves){
+      snprintf(label, sizeof label, "cut %d", k);
+      if(!invariantCase(older, k, 0, label)) break;
+    }
+    const std::pair<uint32_t,const char*> failures[] = {{0,"ok"}, {AuthMirror::B,"fail B"},
+      {AuthMirror::A,"fail A"}, {AuthMirror::A+16,"fail A+16"}, {AuthMirror::A+4,"fail A+4"}};
+    for(auto& f : failures){ invariantCase(older, -1, f.first, f.second); ++saves; }
+    invariantCase(older, -1, 0, "SD only", true); ++saves;
+  }
+  authLogged = authLoaded;              // release any queued retry
+  while(!hostServices.empty()) dispatchRetry();
+  printf("generation invariant: %u saves, %u save x boot-cut pairs, %u follow-up boots (%u locked), bad %u\n",
+         saves, invPairs, invBoots, invLocks, invBad);
+  TEST_ASSERT_GREATER_THAN(1000, invPairs);
+  TEST_ASSERT_EQUAL_UINT(invPairs * 9, invBoots);
+  TEST_ASSERT_EQUAL_UINT(0, invBad);
 }
 
 static void test_cardless_oom_retry(){
@@ -803,19 +980,30 @@ static void test_flash_fallback_rechecks_sd(){
   hostReadFail = false;
   TEST_ASSERT_EQUAL_STRING("P1",first.c_str());
   TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
-  // First the card is unreadable, then its temporary SD buffer cannot grow.
-  // Neither should discard working flash credentials or cancel the retry.
-  for(unsigned wait : {5000u,30000u}){
-    hostReadFail = wait == 5000;
-    String::failConcat = 0;
-    hostMillis += wait;
-    auto delay = dispatchRetry();
-    String::failConcat = -1;
-    hostReadFail = false;
-    TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
-    TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
-    TEST_ASSERT_EQUAL_UINT(1000,delay);
-  }
+  // An unreadable card verifies nothing newer: keep the working flash copy.
+  hostReadFail = true; String::failConcat = 0;
+  hostMillis += 5000;
+  auto delay = dispatchRetry();
+  hostReadFail = false; String::failConcat = -1;
+  TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  TEST_ASSERT_EQUAL_UINT(1000,delay);
+  // Generation 3 now passes its CRC but cannot be allocated. P1 is older
+  // than a verified record: lock and keep retrying rather than keep it.
+  String::failConcat = 0;
+  hostMillis += 30000;
+  delay = dispatchRetry();
+  String::failConcat = -1;
+  TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+  TEST_ASSERT_NULL(adminH1);
+  TEST_ASSERT_EQUAL_UINT(1000,delay);
+  // Even if the card then fails, the generation seen this boot still rules.
+  hostReadFail = true;
+  hostMillis += 300000;
+  delay = dispatchRetry();
+  hostReadFail = false;
+  TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+  TEST_ASSERT_EQUAL_UINT(1000,delay);
   hostMillis += 300000;
   TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
   TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
@@ -846,6 +1034,8 @@ int main(int, char**){
   RUN_TEST(test_disabled_not_revived);
   RUN_TEST(test_revoked_not_revived);
   RUN_TEST(test_cut_during_boot_resync);
+  RUN_TEST(test_newer_card_with_lost_peer);
+  RUN_TEST(test_generation_invariant_matrix);
   RUN_TEST(test_cardless_oom_retry);
   RUN_TEST(test_newer_unparseable_flash);
   RUN_TEST(test_unreadable_mirror_slot);

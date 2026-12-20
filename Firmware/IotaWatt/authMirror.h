@@ -75,6 +75,7 @@ public:
   Pair(){ for(int i : {0,1}) slots[i] = inspect(i); }
   bool readError() const { return error; }
   bool pending() const { return staged > generation(); }
+  uint32_t stagedGeneration() const { return staged; }
   int newest() const { return slots[1].generation > slots[0].generation ? 1 : 0; }
   uint32_t generation() const { return slots[newest()].generation; }
   bool read(String& text){

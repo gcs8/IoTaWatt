@@ -14,6 +14,9 @@ static bool authUnavailable = false;
 enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable,
                           authNoSD, authFlashUnreadable, authFlashFallback };
 static authLoad authLogged = authLoaded;
+// The newest committed generation verified since boot. A retry that can
+// no longer read that record must not install an older one instead.
+static uint32_t authSeen = 0;
 static bool sdUnreadable(){
   return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
 }
@@ -444,10 +447,11 @@ bool authSavePwds(bool* mirrorFailed){
   AuthMirror::Pair mirror;
   if(mirror.readError()) return false;
   uint32_t previous = slots.newest() < 0 ? 1 : slots.slot(slots.newest()).generation;
-  if(mirror.generation() > previous) previous = mirror.generation();
+  previous = MAX(previous, MAX(mirror.generation(), authSeen));
   if(previous == UINT32_MAX || !slots.begin()) return false;
   if(!slots.append((const uint8_t*)data.c_str(),data.length())){ slots.abandon(); return false; }
   if(!slots.finish() || !mirror.prepare(data,previous+1) || !slots.publish(previous)) return false;
+  authSeen = previous+1;
   authMarkConfigured();
   authSource = AuthSource::SDCard;
   authLogged = authLoaded; // retire any SD fallback retry
@@ -479,6 +483,9 @@ static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
   // A lookup error counts as a legacy file: it can only lead to a lock.
   bool legacy = file || !noLegacyPassword();
   Choice choice = Settings::decide(slots.slot(0), slots.slot(1), mirrored || AuthMarker::isSet(), legacy);
+  // Report the newest CRC-verified generation even when the pair is
+  // unusable or its payload cannot be loaded: an older copy must not win.
+  gen = MAX(slots.slot(0).generation, slots.slot(1).generation);
   // Keep evidence of a real file across subsequent lookup failures. A
   // failed lookup alone says nothing about whether a password was set.
   const authLoad lookupFailure = sdUnreadable() ? authLogged : authUnreadable;
@@ -498,9 +505,7 @@ static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
       if(authLogged == authLegacyUnreadable) return authDamaged;
       return authLogged == authSlotUnreadable ? authLost : authLoaded;
     case Choice::A: case Choice::B:
-      // Classification already verified the generation and CRC. Keep that
-      // evidence even if the second read cannot allocate the payload.
-      gen = slots.slot(choice == Choice::A ? 0 : 1).generation;
+      // decide() picks the newest valid slot, the generation reported above.
       if(!slots.read(choice == Choice::A ? 0 : 1, contents))
         return slots.ioError ? authSlotUnreadable : authDamaged;
       return authLoaded;
@@ -576,23 +581,48 @@ static authLoad installPasswords(const String& contents, bool legacy){
 
 static uint32_t fallbackGen = 0;
 
+// The one rule for choosing credentials: only a record of exactly this
+// generation may be installed. It is the newest generation verified
+// anywhere: either SD slot (even when decide() cannot use the pair or its
+// payload cannot be loaded), either flash slot, a staged flash record, or
+// an earlier attempt since boot. If that record cannot be loaded, lock
+// and retry. A readable SD pair at or above the committed flash copy
+// settles a stage: its publication never completed there.
+static uint32_t maxSeen(const AuthMirror::Pair& mirror, uint32_t sdGen, bool settled){
+  authSeen = MAX(authSeen, MAX(sdGen, mirror.generation()));
+  return MAX(authSeen, settled ? 0 : mirror.stagedGeneration());
+}
+
+// The newest record is unavailable: never report success or a fallback.
+static authLoad locked(authLoad result){
+  return result == authLoaded || result == authNoSD || result == authFlashFallback ? authFlashUnreadable : result;
+}
+
 static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t gen){
   authMarkConfigured();
+  authSeen = MAX(authSeen, gen);
   if(!mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
 }
 
-// A periodic probe is not a boot. Never reload the working flash copy
-// just because the SD read, parse or allocation failed.
+// A periodic probe is not a boot. Keep the working flash copy while it is
+// still the newest verified generation, whatever else failed.
 static authLoad recheckSD(){
   String data;
   uint32_t gen = 0;
-  if(readSD(data,gen,true) != authLoaded || gen < fallbackGen) return authFlashFallback;
+  authLoad result = readSD(data,gen,true);
   AuthMirror::Pair mirror;
-  if(mirror.readError() || gen < mirror.generation() || installPasswords(data,false) != authLoaded)
-    return authFlashFallback;
-  authSource = AuthSource::SDCard;
-  refreshMirror(mirror,data,gen);
-  return authLoaded;
+  const uint32_t newest = maxSeen(mirror,gen,result == authLoaded && gen >= mirror.generation());
+  if(!mirror.readError() && result == authLoaded && gen == newest){
+    result = installPasswords(data,false);
+    if(result == authLoaded){
+      authSource = AuthSource::SDCard;
+      refreshMirror(mirror,data,gen);
+      return authLoaded;
+    }
+  }
+  if(newest == fallbackGen) return authFlashFallback;
+  clearPasswords();
+  return locked(result);
 }
 
 static authLoad readPasswords(bool card){
@@ -606,20 +636,33 @@ static authLoad readPasswords(bool card){
   String data;
   authLoad result = card ? readSD(data,gen,flashGen != 0) :
     (AuthMarker::isSet() ? authNoSD : authLoaded);
-  // CRC-valid generations only. An allocation failure is not evidence of
-  // damage: never choose an older (possibly disabled) policy on OOM.
   if(!authRetrying() && gen && flashGen && (gen != flashGen || (result == authLoaded && !mirror.current(data,gen))))
     log("Auth: SD and flash differ (generations %u and %u).", unsigned(gen), unsigned(flashGen));
-  const bool haveSD = result == authLoaded && (gen || data.length());
-  if(haveSD && gen >= flashGen) result = installPasswords(data,!gen);
-  // A verified stage may precede OR follow SD publication. A readable
-  // SD pair settles that question. Never use an older flash fallback.
-  if(mirror.pending() && (!card || result != authLoaded || flashGen > gen))
-    return authFlashUnreadable;
-  if(flashGen > gen || (flashGen && flashGen == gen && (result == authDamaged || !haveSD))){
+  const uint32_t newest = maxSeen(mirror,gen,card && result == authLoaded && gen >= flashGen);
+  bool refused = false;
+  // Generation 0 is a legacy auth.txt, possible only with nothing newer.
+  if(result == authLoaded && gen == newest && (gen || data.length())){
+    result = installPasswords(data,!gen);
+    // Only a damaged SD payload may defer to the flash copy of it.
+    refused = result != authDamaged;
+    if(result == authLoaded){
+      authSource = AuthSource::SDCard;
+      if(!gen){
+        Settings::Slots slots(Settings::Auth);
+        if(!slots.save(data)){
+          log("Auth: using legacy credentials read-only.");
+          return authLoaded;
+        }
+        gen = slots.slot(slots.newest()).generation;
+      }
+      refreshMirror(mirror,data,gen);
+      return authLoaded;
+    }
+  }
+  if(!newest) return result;   // no record anywhere: fresh, or the SD verdict
+  if(flashGen == newest && !refused){
     String flash;
-    // A CRC-valid newer format we cannot parse is not permission to
-    // install an older SD policy. Only the SD path above parses legacy.
+    // Only the SD path above parses legacy records.
     if(!mirror.read(flash) || installPasswords(flash,false) != authLoaded) return authFlashUnreadable;
     authSource = AuthSource::Flash;
     fallbackGen = flashGen;
@@ -627,18 +670,7 @@ static authLoad readPasswords(bool card){
       log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
     return card ? authFlashFallback : authLoaded;
   }
-  if(result != authLoaded || !haveSD) return result;
-  authSource = AuthSource::SDCard;
-  if(!gen){
-    Settings::Slots slots(Settings::Auth);
-    if(!slots.save(data)){
-      log("Auth: using legacy credentials read-only.");
-      return authLoaded;
-    }
-    gen = slots.slot(slots.newest()).generation;
-  }
-  refreshMirror(mirror,data,gen);
-  return authLoaded;
+  return locked(result);
 }
 
 void authRetryAfterMount(){
@@ -713,6 +745,7 @@ static void authClearMarker(){
   if(cleared) log("Auth: configured marker cleared from the serial console.");
   else log("Auth: could not clear the configured marker.");
   Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
+  authSeen = 0;                                 // physical recovery forgets earlier records
   authLogged = authLoaded;                      // re-evaluate and log afresh
   if(hasSD) authLoadPwds();
   else { authUnavailable = false; authNoCard(); }

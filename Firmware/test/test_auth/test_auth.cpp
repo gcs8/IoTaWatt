@@ -48,7 +48,7 @@ static bool login(const String& nonce, const Login& l, authLevel level = authAdm
 }
 
 void setUp(void){
-  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
   while(authSessions){ authSession* s = authSessions; authSessions = s->next; delete s; }
   delete[] adminH1; adminH1 = new uint8_t[16];
   hex2bin(adminH1, calcH1("admin", deviceName, "secret").c_str(), 16);
@@ -488,7 +488,7 @@ static void test_wrong_size_slots_lock(){
   const uint8_t tag[4] = {0xb6, 0x57, 0x41, 0x32};
   unsigned cases = 0, failures = 0;
   for(int peer = 0; peer < 3; ++peer) for(int fault = 0; fault < 4; ++fault){
-    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
     delete[] adminH1; adminH1 = nullptr;
     if(peer == 1){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
     if(peer < 2) TEST_ASSERT_TRUE(authSavePwds());       // A: generation 2 ("disabled" or older), B: its twin
@@ -515,7 +515,7 @@ static void test_wrong_size_slots_lock(){
   printf("wrong-size slot cases: %u, not locked: %u\n", cases, failures);
   TEST_ASSERT_EQUAL_UINT(0, failures);
   for(unsigned n : {1u, 3u, 8u, 16u, 700u}) for(bool zero : {false, true}){
-    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
     SD.mkdir("/iotawatt");
     auto a = SD.create("/iotawatt/auth.a");
     if(!zero) a->writeAt(0, tag, MIN(n, 4u));

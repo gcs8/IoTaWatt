@@ -66,8 +66,11 @@ Restoring an older SD card does not roll back a newer password in flash.
 An unreadable or damaged pair of SD files is not trusted, even if one of
 them still contains an older password. The meter logs when it falls back
 to flash and rechecks the card so a newer copy can take over without a
-reboot. A damaged pair blocks edits. Back up the card, then remove both
-damaged credential files (``auth.a`` and ``auth.b``) and any stale
+reboot. The meter only ever uses the newest valid version it has seen
+since starting. If that version is on the card but cannot be loaded, for
+example because its partner file is damaged, it locks access rather than
+fall back to an older flash copy. A damaged pair blocks edits. Back up
+the card, then remove both damaged credential files (``auth.a`` and ``auth.b``) and any stale
 ``auth.txt`` with the power off. Keep the flash copy if you can log in.
 
 If power fails during a save, the meter may need the original SD card to
