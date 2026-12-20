@@ -27,6 +27,42 @@ With no admin password set, both planes are open to the network. Set an admin
 password and a separate user password under **Setup -> Passwords** (see
 :doc:`passConfig`).
 
+Read mode and metrics token
+---------------------------
+
+``POST /auth`` is an admin operation. Send the same body as the password
+page: a JSON object encoded with standard Base64, as ``text/plain``. Do not
+put passwords or tokens in a URL. With a password set, use HTTP Digest as
+``admin`` and include ``oldadmin`` (the current password) in the object.
+Base64 is not encryption. Use only a trusted network.
+
+These fields work without resending ``newadmin`` or ``newuser``:
+
+* ``readMode``: ``login`` requires a login, ``lan`` allows anonymous reads
+  on the same subnet, and ``open`` allows reads from any subnet. See
+  :doc:`passConfig` for what viewers can see. Existing password requests
+  with ``localAccess`` still choose ``lan`` or ``login``. An explicit
+  ``readMode`` takes precedence. Omitted settings stay unchanged.
+* ``metricsToken``: ``generate`` or ``rotate`` replaces the previous token
+  and returns the new token as plain text **once**. Save it immediately.
+  ``clear`` revokes it. Issuing one requires an admin password. Clearing
+  the admin password also revokes the token.
+
+For example, before encoding, a request to keep both passwords, require a
+login for reads and issue a new token looks like this:
+
+.. code-block:: json
+
+   {"oldadmin":"<current password>","readMode":"login","metricsToken":"generate"}
+
+Changes need a writable SD card. HTTP 503 ``Saved on SD only`` means the
+change is already active, but the flash copy could not be confirmed. Keep
+that card installed and retry with the **new** password if you changed it.
+Rotate again if you did not receive the token. Do not rely on the previous
+password, mode or token being replaced in flash until the save succeeds.
+If the card is unreadable at restart and a newer flash commit is pending,
+the unit locks and retries instead of using the previous settings.
+
 Data plane endpoints
 --------------------
 
@@ -48,16 +84,28 @@ to stream Prometheus text format 0.0.4. Use HTTP GET, for example:
        static_configs:
          - targets: ['meter.example:80']
 
-``true`` uses the same user access as ``/status``. No password is needed on
-an unprotected device. Prometheus does not support HTTP Digest. On a protected
-network, ``"metrics": "open"`` explicitly allows anonymous GETs to this route
-only. Anyone who can reach it can then see input names, consumption and device
-health. Do not use this mode on an untrusted network. A credential lockout
-still blocks access. Set ``false`` or remove the key to disable scraping.
-Without a card the meter cannot load the opt-in. Expect ``up == 0`` (HTTP
-503), not a zero sample: ``steadfast_sd_ok`` is always 1 on a successful
-scrape. It reports the boot mount, not write health. The meter aborts an
-unfinished stream after 15 seconds.
+With ``true``, the same read rules apply as for ``/status``. Prometheus
+cannot use HTTP Digest. Instead of opening all reads, send the token in
+``Authorization: Bearer <token>``. Add these lines under the scrape job:
+
+.. code-block:: yaml
+
+   authorization:
+     type: Bearer
+     credentials_file: /etc/prometheus/meter-token
+
+Store just the token in the file. Anyone who sees it on the network can
+reuse it, but it only authorizes ``GET /metrics``. It cannot read status,
+query history or change settings. The older ``"metrics": "open"`` option
+still allows anonymous access to metrics alone. Anyone who can reach it
+can see channel names, consumption and device health.
+
+With the SD card mounted, ``false`` or an absent ``metrics`` key disables
+scrapes. On a cardless boot the meter cannot read this key. A saved token
+or ``open`` read mode enables the diagnostic scrape under the saved read
+rules. Otherwise expect HTTP 503 after login. ``steadfast_sd_ok`` is 0
+when the meter has no mounted card. This reports the mount, not write
+health. The meter aborts an unfinished stream after 15 seconds.
 
 All families start with ``steadfast_``. HELP and TYPE describe each reading.
 ``pressure_degraded`` matches ``stats.pressure_degraded``: 0 means neither
@@ -138,7 +186,15 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``lastpost``, and optional ``message``.
 * ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
   (always ``NONE``).
-* ``passwords``. Boolean flags ``admin``, ``user``, and ``localAccess``.
+* ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
+  (true for ``lan``), plus ``readMode`` (``login``, ``lan`` or ``open``)
+  and ``authSource`` (``sd``, ``flash`` or ``none`` for no saved settings).
+  Without an admin password, this section contains only ``admin: false``.
+  With one set, only an authenticated **admin** sees the section.
+  ``/status?passwords`` alone challenges for that login. Bare and
+  mixed status requests omit the section for other callers. The source says
+  where the active settings came from, not whether the card is still present.
+  No credentials are returned.
 
 ``/query``
 ^^^^^^^^^^

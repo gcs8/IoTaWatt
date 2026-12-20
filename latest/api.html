@@ -70,6 +70,7 @@
 <li class="toctree-l1"><a class="reference internal" href="query.html">Query API</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">HTTP API for integrations</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-and-control-plane">Data plane and control plane</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#read-mode-and-metrics-token">Read mode and metrics token</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-endpoints">Data plane endpoints</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#metrics"><code class="docutils literal notranslate"><span class="pre">/metrics</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#status"><code class="docutils literal notranslate"><span class="pre">/status</span></code></a></li>
@@ -137,6 +138,38 @@ stable integration API and reject cross-site browser requests via
 password and a separate user password under <strong>Setup -&gt; Passwords</strong> (see
 <a class="reference internal" href="passConfig.html"><span class="doc">Passwords configuration</span></a>).</p>
 </section>
+<section id="read-mode-and-metrics-token">
+<h2>Read mode and metrics token<a class="headerlink" href="#read-mode-and-metrics-token" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/auth</span></code> is an admin operation. Send the same body as the password
+page: a JSON object encoded with standard Base64, as <code class="docutils literal notranslate"><span class="pre">text/plain</span></code>. Do not
+put passwords or tokens in a URL. With a password set, use HTTP Digest as
+<code class="docutils literal notranslate"><span class="pre">admin</span></code> and include <code class="docutils literal notranslate"><span class="pre">oldadmin</span></code> (the current password) in the object.
+Base64 is not encryption. Use only a trusted network.</p>
+<p>These fields work without resending <code class="docutils literal notranslate"><span class="pre">newadmin</span></code> or <code class="docutils literal notranslate"><span class="pre">newuser</span></code>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">readMode</span></code>: <code class="docutils literal notranslate"><span class="pre">login</span></code> requires a login, <code class="docutils literal notranslate"><span class="pre">lan</span></code> allows anonymous reads
+on the same subnet, and <code class="docutils literal notranslate"><span class="pre">open</span></code> allows reads from any subnet. See
+<a class="reference internal" href="passConfig.html"><span class="doc">Passwords configuration</span></a> for what viewers can see. Existing password requests
+with <code class="docutils literal notranslate"><span class="pre">localAccess</span></code> still choose <code class="docutils literal notranslate"><span class="pre">lan</span></code> or <code class="docutils literal notranslate"><span class="pre">login</span></code>. An explicit
+<code class="docutils literal notranslate"><span class="pre">readMode</span></code> takes precedence. Omitted settings stay unchanged.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">metricsToken</span></code>: <code class="docutils literal notranslate"><span class="pre">generate</span></code> or <code class="docutils literal notranslate"><span class="pre">rotate</span></code> replaces the previous token
+and returns the new token as plain text <strong>once</strong>. Save it immediately.
+<code class="docutils literal notranslate"><span class="pre">clear</span></code> revokes it. Issuing one requires an admin password. Clearing
+the admin password also revokes the token.</p></li>
+</ul>
+<p>For example, before encoding, a request to keep both passwords, require a
+login for reads and issue a new token looks like this:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span><span class="nt">"oldadmin"</span><span class="p">:</span><span class="s2">"&lt;current password&gt;"</span><span class="p">,</span><span class="nt">"readMode"</span><span class="p">:</span><span class="s2">"login"</span><span class="p">,</span><span class="nt">"metricsToken"</span><span class="p">:</span><span class="s2">"generate"</span><span class="p">}</span>
+</pre></div>
+</div>
+<p>Changes need a writable SD card. HTTP 503 <code class="docutils literal notranslate"><span class="pre">Saved</span> <span class="pre">on</span> <span class="pre">SD</span> <span class="pre">only</span></code> means the
+change is already active, but the flash copy could not be confirmed. Keep
+that card installed and retry with the <strong>new</strong> password if you changed it.
+Rotate again if you did not receive the token. Do not rely on the previous
+password, mode or token being replaced in flash until the save succeeds.
+If the card is unreadable at restart and a newer flash commit is pending,
+the unit locks and retries instead of using the previous settings.</p>
+</section>
 <section id="data-plane-endpoints">
 <h2>Data plane endpoints<a class="headerlink" href="#data-plane-endpoints" title="Link to this heading"></a></h2>
 <p>All data-plane endpoints accept <code class="docutils literal notranslate"><span class="pre">GET</span></code> requests and return JSON unless noted.</p>
@@ -153,16 +186,25 @@ to stream Prometheus text format 0.0.4. Use HTTP GET, for example:</p>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">targets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">'meter.example:80'</span><span class="p p-Indicator">]</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">true</span></code> uses the same user access as <code class="docutils literal notranslate"><span class="pre">/status</span></code>. No password is needed on
-an unprotected device. Prometheus does not support HTTP Digest. On a protected
-network, <code class="docutils literal notranslate"><span class="pre">&quot;metrics&quot;:</span> <span class="pre">&quot;open&quot;</span></code> explicitly allows anonymous GETs to this route
-only. Anyone who can reach it can then see input names, consumption and device
-health. Do not use this mode on an untrusted network. A credential lockout
-still blocks access. Set <code class="docutils literal notranslate"><span class="pre">false</span></code> or remove the key to disable scraping.
-Without a card the meter cannot load the opt-in. Expect <code class="docutils literal notranslate"><span class="pre">up</span> <span class="pre">==</span> <span class="pre">0</span></code> (HTTP
-503), not a zero sample: <code class="docutils literal notranslate"><span class="pre">steadfast_sd_ok</span></code> is always 1 on a successful
-scrape. It reports the boot mount, not write health. The meter aborts an
-unfinished stream after 15 seconds.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">true</span></code>, the same read rules apply as for <code class="docutils literal notranslate"><span class="pre">/status</span></code>. Prometheus
+cannot use HTTP Digest. Instead of opening all reads, send the token in
+<code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">Bearer</span> <span class="pre">&lt;token&gt;</span></code>. Add these lines under the scrape job:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">authorization</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Bearer</span>
+<span class="w">  </span><span class="nt">credentials_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/prometheus/meter-token</span>
+</pre></div>
+</div>
+<p>Store just the token in the file. Anyone who sees it on the network can
+reuse it, but it only authorizes <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/metrics</span></code>. It cannot read status,
+query history or change settings. The older <code class="docutils literal notranslate"><span class="pre">&quot;metrics&quot;:</span> <span class="pre">&quot;open&quot;</span></code> option
+still allows anonymous access to metrics alone. Anyone who can reach it
+can see channel names, consumption and device health.</p>
+<p>With the SD card mounted, <code class="docutils literal notranslate"><span class="pre">false</span></code> or an absent <code class="docutils literal notranslate"><span class="pre">metrics</span></code> key disables
+scrapes. On a cardless boot the meter cannot read this key. A saved token
+or <code class="docutils literal notranslate"><span class="pre">open</span></code> read mode enables the diagnostic scrape under the saved read
+rules. Otherwise expect HTTP 503 after login. <code class="docutils literal notranslate"><span class="pre">steadfast_sd_ok</span></code> is 0
+when the meter has no mounted card. This reports the mount, not write
+health. The meter aborts an unfinished stream after 15 seconds.</p>
 <p>All families start with <code class="docutils literal notranslate"><span class="pre">steadfast_</span></code>. HELP and TYPE describe each reading.
 <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> matches <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code>: 0 means neither
 restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
@@ -237,7 +279,15 @@ since startup. See <a class="reference internal" href="integrators.html"><span c
 <code class="docutils literal notranslate"><span class="pre">lastpost</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">message</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">device</span></code>. <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">timediff</span></code>, <code class="docutils literal notranslate"><span class="pre">allowdst</span></code>, and legacy <code class="docutils literal notranslate"><span class="pre">update</span></code>
 (always <code class="docutils literal notranslate"><span class="pre">NONE</span></code>).</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code>, and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code> and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>
+(true for <code class="docutils literal notranslate"><span class="pre">lan</span></code>), plus <code class="docutils literal notranslate"><span class="pre">readMode</span></code> (<code class="docutils literal notranslate"><span class="pre">login</span></code>, <code class="docutils literal notranslate"><span class="pre">lan</span></code> or <code class="docutils literal notranslate"><span class="pre">open</span></code>)
+and <code class="docutils literal notranslate"><span class="pre">authSource</span></code> (<code class="docutils literal notranslate"><span class="pre">sd</span></code>, <code class="docutils literal notranslate"><span class="pre">flash</span></code> or <code class="docutils literal notranslate"><span class="pre">none</span></code> for no saved settings).
+Without an admin password, this section contains only <code class="docutils literal notranslate"><span class="pre">admin:</span> <span class="pre">false</span></code>.
+With one set, only an authenticated <strong>admin</strong> sees the section.
+<code class="docutils literal notranslate"><span class="pre">/status?passwords</span></code> alone challenges for that login. Bare and
+mixed status requests omit the section for other callers. The source says
+where the active settings came from, not whether the card is still present.
+No credentials are returned.</p></li>
 </ul>
 </section>
 <section id="query">

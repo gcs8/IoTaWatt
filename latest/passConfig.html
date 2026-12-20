@@ -62,8 +62,8 @@
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Setting up Passwords</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#administrative-login">Administrative login</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#user-login">User login</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#unrestricted-lan-access">Unrestricted LAN access</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#fail-closed-credential-storage">Fail-closed credential storage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#read-access">Read access</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#sd-card-and-flash-recovery">SD card and flash recovery</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#request-enforcement">Request enforcement</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#setting-and-changing-passwords">Setting and changing passwords</a></li>
 </ul>
@@ -134,31 +134,63 @@ such as Home Assistant, Node-RED, Telegraf, and scripts. The username is
 files under <code class="docutils literal notranslate"><span class="pre">/user/</span></code>. It cannot access configuration, passwords, the file
 manager, or admin commands. See <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>.</p>
 </section>
-<section id="unrestricted-lan-access">
-<h2>Unrestricted LAN access<a class="headerlink" href="#unrestricted-lan-access" title="Link to this heading"></a></h2>
-<p>Enabling <strong>Unrestricted LAN access</strong> lets clients on the IoTaWatt’s own IPv4
-subnet read the data plane without a password. Control-plane actions still
-require the <strong>admin</strong> login. Requests from other subnets, VLANs, or routed
-networks still require authentication.</p>
+<section id="read-access">
+<h2>Read access<a class="headerlink" href="#read-access" title="Link to this heading"></a></h2>
+<p>Set an admin password before sharing a read-only view. Without one, anyone
+who can reach the unit can also change settings, whatever mode you choose.
+With an admin password, choose one of these modes through <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">login</span></code> (default): sign in as <strong>user</strong> or <strong>admin</strong> to see readings.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">lan</span></code>: anyone on the meter’s IPv4 subnet can read. This is the existing
+<strong>Unrestricted LAN access</strong> checkbox. Other subnets still need a login.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">open</span></code>: anyone who can reach the meter can read, including from a
+different subnet. This includes status, input names, usage history,
+network details and files normally available to <strong>user</strong>.</p></li>
+</ul>
+<p>None of these modes gives a viewer permission to change settings. If only
+Prometheus needs access from another subnet, leave the mode at <code class="docutils literal notranslate"><span class="pre">login</span></code>
+and issue a token for <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/metrics</span></code> instead. Copy the token when it
+appears. The meter keeps only a hash. If you lose it, rotate it.</p>
 </section>
-<section id="fail-closed-credential-storage">
-<h2>Fail-closed credential storage<a class="headerlink" href="#fail-closed-credential-storage" title="Link to this heading"></a></h2>
-<p>Passwords are stored in two preallocated 1 KiB A/B slot files
-(<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>) with CRC32 checksums and
-STAGING/COMMITTED headers, paired with an append-only “auth configured” marker
-in ESP flash (bytes 2048 to 4095 of the EEPROM sector). Legacy
-<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.txt</span></code> is imported once at boot and is not updated afterward.</p>
-<p>If a slot is damaged, if a valid slot sits next to a missing or unfinished
-peer, or if slots are missing while the flash marker is set, the unit boots
-locked and refuses every authenticated request rather than failing open. See
-<a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a> for the physical SD and USB <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> recovery
-procedure.</p>
-<p>Keep <code class="docutils literal notranslate"><span class="pre">auth.a</span></code>, <code class="docutils literal notranslate"><span class="pre">auth.b</span></code>, and any legacy <code class="docutils literal notranslate"><span class="pre">auth.txt</span></code> files private because
-they contain password hashes.</p>
+<section id="sd-card-and-flash-recovery">
+<h2>SD card and flash recovery<a class="headerlink" href="#sd-card-and-flash-recovery" title="Link to this heading"></a></h2>
+<p>The meter saves the device name (the Digest realm), password
+hashes, read mode and optional metrics token hash in two files on the SD
+card (<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>) and in onboard flash.
+Keep the card and any backups private. The old <code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.txt</span></code> is
+imported once and is not kept up to date. After upgrading, boot with the
+working card installed once so the meter can make the flash copy.</p>
+<p>The meter checks each record’s checksum and uses the newest valid version.
+It prefers SD on a tie and logs disagreements without printing credentials.
+Restoring an older SD card does not roll back a newer password in flash.
+An unreadable or damaged pair of SD files is not trusted, even if one of
+them still contains an older password. The meter logs when it falls back
+to flash and rechecks the card so a newer copy can take over without a
+reboot. The meter only ever uses the newest valid version it has seen
+since starting. If that version is on the card but cannot be loaded, for
+example because its partner file is damaged, it locks access rather than
+fall back to an older flash copy. A damaged pair blocks edits. Back up
+the card, then remove both damaged credential files (<code class="docutils literal notranslate"><span class="pre">auth.a</span></code> and <code class="docutils literal notranslate"><span class="pre">auth.b</span></code>) and any stale
+<code class="docutils literal notranslate"><span class="pre">auth.txt</span></code> with the power off. Keep the flash copy if you can log in.</p>
+<p>If power fails during a save, the meter may need the original SD card to
+tell whether the new settings took effect. Without that card, even with a
+blank replacement, it stays locked rather than risk accepting an old
+password or token. Access returns when the meter can read the original
+card again. If the card is lost, use <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> over USB as described
+in <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>.</p>
+<p>If the card goes away, the running meter keeps its login settings in memory.
+After a completed save, you can start without a card and still log in
+with the same password to check status. Features that need the card,
+including historical queries, can still return HTTP 503. Reinsert a writable
+card before changing passwords, read mode or tokens. This keeps an edit
+from living only on the device while a removable card still has credentials
+you thought you had revoked.</p>
+<p>A unit that has stored credentials but cannot read either copy refuses
+access. See <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a> for the physical USB recovery procedure.</p>
 </section>
 <section id="request-enforcement">
 <h2>Request enforcement<a class="headerlink" href="#request-enforcement" title="Link to this heading"></a></h2>
-<p>When an admin password is set, requests without valid credentials receive HTTP
+<p>When a login is required, requests without valid credentials receive HTTP
 401 before the body is read, and connections carrying unauthenticated bodies
 are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
 receive HTTP 413). Browser state-changing requests from another web site are

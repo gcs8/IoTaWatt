@@ -230,12 +230,12 @@ and <code class="docutils literal notranslate"><span class="pre">previous_boot</
 </section>
 <section id="locked-credentials-recovery">
 <h2>Locked credentials recovery<a class="headerlink" href="#locked-credentials-recovery" title="Link to this heading"></a></h2>
-<p>Passwords live in preallocated A/B slots (<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.a</span></code> and
-<code class="docutils literal notranslate"><span class="pre">/iotawatt/auth.b</span></code>) paired with an append-only “auth configured” marker in
-ESP flash (bytes 2048 to 4095 of the EEPROM sector). Any damaged slot, a valid
-slot next to a missing or unfinished peer, or missing slots while the flash
-marker is set locks every authenticated route (including the password page) so
-SD damage never fails open.</p>
+<p>As <strong>admin</strong>, check <code class="docutils literal notranslate"><span class="pre">passwords.authSource</span></code> in <code class="docutils literal notranslate"><span class="pre">/status?passwords</span></code>.
+If it says <code class="docutils literal notranslate"><span class="pre">flash</span></code>, the meter is using its onboard copy. Try the same
+login even if the SD card is missing or damaged. Replacing the card with
+a blank one does not remove a password. If the meter knows it had settings
+but neither the card nor flash has a usable copy, it locks access rather
+than admitting everyone.</p>
 <p>If the log says <code class="docutils literal notranslate"><span class="pre">Auth:</span> <span class="pre">credentials</span> <span class="pre">unreadable,</span> <span class="pre">access</span> <span class="pre">locked.</span> <span class="pre">Retrying.</span></code>,
 leave the files in place. The unit retries after 5 seconds, then 30 seconds,
 then every 5 minutes. Protected routes still return HTTP 401 during retries.
@@ -251,8 +251,8 @@ Reinsert the card.</p></li>
 <li><p>Connect USB, open a serial terminal at 115200 baud, and power up.</p></li>
 <li><p>Send the exact line <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> and press Enter (if nothing prints, press
 Enter once and type it again).</p></li>
-<li><p>The unit replies <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">cleared</span></code>, logs the event, and reloads
-credentials. With no auth files present it opens like a new unit. Set an
+<li><p>The unit erases its flash credentials, replies <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">cleared</span></code>
+and reloads credentials. With no auth files present it opens like a new unit. Set an
 admin password immediately.</p></li>
 </ol>
 <p><code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">clear</span></code> replies <code class="docutils literal notranslate"><span class="pre">auth</span> <span class="pre">marker</span> <span class="pre">kept</span></code> if a slot is valid or an I/O error
