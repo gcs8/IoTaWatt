@@ -210,7 +210,6 @@ uint8_t*          adminH1 = nullptr;      // H1 digest md5("admin":"admin":passw
 uint8_t*          userH1 = nullptr;       // H1 digest md5("user":"user":password)
 authSession*      authSessions = nullptr; // authSessions list head;
 uint16_t          authTimeout = 600;      // Timeout interval of authSession in seconds;
-bool              localAccess = false;    // True if password not required for local access  
  
 
       // ************************** HTTP concurrent request semaphore *************************

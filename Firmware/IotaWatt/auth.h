@@ -1,4 +1,5 @@
 #pragma once
+#include <SHA256.h>
 
 struct authSession {
     authSession*    next;
@@ -16,7 +17,23 @@ struct authSession {
     ~authSession(){}
 };
 
-enum authLevel {authAdmin, authUser, authNone, authOpenMetrics};
+enum authLevel {authAdmin, authUser, authNone, authOpenMetrics, authMetrics};
+
+enum class ReadMode : uint8_t { Login, Lan, Open };
+enum class AuthSource : uint8_t { None, SDCard, Flash };
+struct AuthOptions {
+  ReadMode mode = ReadMode::Login;
+  bool token = false;
+  uint8_t hash[16]{}; // first 128 bits of SHA-256 of a random 128-bit token
+};
+inline AuthOptions authOptions;
+inline AuthSource authSource = AuthSource::None;
+
+inline void metricsHash(const char* token, uint8_t* hash){
+  SHA256 sha;
+  sha.update(token,32);
+  sha.finalize(hash,16);
+}
 
 bool auth(authLevel);                 // is this request allowed at this level? (decided once per request, S37)
 void requestAuth();                   // answer 401 with a challenge
@@ -30,8 +47,7 @@ authSession* getAuthSession(const char* nonce, const char* nc);
 void  purgeAuthSessions();
 void  getNonce(uint8_t* nonce);
 String calcH1(const char* username, const char* realm, const char* password);
-bool authSavePwds();
-extern char* authRealm;             // the device name the stored password hashes were made with (B144)
+bool authSavePwds(bool* mirrorFailed = nullptr);
 void authLoadPwds();
 void authRetryAfterMount();          // retry pending I/O only, never reload a healthy or terminal state
 void authNoCard();                  // boot without a mounted card

@@ -48,11 +48,11 @@ static bool login(const String& nonce, const Login& l, authLevel level = authAdm
 }
 
 void setUp(void){
-  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+  SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
   while(authSessions){ authSession* s = authSessions; authSessions = s->next; delete s; }
   delete[] adminH1; adminH1 = new uint8_t[16];
   hex2bin(adminH1, calcH1("admin", deviceName, "secret").c_str(), 16);
-  delete[] userH1; userH1 = nullptr; localAccess = false;
+  delete[] userH1; userH1 = nullptr; authOptions = {};
   delete[] authRealm; authRealm = nullptr;
 }
 void tearDown(void){}
@@ -65,19 +65,19 @@ static void test_password_file_keeps_its_realm(void){
   hex2bin(adminH1, calcH1("admin", "house", "secret").c_str(), 16);      // as Setup makes them: this realm
   delete[] userH1; userH1 = new uint8_t[16];
   hex2bin(userH1, calcH1("user", "house", "viewer").c_str(), 16);
-  localAccess = true;
+  authOptions.mode = ReadMode::Lan;
   TEST_ASSERT_TRUE(authSavePwds());
   String file;
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, file));
   String backup;
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(1, backup));
   TEST_ASSERT_EQUAL_STRING(file.c_str(),backup.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(file.startsWith("realm:house\n"), file.c_str());
+  TEST_ASSERT_TRUE(file.startsWith("realm:house\n"));
   authLoadPwds();                                              // frees what it replaces
   TEST_ASSERT_EQUAL_STRING("house", authRealm);
   TEST_ASSERT_NOT_NULL(adminH1);
   TEST_ASSERT_NOT_NULL(userH1);
-  TEST_ASSERT_TRUE(localAccess);
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);
   TEST_ASSERT_EQUAL_STRING(calcH1("admin", "house", "secret").c_str(), bin2hex(adminH1, 16).c_str());
   TEST_ASSERT_EQUAL_STRING(calcH1("user", "house", "viewer").c_str(), bin2hex(userH1, 16).c_str());
   delete[] deviceName; deviceName = saved;
@@ -93,7 +93,7 @@ static void test_password_file_without_realm_still_loads(void){
   TEST_ASSERT_NULL(authRealm);
   TEST_ASSERT_EQUAL_STRING(calcH1("admin", "house", "secret").c_str(), bin2hex(adminH1, 16).c_str());
   TEST_ASSERT_EQUAL_STRING(calcH1("user", "house", "viewer").c_str(), bin2hex(userH1, 16).c_str());
-  TEST_ASSERT_TRUE(localAccess);
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);
   SD.remove("/IoTaWatt/auth.txt");
   authLoadPwds();
   TEST_ASSERT_FALSE(auth(authAdmin));
@@ -105,6 +105,7 @@ static void test_retry_restores_digest_levels(void){
   userH1 = new uint8_t[16];
   hex2bin(userH1, calcH1("user", deviceName, "reader").c_str(), 16);
   TEST_ASSERT_TRUE(authSavePwds());
+  memset(hostMirror,0,sizeof hostMirror); // neither copy readable on first attempt
   FatFile::failNextBoundaryRead = true;
   authLoadPwds();
   server.reset(); server._uri = "/status";
@@ -278,7 +279,7 @@ static void test_hook_decision_reused(void){
 // level), never change anything (the admin level). Off the subnet, or with the box unticked, a login is needed.
 static void test_lan_access_reads_only(void){
   localIP = 0x0a00a8c0; subnetMask = 0x00ffffff;                          // 192.168.0.10/24 (little-endian)
-  localAccess = true;
+  authOptions.mode = ReadMode::Lan;
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_TRUE_MESSAGE(auth(authUser), "LAN access: a local read needed a login");
   TEST_ASSERT_FALSE_MESSAGE(auth(authAdmin), "LAN access opened the admin level");
@@ -298,7 +299,7 @@ static void test_lan_access_reads_only(void){
   authUnavailable = true;
   TEST_ASSERT_FALSE(auth(authOpenMetrics));
   authUnavailable = false;
-  localAccess = false;
+  authOptions = {};
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_FALSE(auth(authUser));
   localIP = subnetMask = 0;
@@ -317,7 +318,7 @@ static void test_no_admin_password_is_open(void){
 static void test_password_commit_cuts(){
   const String old = bin2hex(adminH1,16), next = calcH1("admin",deviceName,"changed");
   userH1 = new uint8_t[16]{};
-  localAccess = true;
+  authOptions.mode = ReadMode::Lan;
   TEST_ASSERT_TRUE(authSavePwds());
   String saved;
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(0, saved));
@@ -332,7 +333,7 @@ static void test_password_commit_cuts(){
     TEST_ASSERT_NOT_NULL(adminH1);
     TEST_ASSERT_TRUE(bin2hex(adminH1,16) == old || bin2hex(adminH1,16) == next);
     TEST_ASSERT_NOT_NULL(userH1);
-    TEST_ASSERT_TRUE(localAccess);
+    TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);
     TEST_ASSERT_FALSE(SD.exists("/iotawatt/auth.txt"));
   }
   hex2bin(adminH1, next.c_str(), 16);
@@ -357,11 +358,12 @@ static void test_missing_or_corrupt_password_denies_admin(){
     authLoadPwds(); TEST_ASSERT_TRUE(auth(authAdmin));
   }
   SD.reset();
+  memset(hostMirror,0,sizeof hostMirror);
   hostReadFail = true;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin)); // directory unreadable
   hostReadFail = false;
   SD.mkdir("/iotawatt");
-  // A record was committed on this device ("disabled" above): a blank card
+  // A record was committed but its flash mirror is damaged. A blank card
   // stays locked until the flash marker is cleared from the serial console.
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   Serial.input = "auth clear\r\n"; authConsole();
@@ -377,7 +379,12 @@ static void test_missing_or_corrupt_password_denies_admin(){
   SD.create("/iotawatt/auth.txt")->size = 4;
   authLoadPwds(); TEST_ASSERT_FALSE(auth(authAdmin));
   SD.reset(); authLoadPwds();
-  // A queued service must retire without undoing a manual reload.
+  // Flash fallback rechecks a mounted card. A successful manual reload
+  // from SD must retire the queued service without undoing that reload.
+  TEST_ASSERT_TRUE(authRetrying());
+  TEST_ASSERT_TRUE(authSavePwds());
+  authLoadPwds();
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
   TEST_ASSERT_EQUAL_UINT(1, hostServices.size());
   auto service = hostServices.back();
   TEST_ASSERT_EQUAL_UINT(0, service->service(service));
@@ -393,6 +400,7 @@ static void test_damage_to_either_initial_copy_locks(){
     Settings::Slots slots(Settings::Auth);
     TEST_ASSERT_EQUAL_INT(0, slots.newest());
     TEST_ASSERT_EQUAL_UINT(1, slots.slot(1).generation);
+    memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
     SD.data(path)->writeAt(sizeof(Settings::Header),(const uint8_t*)"!",1);
     server.reset(); authLoadPwds();
     TEST_ASSERT_TRUE(authUnavailable);
@@ -402,11 +410,12 @@ static void test_damage_to_either_initial_copy_locks(){
 
 static void test_lost_auth_slot_cannot_revive_password(){
   for(bool truncate : {false,true}){
-    SD.reset();
+    SD.reset(); hostFlashReset(); authUnavailable = false;
     if(!adminH1) adminH1 = new uint8_t[16]{};
     TEST_ASSERT_TRUE(authSavePwds());
     adminH1[0] ^= 1;
     TEST_ASSERT_TRUE(authSavePwds());
+    memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
     if(truncate) SD.data("/iotawatt/auth.b")->size = 12;
     else TEST_ASSERT_TRUE(SD.remove("/iotawatt/auth.b"));
     authLoadPwds();
@@ -435,6 +444,7 @@ static void test_auth_header_damage(){
         TEST_ASSERT_TRUE(authSavePwds());                   // A: generation 2, older
         delete[] adminH1; adminH1 = new uint8_t[16]; hex2bin(adminH1, newest.c_str(), 16);
         TEST_ASSERT_TRUE(authSavePwds());                   // B: generation 3, newest
+        memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
         if(legacy){ File f = SD.open(IOTA_AUTH_PATH, FILE_WRITE); f.write(older.c_str()); f.close(); }
         auto a = SD.data(A), b = SD.data(B);
         switch(fault){
@@ -478,11 +488,12 @@ static void test_wrong_size_slots_lock(){
   const uint8_t tag[4] = {0xb6, 0x57, 0x41, 0x32};
   unsigned cases = 0, failures = 0;
   for(int peer = 0; peer < 3; ++peer) for(int fault = 0; fault < 4; ++fault){
-    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
     delete[] adminH1; adminH1 = nullptr;
     if(peer == 1){ adminH1 = new uint8_t[16]; hex2bin(adminH1, older.c_str(), 16); }
     if(peer < 2) TEST_ASSERT_TRUE(authSavePwds());       // A: generation 2 ("disabled" or older), B: its twin
     else SD.mkdir("/iotawatt");                          // no history, no marker
+    memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
     auto b = SD.data("/iotawatt/auth.b") ? SD.data("/iotawatt/auth.b") : SD.create("/iotawatt/auth.b");
     b->pages.clear();
     b->writeAt(0, tag, 4);
@@ -504,7 +515,7 @@ static void test_wrong_size_slots_lock(){
   printf("wrong-size slot cases: %u, not locked: %u\n", cases, failures);
   TEST_ASSERT_EQUAL_UINT(0, failures);
   for(unsigned n : {1u, 3u, 8u, 16u, 700u}) for(bool zero : {false, true}){
-    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded;
+    SD.reset(); hostFlashReset(); authUnavailable = false; authLogged = authLoaded; authSeen = 0;
     SD.mkdir("/iotawatt");
     auto a = SD.create("/iotawatt/auth.a");
     if(!zero) a->writeAt(0, tag, MIN(n, 4u));
@@ -526,6 +537,7 @@ static void test_short_auth_keeps_history(){
   TEST_ASSERT_TRUE(authSavePwds()); // older generation explicitly disabled
   adminH1 = new uint8_t[16]{};
   TEST_ASSERT_TRUE(authSavePwds());
+  memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
   auto newest = SD.data("/iotawatt/auth.b");
   newest->size = sizeof(Settings::Header) + 1;
   authLoadPwds();
@@ -565,6 +577,7 @@ static void corruptPasswords(bool migrated, bool both){
   TEST_ASSERT_TRUE(authSavePwds());
   adminH1[0] ^= 1;
   TEST_ASSERT_TRUE(authSavePwds());
+  memset(hostMirror,0,sizeof hostMirror); // exercise the last-resort lock
   int latest = Settings::Slots(Settings::Auth).newest();
   for(int i : {0,1}) if(both || i == latest){
     auto file = SD.data(i ? "/iotawatt/auth.b" : "/iotawatt/auth.a");
@@ -659,6 +672,49 @@ static void test_auth_decide_zero_alloc_and_rfc2617_edges(void){
   TEST_ASSERT_FALSE(auth(authAdmin));
 }
 
+static void test_modes_with_and_without_card(){
+  char* saved = deviceName;
+  deviceName = charstar("meter");
+  localIP = IPAddress(192,168,0,10); subnetMask = 0x00ffffff;
+  for(auto mode : {ReadMode::Login,ReadMode::Lan,ReadMode::Open}) for(int accounts : {0,1,2}){
+    SD.reset(); hostFlashReset();
+    delete[] adminH1; adminH1 = accounts ? new uint8_t[16] : nullptr;
+    delete[] userH1; userH1 = accounts == 2 ? new uint8_t[16] : nullptr;
+    if(adminH1) hex2bin(adminH1,calcH1("admin",deviceName,"secret").c_str(),16);
+    if(userH1) hex2bin(userH1,calcH1("user",deviceName,"viewer").c_str(),16);
+    authOptions.mode = mode;
+    TEST_ASSERT_TRUE(authSavePwds());
+    unsigned writes = hostFlashWrites, erases = hostFlashErases;
+    for(bool card : {true,false}){
+      hasSD = card;
+      if(!card && accounts){ delete[] deviceName; deviceName = charstar("default"); }
+      if(card) authLoadPwds(); else authNoCard();
+      TEST_ASSERT_EQUAL(card ? AuthSource::SDCard : AuthSource::Flash,authSource);
+      TEST_ASSERT_EQUAL(mode,authOptions.mode);
+      for(int subnet : {0,5}){
+        authDecide("GET","/status","",IPAddress(192,168,subnet,77));
+        TEST_ASSERT_EQUAL(!accounts || mode == ReadMode::Open || (!subnet && mode == ReadMode::Lan),auth(authUser));
+        TEST_ASSERT_EQUAL(!accounts,auth(authAdmin));
+      }
+      if(accounts){
+        TEST_ASSERT_EQUAL_STRING("meter",deviceName);
+        TEST_ASSERT_TRUE(login(challenge(),Login()));
+        if(userH1){
+          Login viewer; viewer.user = "user"; viewer.pwd = "viewer";
+          TEST_ASSERT_TRUE(login(challenge(),viewer,authUser));
+          TEST_ASSERT_FALSE(auth(authAdmin));
+        }
+      }
+      if(!card) TEST_ASSERT_FALSE(authSavePwds());
+    }
+    TEST_ASSERT_EQUAL(writes,hostFlashWrites);
+    TEST_ASSERT_EQUAL(erases,hostFlashErases);
+    hasSD = true;
+  }
+  delete[] deviceName; deviceName = saved;
+  localIP = subnetMask = 0;
+}
+
 int main(int, char**){
   hostUTC = 1795600000;
   UNITY_BEGIN();
@@ -676,6 +732,7 @@ int main(int, char**){
   RUN_TEST(test_login_decided_once_per_request);
   RUN_TEST(test_hook_decision_reused);
   RUN_TEST(test_lan_access_reads_only);
+  RUN_TEST(test_modes_with_and_without_card);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
   RUN_TEST(test_damage_to_either_initial_copy_locks);

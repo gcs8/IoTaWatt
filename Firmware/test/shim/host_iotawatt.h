@@ -68,20 +68,33 @@ inline void delay(unsigned long) {}
 #define strncpy_P strncpy
 inline HostSerial Serial;
 
-// One 4 KiB flash sector (the EEPROM sector): NOR semantics, a write only clears bits.
+// EEPROM and the two auth mirror sectors: NOR writes only clear bits.
 // hostFlashCut stops after that many 4-byte words have been programmed (PowerCut), the
 // last one torn (some of its bits cleared); an erase counts as one step that blanks the sector.
 inline uint8_t* const hostFlash = [] { static uint8_t b[4096]; memset(b, 0xff, sizeof b); return b; }();
+inline uint8_t hostMirror[2][4096];
+#define FS_PHYS_ADDR 0x300000u
+#define FS_PHYS_SIZE 0xfa000u
 inline int hostFlashCut = -1;
 inline bool hostFlashReadFail = false;
+inline uint32_t hostFlashFailRead = 0;           // fail just this address, independent of marker reads
 inline uint32_t hostFlashFailWrite = 0;          // a flashWrite() starting at this address fails (0: none)
 inline unsigned hostFlashErases = 0, hostFlashWrites = 0;
-inline void hostFlashReset() { memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
+inline void hostFlashReset() { memset(hostMirror, 0xff, sizeof hostMirror); memset(hostFlash, 0xff, 4096); hostFlashCut = -1; hostFlashReadFail = false; hostFlashFailRead = hostFlashFailWrite = 0; hostFlashErases = hostFlashWrites = 0; }
 #define EEPROM_start (0x40200000u + 0x3fb000u)
 struct HostESP {
   uint8_t getFlashChipMode() const { return 2; } // esp12e DIO
-  static bool flashInRange(uint32_t a, size_t n) { return a >= 0x3fb000u && a + n <= 0x3fb000u + 4096 && !(a % 4) && !(n % 4); }
-  bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || !flashInRange(a, n)) return false; memcpy(d, hostFlash + a - 0x3fb000u, n); return true; }
+  uint32_t getFlashChipRealSize() const { return 0x400000; }
+  static uint8_t* flashAt(uint32_t a, size_t n){
+    if(a % 4 || n % 4 || n > 4096 - (a % 4096)) return nullptr;
+    switch(a / 4096){
+      case 0x3fb: return hostFlash + a % 4096;
+      case 0x3fa: return hostMirror[0] + a % 4096;
+      case 0x1ff: return hostMirror[1] + a % 4096;
+      default: return nullptr;
+    }
+  }
+  bool flashRead(uint32_t a, uint32_t* d, size_t n) { if (hostFlashReadFail || a == hostFlashFailRead || !flashAt(a,n)) return false; memcpy(d,flashAt(a,n),n); return true; }
   bool flashWrite(uint32_t a, const uint32_t* d, size_t n);
   bool flashEraseSector(uint32_t sector);
   void wdtFeed() {}
@@ -106,10 +119,10 @@ struct HostESP {
 };
 inline HostESP ESP;
 inline bool HostESP::flashWrite(uint32_t a, const uint32_t* d, size_t n) {
-  if (!flashInRange(a, n) || (hostFlashFailWrite && a == hostFlashFailWrite)) return false;
+  if (!flashAt(a, n) || (hostFlashFailWrite && a == hostFlashFailWrite)) return false;
   for (size_t i = 0; i < n; i += 4) {
     uint32_t w; memcpy(&w, (const uint8_t*)d + i, 4);
-    uint8_t* at = hostFlash + a - 0x3fb000u + i;
+    uint8_t* at = flashAt(a,n) + i;
     uint32_t old; memcpy(&old, at, 4);
     if (hostFlashCut == 0) { hostFlashCut = -1; old &= w | 0x0f0f0f0fu; memcpy(at, &old, 4); throw PowerCut{}; }   // torn
     if (hostFlashCut > 0) hostFlashCut--;
@@ -118,10 +131,10 @@ inline bool HostESP::flashWrite(uint32_t a, const uint32_t* d, size_t n) {
   return true;
 }
 inline bool HostESP::flashEraseSector(uint32_t sector) {
-  if (sector != 0x3fbu) return false;
+  if (!flashAt(sector*4096,4096)) return false;
   if (hostFlashCut == 0) { hostFlashCut = -1; throw PowerCut{}; }   // cut before the erase
   if (hostFlashCut > 0) hostFlashCut--;
-  memset(hostFlash, 0xff, 4096); hostFlashErases++;
+  memset(flashAt(sector*4096,4096), 0xff, 4096); hostFlashErases++;
   return true;
 }
 

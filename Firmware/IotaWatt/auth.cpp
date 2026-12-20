@@ -7,13 +7,21 @@
 #endif
 #include "auth.h"
 #include "settings.h"
-#include "authMarker.h"
+#include "authMirror.h"
+#include <Crypto.h>
 
 static bool authUnavailable = false;
-enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable, authNoSD };
+enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable,
+                          authNoSD, authFlashUnreadable, authFlashFallback };
 static authLoad authLogged = authLoaded;
-static bool authRetrying(){
+// The newest committed generation verified since boot. A retry that can
+// no longer read that record must not install an older one instead.
+static uint32_t authSeen = 0;
+static bool sdUnreadable(){
   return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
+}
+static bool authRetrying(){
+  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback;
 }
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
@@ -38,14 +46,16 @@ static struct {
   bool    decided   = false;
   authWho who       = authWhoNobody;       // whose Digest login was verified
   bool    stale     = false;               // B105: the right password, an old nonce or nc
-  bool    localRead = false;               // "Unrestricted LAN access" and the caller is on our subnet
+  bool    publicRead = false;              // open, or lan and on our subnet
+  bool    bearer = false;                  // only the metrics route may use it
 } authRequest;
 
 void authRequestReset(){
   authRequest.decided = false;
   authRequest.who = authWhoNobody;
   authRequest.stale = false;
-  authRequest.localRead = false;
+  authRequest.publicRead = false;
+  authRequest.bearer = false;
 }
 #ifdef IOTAWATT_HOST_TEST
 static const bool authHostResetHooked = (hostRequestReset = authRequestReset, true);   // server.reset() ends a request
@@ -85,9 +95,16 @@ static void md5AddBytes(MD5Builder& md5, const char* data, size_t len){
 void authDecide(const char* method, const String& path, const String& authorization, uint32_t remoteIP){
   authRequestReset();
   authRequest.decided = true;
-  authRequest.localRead = localAccess && ((subnetMask & localIP) == (subnetMask & remoteIP));
+  authRequest.publicRead = authOptions.mode == ReadMode::Open ||
+    (authOptions.mode == ReadMode::Lan && subnetMask && (subnetMask & localIP) == (subnetMask & remoteIP));
   if( ! adminH1 || ! authorization.length()) return;       // no passwords (auth() allows), or no login
-  if(authDebug) Serial.printf_P(PSTR("Auth: header %s\n"), authorization.c_str());
+  if(authOptions.token && authorization.length() == 39 && path == F("/metrics") &&
+     !strcmp_P(method,PSTR("GET")) && !memcmp_P(authorization.c_str(),PSTR("Bearer "),7)){
+    uint8_t hash[16];
+    metricsHash(authorization.c_str()+7, hash);
+    authRequest.bearer = secure_compare(hash, authOptions.hash, sizeof hash);
+    return;
+  }
   const char* authPtr = authorization.c_str();
   const size_t authLen = authorization.length();
   if(authLen < 7 || memcmp_P(authPtr, PSTR("Digest "), 7) != 0) return;
@@ -225,8 +242,8 @@ bool authDecided(){
 }
 
         // Is this request allowed at this level? Decides first if nothing has yet (the router's
-        // fallback when the hook couldn't). No admin password: everything is open. "Unrestricted LAN
-        // access" opens the user level (reads) only, never the admin level (S37). A user login
+        // fallback when the hook couldn't). No admin password: everything is open. The read mode
+        // opens only the user level, never the admin level (S37). A user login
         // reaches the user level; the admin login both.
 
 bool auth(authLevel level){
@@ -240,7 +257,8 @@ bool auth(authLevel level){
   if(authUnavailable) return false;
   if(level == authOpenMetrics) return true;
   if(!adminH1) return true;
-  if(level == authUser) return authRequest.localRead || authRequest.who != authWhoNobody;
+  if(level == authMetrics && authRequest.bearer) return true;
+  if(level == authUser || level == authMetrics) return authRequest.publicRead || authRequest.who != authWhoNobody;
   return authRequest.who == authWhoAdmin;
 }
 
@@ -257,7 +275,6 @@ String authChallenge(){
   } else {
     snprintf_P(authHeader, sizeof(authHeader), PSTR("Digest realm=\"%s\",qop=\"auth\",nonce=\"%s\""), deviceName, nonceHex);
   }
-  if(authDebug) Serial.printf_P(PSTR("Auth: challenge %s\n"), authHeader);
   return String(authHeader);
 }
 
@@ -388,7 +405,7 @@ String calcH1(const char* username, const char* realm, const char* password){
   return md5.toString();
 }
 
-char* authRealm = nullptr;
+static char* authRealm = nullptr;
 
 // The "auth configured" marker follows the first committed record, never
 // precedes it: a reset in between boots the new record and sets it then.
@@ -398,21 +415,52 @@ static void authMarkConfigured(){
   if(!AuthMarker::write(true)) log("Auth: could not record configured state in flash.");
 }
 
-bool authSavePwds(){
-  Settings::Slots slots(Settings::Auth);
-  bool saved;
-  if(!adminH1) saved = slots.save(F("disabled\n"));
+// Keep the old payload for login/lan. Mode 2 means open. An optional
+// colon and 32 hex digits hold the metrics verifier, never the token.
+static bool encodePasswords(String& data){
+  size_t expected = 9;
+  if(!adminH1) data = F("disabled\n");
   else {
     const char* realm = deviceName ? deviceName : "";
     if(strchr(realm, '\n')) return false;
-    String data = String(F("realm:")) + realm + '\n' + bin2hex(adminH1,16);
+    expected = 7 + strlen(realm) + (userH1 ? 64 : 32);
+    data = F("realm:");
+    data += realm;
+    data += '\n';
+    data += bin2hex(adminH1,16);
     if(userH1) data += bin2hex(userH1,16);
-    if(localAccess) data += char(1);
-    size_t expected = 7 + strlen(realm) + (userH1 ? 64 : 32) + localAccess;
-    saved = data.length() == expected && slots.save(data);
   }
-  if(saved) authMarkConfigured();
-  return saved;
+  if(authOptions.mode != ReadMode::Login){ data += char(authOptions.mode); ++expected; }
+  if(authOptions.token && adminH1){
+    data += ':';
+    data += bin2hex(authOptions.hash,16);
+    expected += 33;
+  }
+  return data.length() == expected && expected <= Settings::AuthMax;
+}
+
+bool authSavePwds(bool* mirrorFailed){
+  if(!hasSD || authUnavailable) return false;
+  String data;
+  if(!encodePasswords(data)) return false;
+  Settings::Slots slots(Settings::Auth);
+  AuthMirror::Pair mirror;
+  if(mirror.readError()) return false;
+  uint32_t previous = slots.newest() < 0 ? 1 : slots.slot(slots.newest()).generation;
+  previous = MAX(previous, MAX(mirror.generation(), authSeen));
+  if(previous == UINT32_MAX || !slots.begin()) return false;
+  if(!slots.append((const uint8_t*)data.c_str(),data.length())){ slots.abandon(); return false; }
+  if(!slots.finish() || !mirror.prepare(data,previous+1) || !slots.publish(previous)) return false;
+  authSeen = previous+1;
+  authMarkConfigured();
+  authSource = AuthSource::SDCard;
+  authLogged = authLoaded; // retire any SD fallback retry
+  // The SD commit is durable. Never put the old password back in RAM
+  // on a late flash failure. Tell the caller to retry with the new one.
+  const bool failed = !mirror.sync(data,previous+1,true);
+  if(mirrorFailed) *mirrorFailed = failed;
+  if(failed) log("Auth: SD saved but flash mirror failed. Keep the card installed.");
+  return true;
 }
 
 // SD.exists() conflates missing files with I/O errors. Only a clean
@@ -427,18 +475,20 @@ static bool noLegacyPassword(){
   return dir.isDir() && !entry.open(&dir, name, O_RDONLY) && !dir.getError();
 }
 
-static authLoad readPasswords(){
+static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
   using Settings::Choice;
   using Settings::State;
   Settings::Slots slots(Settings::Auth);
   File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
   // A lookup error counts as a legacy file: it can only lead to a lock.
   bool legacy = file || !noLegacyPassword();
-  Choice choice = Settings::decide(slots.slot(0), slots.slot(1), AuthMarker::isSet(), legacy);
+  Choice choice = Settings::decide(slots.slot(0), slots.slot(1), mirrored || AuthMarker::isSet(), legacy);
+  // Report the newest CRC-verified generation even when the pair is
+  // unusable or its payload cannot be loaded: an older copy must not win.
+  gen = MAX(slots.slot(0).generation, slots.slot(1).generation);
   // Keep evidence of a real file across subsequent lookup failures. A
   // failed lookup alone says nothing about whether a password was set.
-  const authLoad lookupFailure = authRetrying() ? authLogged : authUnreadable;
-  String contents;
+  const authLoad lookupFailure = sdUnreadable() ? authLogged : authUnreadable;
   switch(choice){
     case Choice::Locked:
       for(int i : {0,1}) if(slots.slot(i).state == State::Damaged) return authDamaged;
@@ -455,11 +505,10 @@ static authLoad readPasswords(){
       if(authLogged == authLegacyUnreadable) return authDamaged;
       return authLogged == authSlotUnreadable ? authLost : authLoaded;
     case Choice::A: case Choice::B:
+      // decide() picks the newest valid slot, the generation reported above.
       if(!slots.read(choice == Choice::A ? 0 : 1, contents))
         return slots.ioError ? authSlotUnreadable : authDamaged;
-      authMarkConfigured();                       // self-heal: a record exists
-      if(contents == F("disabled\n")) return authLogged == authSlotUnreadable ? authLost : authLoaded;
-      break;
+      return authLoaded;
     case Choice::Migrate:
       // Never revive a stale auth.txt if the previously seen slots disappear.
       if(authLogged == authSlotUnreadable) return authLost;
@@ -470,37 +519,172 @@ static authLoad readPasswords(){
       file.close();
       break;
   }
-  if(strlen(contents.c_str()) != contents.length()) return authDamaged;
-  int start = 0;
-  if(contents.startsWith(F("realm:"))){
-    start = contents.indexOf('\n') + 1;
-    if(!start) return authDamaged;
-  }
-  int n = contents.length() - start;
-  bool lan = n && contents[start+n-1] == 1;
-  if(lan) --n;
-  if(n != 32 && n != 64) return authDamaged;
-  for(int i=0; i<n; ++i) if(!isxdigit((unsigned char)contents[start+i])) return authDamaged;
-  if(choice == Choice::Migrate){
-    if(slots.save(contents)) authMarkConfigured();
-    else log("Auth: using legacy credentials read-only.");
-  }
-  if(start) authRealm = charstar(contents.substring(6, start-1).c_str());
-  adminH1 = new uint8_t[16];
-  hex2bin(adminH1, contents.c_str()+start, 16);
-  if(n == 64){
-    userH1 = new uint8_t[16];
-    hex2bin(userH1, contents.c_str()+start+32, 16);
-  }
-  localAccess = lan;
   return authLoaded;
 }
 
-void authRetryAfterMount(){
-  if(hasSD && authRetrying()) authLoadPwds();
+static bool hexDigits(const char* p, size_t n){
+  while(n--) if(!isxdigit((unsigned char)*p++)) return false;
+  return true;
 }
 
-// Allocate a service only while locked on I/O. Loop treats values >1000
+static void clearPasswords(){
+  delete[] adminH1;
+  adminH1 = nullptr;
+  delete[] userH1;
+  userH1 = nullptr;
+  delete[] authRealm;
+  authRealm = nullptr;
+  authOptions = {};
+  authSource = AuthSource::None;
+}
+
+// Keep the live policy until validation and every allocation succeed.
+static authLoad installPasswords(const String& contents, bool legacy){
+  if(!contents.length() || strlen(contents.c_str()) != contents.length()) return authDamaged;
+  const char* bytes = contents.c_str();
+  size_t n = contents.length();
+  AuthOptions options;
+  if(!legacy && n >= 33 && bytes[n-33] == ':'){
+    if(!hexDigits(bytes+n-32,32)) return authDamaged;
+    hex2bin(options.hash,bytes+n-32,16);
+    options.token = true;
+    n -= 33;
+  }
+  if(n && (bytes[n-1] == 1 || (!legacy && bytes[n-1] == 2))) options.mode = ReadMode(bytes[--n]);
+  if(!legacy && !options.token && n == 9 && !memcmp_P(bytes,PSTR("disabled\n"),9)){
+    if(authLogged == authSlotUnreadable) return authLost;
+    clearPasswords();
+    authOptions = options;
+    return authLoaded;
+  }
+  size_t start = 0;
+  if(contents.startsWith(F("realm:"))){
+    start = contents.indexOf('\n') + 1;
+    if(!start || start > n) return authDamaged;
+  }
+  n -= start;
+  if((n != 32 && n != 64) || !hexDigits(bytes+start,n)) return authDamaged;
+  std::unique_ptr<uint8_t[]> admin(new (std::nothrow) uint8_t[16]);
+  std::unique_ptr<uint8_t[]> user(n == 64 ? new (std::nothrow) uint8_t[16] : nullptr);
+  std::unique_ptr<char[]> realm(start > 7 ? new (std::nothrow) char[start-6] : nullptr);
+  if(!admin || (n == 64 && !user) || (start > 7 && !realm)) return authSlotUnreadable;
+  if(realm){ memcpy(realm.get(),bytes+6,start-7); realm[start-7] = 0; }
+  hex2bin(admin.get(),bytes+start,16);
+  if(user) hex2bin(user.get(),bytes+start+32,16);
+  clearPasswords();
+  authRealm = realm.release();
+  adminH1 = admin.release();
+  userH1 = user.release();
+  authOptions = options;
+  return authLoaded;
+}
+
+static uint32_t fallbackGen = 0;
+
+// The one rule for choosing credentials: only a record of exactly this
+// generation may be installed. It is the newest generation verified
+// anywhere: either SD slot (even when decide() cannot use the pair or its
+// payload cannot be loaded), either flash slot, a staged flash record, or
+// an earlier attempt since boot. If that record cannot be loaded, lock
+// and retry. A readable SD pair at or above the committed flash copy
+// settles a stage: its publication never completed there.
+static uint32_t maxSeen(const AuthMirror::Pair& mirror, uint32_t sdGen, bool settled){
+  authSeen = MAX(authSeen, MAX(sdGen, mirror.generation()));
+  return settled ? authSeen : MAX(authSeen, mirror.stagedGeneration());
+}
+
+// The newest record is unavailable: never report success or a fallback.
+static authLoad locked(authLoad result){
+  return result == authLoaded || result == authNoSD || result == authFlashFallback ? authFlashUnreadable : result;
+}
+
+static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t gen){
+  authMarkConfigured();
+  authSeen = MAX(authSeen, gen);
+  if(!mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
+}
+
+// A periodic probe is not a boot. Keep the working flash copy while it is
+// still the newest verified generation, whatever else failed.
+static authLoad recheckSD(){
+  String data;
+  uint32_t gen = 0;
+  authLoad result = readSD(data,gen,true);
+  AuthMirror::Pair mirror;
+  const uint32_t newest = maxSeen(mirror,gen,result == authLoaded && gen >= mirror.generation());
+  if(!mirror.readError() && result == authLoaded && gen == newest){
+    result = installPasswords(data,false);
+    if(result == authLoaded){
+      authSource = AuthSource::SDCard;
+      refreshMirror(mirror,data,gen);
+      return authLoaded;
+    }
+  }
+  if(newest == fallbackGen) return authFlashFallback;
+  clearPasswords();
+  return locked(result);
+}
+
+static authLoad readPasswords(bool card){
+  AuthMirror::Pair mirror;
+  // An unread sector could be the newest one, even with no marker.
+  // A verified slot still counts when its peer cannot be read: never let a
+  // later attempt install anything older than what was already verified.
+  if(mirror.readError()){
+    authSeen = MAX(authSeen, mirror.generation());
+    return sdUnreadable() ? authLogged : authFlashUnreadable;
+  }
+  const uint32_t flashGen = mirror.generation();
+  // Losing the mount during an SD retry cannot establish a fresh unit.
+  if(!card && !flashGen && sdUnreadable()) return authLogged;
+  uint32_t gen = 0;
+  String data;
+  authLoad result = card ? readSD(data,gen,flashGen != 0) :
+    (AuthMarker::isSet() ? authNoSD : authLoaded);
+  if(!authRetrying() && gen && flashGen && (gen != flashGen || (result == authLoaded && !mirror.current(data,gen))))
+    log("Auth: SD and flash differ (generations %u and %u).", unsigned(gen), unsigned(flashGen));
+  const uint32_t newest = maxSeen(mirror,gen,card && result == authLoaded && gen >= flashGen);
+  bool refused = false;
+  // Generation 0 is a legacy auth.txt, possible only with nothing newer.
+  if(result == authLoaded && gen == newest && (gen || data.length())){
+    result = installPasswords(data,!gen);
+    // Only a damaged SD payload may defer to the flash copy of it.
+    refused = result != authDamaged;
+    if(result == authLoaded){
+      authSource = AuthSource::SDCard;
+      if(!gen){
+        Settings::Slots slots(Settings::Auth);
+        if(!slots.save(data)){
+          log("Auth: using legacy credentials read-only.");
+          return authLoaded;
+        }
+        gen = slots.slot(slots.newest()).generation;
+      }
+      refreshMirror(mirror,data,gen);
+      return authLoaded;
+    }
+  }
+  if(!newest) return result;   // no record anywhere: fresh, or the SD verdict
+  if(flashGen == newest && !refused){
+    String flash;
+    // Only the SD path above parses legacy records.
+    if(!mirror.read(flash) || installPasswords(flash,false) != authLoaded) return authFlashUnreadable;
+    authSource = AuthSource::Flash;
+    fallbackGen = flashGen;
+    if(card && result != authLoaded)
+      log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
+    return card ? authFlashFallback : authLoaded;
+  }
+  return locked(result);
+}
+
+void authRetryAfterMount(){
+  if(!authRetrying()) return;
+  if(hasSD) authLoadPwds();
+  else if(authLogged != authFlashFallback) authNoCard();
+}
+
+// Retry I/O errors and recheck SD while running on a flash fallback. Loop treats values >1000
 // as wall-clock seconds, so wait in monotonic slices even before time sync.
 static void scheduleAuthRetry(){
   static bool queued = false;
@@ -522,42 +706,34 @@ static void scheduleAuthRetry(){
   });
 }
 
-void authLoadPwds(){
-  delete[] adminH1;
-  adminH1 = nullptr;
-  delete[] userH1;
-  userH1 = nullptr;
-  delete[] authRealm;
-  authRealm = nullptr;
-  localAccess = false;
-  authLoad result = readPasswords();
+static void loadPasswords(bool card){
+  const bool recheck = card && authLogged == authFlashFallback;
+  if(!recheck) clearPasswords();
+  authLoad result = recheck ? recheckSD() : readPasswords(card);
   bool retry = authRetrying();
-  authUnavailable = result != authLoaded;
+  authUnavailable = result != authLoaded && result != authFlashFallback;
+  // A late card mount, a retry or physical recovery can replace the
+  // current realm. It is also needed before Wi-Fi starts without a card.
+  if(authRealm && strcmp(authRealm,deviceName)){
+    delete[] deviceName;
+    deviceName = authRealm; // transfer the allocation, no throwing new at boot
+    authRealm = nullptr;
+    if(retry) wifiRefreshName();
+  }
   if(result == authLogged) return;
   authLogged = result;
   if(authRetrying()){
     scheduleAuthRetry();
-    if(!retry) log("Auth: credentials unreadable, access locked. Retrying.");
+    if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
+    else if(authUnavailable && !retry) log("Auth: credentials unreadable, access locked. Retrying.");
   }
+  if(result == authNoSD) log("Auth: no SD card and no readable flash credentials, access locked.");
   if(result == authDamaged) log("Auth: credential file damaged or missing, access locked. See README: locked credentials.");
   if(result == authLost) log("Auth: cannot verify the current credential record, access locked. See README: locked credentials.");
-  // B144: config may already have changed the Digest realm during the outage.
-  if(result == authLoaded && retry && authRealm && authRealm[0] && strcmp(authRealm, deviceName)){
-    delete[] deviceName;
-    deviceName = charstar(authRealm);
-    wifiRefreshName();
-  }
 }
 
-// No card at boot: the credentials are unknown until it mounts (authLoadPwds then
-// decides). A unit that never had a password stays open, as before.
-void authNoCard(){
-  if(!AuthMarker::isSet()) return;
-  authUnavailable = true;
-  if(authLogged == authNoSD) return;
-  authLogged = authNoSD;
-  log("Auth: no SD card and a password was set on this unit, access locked.");
-}
+void authLoadPwds(){ loadPasswords(hasSD); }
+void authNoCard(){ loadPasswords(false); }
 
 // USB serial console (physical access only): do not clear the marker if
 // a committed record exists or an SD error prevents ruling one out.
@@ -570,10 +746,11 @@ static void authClearMarker(){
       return;
     }
   }
-  bool cleared = AuthMarker::write(false);
+  bool cleared = AuthMirror::clear() && AuthMarker::write(false);
   if(cleared) log("Auth: configured marker cleared from the serial console.");
   else log("Auth: could not clear the configured marker.");
   Serial.println(cleared ? F("auth marker cleared") : F("auth marker NOT cleared"));
+  if(cleared) authSeen = 0;                     // only a completed physical recovery forgets earlier records
   authLogged = authLoaded;                      // re-evaluate and log afresh
   if(hasSD) authLoadPwds();
   else { authUnavailable = false; authNoCard(); }

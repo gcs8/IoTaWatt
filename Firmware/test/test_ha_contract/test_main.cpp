@@ -138,6 +138,69 @@ static void record_poll(){
   TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
 }
 
+// Same real router and Digest implementation, outside the HA capture.
+static void test_metrics_token(){
+  SD.reset(); hostFlashReset(); hostLog.clear();
+  metricsAccess() = MetricsAccess::User;
+  ESP.freeHeap = 40000;
+  ESP.randomFill = [](uint8_t* dest,size_t n){ memset(dest,ESP.randomCalls,n); return dest; };
+  auto edit = [](const char* json){
+    server.reset(); server.argv["plain"] = base64encode((const uint8_t*)json,strlen(json)).c_str();
+    handlePasswords();
+  };
+  auto request = [](const char* path,const std::string& token,HTTPMethod method = HTTP_GET){
+    webGuard = {}; server.reset(); server._uri = path; server._method = method;
+    server.reqHeaders["Authorization"] = "Bearer " + token;
+    handleRequest();
+    return server.responses.at(0).code;
+  };
+  edit(R"({"newadmin":"fixture","newuser":"reader","metricsToken":"generate"})");
+  auto first = server.responses.at(0).body;
+  TEST_ASSERT_EQUAL(32,first.size());
+  TEST_ASSERT_TRUE(server.sentHeaders["Cache-Control"] == "no-store");
+  authLoadPwds();
+  TEST_ASSERT_EQUAL(200,request("/metrics",first));
+  TEST_ASSERT_EQUAL(401,request("/metrics",std::string(32,'f')));
+  TEST_ASSERT_EQUAL(401,request("/metrics",first,HTTP_POST));
+  for(auto& route : webRoutes) if(route.fn != handleMetrics)
+    TEST_ASSERT_EQUAL(401,request(route.uri,first,route.method));
+  TEST_ASSERT_EQUAL(401,request("/config.txt",first));
+  edit(R"({"oldadmin":"fixture","metricsToken":"rotate"})");
+  auto second = server.responses.at(0).body;
+  TEST_ASSERT_EQUAL(32,second.size());
+  TEST_ASSERT_TRUE(second != first);
+  hasSD = false; authNoCard();
+  TEST_ASSERT_EQUAL(401,request("/metrics",first));
+  TEST_ASSERT_EQUAL(200,request("/metrics",second));
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_ok 0") != std::string::npos);
+  hasSD = true;
+  edit(R"({"oldadmin":"fixture","readMode":"invalid"})");
+  TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
+  hostFlashFailWrite = AuthMirror::B + sizeof(Settings::Header);
+  edit(R"({"oldadmin":"fixture","readMode":"open","metricsToken":"clear"})");
+  hostFlashFailWrite = 0;
+  TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
+  TEST_ASSERT_EQUAL(401,request("/status",""));
+  TEST_ASSERT_EQUAL(200,request("/metrics",second));
+  edit(R"({"oldadmin":"fixture","readMode":"open"})");
+  TEST_ASSERT_NOT_NULL(userH1);
+  hasSD = false; authNoCard();
+  TEST_ASSERT_EQUAL(200,request("/status",""));
+  JsonDocument doc;
+  TEST_ASSERT_FALSE(deserializeJson(doc,server.content));
+  TEST_ASSERT_TRUE(doc["passwords"].isNull());
+  TEST_ASSERT_EQUAL(401,request("/auth",second,HTTP_POST));
+  String data;
+  TEST_ASSERT_TRUE(AuthMirror::Pair().read(data));
+  TEST_ASSERT_TRUE(data.indexOf(second.c_str()) < 0);
+  for(auto& line : hostLog) TEST_ASSERT_TRUE(line.find(second) == std::string::npos);
+  hasSD = true;
+  edit(R"({"oldadmin":"fixture","readMode":"login","metricsToken":"clear"})");
+  authNoCard();
+  TEST_ASSERT_EQUAL(401,request("/metrics",second));
+  ESP.randomFill = nullptr;
+}
+
 int main(){
   setenv("TZ", "UTC", 1);
   tzset();
@@ -148,5 +211,6 @@ int main(){
   }
   RUN_TEST(record_poll);
   if(capture.is_open()) capture.close();
+  RUN_TEST(test_metrics_token);
   return UNITY_END();
 }

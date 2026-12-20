@@ -76,7 +76,7 @@ static std::string b64(const std::string& s){            // standard base64 (as 
 void setUp(void){
   RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
-  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; localAccess = false;
+  delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
 }
 void tearDown(void){
   hostPortal = false; WiFi = {};
@@ -162,7 +162,7 @@ static void test_metrics_stream_and_access(){
   hostAuthResult = true; hostAdminResult = false;
   int authenticated = get();
   hasSD = true;
-  TEST_ASSERT_EQUAL(authUser,noCardLevel);
+  TEST_ASSERT_EQUAL(authMetrics,noCardLevel);
   TEST_ASSERT_EQUAL(401,anonymous);
   TEST_ASSERT_EQUAL(503,authenticated);
   metricsAccess() = MetricsAccess::User;
@@ -262,7 +262,8 @@ static void test_status_stats_wifi_passwords_device(void){
   TEST_ASSERT_EQUAL_STRING("TestNet", d["wifi"]["SSID"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("192.168.1.50", d["wifi"]["IP"].as<const char*>());
   TEST_ASSERT_EQUAL_INT(-61, d["wifi"]["RSSI"].as<int>());
-  TEST_ASSERT_FALSE(d["passwords"]["admin"].as<bool>());
+  TEST_ASSERT_TRUE(d["passwords"]["admin"] == false);
+  TEST_ASSERT_EQUAL(1,d["passwords"].size());
   TEST_ASSERT_EQUAL_STRING("house", d["device"]["name"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("NONE", d["device"]["update"].as<const char*>());
   // Unset STA IP while wifiConnectTime != 0 must match Core 3.1.2 IPAddress::toString().
@@ -272,6 +273,24 @@ static void test_status_stats_wifi_passwords_device(void){
   handleStatus();
   WiFi.staIP = savedIP;
   TEST_ASSERT_EQUAL_STRING("(IP unset)", lastJson()["wifi"]["IP"].as<const char*>());
+}
+
+static void test_status_password_visibility(){
+  adminH1 = new uint8_t[16]{};
+  authSource = AuthSource::Flash;
+  authOptions.mode = ReadMode::Open;
+  hostAdminResult = false;
+  request({{"passwords","yes"}}); handleStatus();
+  TEST_ASSERT_EQUAL(401,server.responses.at(0).code);
+  request({{"passwords","yes"},{"wifi","yes"}}); handleStatus();
+  hostAdminResult = true;
+  TEST_ASSERT_TRUE(lastJson()["passwords"].isNull());
+  request({{"passwords","yes"}}); handleStatus();
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(d["passwords"]["readMode"] == "open");
+  TEST_ASSERT_TRUE(d["passwords"]["authSource"] == "flash");
+  TEST_ASSERT_EQUAL(5,d["passwords"].size());
+  authSource = AuthSource::None;
 }
 
 static void test_status_inputs_and_outputs(void){
@@ -834,7 +853,7 @@ static void test_passwords(void){
   postPasswords("{\"newadmin\":\"secret\",\"newuser\":\"viewer\",\"localAccess\":\"true\"}");   // no admin yet
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
-  TEST_ASSERT_TRUE(localAccess);                                       // quoted "true" (jBool)
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);                                       // quoted "true" (jBool)
   TEST_ASSERT_EQUAL_INT(1, hostSavedPwds);
   TEST_ASSERT_EQUAL_STRING(calcH1("admin", deviceName, "secret").c_str(), bin2hex(adminH1, 16).c_str());
   postPasswords("{\"newadmin\":\"x\"}");                               // B10: current password required
@@ -846,7 +865,7 @@ static void test_passwords(void){
   SD.failCreate = false;
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
   TEST_ASSERT_NOT_NULL(adminH1); TEST_ASSERT_NOT_NULL(userH1);
-  TEST_ASSERT_TRUE(localAccess);
+  TEST_ASSERT_EQUAL(ReadMode::Lan,authOptions.mode);
   postPasswords("{\"oldadmin\":\"secret\",\"newadmin\":\"\"}");       // correct: clears the passwords
   TEST_ASSERT_EQUAL_STRING("Passwords reset.", server.responses.back().body.c_str());
   TEST_ASSERT_NULL(adminH1); TEST_ASSERT_NULL(userH1);
@@ -2880,6 +2899,7 @@ int main(int, char**){
   RUN_TEST(test_query_damaged_midnight);
   RUN_TEST(test_query_stream_fault_and_abort);
   RUN_TEST(test_status_stats_wifi_passwords_device);
+  RUN_TEST(test_status_password_visibility);
   RUN_TEST(test_status_inputs_and_outputs);
   RUN_TEST(test_status_uploaders_and_datalogs);
   RUN_TEST(test_vcal);

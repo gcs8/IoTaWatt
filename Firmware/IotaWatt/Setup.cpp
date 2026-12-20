@@ -147,7 +147,7 @@ declare_uploaders();
   deviceName = charstar(F(DEVICE_NAME));
 
   if(hasSD) startSDServices(upstream);
-  else authNoCard();                    // a unit that had a password stays locked until the card mounts
+  else authNoCard();                    // use the flash credentials, including their Digest realm
 
 #ifdef IOTAWATT_EMBED_WEBUI
   if(webuiFromSD) log("webui: SD card (embedded as fallback), web UI " WEBUI_ID);
@@ -217,10 +217,6 @@ static void startSDServices(bool upstream){
 
   authLoadPwds();
   webUpdateBegin();
-  if(authRealm && authRealm[0] && strcmp(authRealm, deviceName) != 0){
-    delete[] deviceName;
-    deviceName = charstar(authRealm);
-  }
   validConfig = loadConfig(upstream);
 
   if(timezoneRule){
@@ -230,7 +226,7 @@ static void startSDServices(bool upstream){
   }
   log("device name: %s", deviceName);
 
-  // No SD means no password file. Don't even register the upload handlers until auth is loaded.
+  // SD-backed upload handlers need both a mounted card and an auth decision.
   server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
   server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
   NewService(dataLog, T_datalog);
