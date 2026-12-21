@@ -2395,6 +2395,19 @@ static void handleLabCommand(){
     return returnOK();
   }
   if(Lab::dnsPoll()) return returnFail(F("Restore DNS first"), 409);
+  if(action == F("stall")){
+    if(server.args() != 1) return returnFail(F("No stall parameters"), 400);
+    if(Lab::readOnly() || Lab::rtcInjected() || SdMedia::status() || SdMedia::servingReadOnly())
+      return returnFail(F("Need writable scratch and verified RTC"), 409);
+    static uint64_t nextAllowed = 0;
+    const uint64_t now = monotonicMillis();
+    if(now < nextAllowed) return returnFail(F("Stall cooldown"), 429);
+    nextAllowed = now + 15000;
+    // Pause the cooperative sampler/logger, not the SDK or watchdog. No
+    // queued work, timer, persistence or user-controlled duration.
+    delay(2000);
+    return returnOK();
+  }
   if(action == F("sdro")){
     const String& on = server.arg(F("on"));
     if(server.args() != 2 || (on != F("1") && on != F("0")))
