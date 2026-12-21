@@ -102,9 +102,20 @@ bytes or a largest free block below 2,048 bytes must persist for 30 seconds
 (restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
 the unit can instead restart after a data log write to restore update headroom
 (tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
-wait for a failed sync, for up to 60 seconds while pressure persists. Other
-planned restarts proceed even if the last record cannot be saved. Watchdog
-and supervisor resets never access the card.
+wait after a failed sync. While pressure persists, they retry no sooner
+than five seconds after the previous failure. The first failure starts a
+60-second grace period. At expiry the next check restarts without another
+card wait. A pending update-headroom restart needs no further log write.
+The last unsynced record can be lost. Other planned restarts proceed after
+one attempt. Watchdog and supervisor resets never access the card.
+
+One good observation for that cause or a sampling gap over ten seconds
+cancels both the pressure interval and the pending restart. For example,
+85 seconds of low heap followed by one good sample will not restart a unit
+whose card keeps failing. A fresh episode must qualify again, even if the
+web server is still refusing requests. The sync deferral warning goes to
+serial and configured remote logging at most once per ten minutes, not to
+the failing card.
 
 After a restart, the same policy requires ten minutes of healthy dispatch and
 logging plus continuous recovery above its floor (ten minutes for heap,
@@ -204,10 +215,16 @@ or returning corrupted data:
   ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
   largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
   listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-  block. Admission reopens after 3 seconds above those thresholds. If either
-  restart cap is reached, bare ``/status`` and ``/status?stats=yes`` still
-  return just ``stats.pressure_degraded`` during memory refusal. Login and
-  rate limits still apply.
+  block. Admission reopens after 3 seconds above those thresholds.
+* **Pressure diagnostics.** During memory refusal, station GETs of bare
+  ``/status`` or ``/status?stats=yes`` need at least 4,096 B free heap and
+  a 1,024 B contiguous block for the login challenge and headers. Below
+  either floor they get 503 instead of a challenge. With enough room, the
+  normal login applies regardless of restart counts. An authorized caller
+  gets 503 unless a restart cap has been reached. In that case the reply
+  contains only ``stats.pressure_degraded`` and the rate limit still
+  applies. Normal admission always returns full status for the sections
+  requested, even on a capped unit.
 * **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
   refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
 * **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503

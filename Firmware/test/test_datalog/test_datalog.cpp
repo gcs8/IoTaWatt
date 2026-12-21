@@ -342,6 +342,11 @@ static void test_planned_restart_preserves_dirty_record(){
       Boot::restart(tag);
       TEST_ASSERT_EQUAL_UINT(Boot::None, Boot::ledger.intent);
       disk->failSync = false;
+      hostMillis += 4999;
+      Boot::restart(tag);
+      TEST_ASSERT_EQUAL_UINT(Boot::None, Boot::ledger.intent);
+      TEST_ASSERT_EQUAL_UINT(syncs + 1, disk->syncs);
+      ++hostMillis;
     }
     const auto beforeRestart = disk->syncs;
     Boot::restart(tag);
@@ -370,7 +375,8 @@ static void test_planned_restart_preserves_dirty_record(){
     TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
     TEST_ASSERT_EQUAL_UINT(tag, Boot::ledger.intent);
     if(optional) TEST_ASSERT_EQUAL_UINT(1, hostLog.size());
-    else TEST_ASSERT_EQUAL_UINT(before + 1, disk->syncs);
+    // Initial attempt and retries at 5..55 s. No new wait at the deadline.
+    TEST_ASSERT_EQUAL_UINT(before + (optional ? 12 : 1), disk->syncs);
     disk->failSync = false;
     Current_log.end();
   }
