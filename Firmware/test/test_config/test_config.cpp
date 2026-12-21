@@ -571,6 +571,42 @@ static void test_stand_in_find(void){
   SD.remove("/find.txt");
 }
 
+static void test_config_stack_boundaries(){
+  // The root is summarized separately. Exercise the deepest scalar in a section.
+  for(int depth : {10,11}){
+    putFile("/config.txt", "{\"nested\":" + std::string(depth,'[') + "1" + std::string(depth,']') + "}");
+    TEST_ASSERT_EQUAL(depth == 10, activate(Legacy,false,false));
+  }
+  // Every channel needs a distinct phase-table row. A surplus channel is ignored.
+  std::string inputs, table;
+  for(int i=0; i<=15; ++i){
+    auto n = std::to_string(i);
+    if(i) inputs += ',';
+    inputs += "{\"channel\":" + n + ",\"type\":\"VT\",\"model\":\"m" + n + "\"}";
+    table += "{\"model\":\"m" + n + "\",\"p60\":[" + n + "]}";
+    if(i < 14) continue;
+    putFile("/tables.txt",table);
+    putFile("/config.txt", "{\"device\":{\"version\":5},\"inputs\":[" + inputs + "]}");
+    TEST_ASSERT_TRUE(activate(Legacy,false,false));
+    TEST_ASSERT_EQUAL(15,maxInputs);
+    TEST_ASSERT_NOT_NULL(inputChannel[14]->_p60);
+    TEST_ASSERT_EQUAL(1400,*inputChannel[14]->_p60);
+  }
+}
+
+static void test_integrations_cannot_recurse(){
+  // A reload must not bind to the old list or to another row of the new list.
+  TEST_ASSERT_TRUE(configIntegrators(R"([{"name":"a","units":"Wh","script":"#1"}])"));
+  TEST_ASSERT_TRUE(configIntegrators(R"([{"name":"a","units":"Wh","script":"!a"},{"name":"b","units":"Wh","script":"!a"}])"));
+  auto* a = static_cast<integrator*>(integrations->first()->getParm());
+  a->value = 17;
+  IotaLogRecord now{};
+  for(auto* script=integrations->first(); script; script=script->next()){
+    TEST_ASSERT_EQUAL_DOUBLE(0, script->run(nullptr,&now,Watts));
+    TEST_ASSERT_EQUAL(0,a->lastMethod);
+  }
+}
+
 // B124: configIntegrators() bumps integrationsGeneration when the list's names or order change (scripts
 // hold indexes into it), and not when it's the same list again.
 static void test_integrations_generation(void){
@@ -833,6 +869,8 @@ int main(int, char**){
   RUN_TEST(test_syslog_config);
   RUN_TEST(test_private_config);
   RUN_TEST(test_invalid_detail_and_fallback_order);
+  RUN_TEST(test_config_stack_boundaries);
+  RUN_TEST(test_integrations_cannot_recurse);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);
   RUN_TEST(test_full_config);

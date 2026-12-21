@@ -38,7 +38,20 @@ def warnings(log):
     return Counter(key for key, _, _ in sites)
 
 
-def frames(build):
+def symbol(obj, location, function):
+    # Xtensa GCC can truncate a variadic .su signature to ")". Recover
+    # the linker name from this object's .ci, never from a path alone.
+    if function != ")":
+        return function
+    site = location.rsplit(":", 1)[0]
+    names = re.findall(r'^node: \{ title: "([^"]+)" label: "\)\\n' + re.escape(site) + '"',
+                       obj.with_suffix(".ci").read_text(), re.M)
+    if len(names) != 1:
+        raise ValueError(f"ambiguous stack symbol: {location}")
+    return names[0]
+
+
+def frames(build, limits=()):
     usage = {}
     for obj in build.rglob("*.o"):
         if obj.name.endswith(".S.o"):
@@ -47,8 +60,8 @@ def frames(build):
             location, size, kind = line.split("\t")
             path, function = re.split(r":\d+:\d+:", location, maxsplit=1)
             size = int(size)
-            if size > 512 or kind == "dynamic":
-                key = f"{kind} {normalize(path)}: {function}"
+            key = f"{kind} {normalize(path)}: {symbol(obj, location, function)}"
+            if size > 512 or kind == "dynamic" or key in limits:
                 usage[key] = max(size, usage.get(key, 0))
     if not usage:
         raise ValueError("missing stack data")
@@ -63,7 +76,9 @@ def recursion(build):
             # GCC emits the destructor as D2 but calls its D1 alias (e.g. ~req).
             line = line.replace("D1Ev\"", "D2Ev\"")
             node = re.match(r'node: \{ title: "([^"]+)" label: "(.*)\\n(IotaWatt/.*?):\d+:\d+"', line)
-            if node:
+            # A later object can repeat a header declaration. Prefer the
+            # implementation site so the key matches .su regardless of order.
+            if node and (node[1] not in functions or node[3].endswith(".cpp")):
                 functions[node[1]] = f"{node[3]}: {node[2]}"
             edge = re.match(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"', line)
             if edge:
@@ -89,14 +104,20 @@ def check(build, log):
     actual = warnings(log)
     limits = {}
     for line in (HERE / "stack.txt").read_text().splitlines():
+        if line.startswith("#"):
+            continue
         size, key = line.split(" ", 1)
         limits[key] = int(size)
-    allowed = set((HERE / "recursive.txt").read_text().splitlines())
+    allowed = {line for line in (HERE / "recursive.txt").read_text().splitlines() if not line.startswith("#")}
     problems = []
-    for warning in (actual - baseline).elements():
-        if warning.startswith("IotaWatt/"):
-            problems.append("new warning: " + warning)
-    for key, size in sorted(frames(build).items(), key=lambda pair: -pair[1]):
+    if not actual:
+        problems.append("no warning sites parsed from fresh build")
+    for label, delta in (("new", actual - baseline), ("stale", baseline - actual)):
+        for warning in delta.elements():
+            if warning.startswith("IotaWatt/"):
+                problems.append(f"{label} warning: {warning}")
+    measured = frames(build, limits)
+    for key, size in sorted(measured.items(), key=lambda pair: -pair[1]):
         print(size, key)
         if size > limits.get(key, -1):
             problems.append(f"stack: {size} {key}")
@@ -104,6 +125,8 @@ def check(build, log):
         print("recursive:", name)
         if name not in allowed:
             problems.append("new recursion: " + name)
+        elif "static " + name not in measured:
+            problems.append("unmeasured recursion: " + name)
     print(f"{build.name}: {sum(actual.values())} warning sites including dependencies")
     if problems:
         raise SystemExit("\n".join(problems))

@@ -1344,7 +1344,9 @@ void handleSpiffsUpload(){
   }
 }
 
-bool deleteRecursive(String path){
+// Limit simultaneously open directories and stack frames, including the
+// requested directory. As with other SD errors, earlier removals stand.
+static bool deleteRecursive(String path, unsigned remaining){
   SdMedia::Stream file = SdMedia::open(path.c_str());
   if(!file.isDirectory()){
     file.close();
@@ -1355,7 +1357,7 @@ bool deleteRecursive(String path){
     String child = path + "/" + entry.name();
     bool directory = entry.isDirectory();
     entry.close();
-    if(!(directory ? deleteRecursive(child) : sdRemove(child))) return false;
+    if(!(directory ? remaining > 1 && deleteRecursive(child, remaining - 1) : sdRemove(child))) return false;
     yield();
   }
   file.close();
@@ -1388,7 +1390,7 @@ void handleDelete(){
     returnFail(F("Restricted File"), 403);
     return;
   }
-  if(!deleteRecursive(path)) return returnFail(F("Unsafe SD delete"), 409);
+  if(!deleteRecursive(path, 6)) return returnFail(F("Unsafe SD delete"), 409);
   returnOK();
 }
 
