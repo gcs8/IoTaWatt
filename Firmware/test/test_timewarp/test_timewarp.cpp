@@ -408,7 +408,7 @@ static void test_cid_outage(){
     TEST_ASSERT_FALSE(SdMedia::check(&card));
     TEST_ASSERT_FALSE(hasSD);
     loop(); loop();
-    TEST_ASSERT_EQUAL(3,hostLog.size()); // failed mount, first miss, quiesce
+    TEST_ASSERT_EQUAL(4,hostLog.size()); // failed mount, two streaks, quiesce
     TEST_ASSERT_EQUAL(7,SdMedia::cidFailures);
     TEST_ASSERT_NOT_EQUAL(std::string::npos,hostLog.back().find("CMD10"));
   });

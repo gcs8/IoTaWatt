@@ -688,7 +688,7 @@ void authRetryAfterMount(bool newMount){
       authSessions = old->next;
       delete old;
     }
-  } else if(!authRetrying()) return;
+  } else if(!authRetrying() || SdMedia::stage != SdMedia::Idle) return;
   if(hasSD) authLoadPwds();
   else if(authLogged != authFlashFallback) authNoCard();
 }

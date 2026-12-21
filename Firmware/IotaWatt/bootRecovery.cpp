@@ -74,8 +74,11 @@ void begin(uint8_t reason, const char* build){
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
   const uint32_t hint = RTC_USER_MEM[88];
-  SdMedia::rateHint = previous.magic && hint == ~RTC_USER_MEM[89] && hint - rateMagic < 3 ? hint - rateMagic : 0;
-  if(!previous.magic) rememberRate(0);
+  const bool validHint = hint == ~RTC_USER_MEM[89] && hint - rateMagic < 3;
+  SdMedia::rateHint = previous.magic && validHint ? hint - rateMagic : 0;
+  // Do not claim or rewrite unrelated RTC contents during ledger init.
+  // Invalidate a stale, recognizable hint even if no card mounts this boot.
+  if(!previous.magic && validHint) rememberRate(0);
 #ifdef IOTAWATT_LAB
   Lab::dnsBoot();
   if(reason != Software || !known || RTC_USER_MEM[90] != __crc_val || RTC_USER_MEM[91] != previous.crc){
@@ -234,7 +237,7 @@ void restart(Tag tag, void (*acknowledge)(bool)){
 void storageEvents(){
   static bool reportedMount;
   if(SdMedia::reportCid){
-    SdMedia::reportCid = false;
+    --SdMedia::reportCid;
     SdMedia::quiet = true;
     log("SD: no CID response (CMD10), refusing I/O.");
     SdMedia::quiet = false;

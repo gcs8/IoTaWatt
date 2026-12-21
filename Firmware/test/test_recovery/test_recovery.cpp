@@ -144,9 +144,18 @@ static void test_rtc_slots(){
   setRtcLow(true);
   begin(Software, "test");
   TEST_ASSERT_TRUE(rtcLow() && previous.valid() && ledger.valid());
+  rememberRate(2);
+  begin(Software,"test");
+  TEST_ASSERT_EQUAL(2,SdMedia::rateHint);
+  RTC_USER_MEM[89] ^= 1;
+  begin(Software,"test");
+  TEST_ASSERT_EQUAL(0,SdMedia::rateHint); // interrupted hint cannot change the boot clock
+  rememberRate(1);
   Ledger torn = ledger; torn.rtcLowMarker ^= 1;
   TEST_ASSERT_FALSE(torn.valid());
   begin(PowerOn,"test");
+  begin(Software,"test");
+  TEST_ASSERT_EQUAL(0,SdMedia::rateHint); // power loss followed by a cardless warm boot
   TEST_ASSERT_FALSE(rtcLow());
   setRtcLow(true);
   setRtcLow(false);

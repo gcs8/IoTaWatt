@@ -39,7 +39,8 @@ inline StopReason stopped;
 inline bool mountCidFailed;
 inline bool failing;
 inline uint32_t firstFailure, lastFailure, cidFailures, cleanSince;
-inline bool reportCid, ioFault, quiet, durable;
+inline uint8_t reportCid;
+inline bool ioFault, quiet, durable;
 inline uint32_t lastDurable;
 inline uint8_t mhz, rateHint;
 inline Identity published;
@@ -110,7 +111,8 @@ inline bool check(Device* device){
       phase = Offline;
     } else {
       if(!failing || uint32_t(now - lastFailure) >= 30000){
-        failing = reportCid = true;
+        failing = true;
+        if(reportCid != UINT8_MAX) ++reportCid;
         firstFailure = now;
       } else if(uint32_t(now - firstFailure) >= 30000) quiesce(Unresponsive);
       lastFailure = now;

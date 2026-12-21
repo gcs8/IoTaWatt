@@ -44,8 +44,8 @@ static bool mountSD(){
 static uint32_t probeSD(serviceBlock*){
   if(SdMedia::phase == SdMedia::Stopped || SdMedia::stage != SdMedia::Idle || hasSD) return 0;
   static uint32_t last = millis();
-  static uint8_t rate = 0;
-  if(rate == 0){
+  static uint8_t rate = SdMedia::rateHint;
+  if(rate == SdMedia::rateHint){
     // Start to start, including the time spent at the slower rates. Loop
     // interprets returns above 1000 as UTC seconds and 1 as immediate.
     const uint32_t now = millis();
@@ -56,7 +56,7 @@ static uint32_t probeSD(serviceBlock*){
   }
   if(!mountSDAt(rate)){
     if(++rate < sizeof sdRatesMHz) return 100;
-    rate = 0;
+    rate = SdMedia::rateHint;
     setLedCycle(LED_SD_INIT_FAILURE);
     return 1000;
   }
