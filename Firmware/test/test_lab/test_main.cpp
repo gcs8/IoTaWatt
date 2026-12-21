@@ -446,6 +446,82 @@ static void test_lab_replacement(){
   SDFS.onBegin = nullptr;
 }
 
+// Exercise the Files path with the real synchronized writer and HA router.
+// The rig's scratch tree is protected; model a product mount at the ordinary paths.
+static void test_history_download_and_latest(){
+  HostSdCard card;
+  SdMedia::phase = SdMedia::Offline;
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SDFS.onBegin = nullptr;
+  SdMedia::mounted(0,25);
+  TEST_ASSERT_EQUAL(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  hostLocalTime = hostUTC = 1795560000;
+  IotaLogRecord r;
+  synchronized = true;
+  for(int i=1371; i>=0; --i){
+    r.UNIXtime = hostUTC - i*60;
+    r.logHours = (1371-i)/60.;
+    r.accum1[0] = r.logHours * 120;
+    r.accum1[1] = r.logHours * 900;
+    logtoHistory(&r);
+  }
+  TEST_ASSERT_TRUE(synchronized && History_log.isOpen());
+  TEST_ASSERT_EQUAL(hostUTC,History_log.lastKey());
+  for(int i=10; i>=0; --i){
+    r.UNIXtime = hostUTC - i*5;
+    r.logHours = (1371*60-i*5)/3600.;
+    r.accum1[0] = r.logHours * 120;
+    r.accum1[1] = r.logHours * 900;
+    TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  }
+  TEST_ASSERT_TRUE(card.dirty()); // one unrelated half-sector to evict at open
+  const auto before = card.counts;
+  const unsigned cid = card.cidReads;
+  server.reset(); webGuard = {};
+  server._uri = IOTA_HISTORY_LOG_PATH;
+  server.argv = {{"download","true"}};
+  server.client().ackMs = 70; // below the 10 s budget at 2920 bytes per flight
+  const uint32_t start = millis();
+  SdMedia::startVisit();
+  handleRequest();
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  printf("History: %zu bytes in %u simulated ms, %u network writes, %u CID, %u SD writes\n",
+         server.content.size(), millis()-start, server.client().writes, card.cidReads-cid,
+         card.counts.total()-before.total());
+  TEST_ASSERT_EQUAL(351232,server.contentLength);
+  TEST_ASSERT_EQUAL(server.contentLength,server.content.size());
+  TEST_ASSERT_FALSE(server.client().stopped);
+  TEST_ASSERT_LESS_THAN(10000, millis()-start);
+  std::string expected(server.contentLength, 0);
+  SD.data(IOTA_HISTORY_LOG_PATH)->readAt(0,(uint8_t*)expected.data(),expected.size());
+  TEST_ASSERT_TRUE(server.content == expected);
+  TEST_ASSERT_EQUAL(1,card.counts.total()-before.total());
+  TEST_ASSERT_EQUAL(2,card.cidReads-cid);
+  TEST_ASSERT_TRUE(History_log.isOpen());
+
+  IotaInputChannel voltage(0), power(1);
+  IotaInputChannel* channels[] = {&voltage,&power};
+  inputChannel = channels; maxInputs = 2;
+  voltage.active(true); voltage._type = channelTypeVoltage; voltage._name = charstar("Voltage");
+  voltage._vmult = 1;
+  power.active(true); power._type = channelTypePower; power._name = charstar("CT1");
+  server.reset(); server._uri = "/query";
+  server.argv = {{"select","[Voltage.volts,CT1.watts]"},{"begin","s-30s"},{"end","s"},{"group","30s"}};
+  const auto after = card.counts;
+  SdMedia::startVisit();
+  handleRequest();
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_STRING("[[120,900]]",server.content.c_str());
+  TEST_ASSERT_EQUAL(1,server.client().writes);
+  TEST_ASSERT_EQUAL(2,card.counts.reads-after.reads);
+  TEST_ASSERT_EQUAL(3,card.cidReads-cid);
+  TEST_ASSERT_EQUAL(after.total(),card.counts.total());
+  Current_log.end(); History_log.end(); synchronized = false;
+  inputChannel = nullptr; maxInputs = 0; voltage.reset(); power.reset();
+}
+
 int main(){
   setenv("TZ","UTC",1); tzset(); // match device calendar arithmetic
   UNITY_BEGIN();
@@ -456,5 +532,6 @@ int main(){
   RUN_TEST(test_sector_rejection);
   RUN_TEST(test_dns_override);
   RUN_TEST(test_lab_replacement);
+  RUN_TEST(test_history_download_and_latest);
   return UNITY_END();
 }
