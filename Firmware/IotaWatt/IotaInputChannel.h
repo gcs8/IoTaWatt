@@ -104,7 +104,11 @@ class IotaInputChannel {
     double  getHz() { return dataBucket.Hz; };
     void    setPower(float watts, float VA);	
     bool    isActive(){return _active;}
-    void    active(bool _active_){_active = _active_;}
+    void    active(bool enabled){
+        if(enabled && !_active) _lastPowerMs = dataBucket.timeThen = millis();
+        _active = enabled;
+    }
+    double  sampleGapSeconds() const {return double(_sampleGapMs) / 1000.0;}
     double  getVoltage(){return dataBucket.volts;}	
     double  getPower(){return dataBucket.watts;}
     double  getPf(){return _sampleFault == NoVoltage ? 0 : dataBucket.watts / dataBucket.VA;}
@@ -112,6 +116,8 @@ class IotaInputChannel {
     float   lookupPhase(int16_t* pArray, float var);
 	
   private:
+    uint32_t _lastPowerMs = dataBucket.timeThen;
+    uint64_t _sampleGapMs = 0;
 };
 
 #endif
