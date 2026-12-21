@@ -42,6 +42,10 @@ void loop()
 #endif
   SdMedia::startVisit();
   Boot::storageEvents();
+  if(Boot::progress.reportStorageHeld){
+    Boot::progress.reportStorageHeld = false;
+    log("StorageHeld: DataStall restarts paused until a durable Current write.");
+  }
   samplerHealth.visit(millis());
   setLedState();
 
@@ -61,6 +65,10 @@ void loop()
     if(!maxInputs || !inputChannel[nextChannel]->isActive()){
       // No crossing to wait for. Give services (including those checking bingoTime) a slice.
       sampling = false;
+      // Only startup waits for sampling. Don't cancel a pending writer,
+      // terminal log failure or the independent stopped-media deadline.
+      if(SdMedia::canWrite() && !Boot::progress.logSeeded && !logFailed)
+        Boot::progress.logExpected = false;
       bingoTime = micros() + 6333;
     }
     else {

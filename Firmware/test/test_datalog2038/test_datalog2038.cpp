@@ -41,9 +41,15 @@ static void test_new_log_after_2038(void){
   SD.create(IOTA_HISTORY_LOG_PATH)->size = 1;
   SD.failRename = true;
   runUntil(sb, hostUTC + 30, 20000);
-  TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize()); // quarantine failed, not a known empty History
-  History_log.end();
-  SD.failRename = false;
+  TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize()); // damaged History is not known empty
+  // A replacement with a genuinely empty pair is safe. Do not rely on
+  // quarantining the only possible baseline to manufacture an empty log.
+  SD.reset();
+  Current_log.detachMedia(true);
+  History_log.detachMedia(true);
+  ++SdMedia::medium;
+  SdMedia::advanceGeneration();
+  SdMedia::resumed = SdMedia::generation;
   runUntil(sb, hostUTC + 30, 20000);
   TEST_ASSERT_TRUE(logged("New current log created"));
   TEST_ASSERT_FALSE(logged("behind the last log entry"));

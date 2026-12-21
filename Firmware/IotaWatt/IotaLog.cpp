@@ -150,11 +150,11 @@ bool IotaLog::quarantine(const char* path, const char* backup){
     return backup && *backup && !SdMedia::exists(backup) && LogIO::check(LogIO::Rename, SdMedia::rename(path, backup));
 }
 
-int IotaLog::begin(const __FlashStringHelper* path){
+int IotaLog::begin(const __FlashStringHelper* path, bool* quarantined, OpenPolicy policy){
 	char buf[32];
 	strncpy_P(buf, reinterpret_cast<PGM_P>(path), sizeof(buf) - 1);
 	buf[sizeof(buf) - 1] = 0;
-	return begin(buf);
+	return begin(buf, quarantined, policy);
 }
 
 bool IotaLog::saveDamaged(const char* path, bool operatorReset){
@@ -377,7 +377,7 @@ int IotaLog::importCurrent(int ordinary){
 	return recover();
 }
 
-int IotaLog::begin(const char* path, bool* quarantined){
+int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
@@ -389,7 +389,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
 	const bool readOnly = SdMedia::blocked;
-	bool create = !readOnly && !SdMedia::exists(_path);
+	bool create = !readOnly && policy != RequireTail && !SdMedia::exists(_path);
 	if(create){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
@@ -426,7 +426,9 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
 		_lastSerial = _retryFirst = -1;
 		if(end() != OK) return IO_ERROR;
-		if(SdMedia::blocked) return rc;
+		// A replacement History cannot tell an empty Current where to start.
+		// Leave the original closed and retryable, even if rename would work.
+		if(SdMedia::blocked || policy != Repair) return rc;
 		// Share the integration scan limit with the pending upstream handoff.
 		// Ordinary Current and History I/O failures still retry as before.
 		if(rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;

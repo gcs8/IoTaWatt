@@ -112,8 +112,9 @@ class IotaLog
     delete[] _cacheSerial;
   }
 	      
-    int begin(const char* path, bool* quarantined = nullptr);
-    int begin (const __FlashStringHelper* /* filepath */);
+    enum OpenPolicy { Repair, PreserveBaseline, RequireTail };
+    int begin(const char* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
+    int begin(const __FlashStringHelper* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
     int write (IotaLogRecord* /* pointer to record to be written*/);
     int readKey (IotaLogRecord* /* pointer to caller's buffer */);
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
@@ -180,6 +181,8 @@ class IotaLog
     uint32_t durableKey() const { return IotaFile ? _syncedKey : 0; }
     int32_t  lastSerial();
     uint32_t fileSize();
+    // A failed scan clears logical bounds, not evidence of stored bytes.
+    bool hasStoredBytes() const { return _physicalSize != 0; }
     uint32_t interval();
     uint32_t setDays(uint32_t); 
 	 	      
