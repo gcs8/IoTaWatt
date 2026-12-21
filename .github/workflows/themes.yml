@@ -30,6 +30,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6.5.0
+        with:
+          node-version: '22.22.3'
+          package-manager-cache: false
+      - name: Install locked JS parser without lifecycle scripts
+        run: npm ci --prefix tools --ignore-scripts --engine-strict --no-fund --no-audit
       - name: Check phase suggestions and exercise C4/C5 rejection paths
         run: |
           node tools/theme-dev/test_phases.mjs
@@ -57,7 +63,8 @@ jobs:
       - name: Install locked tools without lifecycle scripts
         run: npm ci --prefix tools --ignore-scripts --engine-strict --no-fund --no-audit
       - name: C2 reproduce archives and official dist trees
-        run: python3 -B tools/theme-dev/package.py
+        # Ubuntu 24.04 system CPython 3.12.3 and zlib 1.3, enforced by package.py.
+        run: /usr/bin/python3 -B tools/theme-dev/package.py
       - name: Verify Playwright Chromium headless shell (revision 1260)
         working-directory: ${{ runner.temp }}
         run: |

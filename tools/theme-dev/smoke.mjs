@@ -3,6 +3,7 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -34,7 +35,8 @@ async function preview(folder, scenario, record, visit) {
 }
 
 function expected(scenario, url, status) {
-  return (scenario === 'fresh' && url.pathname === '/config.txt' && status === 404) ||
+  return (scenario === 'fresh' && url.pathname === '/query' && url.search === '?show=series' && status === 503) ||
+    (scenario === 'restricted' && url.pathname === '/query' && url.searchParams.has('select') && status === 503) ||
     (scenario === 'legacy-fw' && url.pathname === '/api/v1/info' && status === 404) ||
     (scenario === 'busy' && url.pathname === '/api/v1/live' && status === 503);
 }
@@ -45,6 +47,7 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
   context.setDefaultTimeout(5000);
   const failures = [], queries = [];
   let lastStats = -Infinity;
+  let freshConfig;
   try {
     await context.route('**/*', intercept => {
       const url = new URL(intercept.request().url());
@@ -74,6 +77,10 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
       if (response.status() >= 400 && !expected(scenario, url, response.status())) {
         failures.push(`unexpected HTTP ${response.status()}`);
       }
+      if (scenario === 'fresh' && url.pathname === '/config.txt') {
+        freshConfig = response;
+        if (response.status() !== 200) failures.push('fresh config must return 200');
+      }
       if (url.pathname === '/query' && response.ok()) {
         queries.push(response.json().then(data => {
           const rows = Array.isArray(data) ? data : data.data ?? data.series;
@@ -99,6 +106,17 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
       const headings = {'#/': 'Live readings', '#/graphs': 'Last ten minutes',
         '#/setup/inputs': 'Setup', '#/tools': 'Tools'};
       assert.ok(headings[route] && headings[route] === state.heading, 'wrong route rendered');
+      if (scenario === 'fresh' && route === '#/setup/inputs') {
+        assert.ok(freshConfig, 'missing fresh config request');
+        assert.equal((await freshConfig.body()).length, 0);
+        const emptySHA = createHash('sha256').digest('base64').replaceAll('+', '-').replaceAll('/', '_');
+        assert.equal(freshConfig.headers()['x-configsha256'], emptySHA);
+        assert.ok(await page.locator('main a[href="/?ui=embedded"]').isVisible(), 'missing blank-card setup');
+        assert.equal(await page.locator('main textarea').count(), 0);
+      }
+      if (route === '#/graphs' && ['fresh', 'restricted'].includes(scenario)) {
+        assert.ok(await page.getByText('History temporarily unavailable.', {exact: true}).isVisible());
+      }
     }
     // Let a second poll run, including the busy scenario's third-poll 503.
     if (route === '#/' && manifest.id === 'template' && scenario === 'busy' && width === 1440 && colorScheme === 'light') {

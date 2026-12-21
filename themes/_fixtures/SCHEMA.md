@@ -1,14 +1,16 @@
 # Offline scenarios
 
 `scenarios/<name>/routes.jsonl` holds one JSON object per response:
-`method`, `path` (including query), `status`, `headers`, `body`. Objects
+`method`, `path` (including query), `status`, `headers`, `body`. Optional
+`asAdmin: true` seeds the native hook's verified admin decision for that
+request only. All other requests use the normal anonymous path. Objects
 and arrays serialize as compact JSON. Strings are literal text. A config
 response carries the padded URL-safe base64 SHA-256 of its exact bytes.
 `config-sentinels.json` is a sparse overlay for round-trip tests: merge by
 key and array index, skipping nulls. Do not replace entire arrays.
 
 `mains-72` and `main-73` use December 18, 2026 upstream 02_08_03 samples:
-config, status, device, passwords, series, tables and the first ten minutes
+config, status, device, series, tables and the first ten minutes
 of the one-hour query. The original readings and names remain. The source
 had already masked LAN addresses and uploader URLs. The examples use
 192.0.2.0/24, `HomeNet`, locally administered `02:00:5E` MACs and empty
@@ -22,9 +24,24 @@ hold their snapshot values. VA is estimated from the captured power factor.
 There was no one-second trace in the source. Do not use replay to validate
 accuracy or firmware compatibility. The native contract test owns response shapes. No device is needed to run these scenarios.
 
-- `legacy-fw`: v1 returns 404. `locked`: viewer access and admin challenges.
-- `busy`: every third poll gets 503. `restricted`: null outputs and busy feeds.
-- `fresh`: no config. `no-sd`: status and embedded recovery preview only.
+- `legacy-fw`: v1 returns 404. The historical 02_08_03 password response is
+  in `scenarios/legacy-fw/stock-passwords.json` for reference only. Current
+  replay rows use `handleStatus`: without an admin, only `admin: false`
+  appears. The two captured tables use the current `serveStaticSd` cache
+  headers and a synthetic weak validator, not the stock file's metadata.
+- `locked`: open viewer reads, synthetic admin on SD. Dedicated password
+  and config reads cover both 401 and signed-in responses. The native v1
+  probes use admin because unknown SD subdirectories require it even to
+  establish absence. The preview still models a v1 viewer.
+- `busy`: every third poll gets 503. `restricted` models a script crash:
+  `Ledger::suppressOutputs()` needs both Restricted and ScriptFault to
+  produce nulls. `handleQuery` allows series discovery, but history and
+  feeds return 503 with `Retry-After: 60`.
+- `fresh`: blank card, invalid config, no pending reload. Config export is
+  200 with zero bytes and their SHA. Even series discovery returns 503.
+- `no-sd`: cold boot without channels or scripts, not a hot removal. RAM
+  status always includes stats, omits wifi and has empty inputs/outputs.
+  SD-dependent data routes return 503. Recovery remains a preview.
 - `peers`: example cards for five states. `big`: 15 inputs, 64 outputs, 16 KiB.
 - `single`, `three-wye`, `three-direct`: **synthetic** wiring examples.
   Select delta in Setup to compare it with wye.
@@ -44,12 +61,19 @@ window and Current log from the rows, then sends each GET to the firmware's
 or the accuracy of the mock. The separate HA golden is unchanged.
 
 `native-deltas.txt` groups requests by route, signature and scenario count.
-It compares HTTP status, selected header presence, sorted object keys and
-JSON types. `120*[2*number]` means 120 consecutive rows of two numbers.
-`match` pins the common signature. Where upstream or synthetic examples differ
-from current firmware, both signatures are pinned. In particular the native
-router does not yet implement the mocked v1 endpoints. A native 404 is not
-proof of v1 support. A new handler, changed field, row length, header or
-removed request requires a reviewed update. Adjust the scenario as needed,
-run `make -C tools/theme-dev fixtures` and review the diff before committing.
-The generator writes no native response values or device captures.
+It compares HTTP status, application header names, sorted object keys and
+JSON types. Header values must match too, except for dynamic challenges
+and ETags. Config SHA must match the fixture bytes. Empty strings are
+explicit. `120*[2*number]` means 120 consecutive rows of two numbers.
+
+- `match` pins a common legacy signature.
+- `mock-only` requires a native 404 for `/api/v1/*` (503 without SD),
+  even when the mock returns the same status. This is not v1 support.
+- `additive` permits extra native keys only on `/status?stats` and
+  `/status?wifi`, with all fixture fields and types intact.
+
+There are no per-row waivers. Other differences fail even with `--update`.
+Fix the fixture, mock or seeding before running `make -C tools/theme-dev
+fixtures`. Review both signatures and counts in the diff. Any future
+exception needs a reason and a fix or linked issue. The generator writes
+no native response values or device captures.

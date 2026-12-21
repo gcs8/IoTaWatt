@@ -165,12 +165,19 @@ async function dashboard(epoch) {
 async function graph(epoch) {
   const title = el('h1', 'Last ten minutes');
   main.replaceChildren(title);
-  const input = (await get('/query?show=series')).series.find(item => item.unit === 'Watts');
-  if (generation !== epoch) return;
-  if (!input) return title.after('No power series configured.');
-  if (!/^[\w -]+$/.test(input.name)) throw new Error('Unsupported series name');
-  const selection = encodeURIComponent(`[time.utc.unix,${input.name}.watts]`);
-  const result = await get(`/query?select=${selection}&begin=s-10m&end=s&group=5s&header=yes&limit=300`);
+  let input, result;
+  try {
+    input = (await get('/query?show=series')).series.find(item => item.unit === 'Watts');
+    if (generation !== epoch) return;
+    if (!input) return title.after('No power series configured.');
+    if (!/^[\w -]+$/.test(input.name)) throw new Error('Unsupported series name');
+    const selection = encodeURIComponent(`[time.utc.unix,${input.name}.watts]`);
+    result = await get(`/query?select=${selection}&begin=s-10m&end=s&group=5s&header=yes&limit=300`);
+  } catch (error) {
+    if (error.status !== 503) throw error;
+    if (generation === epoch) title.after(el('p', 'History temporarily unavailable.'));
+    return;
+  }
   if (generation !== epoch) return;
   const points = result.data.map(row => row[1]);
   const values = points.filter(Number.isFinite);
@@ -339,15 +346,13 @@ async function setup(epoch) {
     main.append('Read only. ', login());
     return;
   }
-  let initial;
-  try { initial = await request('/config.txt'); }
-  catch (error) {
-    if (generation !== epoch) return;
-    if (error.status !== 404) throw error;
+  let initial = await request('/config.txt');
+  if (generation !== epoch) return;
+  // A blank card exports a zero-byte document with its own SHA, not JSON.
+  if (initial.text === '') {
     main.append('No stored configuration. ', link('Use the built-in setup', '/?ui=embedded'));
     return;
   }
-  if (generation !== epoch) return;
   const raw = Object.assign(el('textarea'), {rows: 14, spellcheck: false});
   const panel = el('section');
   const note = el('p');

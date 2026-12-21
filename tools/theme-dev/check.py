@@ -1,4 +1,4 @@
-"""Validate theme sources and installed files with the Python standard library."""
+"""Validate theme sources and installed files with optional Acorn comment parsing."""
 import argparse
 import gzip
 import hashlib
@@ -112,9 +112,16 @@ def lint(name, content, recovery=False):
         return
     text = content.decode()
     if name.endswith(('.js', '.mjs')):
-        # Only remove the comment prologue. Once code starts, // can
-        # occur inside a multiline template and /* inside a regex.
-        text = re.sub(r'\A(?:\s*(?://[^\r\n\u2028\u2029]*|/\*.*?\*/))+', '', text, flags=re.S)
+        parser = Path(__file__).with_name('comments.mjs')
+        if (ROOT / 'tools/node_modules/acorn').is_dir():
+            parsed = subprocess.run(['node', parser], input=content, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=10)
+            require(parsed.returncode == 0, 'C4: invalid JavaScript module')
+            text = parsed.stdout.decode()
+        else:
+            # Without the locked parser, stay conservative: // inside a
+            # template and /* inside a regexp need not start comments.
+            text = re.sub(r'\A(?:\s*(?://[^\r\n\u2028\u2029]*|/\*.*?\*/))+', '', text, flags=re.S)
     elif name.endswith(('.htm', '.html', '.svg')):
         markup = Markup()
         markup.feed(text)

@@ -13,8 +13,11 @@ python3 tools/theme-dev/serve.py themes/_template --scenario mains-72
 python3 tools/theme-dev/check.py
 ```
 
-Use Python 3.12. The preview and static checks need no packages. The preview listens only on
-loopback and uses local files unless you explicitly pass `--device`.
+Use Python 3.12. The preview listens only on loopback and uses local files
+unless you explicitly pass `--device`. The Python-only static check accepts
+licence URLs in leading JS comments. For mid-file comments and the full gate
+tests, install the locked tools below. CI uses Acorn to distinguish comments
+from strings, templates and regular expressions without executing the code.
 
 The planned default is Board. Instrument, Loadcenter, Home and Classic will
 also be SD themes. Classic is optional. A small read-only `Basic` view and
@@ -29,11 +32,16 @@ unpacking it. For Linux x64 use the download and checksum in
 
 ```sh
 npm ci --prefix tools --ignore-scripts --engine-strict
-python3 -B tools/theme-dev/package.py
+/usr/bin/python3 -B tools/theme-dev/package.py
 CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
 ```
 
-- **C2:** `package.py` builds each zip twice in separate processes. To keep
+- **C2:** Use Ubuntu 24.04's system CPython 3.12.3 on Linux with runtime
+  zlib 1.3. `package.py` prints and enforces this compressor for both direct
+  builds and CI. Fixed timestamps alone do not stabilize the gzip header or
+  deflate bytes across versions. To change the pin, review the new archive
+  hashes and rebuild all official `dist/` trees together.
+  The check builds each zip twice in separate processes. To keep
   one, pass the theme and a new output filename, e.g. `themes/_template starter.zip`.
   The manifest lists the stored gzip sizes and hashes. Official themes use
   `src/app.js` bundled with esbuild, plus static assets from `public/`.

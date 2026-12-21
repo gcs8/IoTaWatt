@@ -6,7 +6,7 @@ from itertools import groupby
 import subprocess
 from urllib.parse import parse_qsl, urlsplit
 
-from serve import ROOT, SCENARIOS, encode
+from serve import ROOT, SCENARIOS, digest, encode
 
 PROGRAM = ROOT / 'Firmware/.pio/build/native/program'
 GOLDEN = SCENARIOS.parent / 'native-deltas.txt'
@@ -15,9 +15,10 @@ GOLDEN = SCENARIOS.parent / 'native-deltas.txt'
 def replay(scenario, rows):
     routes = {row['path']: row['body'] for row in rows if row['status'] == 200}
     seed = dict(inputs=routes['/status?inputs&outputs']['inputs'],
-                restricted=scenario == 'restricted', noSD=scenario == 'no-sd')
+                restricted=scenario == 'restricted', noSD=scenario == 'no-sd',
+                fresh=scenario == 'fresh', locked=scenario == 'locked')
     for field in ('config', 'tables'):
-        if '/' + field + '.txt' in routes:
+        if '/' + field + '.txt' in routes and not (field == 'config' and seed['fresh']):
             seed[field] = encode(routes['/' + field + '.txt']).decode()
     for path, body in routes.items():
         if path.startswith('/query?select='):
@@ -31,13 +32,15 @@ def replay(scenario, rows):
         if row['method'] != 'GET':
             raise ValueError('unsupported fixture method')
         requests.append(dict(path=url.path, args=dict(parse_qsl(url.query, keep_blank_values=True)),
-                             challenge=row['status'] == 401))
+                             admin=row.get('asAdmin', False)))
     result = subprocess.run([PROGRAM], input=''.join(json.dumps(r) + '\n' for r in requests),
                             text=True, stdout=subprocess.PIPE, timeout=30, check=True)
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
 def shape(value):
+    if value == '':
+        return 'empty-string'
     if isinstance(value, dict):
         return '{' + ','.join(json.dumps(k) + '~' + shape(value[k]) for k in sorted(value)) + '}'
     if isinstance(value, list):
@@ -46,38 +49,86 @@ def shape(value):
     return {int: 'number', float: 'number', str: 'string', bool: 'bool', type(None): 'null'}[type(value)]
 
 
-def signature(row, native=False):
-    body = row['body']
-    if native and body.lstrip().startswith(('{', '[')):
-        body = json.loads(body)
-    names = {k.lower() for k, v in row['headers'].items() if v}
-    headers = sorted(names & {'content-type', 'x-configsha256', 'retry-after', 'www-authenticate'})
-    return f"{row['status']} {' '.join(headers)} {shape(body)}"
+def signature(row):
+    return row['status'], sorted(k.lower() for k in row['headers']), shape(row['body'])
+
+
+def describe(sig):
+    status, headers, body = sig
+    return f"{status} {' '.join(headers)} {body}"
+
+
+def contains(expected, actual):
+    """Only new object members are additive. Preserve array lengths and value types."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and contains(value, actual[key]) for key, value in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(
+            contains(a, b) for a, b in zip(expected, actual))
+    return shape(expected) == shape(actual)
+
+
+def classify(scenario, row, actual):
+    path = row['path']
+    if path.startswith('/api/v1/'):
+        if actual['status'] == (503 if scenario == 'no-sd' else 404):
+            return 'mock-only: v1 not implemented by the native router'
+        return None
+    # Compare every application header. Challenges and file validators vary
+    # per request/card; require their presence, never log their values.
+    left, right = ({k.lower(): v for k, v in r['headers'].items()} for r in (row, actual))
+    if left.keys() != right.keys():
+        return None
+    for key in left:
+        if not left[key] or not right[key]:
+            return None
+        if key not in ('www-authenticate', 'etag') and left[key] != right[key]:
+            return None
+    if path == '/config.txt' and row['status'] == 200:
+        if left.get('x-configsha256') != digest(encode(row['body'])):
+            return None
+        if scenario == 'fresh' and row['body'] != '':
+            return None
+    expected, got = signature(row), signature(actual)
+    if expected == got:
+        return 'match'
+    if (path in ('/status?stats', '/status?wifi') and expected[0] == got[0]
+            and contains(row['body'], actual['body'])):
+        return 'additive: current firmware extends upstream status'
+    return None
 
 
 def capture():
-    # These are upstream captures plus *future* API examples. Never silently
-    # discard unsupported routes or project away new native fields. Freeze the
-    # precise exceptions on both sides until the firmware catches up.
     groups = defaultdict(Counter)
-    total = equal = 0
+    counts = Counter()
+    errors = Counter()
     for folder in sorted(SCENARIOS.iterdir()):
         rows = [json.loads(line) for line in (folder / 'routes.jsonl').read_text().splitlines()]
         for row, actual in zip(rows, replay(folder.name, rows), strict=True):
-            total += 1
-            expected, got = signature(row), signature(actual, native=True)
-            if expected == got:
-                equal += 1
-                detail = f'match {expected}'
-            else:
-                detail = f'fixture {expected}\n  native {got}'
-            groups[row['path'], detail][folder.name] += 1
-    if not equal:
+            if actual['body'].lstrip().startswith(('{', '[')):
+                actual['body'] = json.loads(actual['body'])
+            reason = classify(folder.name, row, actual)
+            if not reason:
+                errors[folder.name, urlsplit(row['path']).path] += 1
+                continue
+            counts[reason.split(':')[0]] += 1
+            expected, got = describe(signature(row)), describe(signature(actual))
+            detail = (f'match {expected}' if reason == 'match' else
+                      f'{reason}\n  fixture {expected}\n  native {got}')
+            role = ' (admin)' if row.get('asAdmin') else ''
+            groups[row['path'] + role, detail][folder.name] += 1
+    if errors:
+        for (scenario, path), n in errors.items():
+            print(f'C8(a): shape drift: {scenario} {path} ({n})')
+        raise SystemExit(f'C8(a): {errors.total()} unclassified differences; refusing golden update')
+    if not counts['match']:
         raise ValueError('no matching fixture responses')
-    print(f'C8(a): {total} native responses, {equal} exact shape matches, {total-equal} baseline differences')
+    print(f"C8(a): {counts.total()} native responses, {counts['match']} exact legacy matches, "
+          f"{counts['additive']} additive, {counts['mock-only']} mock-only")
     lines = []
-    for (path, detail), counts in sorted(groups.items()):
-        cases = ' '.join(f'{name}*{n}' for name, n in counts.items())
+    for (path, detail), cases_by_scenario in sorted(groups.items()):
+        cases = ' '.join(f'{name}*{n}' for name, n in cases_by_scenario.items())
         lines.append(f'{path} {cases}\n  {detail}\n')
     return ''.join(lines)
 

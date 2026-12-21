@@ -170,7 +170,7 @@ class Device:
                 self.config = encode(item['body'])
         self.in_flight = Lock()
         if args.sentinels:
-            if self.config is None:
+            if not self.config:
                 raise ValueError('sentinels require a stored config')
             markers = json.loads((SCENARIOS.parent / 'config-sentinels.json').read_bytes())
             self.config = encode(overlay(json.loads(self.config), markers))
@@ -476,14 +476,18 @@ class Handler(BaseHTTPRequestHandler):
         if args.device:
             return self.proxy(path, writing or command)
         admin = dev.admin(self)
-        if (writing or command or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+        password_request = path == '/status' and query.keys() == {'passwords'}
+        if (writing or command or password_request or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
                 or path.startswith('/backup/')) and not admin:
-            return self.reply(401, 'IoTaWatt-Login', {'WWW-Authenticate':
+            return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
         if path == '/recovery/login':
             return self.reply(302, headers={'Location': '/'})
-        if dev.no_sd and path != '/status':
-            return self.reply(404)
+        if (dev.no_sd and path != '/status' or
+                dev.restricted and path.startswith('/feed/') or
+                path == '/query' and (dev.config == b'' or
+                                      dev.restricted and query.get('show') != ['series'])):
+            return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
             return self.reply(503, 'Busy', {'Retry-After': '1'})
         if not args.fast:
@@ -495,6 +499,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, 'OK')  # no hardware sample in the mock
         if writing:
             return self.write_mock(path)
+        # b'' is the blank card's zero-byte document, not a missing route.
         if path == '/config.txt' and dev.config is not None:
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
@@ -511,17 +516,25 @@ class Handler(BaseHTTPRequestHandler):
             dev.polls += 1
             if (args.scenario == 'busy' or args.fault == 'busy') and dev.polls % 3 == 0:
                 return self.reply(503, 'Busy', {'Retry-After': '2'})
-        if path.startswith('/feed/') and dev.restricted:
-            return self.reply(503, 'Restricted', {'Retry-After': '5'})
         if path == '/status':
             merged: dict[str, Any] = {}
+            if dev.no_sd:
+                # handleStatus always adds RAM diagnostics and omits wifi.
+                merged['stats'] = dev.routes['/status?stats'][0]['body']['stats']
             for flag in query:
+                if flag == 'passwords':
+                    if admin:
+                        merged[flag] = (dict(admin=True, user=False, localAccess=False,
+                                             readMode='open', authSource='sd') if dev.locked else dict(admin=False))
+                    continue  # mixed viewer polls omit admin settings
                 keypath = '/status?inputs&outputs' if flag in ('inputs', 'outputs') else '/status?' + flag
                 if keypath not in dev.routes:
                     return self.reply(404)
-                merged[flag] = dev.routes[keypath][0]['body'][flag]
-            if 'passwords' in merged:
-                merged['passwords'] = dict(merged['passwords'], admin=dev.locked)
+                body = dev.routes[keypath][0]['body']
+                if flag in ('inputs', 'outputs'):
+                    merged[flag] = body[flag]
+                else:
+                    merged.update(body)
             if 'outputs' in merged and dev.restricted:
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})

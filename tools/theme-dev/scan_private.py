@@ -39,7 +39,11 @@ UPLOAD = re.compile(r'(?i)\b(?:influx\w*|uploaders?|emoncms|pvoutput)\b')
 
 
 def forbidden(name, value, uploader):
-    if name == 'cacheKey' or (name == 'hasPassword' and type(value) is bool):
+    # Only short UI labels, never provider prefixes or opaque long values.
+    if (name == 'cacheKey' and isinstance(value, str) and re.fullmatch('[a-zA-Z0-9_.-]{1,16}', value)
+            and not re.search('ghp_|glpat-|xox|AKIA', value, re.I)):
+        return
+    if name == 'hasPassword' and type(value) is bool:
         return
     kind = KINDS.get(name.lower())
     if re.search(CREDENTIAL + r'\Z', name, re.I):
@@ -179,15 +183,22 @@ def contents(name, data, depth=0):
 
 
 def datalog_bounds(row):
-    # Only the recorded datalog time bounds are non-credential *key fields.
+    # Only these status timestamps are non-credential *key fields.
     # Leave strings, other routes and unknown keys subject to both scans.
-    if not row.startswith('{"method":"GET","path":"/status?datalogs",'):
+    if not row.startswith('{"method":"GET","path":"/status?'):
         return row
     record = json.loads(row, object_pairs_hook=unique_fields)
-    for log in record['body']['datalogs']:
-        for field in ('firstkey', 'lastkey'):
-            if type(log.get(field)) is int and 0 <= log[field] <= 0xffffffff:
-                del log[field]
+    if record['status'] != 200:
+        return row
+    body = record['body']
+    stats = body.get('stats', {})
+    if type(stats.get('last_durable_key')) is int and 0 <= stats['last_durable_key'] <= 0xffffffff:
+        del stats['last_durable_key']
+    if record['path'] == '/status?datalogs':
+        for log in body['datalogs']:
+            for field in ('firstkey', 'lastkey'):
+                if type(log.get(field)) is int and 0 <= log[field] <= 0xffffffff:
+                    del log[field]
     return json.dumps(record)
 
 

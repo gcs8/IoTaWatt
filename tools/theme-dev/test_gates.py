@@ -68,7 +68,11 @@ class GateTests(unittest.TestCase):
             self.invoke('scan_private.py', path, ': public-ip')
             for ext in ('js', 'json'):
                 path = path.with_suffix('.' + ext)
-                for name, value, expected in [('cacheKey', 'ui', None), ('hasPassword', True, None),
+                for name, value, expected in [('cacheKey', 'ui', None),
+                                              *[('cacheKey', prefix + 'sample', ': credential')
+                                                for prefix in ('ghp_', 'glpat-', 'xoxb-', 'AKIA')],
+                                              ('cacheKey', bytes(range(20)).hex(), ': credential'),
+                                              ('hasPassword', True, None),
                                               ('hasPassword', 'private-sample', ': credential'),
                                               ('apiKey', 'private-sample', ': credential')]:
                     with self.subTest(ext=ext, name=name, expected=expected):
@@ -82,7 +86,8 @@ class GateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / '_template'
             shutil.copytree(TOOLS.parents[1] / 'themes/_template', folder)
-            (folder / 'notice.js').write_text('// https://example.org/licence\nconst ok = true;')
+            (folder / 'notice.js').write_text('// https://example.org/licence\nconst ok = true;\n'
+                                            '// https://example.org/notice\n/* https://example.org/end */')
             (folder / 'notice.css').write_text('/* https://example.org/licence */')
             (folder / 'notice.htm').write_text('<!-- <img src=https:example.org> -->')
             self.invoke('check.py', folder)

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import zlib
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
@@ -80,6 +81,12 @@ if __name__ == '__main__':
     parser.add_argument('theme', type=Path, nargs='?')
     parser.add_argument('output', type=Path, nargs='?')
     args = parser.parse_args()
+    # mtime=0 alone does not fix deflate output or gzip's OS byte.
+    compressor = (sys.implementation.name, sys.version_info[:3], sys.platform, zlib.ZLIB_RUNTIME_VERSION)
+    expected = ('cpython', (3, 12, 3), 'linux', '1.3')
+    if compressor != expected:
+        sys.exit(f'C2: compressor mismatch: {compressor}, expected {expected}')
+    print(f'C2: compressor {compressor}', flush=True)
     if args.output:
         build(args.theme.resolve(), args.output)
     else:

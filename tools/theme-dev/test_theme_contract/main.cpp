@@ -30,6 +30,16 @@ static void store(const char* path, const std::string& data){
 
 static void setupScenario(JsonDocument& seed){
   JsonDocument config;
+  hasSD = !seed["noSD"].as<bool>();
+  validConfig = hasSD && !seed["fresh"].as<bool>();
+  getNewConfig = false;
+  if(!validConfig) configSource() = Legacy;
+  if(seed["locked"]){
+    static uint8_t login[16] = {};  // synthetic admin, public viewer reads
+    adminH1 = login;
+    authOptions.mode = ReadMode::Open;
+    authSource = AuthSource::SDCard;
+  }
   if(seed["config"].is<std::string>()){
     auto text = seed["config"].as<std::string>();
     store(IOTA_CONFIG_PATH, text);
@@ -67,7 +77,7 @@ static void setupScenario(JsonDocument& seed){
   delete outputs;
   outputs = new ScriptSet(config["outputs"].as<JsonArray>());
   integrations = new ScriptSet();
-  Current_log.begin(IOTA_CURRENT_LOG_PATH);
+  if(validConfig) Current_log.begin(IOTA_CURRENT_LOG_PATH);
   IotaLogRecord record;
   hostUTC = 1795388400;
   int selected = seed["channel"] | 0;
@@ -86,9 +96,9 @@ static void setupScenario(JsonDocument& seed){
   wifiConnectTime = hostUTC - 600;
   Boot::begin(Boot::PowerOn, "test");
   if(seed["restricted"]){
-    for(int i = 0; i < 3; ++i) Boot::begin(Boot::Exception, "test");
+    // This fixture models a script crash, not just any restricted boot.
+    for(int i = 0; i < 3; ++i) Boot::ledger.begin(Boot::Exception, true, true);
   }
-  hasSD = !seed["noSD"].as<bool>();
 }
 
 int main(){
@@ -108,8 +118,13 @@ int main(){
     server._uri = request["path"].as<std::string>();
     for(JsonPair arg : request["args"].as<JsonObject>())
       server.argv[arg.key().c_str()] = arg.value().as<std::string>();
-    static uint8_t login[16] = {};
-    adminH1 = request["challenge"] ? login : nullptr;
+    // Model the hook's verified decision only for explicitly signed-in reads.
+    // Unmarked rows exercise the normal viewer/challenge path.
+    if(request["admin"]){
+      if(!adminH1) return 1;
+      authRequest.decided = true;
+      authRequest.who = authWhoAdmin;
+    }
     handleRequest();
     if(server.responses.size() != 1 || (server.client().headerDone && !server.client().http10 && !server.client().finalChunk)) return 2;
     const auto& r = server.responses.front();
