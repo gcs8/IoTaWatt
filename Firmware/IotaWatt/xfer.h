@@ -56,6 +56,20 @@ static bool readSelector(){
   imported = sealed = n == 1;
   return true;
 }
+#ifdef IOTAWATT_LAB
+bool prepareScratch(){
+  if(!SdMedia::exists(LAB_DIR)){
+    // Recovery may inspect a blank card, but only Publish can create files.
+    if(SdMedia::stage == SdMedia::Selector) return true;
+    if(!SdMedia::mkdir(LAB_DIR)) return false;
+  }
+  SdMedia::Fat dir;
+  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
+  bool directory = dir.isDir();
+  Lab::scratch = dir.close() && directory;
+  return Lab::scratch;
+}
+#endif
 static bool selectorError;
 bool boot(){
   const bool ok = readSelector();
@@ -63,12 +77,7 @@ bool boot(){
   selectorError = !ok;
 #ifdef IOTAWATT_LAB
   Lab::scratch = false;
-  if(!ok || (!SdMedia::exists(LAB_DIR) && !SdMedia::mkdir(LAB_DIR))) return false;
-  SdMedia::Fat dir;
-  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
-  bool directory = dir.isDir();
-  Lab::scratch = dir.close() && directory;
-  return Lab::scratch;
+  return ok && prepareScratch();
 #else
   return ok;
 #endif
@@ -330,6 +339,7 @@ static void reply(WiFiClient& client, int code, const char* body = "{}\n"){
 }
 
 struct Session {
+  const uint32_t owner = SdMedia::generation;
   WiFiClient client;
   String method, url;
   Transfer tx;
@@ -431,6 +441,11 @@ static int take(const String& method, const String& url, WiFiClient& client){
 
 void poll(uint32_t deadline, const serviceBlock* queue){
   if(!session) return;
+  if(!SdMedia::current(session->owner)){
+    session->client.stop();
+    session.reset(); // including sessions admitted before opening their file
+    return;
+  }
   const bool quiet = noSignal();
   const uint32_t start = micros();
   const uint32_t budget = quiet ? 16000 : 1200;

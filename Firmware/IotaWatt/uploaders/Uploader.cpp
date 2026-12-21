@@ -27,7 +27,8 @@ void Uploader::getStatusJson(JsonObject& status)
 
 void Uploader::end()
 {
-    trace(T_uploader,120);    
+    trace(T_uploader,120);
+    checkpoint();
     if( ! _serviceStarted){               // B113: no service will ever reach stopped_s to delete it
         delete this;
         return;
@@ -57,9 +58,17 @@ uint32_t uploader_dispatch(struct serviceBlock* serviceBlock) {
 uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 {
     trace(T_uploader,2,_state);
+    // Retired configuration: never let a late HTTP completion persist its
+    // Emoncms cursor onto a replacement volume.
+    if(_end){
+        if(_state == HTTPwait_s){
+            if(_request) _request->abort();
+            HTTPrelease(_HTTPtoken);
+        }
+        return handle_stopped_s();
+    }
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
     if(!timeValid || !Boot::ledger.uploads()){
-        if(_end) return handle_stopped_s();
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
@@ -94,6 +103,7 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 }
 
 void Uploader::stop(){
+    checkpoint();
     log("%s: stopped, Last post %s", _id, localDateString(_lastSent).c_str());
     freeRecords();
     // delete _request;
@@ -378,6 +388,7 @@ bool Uploader::config(const char *jsonConfig)
         // Both are remembered only when the configuration is taken (at the end): one that fails below
         // (bad URL, no outputs, the derived checks) must be retried, not look unchanged next time.
 
+    checkpoint(); // before changing the target used to identify the position
     // parse and validate url
 
     trace(T_uploader, 100);

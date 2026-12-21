@@ -20,6 +20,7 @@ namespace Xfer {
 #ifdef IOTAWATT_LAB
 // This image has no runtime path back to either real pair. Keep the
 // selector for transfer sealing, never for choosing the logger's files.
+namespace Xfer { bool prepareScratch(); }
 #define LAB_DIR "/iotawatt/lab"
 #define LIVE_INTEGRATIONS_F F(LAB_DIR "/integrations/")
 #define LIVE_CURRENT LAB_DIR "/iotalog.log"

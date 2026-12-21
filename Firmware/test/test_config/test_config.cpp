@@ -663,6 +663,23 @@ static void test_syslog_config(){
   TEST_ASSERT_FALSE(remote.pending);
 }
 
+static void test_private_config(){
+  putFile("/config.txt", R"({"device":{"refvolts":2.7}})");
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_FLOAT(2.7f,VrefVolts);
+  SD.reset();
+  hostSpiffs["/config.txt"] = "{}";
+  SdMedia::stage = SdMedia::Configure;
+  bool ok = loadConfig();
+  SdMedia::stage = SdMedia::Idle;
+  TEST_ASSERT_TRUE(ok);
+  TEST_ASSERT_EQUAL_FLOAT(2.5f,VrefVolts);
+  TEST_ASSERT_EQUAL(Flash,configSource());
+  TEST_ASSERT_FALSE(SD.exists("/iotawatt"));
+  publishConfigFallback(false);
+  TEST_ASSERT_TRUE(configSource() >= 0);
+}
+
 static void test_invalid_detail_and_fallback_order(){
   VrefVolts = 2.47f;
   putFile("/config.txt", FULL);
@@ -814,6 +831,7 @@ int main(int, char**){
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
   RUN_TEST(test_metrics_opt_in);
   RUN_TEST(test_syslog_config);
+  RUN_TEST(test_private_config);
   RUN_TEST(test_invalid_detail_and_fallback_order);
   RUN_TEST(test_integrations_generation);
   RUN_TEST(test_stand_in_find);

@@ -58,7 +58,7 @@ static void authConsole(){}
 static void wifiRefreshName(){}
 static bool updateConfig(){ return false; }
 static bool serverAvailable, getNewConfig;
-static struct { void handleClient(){} } server;
+static struct { unsigned visits; void handleClient(){ ++visits; } } server;
 static serviceBlock* serviceQueue;
 #include "Loop.cpp"
 

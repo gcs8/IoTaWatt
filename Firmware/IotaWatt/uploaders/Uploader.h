@@ -77,6 +77,7 @@ class Uploader
         virtual bool config(const char *JsonText);
         virtual bool configCB(JsonObject&);
         virtual void getStatusJson(JsonObject&);
+        virtual void checkpoint(){}
         virtual void stop();
         virtual void end();
         virtual void setRequestHeaders();

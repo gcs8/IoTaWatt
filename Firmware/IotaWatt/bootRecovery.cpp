@@ -51,6 +51,15 @@ void setRtcLow(bool low){
   save();
 }
 
+// RTC 64..76: update receipt. 90..95: lab. 88..89 are a disposable
+// hint, not authority to clear a restart, choose a card or skip a check.
+static constexpr uint32_t rateMagic = 0x53445200;
+void rememberRate(uint8_t rate){
+  RTC_USER_MEM[88] = rateMagic + rate;
+  RTC_USER_MEM[89] = ~(rateMagic + rate);
+  SdMedia::rateHint = rate;
+}
+
 void begin(uint8_t reason, const char* build){
   Ledger slots[2];
   for(int i = 0; i < 2; i++){
@@ -64,6 +73,12 @@ void begin(uint8_t reason, const char* build){
   ledger = known ? slots[slot] : Ledger{};
   // Preserve the last checkpoint before this boot starts reusing both RTC slots.
   previous = reason == PowerOn ? Ledger{} : ledger;
+  const uint32_t hint = RTC_USER_MEM[88];
+  const bool validHint = hint == ~RTC_USER_MEM[89] && hint - rateMagic < 3;
+  SdMedia::rateHint = previous.magic && validHint ? hint - rateMagic : 0;
+  // Do not claim or rewrite unrelated RTC contents during ledger init.
+  // Invalidate a stale, recognizable hint even if no card mounts this boot.
+  if(!previous.magic && validHint) rememberRate(0);
 #ifdef IOTAWATT_LAB
   Lab::dnsBoot();
   if(reason != Software || !known || RTC_USER_MEM[90] != __crc_val || RTC_USER_MEM[91] != previous.crc){
@@ -133,6 +148,7 @@ void recorded(bool durable){
   if(!restarting && ledger.intent == None){
     // Cached fills feed the watchdog even on a card that rejects every flush.
     if(durable){
+      SdMedia::durable = true;
       ledger.clear(Ledger::StorageTried);
       ledger.clear(Ledger::StorageHeld);
     }
@@ -217,6 +233,13 @@ void restart(Tag tag, void (*acknowledge)(bool)){
 // without a logger or even a valid clock. Never postpone an existing watch.
 void storageEvents(){
   static bool reportedMount;
+  if(SdMedia::reportCid){
+    --SdMedia::reportCid;
+    SdMedia::quiet = true;
+    log("SD: no CID response (CMD10), refusing I/O.");
+    SdMedia::quiet = false;
+  }
+  if(!SdMedia::mountCidFailed) reportedMount = false;
   if(SdMedia::mountCidFailed && !reportedMount){
     reportedMount = true;
     log("SD mount failed: no CID response (CMD10).");

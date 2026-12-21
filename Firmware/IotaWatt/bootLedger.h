@@ -10,7 +10,8 @@ enum Tier : uint8_t { Normal, Restricted, QueryTrial, UploadTrial };
 enum Phase : uint8_t { Probation, Healthy };
 
 // Optional RTC extension for planned updates. Words 0..31 belong to eboot,
-// 32..63 to the two ledgers, 64..95 are free, 96..127 hold the trace.
+// 32..63 to the two ledgers, 64..76 to the update receipt, 88..89 to
+// the SD rate hint, 90..95 to the lab, and 96..127 to the trace.
 struct UpdateIntent {
   uint32_t epoch;
   char build[12];
@@ -210,6 +211,7 @@ void planUpdate(const UpdateIntent& record);
 bool updateIntent(const Ledger& snapshot, UpdateIntent& record);
 void supervise();
 void storageEvents();
+void rememberRate(uint8_t rate);
 bool rtcLow();
 void setRtcLow(bool low);
 }

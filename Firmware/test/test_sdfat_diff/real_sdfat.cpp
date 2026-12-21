@@ -1,8 +1,9 @@
 // MIT, Bill Greiman; see THIRD-PARTY-NOTICES.md. Includes the pinned core 3.1.2 ESP8266SdFat sources
-// unchanged (scripts/sdfat_test.py checks their hashes) over an in-memory block device. Only the
+// (scripts/sdfat_test.py checks hashes before the device null guards) over a block device. Only the
 // SD card driver is replaced: USE_BLOCK_DEVICE_INTERFACE makes BlockDevice the abstract interface.
 #ifdef IOTA_TEST_SDFAT
 #include "real_sdfat.h"
+#include <unistd.h>
 #include "Arduino.h"                             // the host shim: yield(), String, F()
 #include <cstring>
 #include <string>
@@ -43,7 +44,7 @@ typedef BlockDeviceInterface BlockDevice;
 #undef DBG_FILE
 #include "FatLib/FatName.cpp"
 #undef DBG_FILE
-#include "FatLib/FatPartition.cpp"
+#include "FatPartition.cpp"  // same two null checks as device, after lock verification
 #undef DBG_FILE
 #include "FatLib/FatVolume.cpp"
 #undef DBG_FILE
@@ -69,7 +70,9 @@ struct Device : BlockDeviceInterface {
   uint32_t count = 0;
   bool isBusy() override { return false; }
   bool readSector(uint32_t s, uint8_t* dst) override {
+    if(card->gate && !card->gate(false)) return false;
     card->trace.push_back({'R', s});
+    if(card->image >= 0) return s < count && pread(card->image, dst, 512, off_t(s)*512) == 512;
     auto it = card->media->sectors.find(s);
     if (it == card->media->sectors.end()) memset(dst, 0, 512); else memcpy(dst, it->second.data(), 512);
     return true;
@@ -81,9 +84,11 @@ struct Device : BlockDeviceInterface {
   uint32_t sectorCount() override { return count; }
   bool syncDevice() override { return true; }
   bool writeSector(uint32_t s, const uint8_t* src) override {
+    if(card->gate && !card->gate(true)) return false;
     if (card->readOnly || card->failWriteAfter == 0) { card->failWriteAfter = -1; card->trace.push_back({'X', s}); return false; }
     if (card->failWriteAfter > 0) card->failWriteAfter--;
     card->trace.push_back({'W', s});
+    if(card->image >= 0) return s < count && pwrite(card->image, src, 512, off_t(s)*512) == 512;
     memcpy(card->media->sectors[s].data(), src, 512);
     return true;
   }
@@ -141,6 +146,7 @@ std::shared_ptr<Media> Card::blank() const {
 bool Card::remount() { return _i->vol.begin(&_i->dev, true, 0); }
 void Card::clock(bool on) { if (on) FsDateTime::setCallback(stamp); else FsDateTime::clearCallback(); }
 
+bool Card::isDir(int h) { return _i->at(h)->isDir(); }
 bool Card::exists(const char* p) { return _i->vol.exists(p); }
 bool Card::mkdir(const char* p) { return _i->vol.mkdir(p); }
 bool Card::rmdir(const char* p) { return _i->vol.rmdir(p); }

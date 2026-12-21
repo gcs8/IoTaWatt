@@ -53,6 +53,7 @@ class Emoncms_uploader : public Uploader
         bool _encrypted;
         EmoncmsResumeScan _resumeScan;          // the query reply, read as it arrives (P0-6)
 
+        void     checkpoint() override;
         void     queryLast();
         uint32_t handle_query_s();
         uint32_t handle_checkQuery_s();

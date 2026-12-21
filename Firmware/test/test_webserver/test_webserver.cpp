@@ -166,7 +166,18 @@ static void test_log_operation_failures(){
   TEST_ASSERT_FALSE(IotaLog::syncAll());
   disk->failSync = false;
   TEST_ASSERT_TRUE(IotaLog::syncAll());
+  SdMedia::mhz = 8;
+  SdMedia::remounts = 3;
+  SdMedia::cidFailures = 7;
   auto status = stats();
+  TEST_ASSERT_TRUE(status["stats"]["sd_remounts_total"] == 3);
+  TEST_ASSERT_TRUE(status["stats"]["sd_mhz"] == 8);
+  TEST_ASSERT_TRUE(status["stats"]["sd_cid_failures_total"] == 7);
+  TEST_ASSERT_TRUE(status["stats"]["sd_recovery"] == 0);
+  SdMedia::ioFault = true; // mounted during cooldown: status still served
+  auto suspect = stats();
+  SdMedia::ioFault = false;
+  TEST_ASSERT_TRUE(suspect["stats"]["sd_ok"] && suspect["stats"]["sd_recovery"] == 9);
   auto counts = status["stats"]["sd_io_errors"].as<JsonObject>();
   TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "sync");
   TEST_ASSERT_TRUE(status["stats"]["log_write_errors"].is<uint32_t>());
@@ -177,6 +188,10 @@ static void test_log_operation_failures(){
   request({}); handleMetrics();
   metricsAccess() = MetricsAccess::Off;
   TEST_ASSERT_TRUE(validMetrics(server.content));
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_remounts_total 3\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_mhz 8\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_recovery 0\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_cid_failures_total 7\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("# TYPE steadfast_sd_io_errors_total counter\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sd_io_errors_total{operation=\"sync\"} 2\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sd_last_failed_op{operation=\"sync\"} 1\n") != std::string::npos);
@@ -701,7 +716,7 @@ static void test_message_tail(){
   auto file = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
   file.write("first\r\nlast\r\n");
   request({});
-  sendMsgFile(SdMedia::Stream(file, SdMedia::generation), INT32_MIN);
+  sendMsgFile(SdMedia::open(IOTA_MESSAGE_LOG_PATH), INT32_MIN);
   TEST_ASSERT_EQUAL(file.size(), server.contentLength);
   TEST_ASSERT_EQUAL_STRING("first\r\nlast\r\n",server.content.c_str());
   file.close();
@@ -2714,6 +2729,13 @@ static void test_xfer_admission(){
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_TRUE(Xfer::busy());
   ++hostMillis; // the empty poll above must not count as progress
+  Xfer::poll(micros()+4000,nullptr);
+  TEST_ASSERT_FALSE(Xfer::busy());
+  // A fresh Ready volume must not inherit the parked request body.
+  c.received = "X-IotaWatt-Request: 1\r\nContent-Length: 512\r\n\r\n";
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_IS_GIVEN,webRequestHook("PUT","/xfer/test/0",&c,nullptr));
+  TEST_ASSERT_TRUE(Xfer::busy());
+  SdMedia::advanceGeneration();
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_FALSE(Xfer::busy());
   c.gone = true; // no more inbound bytes; a half-closed peer can still read

@@ -1,5 +1,8 @@
 #pragma once
 #include <SD.h>
+#include "sdSlice.h"
+
+class ConfigFile;
 
 namespace MessageFile {
 // One mount, one path, one nonzero first sector. Never authorize an unlink.
@@ -8,11 +11,12 @@ inline void invalidate(){ checkedSector = 0; }
 }
 
 // Cooperative loop only. No filesystem calls from timers or interrupts.
-// A failed boot probe may try another rate. Once published, losing the
-// volume is terminal for this boot: even reinserting it cannot thaw a writer.
+// A stopped generation never thaws. A candidate mount is private to the
+// recovery service until its selector and credentials have been checked.
 namespace SdMedia {
-enum Phase : uint8_t { Offline, Mounting, Ready, Stopped };
+enum Phase : uint8_t { Offline, Mounting, Ready, Stopped, Private };
 inline uint32_t generation = 1;
+inline void advanceGeneration(){ if(!++generation) ++generation; } // zero is SPIFFS only
 #ifdef IOTAWATT_HOST_TEST
 // Native fixtures normally start with an already mounted in-memory SD.
 using Device = HostCardHooks;
@@ -30,20 +34,57 @@ inline Identity identity;
 
 // Record the cause here, but do not re-enter the logger or filesystem
 // inside a card command. Boot drains the events on the cooperative thread.
-enum StopReason : uint8_t { None, Requested, Changed, Unresponsive };
+enum StopReason : uint8_t { None, Requested, Changed, Unresponsive, IOErrors, Stalled };
+inline StopReason recoveryCause; // retained after storageEvents drains stopped
 inline StopReason stopped;
 inline bool mountCidFailed;
 inline bool failing;
-inline uint32_t firstFailure;
+inline uint32_t firstFailure, lastFailure, cidFailures, remounts;
+inline uint8_t reportCid;
+inline bool ioFault, quiet, durable;
+inline uint8_t mhz, rateHint;
+inline Identity published;
+inline bool attached;
+// Only a completed recovery can authorize a service to rebind. A raw
+// SDFS.begin(), even with the same CID, is insufficient.
+inline uint32_t resumed, medium = 1;
+inline void mounted(uint8_t rate, uint8_t setting){
+  published = identity;
+  attached = true;
+  rateHint = rate;
+  mhz = setting;
+  durable = ioFault = false;
+}
+// Public recovery codes. Only the recovery dispatch owns transitions.
+enum Stage : uint8_t { Idle, Reset, Selector, Inspect, Credentials, Configure, Publish, Backoff };
+inline Stage stage;
+inline uint8_t status(){
+  if(stage != Idle) return stage;
+  if(phase == Stopped) return Reset;
+  return phase != Ready ? 8 : failing || ioFault ? 9 : 0;
+}
+#ifdef IOTAWATT_LAB
+inline uint32_t probes, lastProbes, maxProbes, maxVisitUs;
+struct Visit {
+  uint32_t start = micros();
+  Visit(){ probes = 0; }
+  ~Visit(){
+    lastProbes = probes;
+    if(probes > maxProbes) maxProbes = probes;
+    const uint32_t elapsed = micros() - start;
+    if(elapsed > maxVisitUs) maxVisitUs = elapsed;
+  }
+};
+#endif
 inline bool readChecked;
 inline bool suppressClose;
 inline bool allowClose(){ return !suppressClose; }
 
 inline void quiesce(StopReason reason = Requested){
   if(phase == Stopped) return;
-  stopped = reason;
+  stopped = recoveryCause = reason;
   phase = Stopped;
-  ++generation;
+  advanceGeneration();
   MessageFile::invalidate();
   discard(); // never flush, even indirectly via a file close
   SDFS.end();
@@ -54,16 +95,26 @@ inline void quiesce(StopReason reason = Requested){
 // No timer alone discards data: another failure must confirm the outage.
 inline bool check(Device* device){
   if(phase != Mounting && phase != Ready) return false;
+  if(SdSlice::over()) return false;
+#ifdef IOTAWATT_LAB
+  ++probes;
+#endif
   Identity cid;
   if(!device || !device->readCID(&cid)){
     readChecked = false;
+    const uint32_t now = millis();
+    if(cidFailures != UINT32_MAX) ++cidFailures;
     if(phase == Mounting){
       mountCidFailed = true;
       phase = Offline;
-    } else if(!failing){
-      failing = true;
-      firstFailure = millis();
-    } else if(uint32_t(millis() - firstFailure) >= 30000) quiesce(Unresponsive);
+    } else {
+      if(!failing || uint32_t(now - lastFailure) >= 30000){
+        failing = true;
+        if(reportCid != UINT8_MAX) ++reportCid;
+        firstFailure = now;
+      } else if(uint32_t(now - firstFailure) >= 30000) quiesce(Unresponsive);
+      lastFailure = now;
+    }
     return false;
   }
   failing = false;
@@ -82,13 +133,13 @@ inline bool ready(){ return phase == Ready; }
 // visit, including the entire FAT walk. Never grant a write on that basis.
 inline void startVisit(){ readChecked = false; }
 inline bool readable(Device* device){
-  if(phase != Mounting && !ready()) return false;
+  if(SdSlice::over() || (phase != Mounting && !ready())) return false;
   if(readChecked && card == device) return true;
   return readChecked = check(device);
 }
 inline bool current(uint32_t owner){ return ready() && owner == generation; }
 inline bool writable(uint32_t owner){
-  if(!current(owner)) return false;
+  if(stage != Idle || !current(owner)) return false;
 #ifdef IOTAWATT_HOST_TEST
   if(!hostCard || !hostCard->sectorGuard) return true;
 #endif
@@ -97,7 +148,7 @@ inline bool writable(uint32_t owner){
 }
 inline bool begin(){
   if(phase != Offline) return false;
-  ++generation;
+  advanceGeneration();
   MessageFile::invalidate();
   phase = Mounting;
   failing = false;
@@ -117,12 +168,13 @@ inline bool begin(){
 #endif
   if(phase != Mounting) return false;
   phase = mounted ? Ready : Offline;
+  if(mounted) mountCidFailed = false;
   return mounted;
 }
 inline void rejectProbe(){
   if(phase == Stopped) return;
   phase = Offline;
-  ++generation;
+  advanceGeneration();
   MessageFile::invalidate();
   discard();
   SDFS.end();
@@ -130,6 +182,8 @@ inline void rejectProbe(){
 
 // No implicit conversion to an unguarded handle. SdFat's destructor does
 // not sync in the pinned build. Abandon stale handles rather than closing.
+// Refuse even cached metadata changes until Publish. A sector-only
+// write fence cannot prevent a dirty directory from flushing later.
 class Fat {
   FatFile file;
   uint32_t owner = 0;
@@ -137,12 +191,12 @@ public:
   bool stale() const { return file && !current(owner); }
   explicit operator bool() const { return file && current(owner); }
   bool open(const char* path, int flags){
-    if(!ready() || file) return false;
+    if(!ready() || file || (stage != Idle && flags != O_RDONLY)) return false;
     owner = generation;
     return file.open(path, flags) && current(owner);
   }
   bool open(Fat* dir, const char* path, int flags){
-    if(!*dir || file) return false;
+    if(!*dir || file || (stage != Idle && flags != O_RDONLY)) return false;
     owner = dir->owner;
     return file.open(&dir->file, path, flags) && current(owner);
   }
@@ -174,6 +228,8 @@ public:
 // Last release of a shared SDFS File calls both flush and close. Disarm
 // both FatFile entry points while dropping a stale reference, even if a
 // different generation is already Ready. Only flash may use owner zero.
+class Stream;
+template<class P> Stream open(const P& path, uint8_t mode = FILE_READ);
 class Stream {
   File file;
   uint32_t owner = 0;
@@ -183,9 +239,12 @@ class Stream {
     file = File();
     suppressClose = false;
   }
+  // No caller can retain a raw SD alias. ConfigFile alone wraps SPIFFS.
+  friend class ::ConfigFile;
+  template<class P> friend Stream open(const P&, uint8_t);
+  explicit Stream(File f, uint32_t id): file(f), owner(id) {}
 public:
   Stream() = default;
-  explicit Stream(File f, uint32_t id): file(f), owner(id) {}
   Stream(const Stream&) = default;
   Stream& operator=(const Stream& next){
     if(this != &next){
@@ -219,14 +278,14 @@ public:
   }
 };
 
-template<class P> Stream open(const P& path, uint8_t mode = FILE_READ){
-  if(!ready()) return {};
+template<class P> Stream open(const P& path, uint8_t mode){
+  if(!ready() || (stage != Idle && mode != FILE_READ)) return {};
   const auto owner = generation;
   return Stream(SD.open(path,mode),owner);
 }
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
-template<class P> bool mkdir(const P& path){ return ready() && SD.mkdir(path); }
-inline bool remove(const char* path){ return ready() && SD.remove(path); }
-inline bool rmdir(const char* path){ return ready() && SD.rmdir(path); }
-inline bool rename(const char* from, const char* to){ return ready() && SDFS.rename(from,to); }
+template<class P> bool mkdir(const P& path){ return stage == Idle && ready() && SD.mkdir(path); }
+inline bool remove(const char* path){ return stage == Idle && ready() && SD.remove(path); }
+inline bool rmdir(const char* path){ return stage == Idle && ready() && SD.rmdir(path); }
+inline bool rename(const char* from, const char* to){ return stage == Idle && ready() && SDFS.rename(from,to); }
 }

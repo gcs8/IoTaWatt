@@ -1,5 +1,5 @@
 # Only the SdFat differential suite compiles the real library. It checks HostSdCard against the pinned
-# core 3.1.2 ESP8266SdFat, unchanged, on the host. Native-only developers need no SDK: without it the
+# core 3.1.2 ESP8266SdFat, with device partition null guards, on the host. Without an SDK the
 # suite is ignored. CI builds core3 first and sets IOTA_CORE_TEST=1, which makes these sources mandatory.
 Import("env")
 import hashlib

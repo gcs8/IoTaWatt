@@ -70,6 +70,7 @@ static bool mirrorConfig(ConfigFile& config){
 static bool activate(int source, bool migrate, bool mirror){
   ConfigFile config;
   if(!config.open(source) || !config.parse()) return false;
+  migrate = migrate && SdMedia::stage == SdMedia::Idle;
   if(migrate && config.size() > Settings::ConfigMax)
     log("Config exceeds 16 KiB; using original read-only.");
   else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
@@ -77,6 +78,21 @@ static bool activate(int source, bool migrate, bool mirror){
   configSource() = source;
   memcpy(configSHA256, config.hash, sizeof config.hash);
   return applyConfig(config);
+}
+
+// Reopen only the validated fallback after Publish. If it changed, or
+// migration fails, keep the read-only source selected during Configure.
+void publishConfigFallback(bool upstream){
+  int& source = configSource();
+  if(source >= 0 || !hasSD || SdMedia::stage != SdMedia::Idle) return;
+  const bool legacy = source == Legacy;
+  ConfigFile config;
+  if(!config.open(source) || config.size() > Settings::ConfigMax ||
+     memcmp(config.hash,configSHA256,sizeof config.hash) || !migrateConfig(config,source)){
+    log("Config: using fallback read-only.");
+    return;
+  }
+  if(legacy && upstream) Current_log.upstreamUpgrade();
 }
 
 // The web handler has already committed the new generation before HTTP
@@ -89,7 +105,10 @@ bool updateConfig(){
 }
 
 bool loadConfig(bool upstream){
-  factoryVref = VrefVolts; // Setup has just loaded the EEPROM reference
+  // Replacements can reload configuration in this boot. Never promote a
+  // previous card's live override into the EEPROM default.
+  static bool captured;
+  if(!captured || SdMedia::stage == SdMedia::Idle){ factoryVref = VrefVolts; captured = true; }
   Settings::Slots slots(Settings::Config);
   if(slots.ioError) slots = Settings::Slots(Settings::Config);
   int current = slots.newest();

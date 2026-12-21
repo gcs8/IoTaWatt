@@ -28,7 +28,7 @@ static bool allowWrite(Device* device){
 #ifdef IOTAWATT_LAB
   if(Lab::readOnly()) return false;
 #endif
-  return phase == Ready && check(device);
+  return stage == Idle && phase == Ready && check(device);
 }
 }
 

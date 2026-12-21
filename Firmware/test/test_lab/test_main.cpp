@@ -175,6 +175,20 @@ static void test_sector_rejection(){
   SDFS.onBegin = nullptr;
   adminH1 = login;
   TEST_ASSERT_TRUE(Xfer::boot());
+  // Private dispatch temporarily grants Ready for reads, never for writes.
+  TEST_ASSERT_TRUE(SdMedia::open("/keep",FILE_WRITE));
+  SdMedia::stage = SdMedia::Selector;
+  TEST_ASSERT_TRUE(SdMedia::open("/keep"));
+  TEST_ASSERT_FALSE(SdMedia::open("/keep",FILE_WRITE));
+  SdMedia::Fat file;
+  TEST_ASSERT_FALSE(file.open("/keep",O_RDWR));
+  TEST_ASSERT_FALSE(SdMedia::writable(SdMedia::generation));
+  TEST_ASSERT_FALSE(SdMedia::remove("/keep"));
+  TEST_ASSERT_FALSE(SdMedia::mkdir("/private"));
+  TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+  SdMedia::stage = SdMedia::Idle;
+  TEST_ASSERT_TRUE(SdMedia::remove("/keep"));
+  TEST_ASSERT_TRUE(SdMedia::mkdir("/private"));
   Boot::begin(Boot::Software,"test");
   Lab::setRtcInjected(false);
   TEST_ASSERT_EQUAL(200,command("sdro","on","1"));
@@ -305,6 +319,38 @@ static void test_dns_override(){
   TEST_ASSERT_TRUE(server.content.find("lab_dns_remaining_s") == std::string::npos);
 }
 
+// The lab image uses the same private Selector and Publish as production.
+static const uint8_t sdRatesMHz[] = {25,8,4};
+static bool mountSDAt(uint8_t,bool){ return SdMedia::begin(); }
+static void detachSDUsers(bool){}
+static void resumeSDUsers(bool){}
+void authRetryAfterMount(bool){}
+void authPublishLegacy(){}
+static bool loadConfig(bool){ return true; }
+void publishConfigFallback(bool){}
+#include "sdRecovery.h"
+
+static void test_lab_replacement(){
+  HostSdCard card;
+  SD.reset();
+  SDFS.onBegin = [](SDFSConfig){
+    hostCard->sectorGuard = nullptr; // model drops hostCard during partition init
+    return static_cast<HostSdCard*>(hostCard)->remount();
+  };
+  SdMedia::phase = SdMedia::Offline;
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SdMedia::mounted(0,25);
+  TEST_ASSERT_TRUE(Xfer::boot() && Lab::scratch);
+  card.replaceCard();
+  TEST_ASSERT_FALSE(SdMedia::check(&card));
+  for(int i=0; i<10 && SdMedia::stage != SdMedia::Publish; ++i) SdRecovery::dispatch(nullptr);
+  TEST_ASSERT_EQUAL(SdMedia::Publish,SdMedia::stage);
+  TEST_ASSERT_FALSE(Lab::scratch || SD.exists(LAB_DIR));
+  SdRecovery::dispatch(nullptr);
+  TEST_ASSERT_TRUE(hasSD && Lab::scratch && SD.exists(LAB_DIR));
+  SDFS.onBegin = nullptr;
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
@@ -312,5 +358,6 @@ int main(){
   RUN_TEST(test_no_transfer);
   RUN_TEST(test_sector_rejection);
   RUN_TEST(test_dns_override);
+  RUN_TEST(test_lab_replacement);
   return UNITY_END();
 }

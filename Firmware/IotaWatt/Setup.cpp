@@ -15,6 +15,11 @@ static Ticker supervisor;
 static void startSDServices(bool upstream);
 #include "liveLogs.h"
 #include "sdMount.h"
+#include "configFile.h"
+#include "statCursor.h"
+static void detachSDUsers(bool replacement);
+static void resumeSDUsers(bool replacement);
+#include "sdRecovery.h"
 
 void setup()
 {
@@ -54,7 +59,7 @@ void setup()
 
   hasSD = mountSD();
   const bool upstream = hasSD && IotaLog::upstreamCard(); // before our first message
-  if(hasSD) log("SD initialized.");
+  if(hasSD) log("SD initialized at %u MHz.", unsigned(SdMedia::mhz));
   else if(SdMedia::phase != SdMedia::Stopped) log("SD unavailable. Retrying once a minute.");
   Boot::storageEvents();
   
@@ -148,7 +153,11 @@ declare_uploaders();
   deviceName = charstar(F(DEVICE_NAME));
 
   if(hasSD) startSDServices(upstream);
-  else authNoCard();                    // use the flash credentials, including their Digest realm
+  else {
+    SdMedia::attached = false;
+    authNoCard(); // use the flash credentials, including their Digest realm
+  }
+  SdMedia::startVisit();
 
 #ifdef IOTAWATT_EMBED_WEBUI
   if(webuiFromSD) log("webui: SD card (embedded as fallback), web UI " WEBUI_ID);
@@ -181,6 +190,9 @@ declare_uploaders();
   NewService(WiFiService, T_WiFi); 
   NewService(timeSync, T_timeSync);
   NewService(statService, T_stats);
+#ifndef IOTAWATT_BENCH
+  NewService(SdRecovery::dispatch);
+#endif
   Boot::storageEvents();
   if(!hasSD){
     setLedCycle(LED_SD_INIT_FAILURE);
@@ -196,6 +208,17 @@ declare_uploaders();
 #endif
 }  // setup()
 /***************************************** End of Setup **********************************************/
+
+static void registerSDRoutes(){
+  static bool registered;
+  if(!registered){
+    server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
+    server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
+    registered = true;
+  }
+}
+
+#include "sdUsers.h"
 
 static void startSDServices(bool upstream){
   // This runs once, whether the card mounted at boot or during a later probe.
@@ -228,11 +251,9 @@ static void startSDServices(bool upstream){
   }
   log("device name: %s", deviceName);
 
-  // SD-backed upload handlers need both a mounted card and an auth decision.
-  server.on(F("/edit"), HTTP_POST, handleUploadDone, handleFileUpload);
-  server.on(F("/update/upload"), HTTP_POST, handleUpdateUploadDone, handleUpdateUpload);
-  NewService(dataLog, T_datalog);
-  NewService(historyLog, T_history);
+  if(!hasSD){ SdMedia::attached = false; return; }
+  Boot::rememberRate(SdMedia::rateHint);
+  installSDUsers();
 }
 
 void setLedCycle(const char* pattern){

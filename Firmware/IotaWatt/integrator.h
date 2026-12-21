@@ -35,7 +35,8 @@ class integrator {
         double run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method);
         void newLogEntry(IotaLogRecord *oldRecord, IotaLogRecord *newRecord);
         IotaLog* get_log();
-        void end();
+        void end(bool removeLog = true);
+        void remount();
 
     protected:
         char *_name;                    // Name of the integration

@@ -554,6 +554,35 @@ static void test_emoncms_plaintext(void){
   delete u;
 }
 
+// The last accepted encrypted batch is younger than the periodic save.
+// Save under the old target before reconfiguring or stopping the service.
+static void test_emoncms_checkpoint(){
+  struct Recent : Emoncms_uploader {
+    void accepted(uint32_t key){ _lastSaved = key-10; _lastSent = key; }
+  };
+  enum { Reconfigure, End, Stop };
+  for(auto action : {Reconfigure, End, Stop}){
+    auto u = new Recent;
+    TEST_ASSERT_TRUE(u->config(emoncmsConfig("42").c_str()));
+    auto hash = u->positionTarget();
+    uint32_t key = T0 + 10 * (action + 1);
+    u->accepted(key);
+    if(action == Stop){
+      u->stop();
+      TEST_ASSERT_EQUAL(key,emoncmsReadPosition(hash));
+    } else if(action == Reconfigure){
+      auto next = emoncmsConfig("43");
+      next.replace(next.find("revision\":1")+10,1,"2");
+      TEST_ASSERT_TRUE(u->config(next.c_str()));
+      TEST_ASSERT_NOT_EQUAL(hash,u->positionTarget());
+    }
+    u->end();
+    auto sb = hostServices.back();
+    TEST_ASSERT_EQUAL(0,sb->service(sb));
+    TEST_ASSERT_EQUAL(key,emoncmsReadPosition(hash));
+  }
+}
+
 static void test_emoncms_encrypted(void){
   // Encrypted mode never sends the apikey: no resume query; the position comes from the SD card.
   uint32_t resume = T0 + 3600;
@@ -1418,6 +1447,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_emoncms_encrypted);
+  RUN_TEST(test_emoncms_checkpoint);
   RUN_TEST(test_emoncms_position_per_target);
   RUN_TEST(test_base_config_validation);
   RUN_TEST(test_invalid_config_end_frees);
