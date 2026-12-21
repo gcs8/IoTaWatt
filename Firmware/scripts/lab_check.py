@@ -11,6 +11,7 @@ from elftools.elf.elffile import ELFFile
 
 home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
 nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
+objdump = nm.with_name("xtensa-lx106-elf-objdump")
 markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
            b"lab_cmd10_last\0", b"lab_cmd10_max\0", b"lab_visit_max_us\0",
            b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0", b"dnsset\0", b"dnsrestore\0",
@@ -36,10 +37,10 @@ def check_headers():
 
 def inline_jump_table(pc, properties, loads):
     # Xtensa .xt.prop triples give address, size and flags (bit 1: insns).
-    # objdump -d can decode a switch table as l32r into the SD driver.
+    # objdump -d can decode a switch table as a reference to the SD driver.
     # Require a gap between this symbol's instruction ranges, filled with
     # aligned pointers to instruction starts in this same function. Keep
-    # unmatched loads, including those with missing metadata, in scope.
+    # unmatched references, including those with missing metadata, in scope.
     code = sorted((a, a + n) for a, n, flags in struct.iter_unpack("<III", properties) if flags & 2 and n)
     for (_, end), (start, _) in zip(code, code[1:]):
         table = (end + 3) & ~3
@@ -52,26 +53,57 @@ def inline_jump_table(pc, properties, loads):
     return False
 
 
-def check_wrapping(elf):
-    # Xtensa can use direct calls or l32r + callx/jx. Resolve the literal
-    # from the ELF, not objdump's nearest symbol for the pool address.
-    dis = subprocess.check_output([nm.with_name("xtensa-lx106-elf-objdump"), "-d", elf], text=True)
+def misaligned_reference(elf, start, pc):
+    # A jump can be followed by zero padding, then another basic block.
+    # Starting at the padding, objdump may decode excw and stay out of
+    # sync for several instructions. Only discard a reference if decoding
+    # from a known branch destination proves it starts inside an instruction.
+    dis = subprocess.check_output(
+        [objdump, "-d", f"--start-address={start}", f"--stop-address={pc + 3}", elf], text=True)
+    cursor = start
+    for line in dis.splitlines():
+        insn = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S+)", line)
+        if not insn:
+            continue
+        if int(insn[1], 16) != cursor or len(insn[2]) not in (4, 6):
+            return False
+        if insn[3] in ("excw", ".byte", "j", "jx", "ret", "ret.n"):
+            return False
+        cursor += len(insn[2]) // 2
+        if cursor >= pc:
+            return cursor > pc
+    return False
+
+
+def sector_callers(elf, dis, loads, properties):
     labels = re.findall(r"^([0-9a-f]+) <(\w+)>:", dis, re.M)
     targets = {int(addr, 16): name for addr, name in labels
                if ("DedicatedSpiCard1" in name and "Sector" in name) or "FsCache7prepare" in name
                or "FatFile5closeEv" in name or "FatFile4syncEv" in name}
     callers = {name: set() for name in targets.values()}
-    with elf.open("rb") as f:
-        image = ELFFile(f)
-        loads = [(s["p_vaddr"], s.data()) for s in image.iter_segments(type="PT_LOAD")]
-        properties = {s.name.removeprefix(".xt.prop."): s.data() for s in image.iter_sections()
-                      if s.name.startswith(".xt.prop.")}
     owner = None
+    start = None
+    branches = set()
     lines = dis.splitlines()
     for index, line in enumerate(lines):
         if line.endswith(">:"):
             owner = line.split("<", 1)[1][:-2]
+            branches.clear()
+            start = None
             continue
+        branch = re.search(r"\t(?:b[\w.]+|j)\t.*?\b([0-9a-f]+) <", line)
+        if branch:
+            branches.add(int(branch[1], 16))
+        if index and "\tj\t" in lines[index - 1]:
+            start = None
+            pad = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]{6})\s+excw\b", line)
+            if pad:
+                # One or two zero bytes swallowed by the illegal decode.
+                for n in (1, 2):
+                    dest = int(pad[1], 16) + n
+                    if pad[2].endswith("00" * n) and dest in branches:
+                        start = dest
+                        break
         ref = re.search(r"\t(call0|j|l32r)\t(?:a\d+, )?([0-9a-f]+)\b", line)
         if not ref:
             continue
@@ -85,11 +117,26 @@ def check_wrapping(elf):
             addr = next((int.from_bytes(data[addr-base:addr-base+4], "little") for base, data in loads
                          if base <= addr <= base + len(data) - 4), None)
         if addr in targets:
-            if ref[1] == "l32r":
-                pc = int(line.split(":", 1)[0], 16)
-                if inline_jump_table(pc, properties.get(owner, b""), loads):
-                    continue
+            pc = int(line.split(":", 1)[0], 16)
+            if inline_jump_table(pc, properties.get(owner, b""), loads):
+                continue
+            if (start is not None and start < pc and pc not in branches
+                    and misaligned_reference(elf, start, pc)):
+                continue
             callers[targets[addr]].add(owner)
+    return callers
+
+
+def check_wrapping(elf):
+    # Xtensa can use direct calls or l32r + callx/jx. Resolve the literal
+    # from the ELF, not objdump's nearest symbol for the pool address.
+    dis = subprocess.check_output([objdump, "-d", elf], text=True)
+    with elf.open("rb") as f:
+        image = ELFFile(f)
+        loads = [(s["p_vaddr"], s.data()) for s in image.iter_segments(type="PT_LOAD")]
+        properties = {s.name.removeprefix(".xt.prop."): s.data() for s in image.iter_sections()
+                      if s.name.startswith(".xt.prop.")}
+    callers = sector_callers(elf, dis, loads, properties)
     single = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
     multi = "_ZN16DedicatedSpiCard12writeSectorsEjPKhj"
     read = "_ZN16DedicatedSpiCard10readSectorEjPh"
