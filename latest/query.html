@@ -244,6 +244,12 @@ queries.</p>
 every completed write). If a write fails or the total budget expires before
 completion, the connection closes without a final HTTP/1.1 chunk. Discard
 that response, even if the last CSV line looks complete. Retry a shorter range.</p>
+<p>Use HTTP/1.1 and a client that checks chunk framing for CSV exports. In
+HTTP/1.0 a streaming query has no Content-Length or final chunk. A normal
+close and a hard timeout can look identical, even at a row boundary. A 200
+status or the absence of a continuation line does not prove completeness.
+If you must use HTTP/1.0, request a short fixed range and verify the expected
+timestamps and row count independently. Discard any unverified result.</p>
 </section>
 </section>
 <section id="time-specifiers">
