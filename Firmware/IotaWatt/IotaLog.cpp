@@ -147,7 +147,7 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 
 // SDFS.rename alone is not a no-clobber contract on every filesystem.
 bool IotaLog::quarantine(const char* path, const char* backup){
-    return backup && *backup && !SD.exists(backup) && LogIO::check(LogIO::Rename, SDFS.rename(path, backup));
+    return backup && *backup && !SdMedia::exists(backup) && LogIO::check(LogIO::Rename, SdMedia::rename(path, backup));
 }
 
 int IotaLog::begin(const __FlashStringHelper* path){
@@ -176,9 +176,9 @@ bool IotaLog::upstreamCard(){
 #ifdef IOTAWATT_XFER
 	if(Xfer::imported) return false;
 #endif
-	if(SD.exists(F("/iotawatt/config.a")) || SD.exists(F("/iotawatt/config.b")) ||
-	   SD.exists(F("/iotawatt/config.log")) || !SD.exists(F(IOTA_CURRENT_LOG_PATH))) return false;
-	File file = SD.open(F(IOTA_MESSAGE_LOG_PATH));
+	if(SdMedia::exists(F("/iotawatt/config.a")) || SdMedia::exists(F("/iotawatt/config.b")) ||
+	   SdMedia::exists(F("/iotawatt/config.log")) || !SdMedia::exists(F(IOTA_CURRENT_LOG_PATH))) return false;
+	SdMedia::Stream file = SdMedia::open(F(IOTA_MESSAGE_LOG_PATH));
 	if(!file || file.isDirectory()) return false;
 	uint32_t left = min(uint32_t(file.size()), 8192u);
 	if(!left || !file.seek(file.size() - left)) return false;
@@ -226,7 +226,7 @@ struct CurrentFormat {
 	uint32_t checksum() const { return ~Settings::crc32(~0u, this, offsetof(CurrentFormat, crc)); }
 };
 
-static bool usableReceipt(FatFile& file){
+static bool usableReceipt(SdMedia::Fat& file){
 	// SdFat denies write access to directories and FAT read-only files.
 	// Never trust an origin we cannot retire, even with a matching sector.
 	return !file.isDir() && !file.isReadOnly() && file.fileSize() == sizeof(CurrentFormat);
@@ -234,11 +234,11 @@ static bool usableReceipt(FatFile& file){
 
 // The initial read-only open can legitimately miss on a new card. Count
 // failures creating the receipt or accessing it once known to exist.
-static bool readReceipt(FatFile& file, CurrentFormat& fmt){
+static bool readReceipt(SdMedia::Fat& file, CurrentFormat& fmt){
 	return LogIO::check(LogIO::Read, file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt);
 }
 
-static bool writeReceipt(FatFile& file, const CurrentFormat& fmt){
+static bool writeReceipt(SdMedia::Fat& file, const CurrentFormat& fmt){
 	return LogIO::check(LogIO::Write, file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt) &&
 	       LogIO::check(LogIO::Sync, file.sync());
 }
@@ -246,7 +246,7 @@ static bool writeReceipt(FatFile& file, const CurrentFormat& fmt){
 // Only retire after a successful move or unlink: a failed rotation must
 // leave the imported log readable. Keep the marker in place so its name
 // still blocks another import, even if the first cluster is reused.
-static bool clearOrigin(FatFile& file, const char* path){
+static bool clearOrigin(SdMedia::Fat& file, const char* path){
 	CurrentFormat fmt{};
 	if(!usableReceipt(file)) return LogIO::check(LogIO::Close, file.close());
 	bool ok = readReceipt(file, fmt);
@@ -276,7 +276,7 @@ static constexpr size_t receiptBytes = 24;
 bool IotaLog::retireCurrent(){
 	char path[receiptBytes];
 	strcpy_P(path, LIVE_RECEIPT_P);
-	FatFile file;
+	SdMedia::Fat file;
 	if(file.open(path, O_RDONLY)) return clearOrigin(file, path);
 	return LogIO::check(LogIO::Open, file.open(path, O_RDWR | O_CREAT | O_EXCL)) &&
 	       LogIO::check(LogIO::Close, file.close());
@@ -291,7 +291,7 @@ int IotaLog::openCurrent(){
 	_upstream = false;
 	char path[receiptBytes];
 	strcpy_P(path, LIVE_RECEIPT_P);
-	FatFile file;
+	SdMedia::Fat file;
 	uint32_t sector = IotaFile.firstSector();
 	CurrentFormat fmt{};
 	if(file.open(path, O_RDONLY)){
@@ -387,12 +387,12 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	_lastSerial = -1;
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
-	bool create = !SD.exists(_path);
+	bool create = !SdMedia::exists(_path);
 	if(create){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
 			String dir = logPath.substring(0, logPath.lastIndexOf('/'));
-			if(!SD.exists(dir) && !LogIO::check(LogIO::Open, SD.mkdir(dir))) return IO_ERROR;
+			if(!SdMedia::exists(dir) && !LogIO::check(LogIO::Open, SdMedia::mkdir(dir))) return IO_ERROR;
 		}
 	}
 	if(!LogIO::check(LogIO::Open, IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR))) return IO_ERROR;

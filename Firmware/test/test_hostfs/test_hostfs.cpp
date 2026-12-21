@@ -8,7 +8,7 @@
 
 static const uint32_t T0 = 1795560000;          // 2026-11-24, a multiple of 5
 
-void setUp(void){ SD.reset(); hostLog.clear(); ESP.restarts = 0; }
+void setUp(void){ SdMedia::phase = SdMedia::Ready; SD.reset(); hostLog.clear(); ESP.restarts = 0; }
 void tearDown(void){}
 
 static int put(IotaLog& log, uint32_t key){
@@ -521,6 +521,127 @@ static void test_bulk_write_cursor_without_card(void){
   TEST_ASSERT_EQUAL_UINT8(0x91, r[0]);
 }
 
+static void boot(HostSdCard& card){
+  card.powerCut();
+  SdMedia::phase = SdMedia::Offline; // new firmware boot, no old handles
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(SdMedia::begin());
+  SDFS.onBegin = nullptr;
+}
+
+// Boot a second disk image with matching paths and allocation order. A failed
+// sync leaves both a retryable record and a dirty sector on the original.
+static void swapDuringWrite(bool populated, bool reinsert){
+  HostSdCard card;
+  const char* path = "/iotawatt/test.log";
+  auto seed = [&](uint32_t key){
+    IotaLog log(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL(0, log.begin(path));
+    TEST_ASSERT_EQUAL(0, put(log, key));
+    TEST_ASSERT_EQUAL(0, log.end());
+  };
+  if(populated) seed(T0);
+  auto replacement = card.replaceCard();
+  auto image = replacement->sectors;
+  card.powerCut();
+  seed(T0 + 10);
+  boot(card);
+  const auto owner = SdMedia::generation;
+  unsigned before;
+  int retry, closed;
+  bool synced;
+  {
+    IotaLog live(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL(0, live.begin(path));
+    card.failWriteAfter = 0;
+    TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, put(live, T0 + 15));
+    TEST_ASSERT_TRUE(card.dirty());
+    auto original = card.replaceCard(replacement);
+    before = card.counts.total();
+    if(reinsert){
+      // Observe removal before the original card comes back.
+      TEST_ASSERT_FALSE(IotaLog::syncAll());
+      card.replaceCard(original);
+    }
+    retry = put(live, T0 + 15);
+    synced = IotaLog::syncAll();
+    closed = live.end();
+  }
+  TEST_ASSERT_EQUAL_UINT(0, card.counts.crossVolume);
+  TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
+  TEST_ASSERT_TRUE(replacement->sectors == image);
+  TEST_ASSERT_NOT_EQUAL(0, retry);
+  TEST_ASSERT_FALSE(synced);
+  TEST_ASSERT_NOT_EQUAL(0, closed);
+  TEST_ASSERT_FALSE(card.dirty());
+  TEST_ASSERT_EQUAL_UINT32(owner + 1, SdMedia::generation);
+  TEST_ASSERT_FALSE(SdMedia::begin());
+  { IotaLog fresh; TEST_ASSERT_NOT_EQUAL(0, fresh.begin(path)); }
+  TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
+  boot(card);
+  IotaLog next(256, 5, 0, 0);
+  TEST_ASSERT_EQUAL(0, next.begin(path));
+  TEST_ASSERT_EQUAL_UINT32(reinsert ? T0 + 10 : populated ? T0 : 0, next.lastKey());
+  TEST_ASSERT_EQUAL(0, put(next, T0 + 20));
+  TEST_ASSERT_TRUE(card.consistent());
+}
+static void test_populated_swap(){ swapDuringWrite(true, false); }
+static void test_blank_swap(){ swapDuringWrite(false, false); }
+static void test_reinsert(){ swapDuringWrite(true, true); }
+
+// Change media *inside* a write, after the handle check but before the
+// sector command. The raw card model above remains an unfenced control.
+static void test_swap_at_sector_commit(){
+  HostSdCard card;
+  const auto path = "/iotawatt/test.log";
+  {
+    IotaLog other(256, 5, 0, 0);
+    TEST_ASSERT_EQUAL(0, other.begin(path));
+    TEST_ASSERT_EQUAL(0, put(other,T0));
+  }
+  auto replacement = card.replaceCard();
+  auto image = replacement->sectors;
+  boot(card);
+  IotaLog live(256, 5, 0, 0);
+  TEST_ASSERT_EQUAL(0, live.begin(path));
+  TEST_ASSERT_EQUAL(0, put(live,T0+5));
+  card.swapOnWrite = replacement;
+  int rc = put(live,T0+10);
+  TEST_ASSERT_EQUAL_UINT(0, card.counts.crossVolume);
+  TEST_ASSERT_NOT_EQUAL(0, rc);
+  TEST_ASSERT_EQUAL(replacement->id, card.volumeId());
+  TEST_ASSERT_FALSE(live.isOpen());
+  TEST_ASSERT_FALSE(card.dirty());
+  TEST_ASSERT_TRUE(image == replacement->sectors);
+}
+
+static void test_fault_retires_all_handles(){
+  HostSdCard card;
+  boot(card);
+  Settings::Slots staging(Settings::Config);
+  TEST_ASSERT_TRUE(staging.begin());
+  const uint8_t bytes[] = {'{','}'};
+  TEST_ASSERT_TRUE(staging.append(bytes,sizeof bytes));
+  TEST_ASSERT_TRUE(staging.finish());
+  SdMedia::Fat parent, child;
+  TEST_ASSERT_TRUE(parent.open("/iotawatt",O_RDONLY));
+  auto upload = SdMedia::open("/iotawatt/a.part",FILE_WRITE);
+  TEST_ASSERT_EQUAL(2, upload.write(bytes,2));
+  TEST_ASSERT_TRUE(card.dirty());
+  MessageFile::checkedSector = 123;
+  unsigned before = card.counts.total();
+  SdMedia::quiesce();
+  TEST_ASSERT_FALSE(card.dirty());
+  TEST_ASSERT_EQUAL(0, MessageFile::checkedSector);
+  TEST_ASSERT_FALSE(child.open(&parent,"config.a",O_RDONLY));
+  TEST_ASSERT_TRUE(parent.getError());
+  TEST_ASSERT_FALSE(staging.publish());
+  TEST_ASSERT_EQUAL(0, upload.write(bytes,2));
+  TEST_ASSERT_FALSE(upload.close());
+  TEST_ASSERT_FALSE(SdMedia::open("/new",FILE_WRITE));
+  TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_dirty_rules_and_sector_cache);
@@ -540,5 +661,10 @@ int main(int, char**){
   RUN_TEST(test_mkdir_lfn_and_cache_fill);
   RUN_TEST(test_case_only_rename_without_card);
   RUN_TEST(test_bulk_write_cursor_without_card);
+  RUN_TEST(test_populated_swap);
+  RUN_TEST(test_blank_swap);
+  RUN_TEST(test_reinsert);
+  RUN_TEST(test_fault_retires_all_handles);
+  RUN_TEST(test_swap_at_sector_commit);
   return UNITY_END();
 }

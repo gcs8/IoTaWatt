@@ -272,6 +272,29 @@ static void test_cached_fill_does_not_rearm(){
   });
 }
 
+// Even if the log object is reopened after a fault, the scheduler must
+// retire its pending snapshot, not replay it into the new log.
+static void test_pending_snapshot_stays_with_seed(){
+  isolated([]{
+    HostSdCard card;
+    cachedGapFill(card, 0);
+    SdMedia::quiesce();
+    Current_log.end();
+    History_log.end();
+    card.readOnly = false;
+    card.replaceCard();
+    card.powerCut();
+    SdMedia::phase = SdMedia::Ready; // force a new mount under the old service
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    unsigned before = card.counts.total();
+    at(5000);
+    TEST_ASSERT_TRUE(logFailed);
+    TEST_ASSERT_FALSE(Boot::progress.logPending);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.lastKey());
+    TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
+  });
+}
+
 static void test_synced_fill_rearms(){
   isolated([]{
     HostSdCard card;
@@ -507,6 +530,7 @@ int main(){
   RUN_TEST(test_history_seed_retry);
   RUN_TEST(test_read_only_at_start);
   RUN_TEST(test_cached_fill_does_not_rearm);
+  RUN_TEST(test_pending_snapshot_stays_with_seed);
   RUN_TEST(test_synced_fill_rearms);
   RUN_TEST(test_capped_open_recovers);
   RUN_TEST(test_load_after_stall);

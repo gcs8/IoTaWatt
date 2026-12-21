@@ -69,6 +69,12 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static bool clockBehind;
   static uint8_t retry;
   bool& pending = Boot::progress.logPending;
+  // A snapshot belongs to its seed, not whatever log might be open on retry.
+  static uint32_t owner;
+  if(state == logData && !SdMedia::current(owner)){
+    pending = false; // terminal failure, never retry against a new mount
+    return 0;
+  }
 
   if(state != logData){
     if(!timeValid || !sampling) return 1000;
@@ -105,6 +111,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       logRecord->UNIXtime = now - now % Current_log.interval();
     }
 
+    owner = SdMedia::generation;
     state = logData;
     _serviceBlock->priority = priorityHigh;
   } else {

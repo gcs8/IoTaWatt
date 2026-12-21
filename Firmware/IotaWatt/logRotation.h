@@ -29,8 +29,8 @@ inline bool rotateLogs(uint32_t utc){
   for(size_t i=0; i<=last; ++i){
     auto& m = moves[i];
     if(!m.live.length() || !m.backup.concat(m.live.c_str()) || !m.backup.concat(suffix)) return false;
-    m.present = SD.exists(m.live);
-    if((!m.present && m.file && m.file->isOpen()) || SD.exists(m.backup)) return false;
+    m.present = SdMedia::exists(m.live);
+    if((!m.present && m.file && m.file->isOpen()) || SdMedia::exists(m.backup)) return false;
   }
   if(!moves[0].present && !moves[last].present) return false;
   for(size_t i=0; i<=last; ++i){

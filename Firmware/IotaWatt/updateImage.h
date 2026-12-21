@@ -90,7 +90,7 @@ public:
   }
 };
 
-inline int install(File& file, Intent::Source source, bool older, Intent& result, String& error){
+inline int install(SdMedia::Stream& file, Intent::Source source, bool older, Intent& result, String& error){
   Policy policy;
   if(!policy.load()){
     summary.valid = false; // show locked immediately without reading SD on the next poll

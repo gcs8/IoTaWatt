@@ -121,11 +121,14 @@ class HostSdCard : public HostCardHooks {
     Found f; if (!resolve(path, &f) || f.type != FileEntry) return 0;
     return get32(logical(entrySector(f.dir, f.index)).data() + (f.index % 16) * 32 + 16);
   }
+  std::shared_ptr<Media> swapOnWrite;
+  bool readCID(uint32_t* id) override { *id = volumeId(); return true; }
+  void discardCache() override { _cache = {}; }
   bool dirty() const { return _cache.status & DIRTY; }
 
   void startJournal() { _snapshot = _media->sectors; journal.clear(); _journaling = true; }
   // Power fails: RAM (cache, FAT allocation cursor, handles) is gone; the card keeps what reached it.
-  void powerCut() { _epoch++; if (!remount()) hardFail("reboot mount failed"); }
+  void powerCut() { sectorGuard = nullptr; changed = false; _epoch++; if (!remount()) hardFail("reboot mount failed"); }
   // Remount the card as it was after the first k device writes since startJournal().
   void crashAt(size_t k) {
     _media->sectors = _snapshot;
@@ -134,6 +137,7 @@ class HostSdCard : public HostCardHooks {
   }
   // Swap the card under the running firmware without remounting (see the header).
   std::shared_ptr<Media> replaceCard(std::shared_ptr<Media> next = nullptr) {
+    changed = true;
     auto old = _media; _media = next ? next : blank(); _journaling = false; return old;
   }
   // Runtime FatVolume::begin(): handles opened before it stay live (see the header).
@@ -418,6 +422,8 @@ class HostSdCard : public HostCardHooks {
   }
   // The device boundary. volume: where the content came from; another card's content is counted.
   bool device(uint32_t s, const uint8_t* src, uint32_t volume) {
+    if (swapOnWrite) replaceCard(std::move(swapOnWrite));
+    if (sectorGuard && !sectorGuard()) return false;
     if (cutAfterWrites == 0) { cutAfterWrites = -1; throw PowerCut{}; }
     if (readOnly || failWriteAfter == 0) { failWriteAfter = -1; counts.rejected++; trace.push_back({'X', s}); return false; }
     if (failWriteAfter > 0) failWriteAfter--;

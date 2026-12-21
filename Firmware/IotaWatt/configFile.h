@@ -3,8 +3,8 @@
 #include "remoteLog.h"
 #include <SHA256.h>
 
-String configSummary(File& file, size_t end);
-bool validSection(File& file, size_t start, size_t n, bool array, bool object);
+String configSummary(SdMedia::Stream file, size_t end);
+bool validSection(SdMedia::Stream file, size_t start, size_t n, bool array, bool object);
 
 // A source is pinned only after successful validation. Negative values
 // denote a read-only fallback, including when migration could not allocate.
@@ -17,7 +17,7 @@ inline MetricsAccess& metricsAccess(){ static MetricsAccess mode = MetricsAccess
 // Logical view of a legacy file, a flash backup or one bounded slot.
 // Zero stagedLength means the header must already be committed.
 class ConfigFile {
-  File file;
+  SdMedia::Stream file;
   size_t offset = 0, length = 0;
   std::unique_ptr<char[]> section;
 public:
@@ -30,7 +30,7 @@ public:
   bool open(int source, size_t stagedLength = 0){
     Settings::Header h{};
     if(source >= 0){
-      file = SD.open(source ? F("/iotawatt/config.b") : F("/iotawatt/config.a"));
+      file = SdMedia::open(source ? F("/iotawatt/config.b") : F("/iotawatt/config.a"));
       offset = sizeof h;
       if(!file || file.size() != offset + Settings::ConfigMax || !read((uint8_t*)&h, sizeof h)) return false;
       if(!stagedLength && (h.magic != Settings::ConfigMagic || !h.generation)) return false;
@@ -42,7 +42,7 @@ public:
         strcpy_P(p, source == Flash ? PSTR(IOTA_CONFIG_PATH) : PSTR(IOTA_CONFIG_PATH ".prev"));
         file = spiffsOpenRead(p);
       }
-      else file = SD.open(source == Legacy ? F(IOTA_CONFIG_PATH) : F(IOTA_CONFIG_OLD_PATH));
+      else file = SdMedia::open(source == Legacy ? F(IOTA_CONFIG_PATH) : F(IOTA_CONFIG_OLD_PATH));
       if(!file || file.isDirectory()) return false;
       length = file.size();
     }

@@ -182,7 +182,7 @@ declare_uploaders();
   NewService(statService, T_stats);
   if(!hasSD){
     setLedCycle(LED_SD_INIT_FAILURE);
-    NewService(probeSD);
+    if(SdMedia::phase != SdMedia::Stopped) NewService(probeSD);
   }
   else if(!validConfig){
     setLedCycle(LED_BAD_CONFIG);

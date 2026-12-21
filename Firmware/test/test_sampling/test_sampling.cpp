@@ -117,6 +117,7 @@ namespace Xfer { static bool selectorOK = true; static bool boot(){ return selec
 #ifdef IOTAWATT_XFER
 #undef IOTAWATT_XFER
 static void bad_selector_unmounts(){
+  SdMedia::phase = SdMedia::Offline;
   SDFS.onBegin=[](SDFSConfig){ return true; };
   Xfer::selectorOK = false;
   TEST_ASSERT_FALSE(mountSDAt(0));
@@ -126,6 +127,7 @@ static void bad_selector_unmounts(){
 #endif
 
 static void missing_card_yields_between_rates(){
+  SdMedia::phase = SdMedia::Offline;
   static std::vector<uint32_t> rates;
   SDFS.onBegin=[](SDFSConfig cfg){
     TEST_ASSERT_EQUAL(pin_CS_SDcard,cfg.cs);
@@ -189,7 +191,10 @@ static void missing_card_yields_between_rates(){
   SDFS.onBegin=nullptr;
 }
 static void remount_rechecks_message_chain(){
+  SdMedia::phase = SdMedia::Offline;
   SD.reset();
+  SDFS.onBegin=[](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(mountSDAt(0)); // independent of a preceding rejected selector
   auto append=[](){ return MessageFile::append((const uint8_t*)"line",4); };
   auto first = SD.create(IOTA_MESSAGE_LOG_PATH);
   first->size = 1;
@@ -200,7 +205,7 @@ static void remount_rechecks_message_chain(){
   second->sector = first->sector;
   second->size = 1;
   SD.renameAcrossSectors(IOTA_MESSAGE_LOG_PATH,"/iotawatt/iotamsgs.old",1);
-  SDFS.onBegin=[](SDFSConfig){ return true; };
+  SdMedia::phase = SdMedia::Offline; // fresh boot on replacement card
   TEST_ASSERT_TRUE(mountSDAt(0));
   SDFS.onBegin=nullptr;
   TEST_ASSERT_TRUE(append());

@@ -713,7 +713,7 @@ struct  modelTable {
   int16_t*  p60_ptr;
 };
 
-int arraySize(File tableFile){
+int arraySize(SdMedia::Stream tableFile){
     int commas = 0;
     char in = tableFile.read();
     while(tableFile.available() && in != ']'){
@@ -727,7 +727,7 @@ int arraySize(File tableFile){
         // starts at the next "[": with "p50":0],"x":[...] it wrote past the master array), and keeps an
         // odd number of values (phase, limit, ..., phase) so lookupPhase() stops at the terminator.
 
-bool arrayCopy(File tableFile, int16_t** entry, int capacity){
+bool arrayCopy(SdMedia::Stream tableFile, int16_t** entry, int capacity){
     char buf[100];
     if( ! tableFile.find('[')){
       return false;
@@ -783,8 +783,8 @@ bool configMasterPhaseArray(){
   // Count total masterPhaseArray entries required
 
   trace(T_CONFIG, 20, 2);
-  File tableFile;
-  tableFile = SD.open(F(IOTA_TABLE_PATH), FILE_READ);
+  SdMedia::Stream tableFile;
+  tableFile = SdMedia::open(F(IOTA_TABLE_PATH), FILE_READ);
   if(!tableFile) return false;
 
   trace(T_CONFIG, 20, 3);

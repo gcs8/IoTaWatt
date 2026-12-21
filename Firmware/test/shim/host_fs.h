@@ -108,6 +108,10 @@ enum : int { HOST_O_RDONLY = 0x00, HOST_O_WRONLY = 0x01, HOST_O_RDWR = 0x02, HOS
              HOST_O_CREAT = 0x10, HOST_O_EXCL = 0x40 };
 struct HostCardHooks {
   virtual ~HostCardHooks() = default;
+  bool changed = false; // latched removal, including reinsertion of the same card
+  virtual bool readCID(uint32_t* id) = 0;
+  virtual void discardCache() = 0;
+  bool (*sectorGuard)() = nullptr; // only installed by a firmware mount
   // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
   virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent) = 0;
   virtual size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* buf, size_t len, bool& ok) = 0;

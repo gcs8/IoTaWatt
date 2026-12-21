@@ -1,5 +1,5 @@
 #pragma once
-#include <SD.h>
+#include "sdMedia.h"
 
 // FAT rename and remove can leave two names for one chain, or a name
 // pointing at free clusters. Never unlink, rename or truncate either slot.
@@ -62,7 +62,9 @@ struct NoTimestamp {
 };
 
 class Slots {
-  FatFile out;
+  SdMedia::Fat out;
+  // finish() closes the staging file before publish() reopens it.
+  uint32_t owner = SdMedia::generation;
   int target = -1;
   uint32_t written = 0, payloadCRC = ~0u;
   Kind kind;
@@ -93,7 +95,7 @@ class Slots {
   // Complete interrupted initial allocation by extending only. Never
   // advertise a record until the full allocation has been synced.
   bool allocate(int i){
-    FatFile file;
+    SdMedia::Fat file;
     if(!open(file, i, O_RDWR | O_CREAT)) return false;
     const size_t end = sizeof(Header) + capacity();
     size_t size = file.fileSize();
@@ -117,8 +119,9 @@ class Slots {
     return file.close() && ok;
   }
 
-  bool open(FatFile& file, int i, int flags){
-    FatFile root, dir;
+  bool open(SdMedia::Fat& file, int i, int flags){
+    if(!SdMedia::current(owner)){ ioError = true; return false; }
+    SdMedia::Fat root, dir;
     char d[10];
     strcpy_P(d, PSTR("iotawatt"));
     if(!root.open("/", O_RDONLY)){ ioError = true; return false; }
@@ -143,7 +146,7 @@ class Slots {
 
   // Auth: never rank a slot by a header that has not passed its check.
   uint32_t classify(int i, String* text){
-    FatFile file;
+    SdMedia::Fat file;
     state[i] = State::LookupError;
     if(!open(file, i, O_RDONLY)) return 0;
     state[i] = State::Damaged;
@@ -182,7 +185,7 @@ class Slots {
 
   uint32_t check(int i, String* text){
     if(auth) return classify(i, text);
-    FatFile file;
+    SdMedia::Fat file;
     if(!open(file, i, O_RDONLY)) return 0;
     Header h{};
     size_t size = file.fileSize();
@@ -237,11 +240,11 @@ public:
   int staging() const { return target; }
   size_t length() const { return written; }
   bool begin(int keep = -1){
-    if(ioError || target >= 0) return false;
+    if(!SdMedia::current(owner) || ioError || target >= 0) return false;
     // Never overwrite credential evidence the policy locks on.
     if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){
-      if(!SD.exists(F("/iotawatt")) && !SD.mkdir(F("/iotawatt"))) return false;
+      if(!SdMedia::exists(F("/iotawatt")) && !SdMedia::mkdir(F("/iotawatt"))) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
     }
     int current = newest();
@@ -321,7 +324,7 @@ private:
     return true;
   }
   bool seedTwin(){
-    FatFile first;
+    SdMedia::Fat first;
     if(!open(first,target,O_RDONLY) || !first.seekSet(sizeof(Header))) return false;
     Slots twin(kind);
     if(twin.newest() != target || !twin.begin(target)) return false;

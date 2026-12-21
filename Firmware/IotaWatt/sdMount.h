@@ -7,6 +7,7 @@ static bool mountSDAt(uint8_t rate){
 #ifdef IOTAWATT_BENCH
   return false; // never mount real storage for synthetic readings
 #else
+  if(SdMedia::phase != SdMedia::Offline) return false;
   // SDFS and AdcBus share the cooperative loop. Finish a whole begin()
   // before yielding, with all selects high for the next SPI client.
   digitalWrite(pin_CS_ADC0, HIGH);     // also greenLed; ledBlink only drives red
@@ -14,16 +15,15 @@ static bool mountSDAt(uint8_t rate){
   digitalWrite(pin_CS_SDcard, HIGH);
   const uint32_t hz = SD_SCK_MHZ(pgm_read_byte(sdRatesMHz + rate));
   SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
-  MessageFile::invalidate();  // another card can reuse the very same first sector
-  bool mounted = SDFS.begin();
+  bool mounted = SdMedia::begin();
 #ifdef IOTAWATT_XFER
   if(mounted && !Xfer::boot()){
-    SDFS.end();
+    SdMedia::rejectProbe();
     mounted = false; // unknown selection: don't open either pair
   }
 #endif
   digitalWrite(pin_CS_SDcard, HIGH);
-  return mounted;
+  return mounted && SdMedia::ready();
 #endif
 }
 
@@ -39,6 +39,7 @@ static bool mountSD(){
 }
 
 static uint32_t probeSD(serviceBlock*){
+  if(SdMedia::phase == SdMedia::Stopped) return 0;
   static uint32_t last = millis();
   static uint8_t rate = 0;
   if(rate == 0){

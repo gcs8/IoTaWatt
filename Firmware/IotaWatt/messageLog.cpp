@@ -15,9 +15,9 @@ void messageLog::flushBuffer(bool final){
 #ifdef IOTAWATT_LAB
     // A failed early append leaves SdFat's shared cache dirty. Preserve
     // boot reads of credentials/config so the admin can clear the fault.
-    if(hasSD && !Lab::readOnly()) MessageFile::append(buf, length);
+    if(hasSD && SdMedia::current(owner) && !Lab::readOnly()) MessageFile::append(buf, length);
 #else
-    if(hasSD) MessageFile::append(buf, length);
+    if(hasSD && SdMedia::current(owner)) MessageFile::append(buf, length);
 #endif
     flushing = false;
 }
@@ -33,6 +33,7 @@ size_t messageLog::write(uint8_t byte){
     if(flushing) return Serial.write(byte);
     if(newMsg){
         newMsg = false;
+        owner = SdMedia::generation;
         if(restart){
             restart = false;
             print(F("\r\n** Restart **\r\n\n"));

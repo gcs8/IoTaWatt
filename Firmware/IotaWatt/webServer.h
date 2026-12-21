@@ -55,7 +55,7 @@ void handleVcal();
 void handleCommand();
 void handleGetFeedList();
 void handleGetFeedData();
-void sendMsgFile(File &dataFile, int32_t relPos);
+void sendMsgFile(SdMedia::Stream dataFile, int32_t relPos);
 void handlePasswords();
 void handleQuery();
 void handleWifiChange();

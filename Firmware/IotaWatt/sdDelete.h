@@ -8,7 +8,7 @@
 // Only the message writer can reuse a positive sibling scan. Always reopen
 // the entry and recheck live owners. The caller invalidates on failure.
 inline bool sdUnique(const String& path, const IotaLog* except = nullptr, uint32_t* checked = nullptr){
-  FatFile entry;
+  SdMedia::Fat entry;
   if(!entry.open(path.c_str(), O_RDONLY)) return false;
   uint32_t sector = entry.firstSector();
   bool empty = !sector && !entry.fileSize();
@@ -22,7 +22,7 @@ inline bool sdUnique(const String& path, const IotaLog* except = nullptr, uint32
 
   int slash = path.lastIndexOf('/');
   String parent = slash > 0 ? path.substring(0,slash) : String("/");
-  FatFile dir;
+  SdMedia::Fat dir;
   if(!parent.length() || !dir.open(parent.c_str(), O_RDONLY)) return false;
   unsigned matches = 0;
   bool ok = dir.isDir();
@@ -45,5 +45,6 @@ inline bool sdCanRemove(const String& path, const IotaLog* except = nullptr){
 // Missing is a no-op for replacement/cleanup. Never call remove after a
 // failed existence check: a transient error isn't permission to unlink.
 inline bool sdRemove(const String& path){
-  return path.length() && (!SD.exists(path.c_str()) || (sdCanRemove(path) && SD.remove(path.c_str())));
+  return path.length() && (SdMedia::exists(path.c_str()) ?
+      sdCanRemove(path) && SdMedia::remove(path.c_str()) : SdMedia::ready());
 }

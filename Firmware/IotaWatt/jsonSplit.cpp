@@ -1,3 +1,4 @@
+#include "sdMedia.h"
 // Split JSON into sections to avoid retaining a full document tree on the device.
 #ifdef IOTAWATT_HOST_TEST
 #include "host_iotawatt.h"           // host unit tests (Firmware/test/shim)
@@ -122,9 +123,9 @@ String JsonSummary(File file, int depth){ return summarize(file, depth, false); 
 
 // Limit the parser to the published payload (never the unused slot tail).
 // Locations are absolute file offsets so callers can seek one section at a time.
-String configSummary(File& file, size_t end){
+String configSummary(SdMedia::Stream file, size_t end){
     struct Reader {
-        File& file;
+        SdMedia::Stream& file;
         size_t end;
         bool available() const { return file.position() < end; }
         int read(){ return file.read(); }
@@ -138,7 +139,7 @@ String configSummary(File& file, size_t end){
 // and pass scalar tokens to ArduinoJson. One lookahead, bounded nesting.
 namespace {
 struct SectionReader {
-    File& file;
+    SdMedia::Stream& file;
     size_t end;
     int c;
     void advance(){ c = file.position() < end ? file.read() : -1; }
@@ -217,7 +218,7 @@ struct SectionReader {
 };
 }
 
-bool validSection(File& file, size_t start, size_t n, bool array, bool object){
+bool validSection(SdMedia::Stream file, size_t start, size_t n, bool array, bool object){
     if(!file.seek(start)) return false;
     SectionReader reader{file, start+n, -1};
     reader.advance();
