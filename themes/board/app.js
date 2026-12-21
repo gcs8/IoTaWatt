@@ -1,0 +1,255 @@
+import {get, discover, reader, poll, energy, trend} from './kit/api.js';
+import {readings, wiring} from './kit/power.js';
+import {fmt, duration} from './kit/format.js';
+import {$, el, link, list, draw, historyTrace, showEnergy} from './board.js';
+
+function toggle(group, value, apply) {
+  const buttons = document.querySelectorAll(group + ' button');
+  function choose(button) {
+    for (const other of buttons) other.setAttribute('aria-pressed', String(button === other));
+    apply(button.value);
+  }
+  for (const button of buttons) button.onclick = () => choose(button);
+  choose([...buttons].find(button => button.value === value) || buttons[0]);
+}
+let mode;
+try { mode = localStorage.getItem('sf.board.appearance'); } catch {}
+const system = matchMedia('(prefers-color-scheme: light)');
+function palette() {
+  document.documentElement.dataset.theme = mode === 'system' ? (system.matches ? 'light' : 'dark') : mode;
+}
+system.addEventListener('change', palette);
+toggle('#appearance', mode, choice => {
+  mode = choice;
+  palette();
+  try { localStorage.setItem('sf.board.appearance', mode); } catch {}
+});
+toggle('#view', 'board', view => {
+  $('table').hidden = view !== 'table';
+  $('#pcb').classList.toggle('compact', view === 'table');
+  $('#probe').hidden = view === 'table';
+});
+
+let device, read, frame, model, config, last, ready = false;
+let stats, logs, signal, statsRequested = false;
+let generation = 0, today;
+const cadence = () => Number($('#cadence').value) * 1000;
+const login = $('#login');
+const page = $('#page');
+const state = $('#state');
+function access(required = false) {
+  login.hidden = !required && device?.admin;
+  login.href = device?.info.caps.includes('themes') ? '/recovery/login?to=' + encodeURIComponent(location.pathname) : '/?ui=embedded';
+  $('#access').textContent = required ? 'Authentication required' : device?.admin ? '' : 'Viewer · read only';
+}
+
+login.onclick = async event => {
+  if (device?.info.caps.includes('themes')) return;
+  event.preventDefault();
+  try {
+    // A deliberate login is the only time we request a stand-alone challenge.
+    const result = await get('/status?passwords');
+    if (result.passwords) location.reload();
+    else $('#access').textContent = 'Admin login unavailable';
+  } catch { $('#access').textContent = 'Login cancelled or unavailable'; }
+};
+
+function health() {
+  const h = frame.h || {};
+  const heap = h.heap ?? stats?.stack;
+  const age = h.log_age ?? stats?.log_age_s;
+  const tier = h.tier ?? stats?.tier ?? device.info.tier;
+  const version = frame.meta.fw || stats?.version || device.info.fw;
+  $('#firmware').textContent = version ? `V${version} · ESP8266` : 'ESP8266';
+  const pairs = [['Heap', heap == null ? '—' : fmt(heap / 1024, 'KiB', 1)],
+    ['Wi-Fi', fmt(h.rssi ?? signal, 'dBm')], ['Channels/s', fmt(stats?.chanrate, '', 1)],
+    ['Log age', duration(age)], ['Uptime', duration(frame.up ?? stats?.runseconds)]];
+  $('#health').replaceChildren(...list(pairs));
+  const warnings = [];
+  if (tier || stats?.safe_mode) warnings.push('Restricted boot · Some readings may be unavailable');
+  if (stats?.sd_ok === false) warnings.push('SD card unavailable');
+  if (stats?.sd_readonly) warnings.push('SD card is read-only');
+  if (stats?.log_failed || stats?.log_pending) warnings.push('Log writes interrupted');
+  if (age > 60) warnings.push(`Last log ${duration(age)} ago`);
+  if (stats?.pressure_degraded || h.pd) warnings.push('Memory pressure');
+  if (stats?.lowbat) warnings.push('Low clock battery');
+  if (h.ntp === 0) warnings.push('Time not synchronized');
+  if (model.inputs.some(i => i.fault)) warnings.push('Input sampling fault');
+  if (frame.trunc) warnings.push('Output list truncated by the meter');
+  if (frame.legacy) warnings.push(model.balance ? 'Legacy firmware' : 'Legacy firmware · Phase labels require configured wiring');
+  if (model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
+  if (!stats) warnings.push('Device statistics unavailable');
+  if (device.info.theme?.reason === 'missing') warnings.push('Preferred theme not found. Choose another in Recovery.');
+  $('#alerts').textContent = warnings.join(' · ');
+  const size = logs?.reduce((bytes, log) => bytes + log.size, 0);
+  $('#logs').textContent = [size != null && `${fmt(size / 1e9, 'GB', 2)} logs`,
+    age != null && `Log age ${duration(age)}`, pairs[0][1] !== '—' && `Heap ${pairs[0][1]}`].filter(Boolean).join(' · ');
+  return [...pairs, ['Firmware', version || '—'], ['Boot tier', fmt(tier)],
+    ['SD card', stats?.sd_readonly ? 'Read only' : stats?.sd_ok == null ? 'Not reported' : stats.sd_ok ? 'Mounted' : 'Unavailable'],
+    ...(logs || []).map(l => [l.id, `${fmt(l.size / 1e6, 'MB', 1)} · ${duration(l.interval)} interval`])];
+}
+
+function route() {
+  const path = location.hash.split('/')[1] || '';
+  const board = path === '';
+  $('#uploads').hidden = path !== 'status' || !frame;
+  for (const anchor of document.querySelectorAll('nav a, .strip a')) {
+    if (anchor.hash === '#/' + path) anchor.setAttribute('aria-current', 'page');
+    else anchor.removeAttribute('aria-current');
+  }
+  $('#dashboard').hidden = !model || !board;
+  $('#outputs').hidden = !model || !(board || path === 'outputs');
+  page.hidden = board || path === 'outputs';
+  if (page.hidden) return;
+  if (path === 'status') {
+    if (frame) page.replaceChildren(el('h2', 'Device status'), el('dl', ...list(health())),
+      el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
+    return;
+  }
+  const titles = {graphs: 'Graphs', tools: 'Tools and logs', setup: 'Setup'};
+  const input = path === 'graphs' && model?.inputs.find(i => String(i.ch) === location.hash.split('/')[2]);
+  const title = Object.prototype.hasOwnProperty.call(titles, path) ? titles[path] : 'Page unavailable';
+  page.replaceChildren(el('h2', title, input ? ' · ' + input.name : ''),
+    el('p', 'This Board preview is read-only. ', title, ' is not included yet.'),
+    link('Open the built-in UI', '/?ui=embedded'), ' · ', link('Return to Board', '#/'));
+}
+// The uploader document is relatively expensive. Only read it on demand.
+const check = $('#uploads button');
+check.onclick = async () => {
+  check.disabled = true;
+  const message = $('#uploads p');
+  message.textContent = 'Checking…';
+  try {
+    const {uploaders} = await get('/status?uploaders');
+    message.textContent = uploaders.map(row => `${row.id}: ${row.status}`).join(' · ') || 'No uploaders configured.';
+  } catch { message.textContent = 'Uploader status unavailable.'; }
+  setTimeout(() => { check.disabled = false; }, 30000);
+};
+window.addEventListener('hashchange', route);
+route();
+
+// Explicit history reads only. Older meters may not have either period;
+// don't substitute instantaneous power or extrapolate from a short trace.
+const load = $('#energy button');
+load.onclick = async () => {
+  const current = generation;
+  const circuits = model.inputs.filter(row => !row.vt);
+  const names = model.selected.map(row => row.name);
+  load.disabled = true;
+  $('#energy p').textContent = 'Reading the meter logs…';
+  today = null;
+  showEnergy(new Map());
+  let energyText;
+  try {
+    const daily = await energy(circuits.map(row => row.name), 'day');
+    if (current !== generation) return;
+    const totals = new Map(circuits.map(({ch}, i) => [ch, daily[i]]));
+    today = model.selected.reduce((sum, row) => sum + totals.get(row.ch), 0);
+    showEnergy(totals);
+    const monthly = await energy(names, 'month');
+    if (current !== generation) return;
+    energyText = `Snapshot · Today ${fmt(today, 'kWh', 2)} · Month ${fmt(monthly.reduce((a, b) => a + b), 'kWh', 2)}`;
+  } catch (error) {
+    if (current !== generation) return;
+    if (error.kind === 'busy') energyText = 'History busy or restricted. Try again later.';
+    else energyText = today == null ? 'No energy history available.' : `Today ${fmt(today, 'kWh', 2)} · Month unavailable`;
+  } finally {
+    if (current === generation) {
+      $('#energy p').textContent = energyText;
+      $('#chip dd:last-child').textContent = fmt(today, 'kWh', 2);
+      load.disabled = false;
+    }
+  }
+};
+
+async function sample() {
+  if (!device) {
+    device = await discover();
+    read = reader(device);
+    access();
+  }
+  const data = await read();
+  const received = Date.now();
+  const reset = !frame || frame.cfg !== data.cfg;
+  if (reset) {
+    config = undefined;
+    if (device.admin && data.meta.in.length) {
+      try {
+        const tree = await get('/config.txt');
+        if (tree) config = wiring(tree);
+      } catch { /* The data plane works without optional wiring details. */ }
+    }
+  }
+  if (!statsRequested) {
+    statsRequested = true;
+    try { stats = (await get('/status?stats')).stats; } catch { /* Never poll stats. */ }
+    try {
+      const status = await get('/status?wifi&datalogs');
+      signal = status.wifi?.RSSI;
+      logs = status.datalogs;
+    } catch { /* Optional on older devices. */ }
+  }
+  return {data, reset, received};
+}
+function loaded() {
+  if (!ready) {
+    ready = true;
+    window.sf?.ready?.();
+  }
+}
+function update({data, reset, received}) {
+  model = readings(data, config);
+  frame = data;
+  if (reset) {
+    generation++;
+    const current = generation;
+    const first = model.inputs.find(i => !i.vt);
+    $('#history').hidden = true;
+    if (first && (!location.hash || location.hash === '#/') && !device.info.tier && !data.h?.tier && !stats?.tier && !stats?.safe_mode) {
+      trend(first.name).then(points => {
+        if (generation === current) historyTrace(first.name, points);
+      }).catch(() => { /* The live ring doesn't need a working log. */ });
+    }
+    today = null;
+    load.disabled = !model.selected.length;
+    $('#energy p').textContent = load.disabled ? 'No metered circuits.' : model.scope + ' · Read on demand';
+  }
+  $('#start').hidden = true;
+  state.textContent = 'Live';
+  state.className = 'live';
+  last = received;
+  freshness();
+  if (location.hash !== '#/status') health();
+  if (reset || location.hash === '#/status') route();
+  $('#summaries').hidden = !model.inputs.length;
+  draw(model, reset, data, today);
+  loaded();
+}
+function failed(error, delay, stopped) {
+  state.className = '';
+  const denied = ['auth', 'forbidden'].includes(error.kind);
+  if (denied) {
+    generation++;
+    access(true);
+    model = frame = config = null;
+    $('#uploads').hidden = true;
+    $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
+    $('#start').hidden = false;
+    $('#start').textContent = 'Use the browser login prompt, then reload Board. Close the browser to end the login.';
+  }
+  const reason = denied ? 'Locked' : error.kind === 'incompatible' ? 'Unsupported API' : error.kind === 'busy' ? 'Meter busy' : 'Disconnected';
+  state.textContent = reason + (frame ? ' · Stale' : '') + (stopped ? '' : ` · Retry in ${Math.ceil(delay / 1000)}s`);
+  loaded();
+}
+function freshness() {
+  if (!last) return;
+  const elapsed = Date.now() - last;
+  $('#age').textContent = `Received ${duration(Math.floor(elapsed / 1000))} ago`;
+  if (elapsed > cadence() + 5000 && state.className === 'live') {
+    state.className = '';
+    state.textContent = 'Stale · Last readings';
+  }
+}
+setInterval(freshness, 1000);
+document.addEventListener('visibilitychange', freshness);
+poll(sample, cadence, update, failed);

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Board · Steadfast</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><i></i><div>STEADFAST<small id="firmware">BOARD · 0.1</small></div></div>
+    <nav aria-label="Pages">
+      <a href="#/">Board</a><a href="#/graphs">Graphs</a>
+      <a href="#/outputs">Outputs <b id="count"></b></a>
+      <a href="#/setup">Setup</a><a href="#/tools">Tools</a>
+    </nav>
+    <section><h2>Device health</h2><dl id="health"></dl></section>
+  </aside>
+  <main>
+    <header>
+      <h1 id="unit">Steadfast</h1><span id="supply"></span>
+      <select id="cadence" aria-label="Refresh interval">
+        <option value="2">Live 2s</option><option value="5">Live 5s</option><option value="10">Live 10s</option>
+      </select>
+      <div class="switch" aria-label="Appearance" role="group" id="appearance">
+        <button value="dark">Dark</button><button value="light">Light</button><button value="system">System</button>
+      </div>
+    </header>
+    <div class="strip">
+      <strong role="status" id="state">Connecting…</strong><span id="age"></span>
+      <span id="logs"></span><a href="#/status">Status</a><a href="/recovery">Recovery ↗</a>
+      <span id="access"></span><a id="login" hidden>Log in as admin</a>
+    </div>
+    <div id="alerts"></div>
+    <div id="start">Waiting for the meter. If Board cannot start, open
+      Recovery or the <a href="/?ui=embedded">built-in UI</a>.</div>
+    <div id="dashboard" hidden>
+      <section class="panel">
+        <div class="toolbar"><h2>Circuit board · U1</h2><span id="population"></span>
+          <span id="legend"></span>
+          <div id="view" class="switch" role="group" aria-label="Input layout">
+            <button value="board">Board</button><button value="table">Table</button>
+          </div>
+        </div>
+        <div id="probe"></div>
+        <div id="pcb">
+          <svg id="traces" aria-hidden="true"></svg>
+          <div id="chip"></div>
+          <div id="pads"></div>
+        </div>
+        <table hidden><caption>Input readings</caption>
+          <thead><tr><th>CH</th><th>Input</th><th>Phase</th><th>Reading</th><th>Amps</th><th>PF / Hz</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+      <div id="summaries">
+        <section id="phases" class="panel" hidden></section>
+        <section class="panel" id="trend"><h2>Power trend</h2><div></div><div id="history" hidden></div></section>
+        <section class="panel" id="energy"><h2>Net energy</h2><p></p><button>Read today and month</button></section>
+      </div>
+    </div>
+    <section id="outputs" class="panel" hidden>
+      <div class="toolbar"><h2>Virtual outputs</h2><span></span></div>
+      <div id="bank"></div>
+    </section>
+    <section class="panel" id="page" hidden></section>
+    <section class="panel" id="uploads" hidden>
+      <h2>Uploaders</h2><p>Check the meter for uploader status.</p><button>Check uploaders</button>
+    </section>
+    <footer>Steadfast · Board 0.1 <a href="/?ui=embedded">Built-in UI ↗</a></footer>
+  </main>
+</body>
+</html>
