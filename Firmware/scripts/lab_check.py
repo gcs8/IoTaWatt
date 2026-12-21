@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 
@@ -33,6 +34,24 @@ def check_headers():
             raise SystemExit(f"{header}: missing non-lab compile interlock: {result.stderr}")
 
 
+def inline_jump_table(pc, properties, loads):
+    # Xtensa .xt.prop triples give address, size and flags (bit 1: insns).
+    # objdump -d can decode a switch table as l32r into the SD driver.
+    # Require a gap between this symbol's instruction ranges, filled with
+    # aligned pointers to instruction starts in this same function. Keep
+    # unmatched loads, including those with missing metadata, in scope.
+    code = sorted((a, a + n) for a, n, flags in struct.iter_unpack("<III", properties) if flags & 2 and n)
+    for (_, end), (start, _) in zip(code, code[1:]):
+        table = (end + 3) & ~3
+        if table <= pc and pc + 3 <= start and start % 4 == 0 and start - table >= 12:
+            for base, data in loads:
+                if base <= table and start <= base + len(data):
+                    entries = struct.iter_unpack("<I", data[table - base:start - base])
+                    destinations = {a for a, _ in code}
+                    return all(addr in destinations for addr, in entries)
+    return False
+
+
 def check_wrapping(elf):
     # Xtensa can use direct calls or l32r + callx/jx. Resolve the literal
     # from the ELF, not objdump's nearest symbol for the pool address.
@@ -43,7 +62,10 @@ def check_wrapping(elf):
                or "FatFile5closeEv" in name or "FatFile4syncEv" in name}
     callers = {name: set() for name in targets.values()}
     with elf.open("rb") as f:
-        loads = [(s["p_vaddr"], s.data()) for s in ELFFile(f).iter_segments(type="PT_LOAD")]
+        image = ELFFile(f)
+        loads = [(s["p_vaddr"], s.data()) for s in image.iter_segments(type="PT_LOAD")]
+        properties = {s.name.removeprefix(".xt.prop."): s.data() for s in image.iter_sections()
+                      if s.name.startswith(".xt.prop.")}
     owner = None
     lines = dis.splitlines()
     for index, line in enumerate(lines):
@@ -63,6 +85,10 @@ def check_wrapping(elf):
             addr = next((int.from_bytes(data[addr-base:addr-base+4], "little") for base, data in loads
                          if base <= addr <= base + len(data) - 4), None)
         if addr in targets:
+            if ref[1] == "l32r":
+                pc = int(line.split(":", 1)[0], 16)
+                if inline_jump_table(pc, properties.get(owner, b""), loads):
+                    continue
             callers[targets[addr]].add(owner)
     single = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
     multi = "_ZN16DedicatedSpiCard12writeSectorsEjPKhj"
