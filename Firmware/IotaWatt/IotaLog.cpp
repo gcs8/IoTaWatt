@@ -130,7 +130,8 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 #endif
 	// A partial overwrite can leave a plausible header on an old payload.
 	if(_partial && pos == position(_firstSerial, _capacity)) return false;
-	if(!seekTo(pos) || IotaFile.read((uint8_t*)data, size) != size){
+	if(!LogIO::check(LogIO::Seek, seekTo(pos)) ||
+	   !LogIO::check(LogIO::Read, IotaFile.read((uint8_t*)data, size) == size)){
 		// A sector error can leave the live cluster one ahead of the byte
 		// position, but cannot change the chain. Keep observed checkpoints
 		// so probing the next hole costs at most a stride on an indexed log.
@@ -146,7 +147,7 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 
 // SDFS.rename alone is not a no-clobber contract on every filesystem.
 bool IotaLog::quarantine(const char* path, const char* backup){
-    return backup && *backup && !SD.exists(backup) && SDFS.rename(path, backup);
+    return backup && *backup && !SD.exists(backup) && LogIO::check(LogIO::Rename, SDFS.rename(path, backup));
 }
 
 int IotaLog::begin(const __FlashStringHelper* path){
@@ -231,21 +232,32 @@ static bool usableReceipt(FatFile& file){
 	return !file.isDir() && !file.isReadOnly() && file.fileSize() == sizeof(CurrentFormat);
 }
 
+// The initial read-only open can legitimately miss on a new card. Count
+// failures creating the receipt or accessing it once known to exist.
+static bool readReceipt(FatFile& file, CurrentFormat& fmt){
+	return LogIO::check(LogIO::Read, file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt);
+}
+
+static bool writeReceipt(FatFile& file, const CurrentFormat& fmt){
+	return LogIO::check(LogIO::Write, file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt) &&
+	       LogIO::check(LogIO::Sync, file.sync());
+}
+
 // Only retire after a successful move or unlink: a failed rotation must
 // leave the imported log readable. Keep the marker in place so its name
 // still blocks another import, even if the first cluster is reused.
 static bool clearOrigin(FatFile& file, const char* path){
 	CurrentFormat fmt{};
-	if(!usableReceipt(file)) return file.close();
-	bool ok = file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt;
+	if(!usableReceipt(file)) return LogIO::check(LogIO::Close, file.close());
+	bool ok = readReceipt(file, fmt);
 	if(ok && fmt.magic == CurrentFormat::Magic && fmt.base && fmt.crc == fmt.checksum()){
-		if(!file.close() || !file.open(path, O_RDWR)) return false;
+		if(!LogIO::check(LogIO::Close, file.close()) || !LogIO::check(LogIO::Open, file.open(path, O_RDWR))) return false;
 		Settings::NoTimestamp guard;
 		fmt.base = 0;
 		fmt.crc = fmt.checksum();
-		ok = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
+		ok = writeReceipt(file, fmt);
 	}
-	return file.close() && ok;
+	return LogIO::check(LogIO::Close, file.close()) && ok;
 }
 
 // Opening, quarantining, rotating and deleting Current must all address
@@ -266,7 +278,8 @@ bool IotaLog::retireCurrent(){
 	strcpy_P(path, LIVE_RECEIPT_P);
 	FatFile file;
 	if(file.open(path, O_RDONLY)) return clearOrigin(file, path);
-	return file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
+	return LogIO::check(LogIO::Open, file.open(path, O_RDWR | O_CREAT | O_EXCL)) &&
+	       LogIO::check(LogIO::Close, file.close());
 }
 
 int IotaLog::openCurrent(){
@@ -287,15 +300,15 @@ int IotaLog::openCurrent(){
 		if(!_physicalSize) return clearOrigin(file, path) ? OK : IO_ERROR;
 		// Ordinary recovery always wins, including after cluster reuse.
 		bool mapped = rc == CORRUPT && sector && usableReceipt(file) &&
-			file.read((uint8_t*)&fmt, sizeof fmt) == sizeof fmt && fmt.magic == CurrentFormat::Magic &&
+			readReceipt(file, fmt) && fmt.magic == CurrentFormat::Magic &&
 			fmt.crc == fmt.checksum() && fmt.sector == sector && fmt.base && fmt.base <= INT32_MAX;
-		if(!file.close() || !mapped) return rc;
+		if(!LogIO::check(LogIO::Close, file.close()) || !mapped) return rc;
 		_serialBase = fmt.base;
 		return recover(); // fixed coordinates, no inference
 	}
 	// A failed read/open is not permission to import. Exclusive create
 	// also rules out a marker that was present but could not be opened.
-	if(!file.open(path, O_RDWR | O_CREAT | O_EXCL)) return _physicalSize ? rc : IO_ERROR;
+	if(!LogIO::check(LogIO::Open, file.open(path, O_RDWR | O_CREAT | O_EXCL))) return _physicalSize ? rc : IO_ERROR;
 #ifdef IOTAWATT_LAB
 	upstream = false;
 #elif defined(IOTAWATT_XFER)
@@ -306,15 +319,15 @@ int IotaLog::openCurrent(){
 	if(upstream && sector) rc = importCurrent(rc);
 	fmt = {CurrentFormat::Magic, sector, rc == OK ? _serialBase : 0, 0};
 	fmt.crc = fmt.checksum();
-	bool saved = file.write((const uint8_t*)&fmt, sizeof fmt) == sizeof fmt && file.sync();
-	saved = file.close() && saved;
+	bool saved = writeReceipt(file, fmt);
+	saved = LogIO::check(LogIO::Close, file.close()) && saved;
 	if(rc == OK && _serialBase){
 		// Never start writing in shifted coordinates without a durable map.
 		CurrentFormat check{};
-		if(!saved || !file.open(path, O_RDONLY)) return IO_ERROR;
-		bool match = file.fileSize() == sizeof check && file.read((uint8_t*)&check, sizeof check) == sizeof check &&
+		if(!saved || !LogIO::check(LogIO::Open, file.open(path, O_RDONLY))) return IO_ERROR;
+		bool match = file.fileSize() == sizeof check && readReceipt(file, check) &&
 		             !memcmp(&fmt, &check, sizeof fmt);
-		if(!file.close() || !match) return IO_ERROR;
+		if(!LogIO::check(LogIO::Close, file.close()) || !match) return IO_ERROR;
 	}
 	return rc;
 }
@@ -379,13 +392,13 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
 			String dir = logPath.substring(0, logPath.lastIndexOf('/'));
-			if(!SD.exists(dir) && !SD.mkdir(dir)) return IO_ERROR;
+			if(!SD.exists(dir) && !LogIO::check(LogIO::Open, SD.mkdir(dir))) return IO_ERROR;
 		}
 	}
-	if(!IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR)) return IO_ERROR;
+	if(!LogIO::check(LogIO::Open, IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR))) return IO_ERROR;
 	_clusterBytes = SD.clusterSize();
-	if(!_clusterBytes){
-		IotaFile.close();
+	if(!LogIO::check(LogIO::Open, _clusterBytes != 0)){
+		LogIO::check(LogIO::Close, IotaFile.close());
 		return IO_ERROR;
 	}
 	auto initCursor = [this](){
@@ -416,7 +429,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		_upstream = false;
 		if(!saveDamaged(_path)){
 			_degraded = true;
-			bool opened = IotaFile.open(_path, O_RDONLY);
+			bool opened = LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDONLY));
 			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
 			else log("IotaLog: damaged %s, quarantine failed (closed)", _path);
 			return CORRUPT;
@@ -424,7 +437,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		// Latch the move even if creating the replacement needs another tick.
 		if(quarantined) *quarantined = true;
 		if(current && !retireCurrent()) return IO_ERROR;
-		if(!IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL)) return IO_ERROR;
+		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
 		_physicalSize = 0;
 	}
@@ -853,7 +866,7 @@ int IotaLog::end(){
 	if(_index) _index->claimed = false;
 	_index = nullptr;
 	_degraded = false;
-	return IotaFile.close() ? OK : IO_ERROR;
+	return LogIO::check(LogIO::Close, IotaFile.close()) ? OK : IO_ERROR;
 }
 
 boolean IotaLog::isOpen(){
@@ -915,7 +928,7 @@ int IotaLog::reconcile(){
 	if(!_resync) return OK;
 	invalidate();
 	uint32_t previous = _lastKey;
-	if(!IotaFile.sync()) return IO_ERROR;
+	if(!LogIO::check(LogIO::Sync, IotaFile.sync())) return IO_ERROR;
 	if(int rc = recover()){ invalidate(); return rc; }
 	for(uint32_t i=0; i<_cacheSize; i++) _cacheKey[i] = 0;
 	_ackRecovered = _lastKey > previous;
@@ -955,28 +968,29 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 	IotaLogRecord rec;
 	memcpy(&rec, callerRecord, _recordSize);
 	rec.serial = serial;
-	if(!seekTo(pos) || IotaFile.curPosition() != pos) return ioError();
+	if(!LogIO::check(LogIO::Seek, seekTo(pos) && IotaFile.curPosition() == pos)) return ioError();
 	_resync = _partial = capacity != 0;
 	bool syncDue;
 	{
 		// Suppress SdFat's directory-dirty timestamp only for complete records within
 		// the published extent (including preformatted slots). A partial tail grows.
 		Settings::NoTimestamp guard(pos <= _physicalSize && _recordSize <= _physicalSize - pos);
-		if(IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+		if(!LogIO::check(LogIO::Write, IotaFile.write((uint8_t*)&rec, _recordSize) == _recordSize)) return ioError();
 		remember();
 		_partial = false;
 		if(!capacity && pos == _physicalSize && _preformat){
 			rec = IotaLogRecord();
 			for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
 				pos += _recordSize;
-				if(IotaFile.curPosition() != pos || IotaFile.write((uint8_t*)&rec, _recordSize) != _recordSize) return ioError();
+				if(!LogIO::check(LogIO::Seek, IotaFile.curPosition() == pos)) return ioError();
+				if(!LogIO::check(LogIO::Write, IotaFile.write((uint8_t*)&rec, _recordSize) == _recordSize)) return ioError();
 				remember();
 			}
 		}
 
 		syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
 		if(_lastKey != _syncedKey) _resync = true;
-		if(syncDue && !IotaFile.sync()) return ioError();
+		if(syncDue && !LogIO::check(LogIO::Sync, IotaFile.sync())) return ioError();
 	}
 
 	if(capacity){
