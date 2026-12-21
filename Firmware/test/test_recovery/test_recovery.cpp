@@ -4,6 +4,8 @@
 #include "serviceBlock.h"
 #include "host_iotawatt.h"
 #include "host_recovery.h"
+#include "IotaLog.cpp"
+#include "host_sdfat.h"
 #define IotaWatt_h
 struct Channel { bool active = false; bool isActive() { return active; } } inactive;
 static Channel* inputChannel[] = {&inactive, &inactive};
@@ -291,6 +293,87 @@ static void test_heap_reboot_requires_recovery_to_rearm(){
   TEST_ASSERT_EQUAL_UINT(Heap, ledger.intent);
 }
 
+static void test_pressure_recovery_cancels_grace(){
+  begin(PowerOn, "test");
+  ESP.restarts = 0;
+  hostLog.clear();
+  SdMedia::phase = SdMedia::Stopped;
+  for(int i = 0; i < 42; ++i){
+    seconds(85, 5000, 4096);
+    seconds(1, 6000, 4096);              // one recovery observation, still shedding
+  }
+  seconds(90, 5000, 4096);
+  auto early = ESP.restarts;
+  seconds(1, 5000, 4096);
+  SdMedia::phase = SdMedia::Ready;
+  TEST_ASSERT_EQUAL_UINT(0, early);
+  TEST_ASSERT_EQUAL_UINT(1, ESP.restarts);
+  TEST_ASSERT_EQUAL_UINT(Heap, ledger.intent);
+  TEST_ASSERT_EQUAL_UINT(7, hostLog.size()); // at most once per ten minutes, not per episode
+}
+
+static void test_fragmentation_continues_without_write(){
+  begin(PowerOn, "test");
+  ESP.restarts = 0;
+  seconds(1801, 16000, 8191);
+  SdMedia::phase = SdMedia::Stopped;
+  recorded();
+  // A detached handle set during remount or read-only service is not
+  // evidence that a failed flush landed. Neither needs another write.
+  SdMedia::phase = SdMedia::Private;
+  seconds(10, 16000, 8191);
+  SdMedia::phase = SdMedia::Ready;
+  SdMedia::blocked = true;
+  seconds(49, 16000, 8191);
+  auto early = ESP.restarts;
+  seconds(1, 16000, 8191);
+  SdMedia::blocked = false;
+  TEST_ASSERT_EQUAL_UINT(0, early);
+  TEST_ASSERT_EQUAL_UINT(1, ESP.restarts);
+  TEST_ASSERT_EQUAL_UINT(Fragmentation, ledger.intent);
+}
+
+static unsigned slowPressureSync(){
+  struct SlowCard : HostSdCard {
+    bool stall = false;
+    unsigned waits = 0;
+    bool sync(HostHandle& h) override {
+      if(!stall) return HostSdCard::sync(h);
+      ++waits;
+      hostMicros += 250000; // synthetic blocking sync, not a measured device timeout
+      hostMillis += 250;
+      return false;
+    }
+  } card;
+  IotaLog log;
+  if(log.begin("/slow.log")) return 0;
+  begin(PowerOn, "test");
+  ESP.restarts = hostMicros = 0;
+  samplerHealth = {};
+  ESP.freeHeap = 5000;
+  maxInputs = 2; inactive.active = true; frequency = 60;
+  card.stall = true;
+  NewService([](serviceBlock*){ return 1; }, T_stats);
+  while(!ESP.restarts && hostMillis < 95000){
+    loop();
+    hostMicros += 1000;
+    hostMillis = 1 + hostMicros / 1000;
+  }
+  card.stall = inactive.active = false;
+  maxInputs = 0;
+  return card.waits;
+}
+
+static void test_slow_pressure_sync_leaves_sampler_turns(){
+  const unsigned waits = slowPressureSync();
+  printf("pressure: waits=%u maxGapMs=%u samples=%u elapsedMs=%u\n",
+         waits, samplerHealth.maxLoopGapMs, samples, millis());
+  TEST_ASSERT_EQUAL_UINT(Heap, ledger.intent);
+  TEST_ASSERT_INT_WITHIN(3, 252, samplerHealth.maxLoopGapMs);
+  TEST_ASSERT_INT_WITHIN(1, 11, waits);
+  TEST_ASSERT_GREATER_THAN_UINT(12000, samples);
+}
+
 static void test_fragmentation_waits_for_write(){
   hostMillis = UINT32_MAX - 60000;
   begin(PowerOn, "test");
@@ -457,6 +540,9 @@ int main(int, char**){
   RUN_TEST(test_storage_restart_cap);
   RUN_TEST(test_heap_reboot_requires_recovery_to_rearm);
   RUN_TEST(test_fragmentation_waits_for_write);
+  RUN_TEST(test_pressure_recovery_cancels_grace);
+  RUN_TEST(test_fragmentation_continues_without_write);
+  RUN_TEST(test_slow_pressure_sync_leaves_sampler_turns);
   RUN_TEST(test_long_build_keeps_streak);
   RUN_TEST(test_new_build_clears_backoff);
   RUN_TEST(test_short_headroom_does_not_rearm);

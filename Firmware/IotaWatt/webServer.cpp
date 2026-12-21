@@ -99,6 +99,16 @@ static void webGuardLog(){
   webGuard.logged = true;
 }
 
+static void webBusy(webGuardReason reason, bool report){
+  if(reason == webGuardLowHeap) webGuard.refusedHeap++;
+  else webGuard.refusedFast++;
+  // Leave diagnostic refusals for a later log flush. Avoid SD work and
+  // message formatting when even the small reply would be unsafe.
+  if(report && (!webGuard.logged || millis() - webGuard.lastLogMs >= 60000UL)) webGuardLog();
+  server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
+  server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
+}
+
 static bool webGuardRefuse(webGuardCost cost, bool charge){
   webGuardReason reason = webGuardCheck(webGuard, cost, ESP.getFreeHeap(), millis(),
                                         (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
@@ -107,11 +117,7 @@ static bool webGuardRefuse(webGuardCost cost, bool charge){
     if(cost != webDiagnostic && due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();
     return false;
   }
-  if(reason == webGuardLowHeap) webGuard.refusedHeap++;
-  else webGuard.refusedFast++;
-  if( ! webGuard.logged || due) webGuardLog();
-  server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
-  server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
+  webBusy(reason, cost != webDiagnostic);
   return true;
 }
 
@@ -370,13 +376,15 @@ void handleRequest(){
   // The PCB can disappear while the core reads headers after the hook.
   const uint8_t ingress = WebConnection::index(server.client());
   // Never substitute a partial reply for HA's wifi, inputs or datalogs.
-  // Only a capped unit can serve this fixed diagnostic below the floor.
-  const uint8_t degraded = Boot::ledger.pressureDegraded();
-  if(degraded && ingress == STATION_IF + 1 && method == HTTP_GET && uri == F("/status") &&
+  // Check the same budget and login before consulting the restart cap.
+  if(ingress == STATION_IF + 1 && method == HTTP_GET && uri == F("/status") &&
      (!server.args() || (server.args() == 1 && server.hasArg(F("stats"))))){
     webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), millis());
     if((server.args() || !hasSD) ? webGuard.heavy.shed : webGuard.poll.shed){
-      if(!authenticate(webLevel(uri, method)) || webGuardRefuse(webDiagnostic, true)) return;
+      if(webGuardRefuse(webDiagnostic, false) || !authenticate(webLevel(uri, method))) return;
+      const uint8_t degraded = Boot::ledger.pressureDegraded();
+      if(!degraded) return webBusy(webGuardLowHeap, true);
+      if(webGuardRefuse(webDiagnostic, true)) return;
       static const char body[][36] PROGMEM = {
         R"({"stats":{"pressure_degraded":1}})",
         R"({"stats":{"pressure_degraded":2}})",

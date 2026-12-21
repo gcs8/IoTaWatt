@@ -19,7 +19,8 @@ Progress progress;
 static int slot;
 static volatile bool restarting;
 static Tag deferred;
-static uint32_t deferredSince;
+static uint32_t deferredSince, syncFailedAt;
+static uint64_t nextDeferralLog;
 
 static volatile uint32_t* address(int index){ return RTC_USER_MEM + 32 + 16 * index; }
 
@@ -113,6 +114,7 @@ void begin(uint8_t reason, const char* build){
   progress.reportStorageHeld = ledger.held(Ledger::StorageHeld);
   webGuard = {};
   deferred = None;
+  nextDeferralLog = 0;
   restarting = false;
   save();
 }
@@ -203,6 +205,36 @@ bool updateIntent(const Ledger& snapshot, UpdateIntent& record){
   return true;
 }
 
+// Called only from loop context while pressure is still eligible. A good
+// observation cancels the whole grace period in checkHeap, not the log limit.
+static bool pressureReady(Tag tag, bool& synced){
+  const uint32_t now = millis();
+  if(deferred == tag){
+    // Never start another blocking wait once the grace period is over.
+    if(now - deferredSince >= Progress::minute) return true;
+    if(now - syncFailedAt < 5000) return false;
+  }
+  // Remount detaches handles. An empty list or a read-only handle is not
+  // proof of a successful flush. An initially cardless boot has no log.
+  const bool cardless = SdMedia::phase == SdMedia::Offline && SdMedia::stage == SdMedia::Idle;
+  synced = (cardless || SdMedia::canWrite()) && IotaLog::syncAll();
+  if(synced || restarting) return true;
+  syncFailedAt = millis(); // leave five seconds after even a slow failure
+  if(deferred == tag) return syncFailedAt - deferredSince >= Progress::minute;
+  deferred = tag;
+  deferredSince = syncFailedAt;
+  const auto uptime = monotonicMillis();
+  if(uptime >= nextDeferralLog){
+    nextDeferralLog = uptime + 10 * Progress::minute;
+    // Don't try the failing card again via the message log.
+    const bool quiet = SdMedia::quiet;
+    SdMedia::quiet = true;
+    log("Log sync failed, deferring restart %u for up to 60 s", unsigned(tag));
+    SdMedia::quiet = quiet;
+  }
+  return false;
+}
+
 void restart(Tag tag, void (*acknowledge)(bool)){
   if(restarting) return;
   if(tag == DataStall && (ledger.held(Ledger::StorageHeld) || ledger.intent == Update)) return;
@@ -210,16 +242,10 @@ void restart(Tag tag, void (*acknowledge)(bool)){
   // Don't inhibit the supervisor or publish an intent while SD can stall.
   // Only pressure policies may wait. A sticky SD error must never veto
   // operator, radio, clock, HTTP or already committed update restarts.
-  const bool synced = fromSys || IotaLog::syncAll();
-  if(!synced && (tag == Heap || tag == Fragmentation)){
-    const uint32_t now = millis();
-    if(deferred != tag){
-      deferred = tag;
-      deferredSince = now;
-      log("Log sync failed, deferring restart %u for up to 60 s", unsigned(tag));
-    }
-    if(now - deferredSince < Progress::minute) return;
-  }
+  bool synced = fromSys;
+  if(tag == Heap || tag == Fragmentation){
+    if(!pressureReady(tag, synced)) return;
+  } else if(!fromSys) synced = IotaLog::syncAll();
   if(restarting) return;
   restarting = true;                     // a SYS timer can run during ESP.restart()'s suspend
   ledger.intent = tag;

@@ -23,7 +23,11 @@
 #include "webui.cpp"
 
 void setUp() {}
-void tearDown() {}
+void tearDown() {
+  delete[] adminH1;
+  adminH1 = nullptr;
+  ESP.maxBlock = UINT32_MAX;
+}
 static std::ofstream capture;
 
 static void get(std::string url, int expected = 200, unsigned heap = 40000){
@@ -141,6 +145,55 @@ static void record_poll(){
   TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
 }
 
+// Outside the capture: exercise both sides of the admission boundary
+// without adding synthetic controls to the HA wire contract.
+static void test_pressure_status_login(){
+  for(bool capped : {false, true}){
+    Boot::begin(Boot::PowerOn, "test");
+    if(capped) for(int i = 0; i < 3; ++i){
+      Boot::restart(Boot::Heap);
+      Boot::begin(Boot::Software, "test");
+    }
+    adminH1 = new uint8_t[16]{};
+    for(auto url : {"/status", "/status?stats=yes"}){
+      get(url, 401, 5000);
+      TEST_ASSERT_TRUE(server.sentHeaders.count("WWW-Authenticate"));
+    }
+    delete[] adminH1;
+    adminH1 = nullptr;
+    get("/status?stats=yes", capped ? 200 : 503, 5000);
+    if(capped) TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
+    get("/status?inputs=yes&outputs=yes", 503, 5000);
+  }
+}
+
+static void test_capped_status_budget(){
+  Boot::begin(Boot::PowerOn, "test");
+  for(int i = 0; i < 3; ++i){
+    Boot::restart(Boot::Fragmentation);
+    Boot::begin(Boot::Software, "test");
+  }
+  get("/status?stats=yes");
+  {
+    JsonDocument doc;
+    const auto& body = server.responses.at(0).body;
+    TEST_ASSERT_FALSE(deserializeJson(doc, body.empty() ? server.content : body));
+    TEST_ASSERT_TRUE(doc["stats"]["build"] == "test");
+    TEST_ASSERT_TRUE(doc["stats"]["pressure_degraded"] == 2);
+  }
+  ESP.maxBlock = 1024;
+  digestGet("/status?stats=yes", 4096);
+  TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":2}})", server.responses.at(0).body.c_str());
+  hostLog.clear();
+  get("/status?stats=yes", 503, 4095);
+  TEST_ASSERT_TRUE(hostLog.empty()); // no extra logging work below the absolute floor
+  TEST_ASSERT_TRUE(server.sentHeaders["Retry-After"] == "5");
+  ESP.maxBlock = 1023;
+  adminH1 = new uint8_t[16]{};
+  get("/status", 503, 5000);
+  TEST_ASSERT_FALSE(server.sentHeaders.count("WWW-Authenticate"));
+}
+
 // Same real router and Digest implementation, outside the HA capture.
 static void test_metrics_token(){
   SD.reset(); hostFlashReset(); hostLog.clear();
@@ -214,6 +267,8 @@ int main(){
   }
   RUN_TEST(record_poll);
   if(capture.is_open()) capture.close();
+  RUN_TEST(test_pressure_status_login);
+  RUN_TEST(test_capped_status_budget);
   RUN_TEST(test_metrics_token);
   return UNITY_END();
 }

@@ -9,7 +9,7 @@
  * when the heap is nearly exhausted, which can restart the device. Before a request is handled,
  * webGuardCheck() decides whether to answer "503 Service Unavailable" with a Retry-After instead:
  *
- *  - free heap below WEB_GUARD_MIN_HEAP: only the capped-pressure diagnostic can pass;
+ *  - below WEB_GUARD_MIN_HEAP: only the pressure diagnostic login and capped reply can pass;
  *  - streamed polls need a contiguous block; stats, lists and uploads also need the heavy heap floor.
  *    Rate-limited handlers take a token from the caller's bucket, which holds WEB_GUARD_BURST
  *    tokens and gains one every WEB_GUARD_REFILL_MS. Bursts (e.g. a dashboard refreshing)
@@ -30,6 +30,10 @@
 
 #define WEB_GUARD_MIN_HEAP        6000      // bytes: floor for regular requests
 #define WEB_GUARD_MIN_BLOCK       4096
+// Reserve room for a Digest session and response headers even though the
+// fixed diagnostic body lives in flash. Do not build a status stream here.
+#define WEB_GUARD_DIAG_HEAP       4096
+#define WEB_GUARD_DIAG_BLOCK      1024
 #define WEB_GUARD_POLL_BLOCK      2048
 #define WEB_GUARD_HEAVY_HEAP     10000
 #define WEB_GUARD_RECOVER_MS      3000
