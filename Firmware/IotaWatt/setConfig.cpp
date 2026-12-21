@@ -70,7 +70,7 @@ static bool mirrorConfig(ConfigFile& config){
 static bool activate(int source, bool migrate, bool mirror){
   ConfigFile config;
   if(!config.open(source) || !config.parse()) return false;
-  migrate = migrate && SdMedia::stage == SdMedia::Idle;
+  migrate = migrate && SdMedia::canWrite();
   if(migrate && config.size() > Settings::ConfigMax)
     log("Config exceeds 16 KiB; using original read-only.");
   else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");

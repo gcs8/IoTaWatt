@@ -240,7 +240,7 @@ public:
   int staging() const { return target; }
   size_t length() const { return written; }
   bool begin(int keep = -1){
-    if(!SdMedia::current(owner) || ioError || target >= 0) return false;
+    if(!SdMedia::canWrite() || !SdMedia::current(owner) || ioError || target >= 0) return false;
     // Never overwrite credential evidence the policy locks on.
     if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){

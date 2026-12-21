@@ -1801,6 +1801,7 @@ static void handleMetrics(){
   X("wifi_reconnects_total", "Wi-Fi reconnects.", wifiReconnects, true) \
   X("wifi_restarts_total", "Radio restarts.", wifiRestarts, true) \
   X("sd_ok", "SD currently mounted.", int(hasSD)) \
+  X("sd_readonly", "SD reads verified after write rejection; recording paused.", int(SdMedia::servingReadOnly())) \
   X("sd_mhz", "SD SPI setting in MHz or 0 offline.", int(hasSD ? SdMedia::mhz : 0)) \
   X("sd_recovery", "0 ready, 1 reset, 2 selector, 3 inspect, 4 auth, 5 config, 6 publish, 7 wait, 8 absent, 9 suspect.", int(SdMedia::status())) \
   X("sd_remounts_total", "Published runtime SD remounts.", uint64_t(SdMedia::remounts), true) \
@@ -1891,7 +1892,7 @@ void handleStatus(){
     out.close('}');
   }
 
-  if(!hasSD || server.hasArg(F("stats"))
+  if(!hasSD || server.hasArg(F("stats")) || (!server.args() && SdMedia::servingReadOnly())
 #ifdef IOTAWATT_LAB
      || !server.args() // also expose flash interlocks on bare /status
 #endif
@@ -1943,6 +1944,7 @@ void handleStatus(){
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
     out.field(F("sd_ok"), hasSD);
+    out.field(F("sd_readonly"), SdMedia::servingReadOnly());
     out.field(F("sd_mhz"), unsigned(hasSD ? SdMedia::mhz : 0));
     out.field(F("sd_recovery"), unsigned(SdMedia::status()));
     out.field(F("sd_cid_failures_total"), SdMedia::cidFailures);
@@ -2236,6 +2238,7 @@ void handleCommand(){
   if(hasFlashArg(PSTR("lab"))) return handleLabCommand();
 #endif
   if(hasFlashArg(PSTR("resetintegration"))){
+    if(SdMedia::blocked) return unavailable();
     if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
     const String& name = server.arg(0);
     if(server.args() != 1 || !name.length()) return returnFail(F("Expected one integration"), 400);
@@ -2256,6 +2259,7 @@ void handleCommand(){
     return returnOK();
   }
   if(server.arg(F("rotatelogs")) == F("yes")){
+    if(SdMedia::blocked) return unavailable();
     if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
     if(!timeValid || !timeStatus().ahead) return returnFail(F("No log ahead"), 409);
     if(rotateLogs(UTCtime())) returnOK();
@@ -2330,6 +2334,7 @@ void handleCommand(){
     return;
   }
   if(server.hasArg(F("deletelog"))) {
+    if(SdMedia::blocked) return unavailable();
     trace(T_WEB,21); 
     String arg = server.arg(F("deletelog"));
     log("deletelog=%s command received.", arg.c_str());
@@ -2404,7 +2409,8 @@ void handleQuery(){
   if(!hasSD || !validConfig) return unavailable();
   // Series discovery uses configuration only, even during log recovery.
   if(strcasecmp_P(server.arg(F("show")).c_str(), PSTR("series")) != 0 &&
-     (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid || !Current_log.isOpen())) return unavailable();
+     (logFailed || Boot::ledger.tier == Boot::Restricted || !timeValid ||
+      (!Current_log.isOpen() && !(SdMedia::servingReadOnly() && History_log.isOpen())))) return unavailable();
   trace(T_WEB,50);
   std::unique_ptr<CSVquery> query(new (std::nothrow) CSVquery());
   if(!query) return unavailable();

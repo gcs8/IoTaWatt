@@ -48,11 +48,86 @@ static void test_current_dispatch_budget(){
     TEST_ASSERT_EQUAL_UINT32(hostUTC, Current_log.lastKey());
     TEST_ASSERT_EQUAL(0, current.last);
   }
+  TEST_ASSERT_NULL(RecentLog::window);
+  // Start a blocked generation with a readable tail. Fail the one large
+  // allocation, not the host log capture for the diagnostic.
+  SdMedia::rejected();
+  Current_log.detachMedia(false);
+  SdMedia::readOnly = true;
+  TEST_ASSERT_EQUAL(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  const auto stored = Current_log.lastKey();
+  const auto messages = hostLog.size();
+  hostUTC += 5;
+  hostMillis += 5000;
+  {
+    Alloc::Scope fault(current,1);
+    dataLog(&sb);
+  }
+  TEST_ASSERT_EQUAL(1,current.failures);
+  TEST_ASSERT_NULL(RecentLog::window);
+  TEST_ASSERT_EQUAL(messages+1,hostLog.size());
+  for(int i=0;i<3;++i){
+    hostUTC += 5;
+    hostMillis += 5000;
+    current.dispatch(sb);
+    TEST_ASSERT_EQUAL(0,current.last);
+    TEST_ASSERT_EQUAL(stored,logLastKey());
+  }
+  IotaLogRecord row;
+  row.UNIXtime = stored;
+  TEST_ASSERT_EQUAL(0,logReadKey(&row));
+  TEST_ASSERT_EQUAL(messages+1,hostLog.size());
+  SdMedia::mounted(0,25);
   integrations = nullptr;
+}
+
+static void test_window_lifetime(){
+  IotaLogRecord seed;
+  seed.accum1[0] = 1000000001.0;
+  IotaInputChannel power(0);
+  power.dataBucket.accum1 = 0.25;
+  IotaInputChannel* channels[] = {&power};
+  inputChannel = channels; maxInputs = 1;
+  Alloc::Counter count;
+#ifdef IOTA_TEST_UMM
+  Alloc::Arena heap;
+  const auto free = heap.freeBytes();
+#endif
+  for(bool remount : {false,true}){
+    SdMedia::rejected();
+    SdMedia::readOnly = true;
+    hostUTC = 1800000000;
+    const auto start = millis();
+    for(int i=0;i<12;++i){
+      hostUTC += 5;
+      hostMillis += 5000;
+      {
+        Alloc::Scope measure(count);
+        RecentLog::observe(seed,start);
+      }
+      TEST_ASSERT_EQUAL(i ? 0 : 1,count.last);
+      if(!i) TEST_ASSERT_LESS_THAN(1100,count.lastBytes);
+    }
+    IotaLogRecord row;
+    row.UNIXtime = hostUTC;
+    TEST_ASSERT_EQUAL(0,logReadKey(&row));
+    TEST_ASSERT_DOUBLE_WITHIN(0.001,1000000001.25,row.accum1[0]);
+#ifdef IOTA_TEST_UMM
+    TEST_ASSERT_TRUE(heap.freeBytes() < free);
+#endif
+    if(remount) SdMedia::mounted(0,25);
+    else SdMedia::advanceGeneration();
+    TEST_ASSERT_NULL(RecentLog::window);
+#ifdef IOTA_TEST_UMM
+    TEST_ASSERT_EQUAL(free,heap.freeBytes());
+#endif
+  }
+  inputChannel = nullptr; maxInputs = 0;
 }
 
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_current_dispatch_budget);
+  RUN_TEST(test_window_lifetime);
   return UNITY_END();
 }

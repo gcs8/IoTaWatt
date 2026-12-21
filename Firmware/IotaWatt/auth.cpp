@@ -440,7 +440,7 @@ static bool encodePasswords(String& data){
 }
 
 bool authSavePwds(bool* mirrorFailed){
-  if(!hasSD || authUnavailable) return false;
+  if(!hasSD || SdMedia::blocked || authUnavailable) return false;
   String data;
   if(!encodePasswords(data)) return false;
   Settings::Slots slots(Settings::Auth);

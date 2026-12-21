@@ -298,4 +298,5 @@ inline PVoutput_uploader* PVoutput = nullptr;
 inline unsigned hostReadMs = 0;
 inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open
 inline uint32_t logFirstKey() { return Current_log.firstKey(); }
+inline uint32_t logLastKey() { return Current_log.lastKey(); }
 #endif

@@ -36,6 +36,11 @@ extern Print& Serial;
 typedef BlockDeviceInterface BlockDevice;
 #define BlockDevice_h                            // skip SdCard/SdCard.h (the SPI driver)
 
+// The device captures the single cache at FsCache::prepare via ld --wrap.
+// This unity build inlines the call; expose only its partition for the test.
+#define private public
+#include "FatLib/FatPartition.h"
+#undef private
 #include "FatLib/FatLib.h"
 #undef DBG_FILE
 #include "FatLib/FatFile.cpp"
@@ -85,9 +90,14 @@ struct Device : BlockDeviceInterface {
   bool syncDevice() override { return true; }
   bool writeSector(uint32_t s, const uint8_t* src) override {
     if(card->gate && !card->gate(true)) return false;
-    if (card->readOnly || card->failWriteAfter == 0) { card->failWriteAfter = -1; card->trace.push_back({'X', s}); return false; }
+    if (card->readOnly || card->failWriteAfter == 0 || (card->rejectFrom && s >= card->rejectFrom)) {
+      card->failWriteAfter = -1; card->trace.push_back({'X', s});
+      if(card->rejected) card->rejected();
+      return false;
+    }
     if (card->failWriteAfter > 0) card->failWriteAfter--;
     card->trace.push_back({'W', s});
+    if(card->ignoreWrites) return true;
     if(card->image >= 0) return s < count && pwrite(card->image, src, 512, off_t(s)*512) == 512;
     memcpy(card->media->sectors[s].data(), src, 512);
     return true;
@@ -143,6 +153,8 @@ std::shared_ptr<Media> Card::blank() const {
   m->sectors[g.reserved + g.fatSectors] = fat;
   return m;
 }
+void Card::discardCache() { _i->vol.m_cache.invalidate(); }
+bool Card::probeRead() { uint8_t data[512]; return _i->dev.readSector(0,data); }
 bool Card::remount() { return _i->vol.begin(&_i->dev, true, 0); }
 void Card::clock(bool on) { if (on) FsDateTime::setCallback(stamp); else FsDateTime::clearCallback(); }
 

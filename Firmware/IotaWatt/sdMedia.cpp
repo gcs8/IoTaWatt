@@ -11,10 +11,8 @@
 static_assert(!USE_SEPARATE_FAT_CACHE && !DESTRUCTOR_CLOSES_FILE && sizeof(cid_t) == 16);
 extern bool hasSD;
 namespace SdMedia {
-static FsCache* cache;
-
-void discard(){
-  hasSD = false;
+void discard(){ hasSD = false; dropCache(); }
+void dropCache(){
   if(cache){
     cache->invalidate();
     memset(cache->cacheBuffer(), 0, 512); // no stale slack on a no-read reservation
@@ -24,11 +22,22 @@ void discard(){
 #endif
 
 namespace SdMedia {
-static bool allowWrite(Device* device){
-#ifdef IOTAWATT_LAB
-  if(Lab::readOnly()) return false;
+static bool allowWrite(Device* device, const uint8_t* src){
+  if(!(canWrite() || probing)) return false;
+#ifndef IOTAWATT_HOST_TEST
+  // A direct, non-overlapping bulk transfer can bypass a dirty cache.
+  // Resolve that line first, before issuing the direct command. Both
+  // FsCache::sync writes (including FAT mirror) use cacheBuffer itself,
+  // so they cannot re-enter this branch. Each command gets its own CID.
+  if(cache && src != cache->cacheBuffer() && !cache->sync()) return false;
+#else
+  (void)src;
 #endif
-  return stage == Idle && phase == Ready && check(device);
+  if(!check(device)) return false;
+#ifdef IOTAWATT_LAB
+  if(Lab::readOnly()){ rejected(); return false; }
+#endif
+  return true;
 }
 }
 
@@ -48,6 +57,9 @@ bool __wrap__ZN7FatFile4syncEv(FatFile* file){
 uint8_t* __real__ZN7FsCache7prepareEjh(FsCache*, uint32_t, uint8_t);
 uint8_t* __wrap__ZN7FsCache7prepareEjh(FsCache* cache, uint32_t sector, uint8_t option){
   if(SdMedia::phase != SdMedia::Mounting && !SdMedia::ready()) return nullptr;
+  // An implicit flush can retry a directory update after the data write
+  // already fenced its handle. Don't let it re-dirty the shared sector.
+  if(SdMedia::blocked && !SdMedia::probing && (option & FsCache::CACHE_FOR_WRITE)) return nullptr;
   SdMedia::cache = cache;
   return __real__ZN7FsCache7prepareEjh(cache,sector,option);
 }
@@ -63,9 +75,15 @@ bool __wrap__ZN16DedicatedSpiCard11readSectorsEjPhj(DedicatedSpiCard* card, uint
 bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(SdMedia::Device*, uint32_t, const uint8_t*);
 bool __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(SdMedia::Device*, uint32_t, const uint8_t*, uint32_t);
 bool __wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(SdMedia::Device* card, uint32_t sector, const uint8_t* src){
-  return SdMedia::allowWrite(card) && __real__ZN16DedicatedSpiCard11writeSectorEjPKh(card,sector,src);
+  if(!SdMedia::allowWrite(card,src)) return false;
+  if(__real__ZN16DedicatedSpiCard11writeSectorEjPKh(card,sector,src)) return true;
+  SdMedia::rejected();
+  return false;
 }
 bool __wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(SdMedia::Device* card, uint32_t sector, const uint8_t* src, uint32_t count){
-  return SdMedia::allowWrite(card) && __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(card,sector,src,count);
+  if(!SdMedia::allowWrite(card,src)) return false;
+  if(__real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(card,sector,src,count)) return true;
+  SdMedia::rejected();
+  return false;
 }
 }

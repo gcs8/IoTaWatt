@@ -1,5 +1,6 @@
 #pragma once
 #include "monotonic.h"
+#include "liveLogs.h"
 #ifdef IOTAWATT_LAB
 #include "lab.h"
 #endif
@@ -46,9 +47,56 @@ static uint32_t failed(){
   return 1000;
 }
 
+// Stay mounted and keep the session, log tail and post-snapshot samples.
+// Only a successful physical read on the bound card establishes read-only
+// service. A failed CMD10 retains its normal 30 s policy. Unreadable media
+// goes through the normal offline ladder, not a write probe.
+static uint32_t serveReads(){
+  static uint32_t owner;
+  static uint64_t nextRead, nextWrite;
+  const auto now = monotonicMillis();
+  if(owner != generation){
+    owner = generation;
+    nextRead = now;
+    nextWrite = now + 30000;
+    Current_log.detachMedia(false);
+    History_log.detachMedia(false);
+    detachSDUsers(false);
+    NewService(dataLog,T_datalog); // observe buckets for queries, without draining them
+  }
+  if(now < nextRead) return 1000;
+  nextRead = now + 5000;
+  {
+    SdSlice::Budget budget(16000);
+    if(!check(card)){ readOnly = false; return 1000; }
+    readChecked = true;
+    if(!probeRead()){
+      readOnly = false;
+      if(ready()) quiesce(IOErrors);
+      return 1000;
+    }
+  }
+  // Keep the watchdog armed for loss of the card or a failed recovery.
+  // A read does not count as a record or clear the persisted restart cap.
+  if(Boot::progress.logExpected) Boot::progress.watch(now);
+  readOnly = true;
+  // History may be the only log present. Don't wait for the normal
+  // one-minute Current startup window, or attempt repairs on either file.
+  if(!Current_log.isOpen() && !Current_log.begin(LIVE_CURRENT_F)) logFailed = false;
+  if(!History_log.isOpen()) History_log.begin(LIVE_HISTORY_F);
+  if(now >= nextWrite && now >= available[slot] && now >= retryAt){
+    nextWrite = now + 30000;
+    SdSlice::Budget budget(64000);
+    if(probeWrite()) quiesce(Requested); // publish only via the normal CID/selector checks
+  }
+  return 1000;
+}
+
 static uint32_t dispatch(serviceBlock*){
   const uint32_t now = millis();
   if(stage == SdMedia::Idle){
+    if(cleanupPending && canWrite() && !failing && !ioFault) cleanupProbes();
+    if(ready() && blocked) return serveReads();
     // A retry can alternate failure sites (e.g. data, then cache sync).
     // Count that as one stalled writer even if each per-op streak resets.
     const auto& p = Boot::progress;

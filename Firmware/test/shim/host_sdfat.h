@@ -122,13 +122,14 @@ class HostSdCard : public HostCardHooks {
     return get32(logical(entrySector(f.dir, f.index)).data() + (f.index % 16) * 32 + 16);
   }
   std::shared_ptr<Media> swapOnWrite;
-  bool failCID = false;
+  bool failCID = false, missWriteCID = false;
   unsigned cidReads = 0;
   bool readCID(uint32_t* id) override {
     ++cidReads;
     if (failCID) return false;
     *id = volumeId(); return true;
   }
+  bool probeRead() override { Sector sector; return deviceRead(0,sector); }
   void discardCache() override { _cache = {}; }
   bool dirty() const { return _cache.status & DIRTY; }
 
@@ -430,9 +431,14 @@ class HostSdCard : public HostCardHooks {
   // The device boundary. volume: where the content came from; another card's content is counted.
   bool device(uint32_t s, const uint8_t* src, uint32_t volume) {
     if (swapOnWrite) replaceCard(std::move(swapOnWrite));
+    if (missWriteCID) { missWriteCID = false; failCID = true; }
     if (sectorGuard && !sectorGuard(true)) return false;
     if (cutAfterWrites == 0) { cutAfterWrites = -1; throw PowerCut{}; }
-    if (readOnly || failWriteAfter == 0) { failWriteAfter = -1; counts.rejected++; trace.push_back({'X', s}); return false; }
+    if (readOnly || failWriteAfter == 0) {
+      failWriteAfter = -1; counts.rejected++; trace.push_back({'X', s});
+      if(sectorGuard && rejected) rejected();
+      return false;
+    }
     if (failWriteAfter > 0) failWriteAfter--;
     if (cutAfterWrites > 0) cutAfterWrites--;
     Sector& d = _media->sectors[s]; memcpy(d.data(), src, 512);

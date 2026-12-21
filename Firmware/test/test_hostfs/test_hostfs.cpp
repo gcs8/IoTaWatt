@@ -553,8 +553,10 @@ static void swapDuringWrite(bool populated, bool reinsert){
   {
     IotaLog live(256, 5, 0, 0);
     TEST_ASSERT_EQUAL(0, live.begin(path));
-    card.failWriteAfter = 0;
+    // A missed CMD10 (unlike a rejected sector) must retain the dirty line.
+    card.missWriteCID = true;
     TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, put(live, T0 + 15));
+    card.failCID = false;
     TEST_ASSERT_TRUE(card.dirty());
     auto original = card.replaceCard(replacement);
     before = card.counts.total();

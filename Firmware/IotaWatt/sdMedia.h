@@ -1,6 +1,8 @@
 #pragma once
 #include <SD.h>
 #include "sdSlice.h"
+#include "liveLogs.h"
+#include "recentLog.h"
 
 class ConfigFile;
 
@@ -16,21 +18,37 @@ inline void invalidate(){ checkedSector = 0; }
 namespace SdMedia {
 enum Phase : uint8_t { Offline, Mounting, Ready, Stopped, Private };
 inline uint32_t generation = 1;
-inline void advanceGeneration(){ if(!++generation) ++generation; } // zero is SPIFFS only
+inline void advanceGeneration(){
+  RecentLog::reset();
+  if(!++generation) ++generation; // zero is SPIFFS only
+}
 #ifdef IOTAWATT_HOST_TEST
 // Native fixtures normally start with an already mounted in-memory SD.
 using Device = HostCardHooks;
 using Identity = uint32_t;
 inline Phase phase = Ready;
-inline void discard(){ hasSD = false; if(hostCard) hostCard->discardCache(); }
+inline void dropCache(){ if(hostCard) hostCard->discardCache(); }
+inline void discard(){ hasSD = false; dropCache(); }
 #else
 using Device = DedicatedSpiCard;
 using Identity = cid_t;
 inline Phase phase = Offline;
+void dropCache();
 void discard();
+// Do not call a wrapped symbol from the wrapper's own translation unit.
+// Use the clean, invalidated cache instead of 512 bytes of stack.
+inline FsCache* cache;
+inline bool probeRead(){
+  if(!cache) return false;
+  cache->invalidate();
+  return cache->prepare(0,FsCache::CACHE_FOR_READ) != nullptr;
+}
 #endif
 inline Device* card;
 inline Identity identity;
+#ifdef IOTAWATT_HOST_TEST
+inline bool probeRead(){ return card->probeRead(); }
+#endif
 
 // Record the cause here, but do not re-enter the logger or filesystem
 // inside a card command. Boot drains the events on the cooperative thread.
@@ -42,26 +60,42 @@ inline bool failing;
 inline uint32_t firstFailure, lastFailure, cidFailures, remounts;
 inline uint8_t reportCid;
 inline bool ioFault, quiet, durable;
+// A physical write refusal is not a failed CID check or a full filesystem.
+// Fence the entire generation before throwing away its rejected cache line.
+// Confirm independent reads in loop context, never inside the driver.
+inline bool blocked, readOnly, probing;
+inline void rejected(){
+  if(!blocked){
+    blocked = true;
+    advanceGeneration();
+    MessageFile::invalidate();
+  }
+  probing = false;
+  dropCache();
+}
 inline uint8_t mhz, rateHint;
 inline Identity published;
-inline bool attached;
+inline bool attached, cleanupPending;
 // Only a completed recovery can authorize a service to rebind. A raw
 // SDFS.begin(), even with the same CID, is insufficient.
 inline uint32_t resumed, medium = 1;
 inline void mounted(uint8_t rate, uint8_t setting){
+  RecentLog::reset();
   published = identity;
-  attached = true;
+  attached = cleanupPending = true;
   rateHint = rate;
   mhz = setting;
-  durable = ioFault = false;
+  durable = ioFault = blocked = readOnly = false;
 }
 // Public recovery codes. Only the recovery dispatch owns transitions.
 enum Stage : uint8_t { Idle, Reset, Selector, Inspect, Credentials, Configure, Publish, Backoff };
 inline Stage stage;
+inline bool canWrite(){ return phase == Ready && stage == Idle && !blocked; }
+inline bool servingReadOnly(){ return phase == Ready && stage == Idle && readOnly && !failing; }
 inline uint8_t status(){
   if(stage != Idle) return stage;
   if(phase == Stopped) return Reset;
-  return phase != Ready ? 8 : failing || ioFault ? 9 : 0;
+  return phase != Ready ? 8 : failing || ioFault || blocked ? 9 : 0;
 }
 #ifdef IOTAWATT_LAB
 inline uint32_t probes, lastProbes, maxProbes, maxVisitUs;
@@ -139,7 +173,7 @@ inline bool readable(Device* device){
 }
 inline bool current(uint32_t owner){ return ready() && owner == generation; }
 inline bool writable(uint32_t owner){
-  if(stage != Idle || !current(owner)) return false;
+  if(!canWrite() || !current(owner)) return false;
 #ifdef IOTAWATT_HOST_TEST
   if(!hostCard || !hostCard->sectorGuard) return true;
 #endif
@@ -159,7 +193,8 @@ inline bool begin(){
 #ifdef IOTAWATT_HOST_TEST
   if(mounted && hostCard){
     mounted = check(hostCard);
-    hostCard->sectorGuard = [](bool write){ return write ? ready() && check(hostCard) : readable(hostCard); };
+    hostCard->sectorGuard = [](bool write){ return write ? (canWrite() || probing) && check(hostCard) : readable(hostCard); };
+    hostCard->rejected = rejected;
     hostCard->closeGuard = allowClose;
   }
 #else
@@ -180,6 +215,36 @@ inline void rejectProbe(){
   SDFS.end();
 }
 
+#ifdef IOTAWATT_LAB
+#define PROBE_DIR LAB_DIR
+#else
+#define PROBE_DIR "/iotawatt"
+#endif
+
+// The only write allowed on a blocked mount. Exclusive creation of a
+// zero-length short name needs no data cluster. Never modify a pre-existing
+// file, retry old bytes or write raw sectors. A power cut can leave an empty
+// entry; use a different name next time. No other service runs in this call.
+inline bool probeWrite(){
+  if(!blocked || !ready() || stage != Idle || !check(card)) return false;
+  char path[sizeof(PROBE_DIR) + 13];
+  snprintf_P(path, sizeof path, PSTR(PROBE_DIR "/IW%06X.TMP"), unsigned(millis() & 0xffffff));
+  FatFile file;
+  probing = true;
+  bool ok = file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
+  if(ok && probing && ready()){
+    // A dying card can also acknowledge but ignore writes. Verify the
+    // exclusive entry from media before removing our own empty file.
+    dropCache();
+    ok = file.open(path,O_RDONLY) && !file.isDir() && !file.fileSize() &&
+         !file.firstSector() && file.close() && SD.remove(path);
+  }
+  ok = ok && probing && ready();
+  probing = false;
+  if(!ok) dropCache(); // a failed probe must not wedge the next read either
+  return ok;
+}
+
 // No implicit conversion to an unguarded handle. SdFat's destructor does
 // not sync in the pinned build. Abandon stale handles rather than closing.
 // Refuse even cached metadata changes until Publish. A sector-only
@@ -191,12 +256,12 @@ public:
   bool stale() const { return file && !current(owner); }
   explicit operator bool() const { return file && current(owner); }
   bool open(const char* path, int flags){
-    if(!ready() || file || (stage != Idle && flags != O_RDONLY)) return false;
+    if(!ready() || file || (!canWrite() && flags != O_RDONLY)) return false;
     owner = generation;
     return file.open(path, flags) && current(owner);
   }
   bool open(Fat* dir, const char* path, int flags){
-    if(!*dir || file || (stage != Idle && flags != O_RDONLY)) return false;
+    if(!*dir || file || (!canWrite() && flags != O_RDONLY)) return false;
     owner = dir->owner;
     return file.open(&dir->file, path, flags) && current(owner);
   }
@@ -205,6 +270,7 @@ public:
     owner = dir->owner;
     return file.openNext(&dir->file) && current(owner);
   }
+  size_t getName(char* name, size_t size){ return *this ? file.getName(name,size) : 0; }
   bool isDir() const { return *this && file.isDir(); }
   bool isReadOnly() const { return !*this || file.isReadOnly(); }
   uint8_t getError() const { return *this ? file.getError() : 1; }
@@ -216,7 +282,9 @@ public:
   bool seekSet(uint32_t pos){ return *this && file.seekSet(pos) && current(owner); }
   int read(uint8_t* data, size_t n){ return *this ? file.read(data,n) : -1; }
   size_t write(const uint8_t* data, size_t n){
-    return file && writable(owner) ? file.write(data,n) : 0;
+    if(!file || !writable(owner)) return 0;
+    const auto written = file.write(data,n);
+    return current(owner) ? written : 0;
   }
   bool sync(){ return *this && file.sync() && current(owner); }
   bool close(){
@@ -270,7 +338,11 @@ public:
   template<class T> bool find(T target){ return valid() && file.find(target); }
   template<class... A> bool findUntil(A... args){ return valid() && file.findUntil(args...); }
   size_t readBytesUntil(char c, char* buf, size_t n){ return valid() ? file.readBytesUntil(c,buf,n) : 0; }
-  size_t write(const uint8_t* data, size_t n){ return writable(owner) ? file.write(data,n) : 0; }
+  size_t write(const uint8_t* data, size_t n){
+    if(!writable(owner)) return 0;
+    const auto written = file.write(data,n);
+    return valid() ? written : 0;
+  }
   bool close(){
     if(!valid()){ abandon(); return false; }
     file.close();
@@ -279,13 +351,35 @@ public:
 };
 
 template<class P> Stream open(const P& path, uint8_t mode){
-  if(!ready() || (stage != Idle && mode != FILE_READ)) return {};
+  if(!ready() || (!canWrite() && mode != FILE_READ)) return {};
   const auto owner = generation;
   return Stream(SD.open(path,mode),owner);
 }
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
-template<class P> bool mkdir(const P& path){ return stage == Idle && ready() && SD.mkdir(path); }
-inline bool remove(const char* path){ return stage == Idle && ready() && SD.remove(path); }
-inline bool rmdir(const char* path){ return stage == Idle && ready() && SD.rmdir(path); }
-inline bool rename(const char* from, const char* to){ return stage == Idle && ready() && SDFS.rename(from,to); }
+template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path); }
+inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
+// A power cut can strand a probe. Sweep once after publication, never
+// during a private mount. Only the exact, clusterless 8.3 names are ours.
+inline void cleanupProbes(){
+  cleanupPending = false;
+  SdSlice::Budget budget(16000);
+  Fat dir, entry;
+  char path[sizeof(PROBE_DIR) + 14];
+  strcpy_P(path,PSTR(PROBE_DIR));
+  if(!dir.open(path,O_RDONLY)) return;
+  path[sizeof(PROBE_DIR)-1] = '/';
+  char* name = path + sizeof(PROBE_DIR);
+  while(canWrite() && !SdSlice::over() && entry.openNext(&dir)){
+    bool probe = !entry.isDir() && !entry.isReadOnly() && !entry.fileSize() && !entry.firstSector() &&
+                 entry.getName(name,14) == 12 && name[0] == 'I' && name[1] == 'W' &&
+                 name[8] == '.' && name[9] == 'T' && name[10] == 'M' && name[11] == 'P';
+    for(int i=2; probe && i<8; ++i)
+      probe = (name[i] >= '0' && name[i] <= '9') || (name[i] >= 'A' && name[i] <= 'F');
+    if(!entry.close() || (probe && (SdSlice::over() || !remove(path)))) break;
+  }
+  dir.close();
+}
+#undef PROBE_DIR
+inline bool rmdir(const char* path){ return canWrite() && SD.rmdir(path); }
+inline bool rename(const char* from, const char* to){ return canWrite() && SDFS.rename(from,to); }
 }
