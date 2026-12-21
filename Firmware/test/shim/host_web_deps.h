@@ -57,7 +57,17 @@ struct HostClient {
   void setTimeout(unsigned ms){ timeout = ms; }
   bool getNoDelay() const { return noDelay; }
   void setNoDelay(bool nd){ noDelay = nd; sawNoDelay |= nd; }
-  int availableForWrite(){ return 2920; }
+  // Optional two-MSS send buffer. One millisecond per poll while a flight
+  // is outstanding; a cumulative ACK releases the flight after ackMs.
+  uint32_t ackMs = 0, firstSent = 0;
+  unsigned unacked = 0;
+  int availableForWrite(){
+    if(unacked){
+      ++hostMillis;
+      if(millis() - firstSent >= ackMs) unacked = 0;
+    }
+    return 2920 - int(unacked);
+  }
   bool finalChunk = false, capture = false, http10 = false;
   bool headerDone = false;
   char capturedHeader[128] = {};
@@ -84,6 +94,11 @@ struct HostClient {
       hostMillis += std::min(stall, timeout);
       if(stall >= timeout) sent = 0;
       if(sent){
+        if(ackMs){
+          if(unacked + sent > 2920) return 0;
+          if(!unacked) firstSent = millis();
+          unacked += sent;
+        }
         rxWire.append(data, sent);
         // Track zero-chunk completion explicitly in strict chunked parser.
         if(!headerDone){
