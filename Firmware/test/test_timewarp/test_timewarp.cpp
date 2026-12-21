@@ -162,6 +162,42 @@ static void test_backward_steps(){
   });
 }
 
+// Use the production DateTime here and libc only as an independent oracle.
+static void test_gregorian_dates(){
+  for(uint32_t epoch : {951782400u, 4107456000u, 4107542400u, 4133980800u, 4233686400u, UINT32_MAX}){
+    time_t t = epoch;
+    struct tm utc{};
+    gmtime_r(&t, &utc);
+    char iso[24], fmt[] = "YYYY-MM-DDThh:mm:ss";
+    strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%S", &utc);
+    DateTime dt(epoch);
+    TEST_ASSERT_TRUE_MESSAGE(dt.isValid(), iso);
+    TEST_ASSERT_EQUAL_STRING(iso, dt.toString(fmt));
+    TEST_ASSERT_EQUAL_UINT32(epoch, DateTime(iso).unixtime());
+    TEST_ASSERT_EQUAL(utc.tm_wday, dt.dayOfTheWeek());
+  }
+  TEST_ASSERT_FALSE(DateTime(2100,2,29).isValid());
+  TEST_ASSERT_FALSE(DateTime(2106,2,7,6,28,16).isValid());
+  TEST_ASSERT_EQUAL_UINT32(4107542400u, DateTime("Mar  1 2100", "00:00:00").unixtime());
+}
+
+static void test_century_conversions(){
+  TEST_ASSERT_EQUAL_UINT32(0, YYYYMMDD2Unixtime("21000229"));
+  TEST_ASSERT_EQUAL_UINT32(4107542400u, YYYYMMDD2Unixtime("21000301"));
+  TEST_ASSERT_EQUAL_UINT32(4233686400u, YYYYMMDD2Unixtime("21040229"));
+  TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, Unixtime(2106,2,7,6,28,15));
+  TEST_ASSERT_EQUAL_UINT32(0, Unixtime(2106,2,7,6,28,16));
+  TEST_ASSERT_EQUAL_STRING("21000301", datef(4107542400u,"YYYYMMDD").c_str());
+  TEST_ASSERT_EQUAL_STRING("21010101", datef(4133980800u,"YYYYMMDD").c_str());
+}
+
+static void test_century_rule(){
+  dateTimeRule firstMonday;
+  firstMonday.month = 3; firstMonday.weekday = 2;
+  TEST_ASSERT_FALSE(testRule(4107542399u, firstMonday)); // Sunday, Feb 28
+  TEST_ASSERT_TRUE(testRule(4107542400u, firstMonday));  // Monday, Mar 1
+}
+
 static void test_dst_gap_and_fold(){
   isolated([]{
     tzRule eastern;
@@ -630,6 +666,9 @@ int main(){
   RUN_TEST(test_wrap_and_2038);
   RUN_TEST(test_retry_identity);
   RUN_TEST(test_backward_steps);
+  RUN_TEST(test_gregorian_dates);
+  RUN_TEST(test_century_conversions);
+  RUN_TEST(test_century_rule);
   RUN_TEST(test_dst_gap_and_fold);
   RUN_TEST(test_stalled_visit);
   RUN_TEST(test_late_dispatch);

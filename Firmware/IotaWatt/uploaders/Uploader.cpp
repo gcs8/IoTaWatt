@@ -346,7 +346,8 @@ uint32_t Uploader::handle_delay_s(){
         stop();
         return 1;
     }
-    if(UTCtime() >= _delayResumeTime){
+    // Short retry delays may cross the last unsigned second.
+    if(int32_t(UTCtime() - _delayResumeTime) >= 0){
         _state = _delayResumeState;
         return 1;
     }
@@ -478,7 +479,10 @@ uint32_t Uploader::firstBoundary(){
 }
 
 bool Uploader::dataForPost(){
-    return Current_log.lastKey() >= firstBoundary() + (_interval * _bulkSend);
+    // An ACK can leave less than one batch before the last Unix key.
+    // Don't wrap the baseline itself, or the end of the bulk after it.
+    if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
+    return uint64_t(firstBoundary()) + (_interval * _bulkSend) <= Current_log.lastKey();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){

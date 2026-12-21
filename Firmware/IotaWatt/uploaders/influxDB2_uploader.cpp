@@ -1,5 +1,5 @@
 #include "influxDB2_uploader.h"
-#include "splitstr.h"
+#include "unixSeconds.h"
 #include "influxEscape.h"
 
 Uploader *influxDB_v2 = nullptr;
@@ -95,6 +95,40 @@ void influxDB2_uploader::setRequestHeaders(){
 /*****************************************************************************************
  *         handle_checkQuery_s()
  * **************************************************************************************/
+// The Flux projection contains only _time plus result/table metadata. Walk
+// header and row together without trimming the timestamp or allocating a
+// field array from the reply. Allow LF or CRLF and a trailing blank line.
+static bool fluxCursor(const String& response, uint32_t& latest){
+    const char* header = response.c_str();
+    if(!header || strlen(header) != response.length()) return false;
+    latest = 0;
+    if(!header[strspn(header, "\r\n")]) return true; // empty range
+    const char* newline = strchr(header, '\n');
+    if(!newline) return false;
+    const char* row = newline + 1;
+    const bool empty = !row[strspn(row, "\r\n")];
+    bool found = false;
+    for(;;){
+        size_t nameLen = strcspn(header, ",\r\n");
+        size_t len = strcspn(row, ",\r\n");
+        if(nameLen == 5 && !strncmp_P(header, PSTR("_time"), 5)){
+            if(found || (!empty && !parseUnixSeconds(row, len, latest))) return false;
+            found = true;
+        }
+        header += nameLen;
+        row += len;
+        if(*header != ',') break;
+        ++header;
+        if(!empty){
+            if(*row != ',') return false;
+            ++row;
+        }
+    }
+    if(*header == '\r') ++header;
+    if(*row == '\r') ++row;
+    return found && header == newline && (empty || (latest && *row == '\n' && !row[strspn(row, "\r\n")]));
+}
+
 uint32_t influxDB2_uploader::handle_checkQuery_s(){
     trace(T_influx2,30);
 
@@ -112,38 +146,11 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
         return 1;
     }
 
-    // retrieve the response and parse first line.
-
-    String response = _request->responseText();
-    trace(T_influx2,30);
-    splitstr headline(response.c_str(), ',', '\n');
-    trace(T_influx2,32);
-
-    // If no second line, query again.
-
-    const char *datapos = strchr(response.c_str(), '\n');
-    trace(T_influx2,32);
-    if(!datapos){
-        trace(T_influx2,33);
-        return queryComplete();
-    }
-
-    // Have second line, parse that
-
-    trace(T_influx2,34);
-    splitstr dataline(datapos + 1, ',', '\n');
-    trace(T_influx2,34);
-    if(dataline.length() == 0 || dataline.length() != headline.length()){
-        return queryComplete();
-    }
-    for (int i = 0; i < headline.length(); i++){
-        if(strcmp_P(headline[i], PSTR("_time")) == 0 || strcmp_P(headline[i], PSTR("_time\r")) == 0){   // lines end in CRLF
-            char *data = dataline[i];
-            if(data){
-                uint32_t latest = strtoul(data, nullptr, 10);
-                if(latest >= MAX(Current_log.firstKey(), _uploadStartDate)) return queryComplete(latest);
-            }
-        }
+    // A malformed row must not masquerade as an empty range or a timestamp.
+    uint32_t latest;
+    if(fluxCursor(_request->responseText(), latest) &&
+       (!latest || (latest >= MAX(Current_log.firstKey(), _uploadStartDate) && latest < _rangeStop))){
+        return queryComplete(latest);
     }
     delete[] _statusMessage;
     _statusMessage = charstar(F("Last sent query invalid, delay and retry."));

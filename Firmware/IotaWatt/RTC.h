@@ -48,7 +48,7 @@ public:
 
   /*!
       @brief  Return the year.
-      @return Year (range: 2000--2099).
+      @return Year (software: 2000 through 2106-02-07 06:28:15, RTC: through 2099).
   */
   uint16_t year() const { return 2000U + yOff; }
   /*!
