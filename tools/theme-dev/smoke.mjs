@@ -1,0 +1,222 @@
+// C6 and C7. All browser traffic stays on the ephemeral fixture origin.
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createHash} from 'node:crypto';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {createInterface} from 'node:readline';
+import {isDeepStrictEqual} from 'node:util';
+
+const themes = resolve(import.meta.dirname, '../../themes');
+const scenarios = ['mains-72', 'main-73', 'fresh', 'busy', 'restricted', 'legacy-fw', 'single', 'three-wye'];
+const shots = process.env.THEME_SCREENSHOTS;
+if (shots) mkdirSync(shots, {recursive: true});
+const read = path => readFileSync(path, 'utf8');
+const load = path => JSON.parse(read(path));
+
+async function preview(folder, scenario, record, visit) {
+  const args = ['-B', join(import.meta.dirname, 'serve.py'), folder, '--port', '0',
+    '--scenario', scenario, '--fast', '--smoke'];
+  if (record) args.push('--sentinels', '--record', record);
+  const server = spawn('python3', args, {stdio: ['ignore', 'pipe', 'inherit']});
+  const closed = once(server, 'close');
+  const output = createInterface({input: server.stdout});
+  try {
+    const address = await Promise.race([once(output, 'line'), closed]);
+    assert.match(address[0], /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    await visit(new URL(address[0]).origin);
+  } finally {
+    server.kill();
+    await closed;
+  }
+}
+
+function expected(scenario, url, status) {
+  return (scenario === 'fresh' && url.pathname === '/query' && url.search === '?show=series' && status === 503) ||
+    (scenario === 'restricted' && url.pathname === '/query' && url.searchParams.has('select') && status === 503) ||
+    (scenario === 'legacy-fw' && url.pathname === '/api/v1/info' && status === 404) ||
+    (scenario === 'busy' && url.pathname === '/api/v1/live' && status === 503);
+}
+
+async function visit(browser, origin, scenario, manifest, route, width, colorScheme, edit) {
+  const context = await browser.newContext({viewport: {width, height: width === 390 ? 844 : 900},
+    colorScheme, serviceWorkers: 'block'});
+  context.setDefaultTimeout(5000);
+  const failures = [], queries = [];
+  let lastStats = -Infinity;
+  let freshConfig;
+  try {
+    await context.route('**/*', intercept => {
+      const url = new URL(intercept.request().url());
+      if (url.origin !== origin) {
+        failures.push('external request');
+        return intercept.abort();
+      }
+      if (url.pathname === '/status' && url.searchParams.has('stats')) {
+        if (performance.now() - lastStats < 60000) failures.push('stats repeated within 60 seconds');
+        lastStats = performance.now();
+      }
+      return intercept.continue();
+    });
+    await context.routeWebSocket('**/*', socket => { failures.push('websocket'); socket.close(); });
+    const page = await context.newPage();
+    page.on('pageerror', () => failures.push('uncaught page error'));
+    page.on('console', msg => {
+      if (msg.type() !== 'error') return;
+      const match = /^Failed to load resource: the server responded with a status of (\d+)/.exec(msg.text());
+      if (!match || !expected(scenario, new URL(msg.location().url, origin), Number(match[1]))) {
+        failures.push('console error');
+      }
+    });
+    page.on('requestfailed', () => failures.push('failed request'));
+    page.on('response', response => {
+      const url = new URL(response.url());
+      if (response.status() >= 400 && !expected(scenario, url, response.status())) {
+        failures.push(`unexpected HTTP ${response.status()}`);
+      }
+      if (scenario === 'fresh' && url.pathname === '/config.txt') {
+        freshConfig = response;
+        if (response.status() !== 200) failures.push('fresh config must return 200');
+      }
+      if (url.pathname === '/query' && response.ok()) {
+        queries.push(response.json().then(data => {
+          const rows = Array.isArray(data) ? data : data.data ?? data.series;
+          if (!Array.isArray(rows) || rows.length > 300) failures.push('query shape or row limit');
+        }).catch(() => failures.push('invalid query response')));
+      }
+    });
+    await page.addInitScript(() => {
+      window.sf = {ready() { window.readyAt ??= performance.now(); }};
+    });
+    await page.goto(`${origin}/themes/${manifest.id}/${route}`);
+    await page.waitForFunction(() => window.readyAt !== undefined);
+    const state = await page.evaluate(() => ({
+      hash: location.hash, ready: window.readyAt,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      heading: document.querySelector('main h1')?.innerText,
+    }));
+    assert.equal(state.hash, route);
+    assert.ok(state.ready <= 5000, 'late sf.ready()');
+    assert.ok(!state.overflow, 'horizontal overflow');
+    assert.ok(await page.locator('a[href="/recovery"]').first().isVisible(), 'missing recovery link');
+    if (manifest.id === 'template') {
+      const headings = {'#/': 'Live readings', '#/graphs': 'Last ten minutes',
+        '#/setup/inputs': 'Setup', '#/tools': 'Tools'};
+      assert.ok(headings[route] && headings[route] === state.heading, 'wrong route rendered');
+      if (scenario === 'fresh' && route === '#/setup/inputs') {
+        assert.ok(freshConfig, 'missing fresh config request');
+        assert.equal((await freshConfig.body()).length, 0);
+        const emptySHA = createHash('sha256').digest('base64').replaceAll('+', '-').replaceAll('/', '_');
+        assert.equal(freshConfig.headers()['x-configsha256'], emptySHA);
+        assert.ok(await page.locator('main a[href="/?ui=embedded"]').isVisible(), 'missing blank-card setup');
+        assert.equal(await page.locator('main textarea').count(), 0);
+      }
+      if (route === '#/graphs' && ['fresh', 'restricted'].includes(scenario)) {
+        assert.ok(await page.getByText('History temporarily unavailable.', {exact: true}).isVisible());
+      }
+    }
+    // Let a second poll run, including the busy scenario's third-poll 503.
+    if (route === '#/' && manifest.id === 'template' && scenario === 'busy' && width === 1440 && colorScheme === 'light') {
+      await page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/live' && response.status() === 503);
+    }
+    if (edit) await edit(page);
+    else if (shots) {
+      const file = `${manifest.id}-${scenario}-${route.slice(2).replaceAll('/', '-') || 'dashboard'}-${width}-${colorScheme}.png`;
+      const image = await page.screenshot({path: join(shots, file)});
+      const baseline = join(themes, manifest.id === 'template' ? '_template' : manifest.id, 'screenshots', file);
+      if (existsSync(baseline) && !image.equals(readFileSync(baseline))) console.log(`Screenshot changed: ${file}`);
+    }
+    await Promise.all(queries);
+    assert.deepEqual(failures, []);
+  } finally {
+    await context.close();
+  }
+}
+
+function verifyMarkers(config, overlay) {
+  if (overlay === null) return;
+  if (typeof overlay !== 'object') {
+    assert.ok(config === overlay, 'C7: missing config sentinel');
+    return;
+  }
+  for (const [field, value] of Object.entries(overlay)) verifyMarkers(config?.[field], value);
+}
+
+async function roundTrip(browser, folder, manifest) {
+  const temp = mkdtempSync(join(tmpdir(), 'roundtrip-'));
+  const record = join(temp, 'writes.jsonl');
+  try {
+    await preview(folder, 'mains-72', record, async origin => {
+      // The starter's raw JSON editor is also its only output editor. Save
+      // twice from separate loads; do not replace a UI save with a test POST.
+      const route = manifest.routes.find(path => path.startsWith('#/setup/inputs'));
+      assert.ok(route, 'provide a C7 editor adapter for this setup theme');
+      let expectedConfig;
+      for (const attempt of [1, 2]) {
+        await visit(browser, origin, 'mains-72', manifest, route, 1440, 'light', async page => {
+          await page.locator('summary').filter({hasText: 'Raw configuration'}).click();
+          const raw = page.getByLabel('JSON', {exact: true});
+          const stored = await page.request.get(origin + '/config.txt');
+          const initial = await stored.json();
+          assert.ok(isDeepStrictEqual(JSON.parse(await raw.inputValue()), initial), 'editor lost config fields');
+          if (attempt === 1) {
+            expectedConfig = structuredClone(initial);
+            expectedConfig.inputs[1].name = 'Renamed_CT';
+            // Simulate an old editor omitting unknown fields from its draft.
+            await raw.fill(JSON.stringify(expectedConfig, (name, value) => name === 'future' ? undefined : value));
+          } else {
+            assert.ok(isDeepStrictEqual(initial, expectedConfig), 'incorrect read-back');
+            assert.ok(initial.outputs[0].script);
+            await raw.evaluate((element, script) => {
+              const index = element.value.indexOf(JSON.stringify(script));
+              if (index < 0) throw new Error('output script not found');
+              element.focus();
+              element.setSelectionRange(index, index + JSON.stringify(script).length);
+            }, initial.outputs[0].script);
+          }
+          page.once('dialog', dialog => dialog.accept());
+          await page.getByRole('button', {name: 'Save configuration'}).click();
+          await page.getByText('Saved and verified.', {exact: true}).waitFor();
+          const writes = read(record).trim().split('\n').map(JSON.parse);
+          assert.equal(writes.length, attempt);
+          const saved = writes.at(-1);
+          assert.equal(saved.target, '/config+1.txt');
+          assert.ok(saved.headers['X-configSHA256'] &&
+            saved.headers['X-configSHA256'] === stored.headers()['x-configsha256'], 'missing or stale precondition');
+          verifyMarkers(saved.body, load(join(themes, '_fixtures/config-sentinels.json')));
+          assert.ok(saved.body.outputs.every((o, i) => o.script === initial.outputs[i].script), 'VO script changed');
+          assert.ok(isDeepStrictEqual(saved.body, expectedConfig), 'C7: lost sentinel or changed unrelated field');
+        });
+      }
+    });
+    console.log(`C7 ${manifest.id}: renamed input 1 and saved unchanged outputs`);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+}
+
+const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
+try {
+  const folders = readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
+  assert.ok(folders.length);
+  for (const folder of folders) {
+    const manifest = load(join(folder, 'theme.json'));
+    if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
+    for (const scenario of scenarios) {
+      await preview(folder, scenario, null, async origin => {
+        for (const width of [1440, 390]) for (const mode of ['light', 'dark']) {
+          for (const route of manifest.routes) {
+            try { await visit(browser, origin, scenario, manifest, route, width, mode); }
+            catch (error) { throw new Error(`${manifest.id} ${scenario} ${width} ${mode} ${route}`, {cause: error}); }
+          }
+        }
+      });
+      console.log(`C6 ${manifest.id} ${scenario}: ${manifest.routes.length} routes × 2 widths × 2 schemes`);
+    }
+  }
+} finally {
+  await browser.close();
+}

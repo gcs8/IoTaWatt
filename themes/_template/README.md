@@ -14,9 +14,9 @@
    in the HTML even if your script fails to start.
 4. Run `python3 tools/theme-dev/check.py themes/workshop`, then run it
    without arguments for the whole tree. These are the static CI checks.
-5. Open a PR. The planned packaging tool will produce a zip for **Recovery >
-   Themes > Upload**. A gallery will also offer installation. Neither is
-   required for development or available in this scaffold.
+5. Open a PR. [Theme CI](../README.md#reproduce-theme-ci) builds a zip and
+   checks the pages in Chromium. Recovery upload and gallery installation
+   are planned, not required for development.
 
 Use only the [Theme API](../../Docs/themes.rst). Keep assets relative and
 local, serialize requests, respect `Retry-After` and pause hidden polls.

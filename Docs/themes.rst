@@ -22,7 +22,8 @@ Recovery until the real files exist. It serves the chosen theme as the
 built-in example, not as a change to the planned device default.
 
 * ``--fault busy`` returns 503 on every third poll. ``offline`` closes the
-  connection and ``restricted`` disables output values. Use the direct
+  connection and ``restricted`` models a script fault. Outputs are null,
+  series discovery works and history queries return 503. Use the direct
   theme URL to inspect a restricted boot after the dispatcher falls back.
 * ``--digest USER:PASS`` enables a browser Digest challenge for admin
   requests. Use throwaway values only. Command lines are visible to other
@@ -128,7 +129,9 @@ retirement a release ahead and report deprecations in ``info.deprecated``.
 Saving configuration
 --------------------
 
-Read the whole tree and its ``X-configSHA256``. Preserve unknown keys,
+On a blank card, ``/config.txt`` returns 200 with a zero-byte document and
+its ``X-configSHA256``. Offer built-in setup instead of parsing empty JSON.
+On a configured unit, read the whole tree and its hash. Preserve unknown keys,
 including keys inside arrays, output scripts and other themes' settings.
 Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in ``ui``. Limit

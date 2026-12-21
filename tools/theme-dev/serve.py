@@ -129,6 +129,22 @@ def metadata(template, config):
     return result
 
 
+def overlay(original, markers):
+    # Null array entries leave the corresponding input untouched.
+    if isinstance(markers, dict):
+        result = dict(original or {})
+        for name, child in markers.items():
+            result[name] = overlay(result.get(name), child)
+        return result
+    if isinstance(markers, list):
+        result = list(original)
+        for i, child in enumerate(markers):
+            if child is not None:
+                result[i] = overlay(result[i], child)
+        return result
+    return markers
+
+
 class Device:
     def __init__(self, args):
         self.args = args
@@ -152,6 +168,12 @@ class Device:
         for item in self.routes.get('/config.txt', []):
             if item['status'] == 200:
                 self.config = encode(item['body'])
+        self.in_flight = Lock()
+        if args.sentinels:
+            if not self.config:
+                raise ValueError('sentinels require a stored config')
+            markers = json.loads((SCENARIOS.parent / 'config-sentinels.json').read_bytes())
+            self.config = encode(overlay(json.loads(self.config), markers))
         self.record = None
         if args.record:
             import os
@@ -454,14 +476,18 @@ class Handler(BaseHTTPRequestHandler):
         if args.device:
             return self.proxy(path, writing or command)
         admin = dev.admin(self)
-        if (writing or command or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+        password_request = path == '/status' and query.keys() == {'passwords'}
+        if (writing or command or password_request or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
                 or path.startswith('/backup/')) and not admin:
-            return self.reply(401, 'IoTaWatt-Login', {'WWW-Authenticate':
+            return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
         if path == '/recovery/login':
             return self.reply(302, headers={'Location': '/'})
-        if dev.no_sd and path != '/status':
-            return self.reply(404)
+        if (dev.no_sd and path != '/status' or
+                dev.restricted and path.startswith('/feed/') or
+                path == '/query' and (dev.config == b'' or
+                                      dev.restricted and query.get('show') != ['series'])):
+            return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
             return self.reply(503, 'Busy', {'Retry-After': '1'})
         if not args.fast:
@@ -473,6 +499,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, 'OK')  # no hardware sample in the mock
         if writing:
             return self.write_mock(path)
+        # b'' is the blank card's zero-byte document, not a missing route.
         if path == '/config.txt' and dev.config is not None:
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
@@ -489,17 +516,25 @@ class Handler(BaseHTTPRequestHandler):
             dev.polls += 1
             if (args.scenario == 'busy' or args.fault == 'busy') and dev.polls % 3 == 0:
                 return self.reply(503, 'Busy', {'Retry-After': '2'})
-        if path.startswith('/feed/') and dev.restricted:
-            return self.reply(503, 'Restricted', {'Retry-After': '5'})
         if path == '/status':
             merged: dict[str, Any] = {}
+            if dev.no_sd:
+                # handleStatus always adds RAM diagnostics and omits wifi.
+                merged['stats'] = dev.routes['/status?stats'][0]['body']['stats']
             for flag in query:
+                if flag == 'passwords':
+                    if admin:
+                        merged[flag] = (dict(admin=True, user=False, localAccess=False,
+                                             readMode='open', authSource='sd') if dev.locked else dict(admin=False))
+                    continue  # mixed viewer polls omit admin settings
                 keypath = '/status?inputs&outputs' if flag in ('inputs', 'outputs') else '/status?' + flag
                 if keypath not in dev.routes:
                     return self.reply(404)
-                merged[flag] = dev.routes[keypath][0]['body'][flag]
-            if 'passwords' in merged:
-                merged['passwords'] = dict(merged['passwords'], admin=dev.locked)
+                body = dev.routes[keypath][0]['body']
+                if flag in ('inputs', 'outputs'):
+                    merged[flag] = body[flag]
+                else:
+                    merged.update(body)
             if 'outputs' in merged and dev.restricted:
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})
@@ -543,17 +578,32 @@ class Handler(BaseHTTPRequestHandler):
             self.body = self.rfile.read(size)
             if len(self.body) != size:
                 return self.reply(400)
-            if not self.dev.lock.acquire(timeout=self.remaining()):
-                raise TimeoutError
+            # Measure data traffic before the serialization lock. Parallel
+            # static asset downloads are expected. Hold the slot through reply.
+            observe = self.dev.args.smoke and not url.path.startswith('/themes/')
+            if observe and not self.dev.in_flight.acquire(blocking=False):
+                print('overlapping requests', flush=True)
+                return self.reply(429)
             try:
-                self.remaining()
-                self.route()
+                self.dispatch(observe)
             finally:
-                self.dev.lock.release()
+                if observe:
+                    self.dev.in_flight.release()
         except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.reply(400)
         except OSError:
             self.close_connection = True
+
+    def dispatch(self, observe):
+        if observe:
+            time.sleep(.025)  # expose overlapping fetches even on loopback
+        if not self.dev.lock.acquire(timeout=self.remaining()):
+            raise TimeoutError
+        try:
+            self.remaining()
+            self.route()
+        finally:
+            self.dev.lock.release()
 
     do_POST = do_PUT = do_DELETE = do_GET
 
@@ -565,12 +615,16 @@ def main():
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--fault', choices=['busy', 'restricted', 'offline'])
     parser.add_argument('--record', type=Path)
+    parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
+    parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')
     parser.add_argument('--bucket', action='store_true')
     parser.add_argument('--fast', action='store_true', help='skip simulated latency')
     parser.add_argument('--digest', metavar='USER:PASS', help='local test pair only')
     parser.add_argument('--device', help='HTTP origin on a private network')
     parser.add_argument('--allow-writes', action='store_true')
     args = parser.parse_args()
+    if args.device and (args.smoke or args.sentinels):
+        parser.error('smoke options require fixtures')
     if args.digest and (':' not in args.digest or args.device):
         parser.error('use a test login and password with fixtures only')
     if args.device:

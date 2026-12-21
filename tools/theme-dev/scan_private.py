@@ -32,13 +32,19 @@ FIELDS = {
 KINDS = {name: kind for kind, names in FIELDS.items() for name in names.split()}
 CREDENTIAL = r'(?:token|key|pass|passwd|password|secret|auth)'
 # Match the suffix directly, without repeatedly consuming long key prefixes.
-FIELD_NAME = r'(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
+FIELD_NAME = r'(?<![\w-])(?:cacheKey|hasPassword)|(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
 FIELD = re.compile(r"""(?ix)(""" + FIELD_NAME + r""")\b['"]?\s*[:=]\s*
                     (?:"([^"\n]*)"|'([^'\n]*)'|([^\s,;}&\]]+))""")
 UPLOAD = re.compile(r'(?i)\b(?:influx\w*|uploaders?|emoncms|pvoutput)\b')
 
 
 def forbidden(name, value, uploader):
+    # Only short UI labels, never provider prefixes or opaque long values.
+    if (name == 'cacheKey' and isinstance(value, str) and re.fullmatch('[a-zA-Z0-9_.-]{1,16}', value)
+            and not re.search('ghp_|glpat-|xox|AKIA', value, re.I)):
+        return
+    if name == 'hasPassword' and type(value) is bool:
+        return
     kind = KINDS.get(name.lower())
     if re.search(CREDENTIAL + r'\Z', name, re.I):
         kind = 'credential'
@@ -63,6 +69,11 @@ def matches(text):
         if not match[0].lower().startswith('02005e'):
             yield 'mac', match[0]
     for match in IPV6.finditer(text):
+        # A selector like a::before is not a partial address. Only
+        # disregard complete pseudo-element names, never a bare ::hex.
+        if re.match(r'(?i)(?:[a-f0-9]{1,4})?::(?:before|after|backdrop|cue|first-letter|first-line)\b',
+                    text[match.start():match.end() + 16]):
+            continue
         try:
             address = ipaddress.IPv6Address(match[0].rstrip('.'))
         except ValueError:
@@ -115,6 +126,8 @@ def lines(text):
             yield number, kind, value
         for m in FIELD.finditer(line):
             value = next(v for v in m.groups()[1:] if v is not None)
+            if m[1] == 'hasPassword' and m[4] in ('true', 'false'):
+                continue
             kind = forbidden(m[1], value, context)
             if kind:
                 yield number, kind, value
@@ -170,15 +183,22 @@ def contents(name, data, depth=0):
 
 
 def datalog_bounds(row):
-    # Only the recorded datalog time bounds are non-credential *key fields.
+    # Only these status timestamps are non-credential *key fields.
     # Leave strings, other routes and unknown keys subject to both scans.
-    if not row.startswith('{"method":"GET","path":"/status?datalogs",'):
+    if not row.startswith('{"method":"GET","path":"/status?'):
         return row
     record = json.loads(row, object_pairs_hook=unique_fields)
-    for log in record['body']['datalogs']:
-        for field in ('firstkey', 'lastkey'):
-            if type(log.get(field)) is int and 0 <= log[field] <= 0xffffffff:
-                del log[field]
+    if record['status'] != 200:
+        return row
+    body = record['body']
+    stats = body.get('stats', {})
+    if type(stats.get('last_durable_key')) is int and 0 <= stats['last_durable_key'] <= 0xffffffff:
+        del stats['last_durable_key']
+    if record['path'] == '/status?datalogs':
+        for log in body['datalogs']:
+            for field in ('firstkey', 'lastkey'):
+                if type(log.get(field)) is int and 0 <= log[field] <= 0xffffffff:
+                    del log[field]
     return json.dumps(record)
 
 
