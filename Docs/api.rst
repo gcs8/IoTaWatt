@@ -132,17 +132,26 @@ DataStall restart without claiming a durable record. A read failure sends
 the card back through normal recovery.
 
 Queries and feeds can also use eight recent five-second boundaries in RAM
-for live polling. These do not advance ``last_durable_key``. A missing
-boundary outside that window is not a fresh reading. RAM samples and
-pending energy do not survive a reboot. While the card stays readable,
-the meter tries an exclusive empty ``IWxxxxxx.TMP`` file at most once
-every 30 seconds, subject to remount capacity. It checks the entry from
-disk and removes it before starting a normal remount at the same rate.
-An interrupted probe can leave an empty file. After recovery on the same
-card and log pair, Current retries the pending record and carries measured
-energy forward once. Up to 70 minutes of overdue keys are filled at one
-per dispatch. Intermediate fills do not reconstruct the load profile.
+for live polling if enough memory is available. Otherwise the meter logs a
+warning once and serves stored data only. Live readings do not advance
+``last_durable_key``. A missing boundary outside that window is not a fresh
+reading. RAM samples and pending energy do not survive a reboot.
+
+While the card stays readable, the meter tries to create an empty file
+named ``/iotawatt/IWxxxxxx.TMP`` at most once every 30 seconds, subject to
+the remount limit and retry delay. It checks the entry on disk and removes
+it before starting a normal remount at the same rate. On a healthy mount
+the meter checks for empty probe files left by an interrupted test and
+removes them.
+
+After recovery on the same card and log pair, Current retries the pending
+record and carries measured energy forward once. It fills up to 70 minutes
+of overdue keys, one per dispatch. Intermediate fills do not reconstruct the load profile.
 Longer gaps skip ahead to the latest boundary.
+
+After a read-only episode, the energy for the outage appears in the first
+minute after recovery. This can look like a spike in History. The energy
+total is correct, but the graph cannot show when you used it during the outage.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart

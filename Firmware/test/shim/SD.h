@@ -13,6 +13,7 @@ class FatFile : public File {
   bool isReadOnly() const { return fileReadOnly(); }
   bool isDir() const { return isDirectory(); }
   uint8_t getError() const { return onCard() ? handle()->error : hostReadFail; }
+  size_t getName(char* out, size_t size) { return snprintf(out,size,"%s",name()); }
   bool openNext(FatFile* parent) {
     static_cast<File&>(*this) = parent->openNextFile();
     return bool(*this);

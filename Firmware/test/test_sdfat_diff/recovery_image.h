@@ -57,7 +57,8 @@ struct Disk {
 
 struct Reader : HostCardHooks {
   RealSd::Card fat{geometry};
-  unsigned stuck = 0, latency = 0;
+  unsigned stuck = 0, latency = 0, removes = 0;
+  int swapOnWrite = -1;
   std::vector<uint32_t> attempts;
   Reader(){
     hostCard = this;
@@ -65,6 +66,7 @@ struct Reader : HostCardHooks {
     fat.gate = [](bool write){
       auto& r = *static_cast<Reader*>(hostCard);
       if(r.latency) advance(r.latency);
+      if(write && r.swapOnWrite >= 0) r.fat.image = r.swapOnWrite;
       return write ? r.sectorGuard(true) : SdMedia::readable(&r);
     };
     SDFS.onBegin = [](SDFSConfig config){
@@ -111,7 +113,7 @@ struct Reader : HostCardHooks {
     uint32_t pos, cluster; fat.fgetpos(h.index,&pos,&cluster); return cluster;
   }
   void setCursor(HostHandle& h,uint64_t p,uint32_t c) override { fat.fsetpos(h.index,p,c); }
-  bool remove(const std::string& p) override { return fat.remove(p.c_str()); }
+  bool remove(const std::string& p) override { ++removes; return fat.remove(p.c_str()); }
   bool rename(const std::string& a,const std::string& b) override { return fat.rename(a.c_str(),b.c_str()); }
   bool mkdir(const std::string& p) override { return fat.mkdir(p.c_str()); }
   bool exists(const std::string& p) override { return fat.exists(p.c_str()); }
@@ -396,6 +398,185 @@ static void test_probe_readonly_thrash(){
     }
     TEST_ASSERT_DOUBLE_WITHIN(0.3,4650,minute.accum1[0]);
     TEST_ASSERT_DOUBLE_WITHIN(0.3,3650,3600*minute.logHours);
+  });
+}
+
+// Card accepts the directory probe but rejects log sectors.
+static void test_partial_reject(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Reader r;
+    seed(r,a,1000);
+    step(epoch);
+    IotaInputChannel power(0);
+    IotaInputChannel* channels[] = {&power};
+    ScriptSet scripts;
+    integrations = &scripts;
+    power.active(true); power._type = channelTypePower;
+    maxInputs = 1; inputChannel = channels;
+    NewService(dataLog,T_datalog);
+    NewService(SdRecovery::dispatch);
+    loop();
+    r.fat.failWriteAfter = 0; // force the first refusal, then permit directory writes
+    for(int i=0;i<20;++i){ advance(1000); loop(); }
+    TEST_ASSERT_TRUE(SdMedia::servingReadOnly());
+    // Root, /iotawatt and its metadata precede the first rejected data sector.
+    auto& ops = r.fat.trace;
+    auto refused = std::find_if(ops.begin(),ops.end(),[](auto op){ return op.kind == 'X'; });
+    TEST_ASSERT_TRUE(refused != ops.end());
+    r.fat.rejectFrom = refused->sector;
+    // One dispatch/second. Include the first 30 s probe and the reset stages.
+    const int expected[] = {23,64,195,686,2497,4308,6119,7930,9741,11552,13363};
+    int pubs[std::size(expected)]{};
+    for(int i=0;i<4*3600;++i){
+      advance(1000); loop(); if(i%10==9) Boot::supervise();
+      const unsigned n = SdMedia::remounts;
+      if(n && n <= std::size(pubs) && !pubs[n-1]) pubs[n-1] = i;
+    }
+    TEST_ASSERT_EQUAL(0,ESP.restarts);
+    TEST_ASSERT_EQUAL(std::size(expected),SdMedia::remounts);
+    TEST_ASSERT_EQUAL(std::size(expected),authLoads);
+    for(size_t i=0;i<std::size(pubs);++i) TEST_ASSERT_INT_WITHIN(2,expected[i],pubs[i]);
+  });
+}
+
+namespace Image {
+// A message write can be refused before the logger's first dispatch.
+static void blockedBoot(Reader& r, Disk& a){
+  seed(r,a,1000);
+  step(epoch);
+  integrations = new ScriptSet;
+  r.fat.failWriteAfter = 0;
+  SdMedia::Fat file;
+  TEST_ASSERT_TRUE(file.open("/first.tmp",O_RDWR|O_CREAT|O_EXCL));
+  TEST_ASSERT_FALSE(file.close());
+  SdRecovery::dispatch(nullptr);
+  TEST_ASSERT_TRUE(SdMedia::servingReadOnly());
+  r.fat.trace.clear();
+}
+
+static void swappedProbe(bool duringWrite){
+  Disk a,b;
+  static Reader r;
+  seed(r,b,2000);
+  blockedBoot(r,a);
+  static const auto beforeA = a.bytes(), beforeB = b.bytes();
+  // readChecked is still true from this visit: a read grant isn't a write grant.
+  if(duringWrite) r.swapOnWrite = b.fd;
+  else r.fat.image = b.fd;
+  TEST_ASSERT_FALSE(SdMedia::probeWrite());
+  TEST_ASSERT_EQUAL(SdMedia::Changed,SdMedia::recoveryCause);
+  TEST_ASSERT_EQUAL(b.fd,r.fat.image);
+  for(auto op : r.fat.trace) TEST_ASSERT_NOT_EQUAL('W',op.kind);
+  if(!duringWrite) TEST_ASSERT_TRUE(r.fat.trace.empty()); // reject before even walking FAT
+  TEST_ASSERT_TRUE(beforeA == a.bytes() && beforeB == b.bytes());
+}
+}
+
+static void test_probe_card_swap(){
+  Warp::isolated([]{ Image::swappedProbe(false); });
+  Warp::isolated([]{ Image::swappedProbe(true); });
+}
+
+static void test_probe_ignored_write(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Reader r;
+    blockedBoot(r,a);
+    static const auto before = a.bytes();
+    r.fat.ignoreWrites = true;
+    unsigned removes = r.removes;
+    const bool accepted = SdMedia::probeWrite();
+    const auto unlinks = r.removes - removes;
+    TEST_ASSERT_FALSE(accepted);
+    TEST_ASSERT_EQUAL(0,unlinks); // no unlink without a verified entry
+    TEST_ASSERT_TRUE(std::any_of(r.fat.trace.begin(),r.fat.trace.end(),[](auto op){ return op.kind == 'W'; }));
+    TEST_ASSERT_TRUE(before == a.bytes() && SdMedia::servingReadOnly());
+    r.fat.ignoreWrites = false;
+    TEST_ASSERT_TRUE(SdMedia::probeWrite());
+    for(auto op : r.fat.trace) if(op.kind == 'W'){
+      // Both create and unlink belong to /iotawatt, never the UI root.
+      TEST_ASSERT_GREATER_OR_EQUAL(geometry.reserved+2*geometry.fatSectors+geometry.sectorsPerCluster,op.sector);
+    }
+  });
+}
+
+static void test_probe_cleanup(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Reader r;
+    seed(r,a,1000);
+    for(auto name : {"/iotawatt/IW0123AB.TMP", "/iotawatt/IW000002.TMP",
+                     "/iotawatt/IW123456.TMP", "/iotawatt/IW12345Z.TMP", "/IW000001.TMP"}){
+      auto f = SdMedia::open(name,FILE_WRITE);
+      TEST_ASSERT_TRUE(f);
+      if(!strcmp(name,"/iotawatt/IW123456.TMP")) TEST_ASSERT_EQUAL(1,f.write((const uint8_t*)"x",1));
+      TEST_ASSERT_TRUE(f.close());
+    }
+    TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt/IW123ABC.TMP"));
+    r.mount(a);
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_FALSE(SdMedia::exists("/iotawatt/IW0123AB.TMP"));
+    TEST_ASSERT_FALSE(SdMedia::exists("/iotawatt/IW000002.TMP"));
+    for(auto name : {"/iotawatt/IW123456.TMP", "/iotawatt/IW12345Z.TMP",
+                     "/iotawatt/IW123ABC.TMP", "/IW000001.TMP"}) TEST_ASSERT_TRUE(SdMedia::exists(name));
+  });
+}
+
+static void test_probe_rolling_limit(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Reader r;
+    blockedBoot(r,a);
+    // Prior successful resets can exhaust the hourly slots even after
+    // durable progress has reset the exponential cooldown.
+    SdRecovery::available[SdRecovery::slot] = monotonicMillis() + 35000;
+    advance(30000);
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD && SdMedia::servingReadOnly());
+    for(auto op : r.fat.trace) TEST_ASSERT_NOT_EQUAL('W',op.kind);
+    advance(5000);
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_FALSE(hasSD);
+    TEST_ASSERT_EQUAL(SdMedia::Requested,SdMedia::recoveryCause);
+  });
+}
+
+static void test_blocked_baseline(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Reader r;
+    blockedBoot(r,a);
+    IotaInputChannel power(0);
+    IotaInputChannel* channels[] = {&power};
+    power.active(true); power._type = channelTypePower;
+    maxInputs = 1; inputChannel = channels;
+    sampling = true;
+    power.dataBucket.timeThen = millis();
+    power.setPower(3600,3600);
+    advance(3000);
+    serviceBlock logger{};
+    dataLog(&logger);
+    auto cursor = StatCursor::at(0);
+    advance(2000);
+    SdMedia::quiesce();
+    for(int i=0;i<10 && !hasSD;++i) SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD);
+    dataLog(&logger);
+    TEST_ASSERT_TRUE(IotaLog::syncAll());
+    IotaLogRecord row;
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,1));
+    TEST_ASSERT_EQUAL(epoch+5,row.UNIXtime);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01,2,3600*row.logHours);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01,1002,row.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01,2,row.accum2[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01,-3,cursor.first);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01,-3,cursor.second);
   });
 }
 

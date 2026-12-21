@@ -25,6 +25,7 @@
 #else
 #include "IotaWatt.h"
 #endif
+#include <new>
 #include "statCursor.h"
 #include "monotonic.h"
 
@@ -63,31 +64,44 @@ static int seedCurrent(IotaLogRecord* record){
 namespace RecentLog {
 // One HA poll (30 s), plus the leading boundary and one dispatch of slack.
 // Index by actual key; never interpolate through a missed dispatch or clock step.
-static uint32_t owner, newest;
-static bool active(){ return SdMedia::servingReadOnly() && owner == SdMedia::generation; }
-static IotaLogRecord rows[8];
-static IotaLogRecord& slot(uint32_t key){ return rows[(key / 5) % 8]; }
+static_assert(MAXINPUTS == 15);
+static bool active(){ return window && SdMedia::servingReadOnly() && owner == SdMedia::generation; }
+static Window::Row& slot(uint32_t key){ return window->rows[(key / 5) % 8]; }
 static void observe(const IotaLogRecord& seed, uint32_t msThen){
-  const uint32_t key = UTCtime() / 5 * 5;
-  if(key <= Current_log.lastKey()) return;
-  if(owner != SdMedia::generation || key < newest){
-    for(auto& row : rows) row.UNIXtime = 0;
+  if(owner != SdMedia::generation){
     owner = SdMedia::generation;
-  } else if(key == newest) return;
-  newest = key;
+    window = new (std::nothrow) Window{&seed,0,{}};
+    if(!window) log("dataLog: not enough RAM for live polling; serving stored data only.");
+  }
+  if(!window) return;
+  const uint32_t key = UTCtime() / 5 * 5;
+  if(key <= Current_log.lastKey() || key == window->newest) return;
+  if(key < window->newest){
+    for(auto& row : window->rows) row.UNIXtime = 0;
+  }
+  window->newest = key;
   auto& row = slot(key);
-  row = seed;
   row.UNIXtime = key;
   const uint32_t now = millis();
-  row.logHours += double(now - msThen) / MS_PER_HOUR;
+  row.elapsed = now - msThen;
   for(int i = 0; i < maxInputs; ++i){
     auto input = inputChannel[i];
-    if(!input) continue;
-    input->ageBuckets(now);
-    row.accum1[i] += input->dataBucket.accum1;
-    row.accum2[i] += input->dataBucket.accum2;
+    if(input) input->ageBuckets(now);
+    row.first[i] = input ? input->dataBucket.accum1 : 0;
+    row.second[i] = input ? input->dataBucket.accum2 : 0;
   }
 }
+}
+
+static uint32_t startBuckets(){
+  const uint32_t now = millis();
+  for(int i = 0; i < maxInputs; ++i){
+    if(auto input = inputChannel[i]){
+      input->ageBuckets(now);
+      StatCursor::at(i).drain(input->dataBucket);
+    }
+  }
+  return now;
 }
 
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
@@ -113,7 +127,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       *logRecord = IotaLogRecord();
       if(seedCurrent(logRecord)) return 1000;
       logRecord->UNIXtime += Current_log.interval();
-      if(state != seed || seedMedium != SdMedia::medium) msThen = millis();
+      if(state != seed || seedMedium != SdMedia::medium) msThen = startBuckets();
       seedMedium = SdMedia::medium;
       state = logData;
       pending = false;
@@ -177,13 +191,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       if(!Boot::progress.logExpected) Boot::progress.watch(monotonicMillis());
       // Meter through open/read retries. Never drain again until the first
       // non-fill snapshot, even if neither log could be opened at boot.
-      msThen = millis();
-      for(int i = 0; i < maxInputs; ++i){
-        if(auto input = inputChannel[i]){
-          input->ageBuckets(msThen);
-          StatCursor::at(i).drain(input->dataBucket);
-        }
-      }
+      msThen = startBuckets();
       state = seed;
     }
     if(int rc = seedCurrent(logRecord)){
@@ -329,14 +337,23 @@ uint32_t logFirstKey(){
 uint32_t logLastKey(){
   uint32_t last = Current_log.lastKey();
   if(SdMedia::servingReadOnly() && !last && History_log.isOpen()) last = History_log.lastKey();
-  return RecentLog::active() && RecentLog::newest > last ? RecentLog::newest : last;
+  return RecentLog::active() && RecentLog::window->newest > last ? RecentLog::window->newest : last;
 }
 
 uint32_t logReadKey(IotaLogRecord* callerRecord) {
   uint32_t key = callerRecord->UNIXtime;
-  if(RecentLog::active() && key > Current_log.lastKey() && key <= RecentLog::newest){
+  if(RecentLog::active() && key > Current_log.lastKey() && key <= RecentLog::window->newest){
     auto& row = RecentLog::slot(key);
-    if(row.UNIXtime == key){ *callerRecord = row; return IotaLog::OK; }
+    if(row.UNIXtime == key){
+      *callerRecord = *RecentLog::window->seed;
+      callerRecord->UNIXtime = key;
+      callerRecord->logHours += double(row.elapsed) / MS_PER_HOUR;
+      for(int i = 0; i < maxInputs; ++i){
+        callerRecord->accum1[i] += row.first[i];
+        callerRecord->accum2[i] += row.second[i];
+      }
+      return IotaLog::OK;
+    }
   }
 
       // If history not open, 

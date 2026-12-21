@@ -90,13 +90,14 @@ struct Device : BlockDeviceInterface {
   bool syncDevice() override { return true; }
   bool writeSector(uint32_t s, const uint8_t* src) override {
     if(card->gate && !card->gate(true)) return false;
-    if (card->readOnly || card->failWriteAfter == 0) {
+    if (card->readOnly || card->failWriteAfter == 0 || (card->rejectFrom && s >= card->rejectFrom)) {
       card->failWriteAfter = -1; card->trace.push_back({'X', s});
       if(card->rejected) card->rejected();
       return false;
     }
     if (card->failWriteAfter > 0) card->failWriteAfter--;
     card->trace.push_back({'W', s});
+    if(card->ignoreWrites) return true;
     if(card->image >= 0) return s < count && pwrite(card->image, src, 512, off_t(s)*512) == 512;
     memcpy(card->media->sectors[s].data(), src, 512);
     return true;

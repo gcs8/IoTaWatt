@@ -84,7 +84,7 @@ static uint32_t serveReads(){
   // one-minute Current startup window, or attempt repairs on either file.
   if(!Current_log.isOpen() && !Current_log.begin(LIVE_CURRENT_F)) logFailed = false;
   if(!History_log.isOpen()) History_log.begin(LIVE_HISTORY_F);
-  if(now >= nextWrite && now >= available[slot]){
+  if(now >= nextWrite && now >= available[slot] && now >= retryAt){
     nextWrite = now + 30000;
     SdSlice::Budget budget(64000);
     if(probeWrite()) quiesce(Requested); // publish only via the normal CID/selector checks
@@ -95,6 +95,7 @@ static uint32_t serveReads(){
 static uint32_t dispatch(serviceBlock*){
   const uint32_t now = millis();
   if(stage == SdMedia::Idle){
+    if(cleanupPending && canWrite() && !failing && !ioFault) cleanupProbes();
     if(ready() && blocked) return serveReads();
     // A retry can alternate failure sites (e.g. data, then cache sync).
     // Count that as one stalled writer even if each per-op streak resets.

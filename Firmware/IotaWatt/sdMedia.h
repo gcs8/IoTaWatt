@@ -2,6 +2,7 @@
 #include <SD.h>
 #include "sdSlice.h"
 #include "liveLogs.h"
+#include "recentLog.h"
 
 class ConfigFile;
 
@@ -17,7 +18,10 @@ inline void invalidate(){ checkedSector = 0; }
 namespace SdMedia {
 enum Phase : uint8_t { Offline, Mounting, Ready, Stopped, Private };
 inline uint32_t generation = 1;
-inline void advanceGeneration(){ if(!++generation) ++generation; } // zero is SPIFFS only
+inline void advanceGeneration(){
+  RecentLog::reset();
+  if(!++generation) ++generation; // zero is SPIFFS only
+}
 #ifdef IOTAWATT_HOST_TEST
 // Native fixtures normally start with an already mounted in-memory SD.
 using Device = HostCardHooks;
@@ -71,13 +75,14 @@ inline void rejected(){
 }
 inline uint8_t mhz, rateHint;
 inline Identity published;
-inline bool attached;
+inline bool attached, cleanupPending;
 // Only a completed recovery can authorize a service to rebind. A raw
 // SDFS.begin(), even with the same CID, is insufficient.
 inline uint32_t resumed, medium = 1;
 inline void mounted(uint8_t rate, uint8_t setting){
+  RecentLog::reset();
   published = identity;
-  attached = true;
+  attached = cleanupPending = true;
   rateHint = rate;
   mhz = setting;
   durable = ioFault = blocked = readOnly = false;
@@ -210,19 +215,20 @@ inline void rejectProbe(){
   SDFS.end();
 }
 
+#ifdef IOTAWATT_LAB
+#define PROBE_DIR LAB_DIR
+#else
+#define PROBE_DIR "/iotawatt"
+#endif
+
 // The only write allowed on a blocked mount. Exclusive creation of a
 // zero-length short name needs no data cluster. Never modify a pre-existing
 // file, retry old bytes or write raw sectors. A power cut can leave an empty
 // entry; use a different name next time. No other service runs in this call.
 inline bool probeWrite(){
   if(!blocked || !ready() || stage != Idle || !check(card)) return false;
-#ifdef IOTAWATT_LAB
-  char path[sizeof(LAB_DIR) + 13];
-  snprintf_P(path, sizeof path, PSTR(LAB_DIR "/IW%06X.TMP"), unsigned(millis() & 0xffffff));
-#else
-  char path[14];
-  snprintf_P(path, sizeof path, PSTR("/IW%06X.TMP"), unsigned(millis() & 0xffffff));
-#endif
+  char path[sizeof(PROBE_DIR) + 13];
+  snprintf_P(path, sizeof path, PSTR(PROBE_DIR "/IW%06X.TMP"), unsigned(millis() & 0xffffff));
   FatFile file;
   probing = true;
   bool ok = file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
@@ -264,6 +270,7 @@ public:
     owner = dir->owner;
     return file.openNext(&dir->file) && current(owner);
   }
+  size_t getName(char* name, size_t size){ return *this ? file.getName(name,size) : 0; }
   bool isDir() const { return *this && file.isDir(); }
   bool isReadOnly() const { return !*this || file.isReadOnly(); }
   uint8_t getError() const { return *this ? file.getError() : 1; }
@@ -351,6 +358,28 @@ template<class P> Stream open(const P& path, uint8_t mode){
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
 template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path); }
 inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
+// A power cut can strand a probe. Sweep once after publication, never
+// during a private mount. Only the exact, clusterless 8.3 names are ours.
+inline void cleanupProbes(){
+  cleanupPending = false;
+  SdSlice::Budget budget(16000);
+  Fat dir, entry;
+  char path[sizeof(PROBE_DIR) + 14];
+  strcpy_P(path,PSTR(PROBE_DIR));
+  if(!dir.open(path,O_RDONLY)) return;
+  path[sizeof(PROBE_DIR)-1] = '/';
+  char* name = path + sizeof(PROBE_DIR);
+  while(canWrite() && !SdSlice::over() && entry.openNext(&dir)){
+    bool probe = !entry.isDir() && !entry.isReadOnly() && !entry.fileSize() && !entry.firstSector() &&
+                 entry.getName(name,14) == 12 && name[0] == 'I' && name[1] == 'W' &&
+                 name[8] == '.' && name[9] == 'T' && name[10] == 'M' && name[11] == 'P';
+    for(int i=2; probe && i<8; ++i)
+      probe = (name[i] >= '0' && name[i] <= '9') || (name[i] >= 'A' && name[i] <= 'F');
+    if(!entry.close() || (probe && (SdSlice::over() || !remove(path)))) break;
+  }
+  dir.close();
+}
+#undef PROBE_DIR
 inline bool rmdir(const char* path){ return canWrite() && SD.rmdir(path); }
 inline bool rename(const char* from, const char* to){ return canWrite() && SDFS.rename(from,to); }
 }
