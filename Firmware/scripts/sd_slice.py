@@ -49,6 +49,8 @@ def driver(env, src):
   }
   m_type = 0;""")
     replace("  arg = type()", "pollReady:\n  arg = type()")
+    cmd0 = "    if (cardCommand(CMD0, 0) == R1_IDLE_STATE) {"
+    replace(cmd0, cmd0 + "\n      SdSlice::answered = true;")
     replace("    if (i == SD_CMD0_RETRY)", "    if (SdSlice::over() || i == SD_CMD0_RETRY)")
     replace("    // check for timeout", """    if (SdSlice::active) {
       SdSlice::polling = !SdSlice::over();

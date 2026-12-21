@@ -81,7 +81,9 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
-      if(Current_log.lastKey() < logRecord->UNIXtime && Current_log.fileSize()){
+      // A rejected first write has no disk tail. Its snapshot still owns
+      // the captured buckets, and the next interval owns all newer samples.
+      if(Current_log.lastKey() < logRecord->UNIXtime && (pending || Current_log.fileSize())){
         owner = SdMedia::generation;
       } else if(pending && Current_log.lastKey() == logRecord->UNIXtime){
         // Sync landed but its acknowledgement was lost. Reseed from the

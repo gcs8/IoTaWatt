@@ -13,6 +13,7 @@ extern uint32_t speed;
 #endif
 inline uint32_t deadline;
 inline bool active, polling, expired;
+inline bool answered; // valid CMD0 response in this attempt, including across ACMD41 polls
 inline bool over(){
   if(active && int32_t(micros() - deadline) >= 0) expired = true;
   return active && expired;

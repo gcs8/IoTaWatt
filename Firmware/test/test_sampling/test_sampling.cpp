@@ -95,6 +95,7 @@ bool IotaLog::quarantine(const char* path, const char* backup){ return SD.rename
 
 // Exercise the mount service on the same bus as the real acquisition loop.
 namespace sdRecovery {
+namespace Boot { static void rememberRate(uint8_t rate){ SdMedia::rateHint = rate; } }
 struct serviceBlock;
 constexpr int HIGH=1;
 static void digitalWrite(int pin, int value){ if(value) GPOS=1u<<pin; else GPOC=1u<<pin; }
@@ -141,8 +142,8 @@ static void missing_card_yields_between_rates(){
   };
   GPO=0;                                 // start with every chip selected
   TEST_ASSERT_FALSE(mountSD());          // boot still waits after each miss
-  TEST_ASSERT_EQUAL(315,hostMillis);
-  TEST_ASSERT_EQUAL(3,rates.size());
+  TEST_ASSERT_EQUAL(105,hostMillis);
+  TEST_ASSERT_EQUAL(1,rates.size());
   TEST_ASSERT_TRUE(AdcBus::idle());
   rates.clear();
   probing = true;
@@ -170,7 +171,7 @@ static void missing_card_yields_between_rates(){
   for(unsigned i=0;i<2;++i){
     auto next=dispatch();
     TEST_ASSERT_EQUAL(i+1,rates.size());
-    TEST_ASSERT_EQUAL(4000000,rates.back());
+    TEST_ASSERT_EQUAL(25000000,rates.back());
     if(i==1){ TEST_ASSERT_EQUAL(0,next); break; }
     TEST_ASSERT_FALSE(hasSD);
     TEST_ASSERT_EQUAL(0,starts);

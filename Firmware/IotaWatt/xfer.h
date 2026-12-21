@@ -56,6 +56,20 @@ static bool readSelector(){
   imported = sealed = n == 1;
   return true;
 }
+#ifdef IOTAWATT_LAB
+bool prepareScratch(){
+  if(!SdMedia::exists(LAB_DIR)){
+    // Recovery may inspect a blank card, but only Publish can create files.
+    if(SdMedia::stage == SdMedia::Selector) return true;
+    if(!SdMedia::mkdir(LAB_DIR)) return false;
+  }
+  SdMedia::Fat dir;
+  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
+  bool directory = dir.isDir();
+  Lab::scratch = dir.close() && directory;
+  return Lab::scratch;
+}
+#endif
 static bool selectorError;
 bool boot(){
   const bool ok = readSelector();
@@ -63,12 +77,7 @@ bool boot(){
   selectorError = !ok;
 #ifdef IOTAWATT_LAB
   Lab::scratch = false;
-  if(!ok || (!SdMedia::exists(LAB_DIR) && !SdMedia::mkdir(LAB_DIR))) return false;
-  SdMedia::Fat dir;
-  if(!dir.open(LAB_DIR, O_RDONLY)) return false;
-  bool directory = dir.isDir();
-  Lab::scratch = dir.close() && directory;
-  return Lab::scratch;
+  return ok && prepareScratch();
 #else
   return ok;
 #endif

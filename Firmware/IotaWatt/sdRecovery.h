@@ -1,5 +1,8 @@
 #pragma once
 #include "monotonic.h"
+#ifdef IOTAWATT_LAB
+#include "lab.h"
+#endif
 // One step per scheduler visit. Never publish the mount between checking
 // its selector, loading auth and rebinding services. No wait loops here:
 // even a card holding MISO low must give the ADC its next turn.
@@ -34,7 +37,7 @@ static uint32_t failed(){
   since = millis();
   // A large config, an unreadable selector or a credential timeout is
   // not evidence of a marginal bus. Never promote a live mount either.
-  if(stage == Reset && target < 2){
+  if(stage == Reset && SdSlice::answered && target < 2){
     Boot::rememberRate(++target);
     stage = Reset;
     return 100;
@@ -61,8 +64,7 @@ static uint32_t dispatch(serviceBlock*){
       return 1; // let storageEvents drain the reason and arm DataStall
     }
     target = rateHint;
-    if(recoveryCause == Unresponsive) target = rateHint < 2 ? rateHint + 1 : 2;
-    Boot::rememberRate(target);
+    // A CID timeout alone cannot distinguish a pulled card from a bus fault.
     since = now;
     stage = Reset;
     return 1;
@@ -147,6 +149,9 @@ static uint32_t dispatch(serviceBlock*){
       retryAt = monotonicMillis() + cooldown;
       SdSlice::speed = SD_SCK_MHZ(mhz);
       quiet = false;
+#ifdef IOTAWATT_LAB
+      if(!Lab::scratch) Xfer::prepareScratch();
+#endif
       authPublishLegacy();
       if(replacement && validConfig) publishConfigFallback(upstream);
       if(hasSD) webUpdateBegin();

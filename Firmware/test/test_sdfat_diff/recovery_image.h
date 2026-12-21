@@ -69,6 +69,8 @@ struct Reader : HostCardHooks {
     SDFS.onBegin = [](SDFSConfig config){
       auto& r = *static_cast<Reader*>(hostCard);
       r.attempts.push_back(config.hz);
+      if(r.absent) return false;
+      SdSlice::answered = true; // model a CMD0 response before the data fault
       if(r.stuck){ --r.stuck; advance(8); return false; }
       return r.fat.remount();
     };
@@ -165,7 +167,7 @@ static void run(bool replacement, bool populated){
   for(unsigned i=0; i<16 && !hasSD; ++i){ advance(10); loop(); }
   TEST_ASSERT_TRUE(hasSD);
   TEST_ASSERT_EQUAL(1,authLoads);
-  TEST_ASSERT_EQUAL(replacement ? 25 : 8,SdMedia::mhz);
+  TEST_ASSERT_EQUAL(25,SdMedia::mhz);
   for(size_t i=before; i<r.fat.trace.size(); ++i) TEST_ASSERT_NOT_EQUAL('W',r.fat.trace[i].kind);
   TEST_ASSERT_TRUE(original == a.bytes() && other == b.bytes());
   for(unsigned i=0; i<240; ++i){ advance(100); loop(); }
@@ -180,10 +182,10 @@ static void run(bool replacement, bool populated){
   Current_log.detachMedia(false); History_log.detachMedia(false);
   retireLogServices();
   start(); Boot::begin(Boot::Software,"warp");
-  TEST_ASSERT_EQUAL(replacement ? 0 : 1,SdMedia::rateHint);
+  TEST_ASSERT_EQUAL(0,SdMedia::rateHint);
   Reader reboot;
   reboot.mount(replacement ? b : a);
-  TEST_ASSERT_EQUAL(replacement ? 25000000 : 8000000,reboot.attempts.at(0));
+  TEST_ASSERT_EQUAL(25000000,reboot.attempts.at(0));
   IotaLog readback;
   TEST_ASSERT_EQUAL(0,readback.begin(IOTA_CURRENT_LOG_PATH));
   TEST_ASSERT_EQUAL(last,readback.lastKey());
@@ -227,18 +229,20 @@ static void test_stuck_and_slow(){
     TEST_ASSERT_FALSE(hasSD);
     loop(); // quiesce -> reset
     samplerHealth = {};
-    loop(); // stuck 8 MHz
+    loop(); // card answered but failed at 25 MHz
     TEST_ASSERT_EQUAL(2,r.attempts.size());
-    TEST_ASSERT_EQUAL(8000000,r.attempts.back());
+    TEST_ASSERT_EQUAL(25000000,r.attempts.back());
     loop();
     TEST_ASSERT_EQUAL(8,samplerHealth.maxLoopGapMs);
     r.latency = 8;
-    advance(100); loop(); // delayed partition block at 4 MHz
+    advance(100); loop(); // delayed partition blocks at 8, then 4 MHz
+    TEST_ASSERT_EQUAL(8000000,r.attempts.back());
+    advance(100); loop();
     TEST_ASSERT_EQUAL(4000000,r.attempts.back());
     TEST_ASSERT_FALSE(hasSD);
     r.latency = 0;
     for(int i=0; i<29; ++i){ advance(1000); loop(); }
-    TEST_ASSERT_EQUAL(3,r.attempts.size());
+    TEST_ASSERT_EQUAL(4,r.attempts.size());
     for(int i=0; i<12; ++i){ advance(1000); loop(); }
     TEST_ASSERT_TRUE(hasSD);
     TEST_ASSERT_EQUAL(4,SdMedia::mhz);
@@ -252,6 +256,14 @@ static void test_stuck_and_slow(){
     SdRecovery::dispatch(nullptr);
     TEST_ASSERT_EQUAL(4,SdMedia::mhz);
     TEST_ASSERT_EQUAL(4000000,SdSlice::speed);
+    SdMedia::ioFault = true;
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_FALSE(hasSD);
+    for(int i=0; i<10 && !hasSD; ++i) SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD);
+    TEST_ASSERT_EQUAL(4000000,r.attempts.back());
+    Boot::begin(Boot::Software,"warp");
+    TEST_ASSERT_EQUAL(2,SdMedia::rateHint);
     Boot::begin(Boot::PowerOn,"warp");
     TEST_ASSERT_EQUAL(0,SdMedia::rateHint);
   });
@@ -330,6 +342,41 @@ static void test_probe_readonly_thrash(){
   });
 }
 
+static void test_first_snapshot(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    Reader r;
+    r.mount(a);
+    step(epoch);
+    IotaInputChannel power(0);
+    IotaInputChannel* channels[] = {&power};
+    integrations = new ScriptSet;
+    power.active(true); power._type = channelTypePower;
+    maxInputs = 1; inputChannel = channels;
+    NewService(dataLog,T_datalog);
+    loop();
+    TEST_ASSERT_EQUAL(0,Current_log.fileSize());
+    r.fat.readOnly = true;
+    at(5000);
+    TEST_ASSERT_TRUE(Boot::progress.logPending);
+    SdMedia::quiesce();
+    advance(7000); // another full interval plus a partial one in the bucket
+    r.fat.readOnly = false;
+    NewService(SdRecovery::dispatch);
+    for(int i=0; i<40; ++i){ advance(100); loop(); }
+    TEST_ASSERT_TRUE(hasSD && !Boot::progress.logPending);
+    TEST_ASSERT_TRUE(IotaLog::syncAll());
+    IotaLogRecord data;
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&data,0));
+    TEST_ASSERT_EQUAL(epoch+5,data.UNIXtime);
+    TEST_ASSERT_EQUAL_DOUBLE(5,data.accum1[0]);
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&data,2));
+    TEST_ASSERT_EQUAL(epoch+15,data.UNIXtime);
+    TEST_ASSERT_DOUBLE_WITHIN(0.2,15,data.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(0.2,15,3600*data.logHours);
+  });
+}
 static void test_landed_snapshot(){
   Warp::isolated([]{
     using namespace Image;
@@ -408,11 +455,21 @@ static void wired(bool swap){
   TEST_ASSERT_EQUAL(Current_log.lastKey(),instance->get_log()->lastKey());
   if(swap){
     struct Recent : Emoncms_uploader {
-      Recent(){ _lastSaved = epoch; _lastSent = epoch + 10; }
+      void accepted(){
+        TEST_ASSERT_TRUE(_encrypt && _url);
+        _state = write_s; // past the resume query, with an unsaved encrypted batch
+        _lastSaved = epoch; _lastSent = epoch + 70;
+      }
+      void checkpoint() override {
+        Emoncms_uploader::checkpoint();
+        if(_lastSent) TEST_ASSERT_EQUAL(epoch,_lastSaved); // never acknowledge a private save
+      }
     };
-    emoncms = new Recent;
+    auto recent = new Recent;
+    emoncms = recent;
     TEST_ASSERT_TRUE(emoncms->config(R"({"url":"http://example.invalid","revision":1,"node":"n","userid":"1",
       "apikey":"0123456789abcdef0123456789abcdef","postInterval":10,"outputs":[{"name":"1","script":"@0"}]})"));
+    recent->accepted();
   }
   for(int round=0; round<(swap ? 1 : 3); ++round){
     TEST_ASSERT_TRUE(IotaLog::syncAll());
@@ -500,6 +557,7 @@ static void test_reset_transport(){
     Disk disk;
     Reader r;
     r.mount(disk);
+    auto mountedCard = SDFS.onBegin;
     SDFS.onBegin = [](SDFSConfig config){ return scriptedBegin(config.hz,true,3); };
     SdMedia::quiesce();
     SdRecovery::dispatch(nullptr);
@@ -508,6 +566,14 @@ static void test_reset_transport(){
     SdRecovery::dispatch(nullptr);
     TEST_ASSERT_UINT32_WITHIN(500,8000,micros()-start);
     TEST_ASSERT_TRUE(SdSlice::expired && !SdSlice::polling);
+    TEST_ASSERT_EQUAL(SdMedia::Backoff,SdMedia::stage); // no answer to CMD0
+    TEST_ASSERT_EQUAL(0,SdMedia::rateHint);
+    SDFS.onBegin = mountedCard;
+    integrations = new ScriptSet;
+    advance(30000);
+    for(int i=0; i<10 && !hasSD; ++i) SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD);
+    TEST_ASSERT_EQUAL(25000000,r.attempts.back());
   });
   Warp::isolated([]{
     using namespace Image;
@@ -523,6 +589,7 @@ static void test_reset_transport(){
     SdRecovery::dispatch(nullptr);
     TEST_ASSERT_FALSE(SdSlice::polling);
     TEST_ASSERT_EQUAL(2,scriptedPolls());
+    TEST_ASSERT_EQUAL(1,SdMedia::rateHint); // CMD0 answered before the poll timeout
   });
   Warp::isolated([]{
     using namespace Image;
@@ -577,7 +644,8 @@ static void test_rolling_remount_limit(){
     for(int i=0; i<6; ++i){
       // A confirmed durable write clears exponential backoff but must
       // not buy another slot in the rolling window.
-      Boot::recorded(true);
+      if(i == 2) advance(30000); // after durable progress the next cooldown is 30 s, not 120
+      else Boot::recorded(true);
       SdMedia::ioFault = true;
       SdRecovery::dispatch(nullptr);
       TEST_ASSERT_FALSE(hasSD);

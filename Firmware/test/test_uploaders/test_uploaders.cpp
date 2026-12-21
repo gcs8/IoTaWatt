@@ -560,13 +560,17 @@ static void test_emoncms_checkpoint(){
   struct Recent : Emoncms_uploader {
     void accepted(uint32_t key){ _lastSaved = key-10; _lastSent = key; }
   };
-  for(bool reconfigure : {true,false}){
+  enum { Reconfigure, End, Stop };
+  for(auto action : {Reconfigure, End, Stop}){
     auto u = new Recent;
     TEST_ASSERT_TRUE(u->config(emoncmsConfig("42").c_str()));
     auto hash = u->positionTarget();
-    uint32_t key = T0 + (reconfigure ? 10 : 20);
+    uint32_t key = T0 + 10 * (action + 1);
     u->accepted(key);
-    if(reconfigure){
+    if(action == Stop){
+      u->stop();
+      TEST_ASSERT_EQUAL(key,emoncmsReadPosition(hash));
+    } else if(action == Reconfigure){
       auto next = emoncmsConfig("43");
       next.replace(next.find("revision\":1")+10,1,"2");
       TEST_ASSERT_TRUE(u->config(next.c_str()));
