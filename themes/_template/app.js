@@ -1,4 +1,4 @@
-import {services, lines, tags, tag, label, reference, infer, suggestion} from './phases.js';
+import {services, lines, tags, tag, label, reference, infer, suggestion, voltageScale} from './phases.js';
 
 const main = document.querySelector('main');
 const state = document.querySelector('#state');
@@ -243,7 +243,7 @@ function configFields(config, panel, update) {
     const ph = infer(svc, x, vt);
     const p = reference(svc, vt);
     const shift = x.vphase ?? 0;
-    const scale = (x.vmult ?? 1) * (x.double ? 2 : 1);
+    const scale = voltageScale(x);
     const roles = ['grid', 'solar', 'circuit', 'subfeed', 'none'];
     group.append(row(
       field('Phase', select([['', 'None (infer)'], ...options(tags(svc))],
@@ -256,8 +256,9 @@ function configFields(config, panel, update) {
     if (ph === 'unknown') group.append(el('p', 'Check the reference or choose an explicit phase.'));
     const suggested = suggestion(svc, x, vt);
     if (suggested) {
-      const action = `Apply ${suggested.vphase}° and ×${suggested.double ? 2 : suggested.vmult}`;
-      const warning = x.double && !suggested.double ? 'Remove ×2 doubling. ' : '';
+      const action = `Apply ${suggested.vphase}° and ×${voltageScale(suggested)}`;
+      const warning = (x.reverse ? 'Keep reverse enabled. ' : '') +
+        (x.double && !suggested.double ? 'Remove ×2 doubling. ' : '');
       group.append(button(action, () => {
         if (!confirm(`${warning}${action} to ${x.name} instead of ${shift}° and ×${scale}?`)) return;
         Object.assign(x, suggested);
