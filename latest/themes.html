@@ -129,7 +129,8 @@ Recovery until the real files exist. It serves the chosen theme as the
 built-in example, not as a change to the planned device default.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">--fault</span> <span class="pre">busy</span></code> returns 503 on every third poll. <code class="docutils literal notranslate"><span class="pre">offline</span></code> closes the
-connection and <code class="docutils literal notranslate"><span class="pre">restricted</span></code> disables output values. Use the direct
+connection and <code class="docutils literal notranslate"><span class="pre">restricted</span></code> models a script fault. Outputs are null,
+series discovery works and history queries return 503. Use the direct
 theme URL to inspect a restricted boot after the dispatcher falls back.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--digest</span> <span class="pre">USER:PASS</span></code> enables a browser Digest challenge for admin
 requests. Use throwaway values only. Command lines are visible to other
@@ -227,7 +228,9 @@ retirement a release ahead and report deprecations in <code class="docutils lite
 </section>
 <section id="saving-configuration">
 <h2>Saving configuration<a class="headerlink" href="#saving-configuration" title="Link to this heading"></a></h2>
-<p>Read the whole tree and its <code class="docutils literal notranslate"><span class="pre">X-configSHA256</span></code>. Preserve unknown keys,
+<p>On a blank card, <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code> returns 200 with a zero-byte document and
+its <code class="docutils literal notranslate"><span class="pre">X-configSHA256</span></code>. Offer built-in setup instead of parsing empty JSON.
+On a configured unit, read the whole tree and its hash. Preserve unknown keys,
 including keys inside arrays, output scripts and other themes’ settings.
 Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in <code class="docutils literal notranslate"><span class="pre">ui</span></code>. Limit
