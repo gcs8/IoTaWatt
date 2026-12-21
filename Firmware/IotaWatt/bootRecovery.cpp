@@ -148,9 +148,6 @@ void recorded(bool durable){
   if(!restarting && ledger.intent == None){
     // Cached fills feed the watchdog even on a card that rejects every flush.
     if(durable){
-      const uint32_t now = millis();
-      if(!SdMedia::durable || now - SdMedia::lastDurable > 90000) SdMedia::cleanSince = now;
-      SdMedia::lastDurable = now;
       SdMedia::durable = true;
       ledger.clear(Ledger::StorageTried);
       ledger.clear(Ledger::StorageHeld);

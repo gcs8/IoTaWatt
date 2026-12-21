@@ -9,6 +9,7 @@ bool validSection(SdMedia::Stream file, size_t start, size_t n, bool array, bool
 // A source is pinned only after successful validation. Negative values
 // denote a read-only fallback, including when migration could not allocate.
 enum ConfigSource { Legacy = -1, Older = -2, Flash = -3, FlashPrev = -4 };
+void publishConfigFallback(bool upstream);
 inline int& configSource(){ static int source = Legacy; return source; }
 
 enum class MetricsAccess : uint8_t { Off, User, Open, Invalid };

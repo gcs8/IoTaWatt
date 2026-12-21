@@ -1803,6 +1803,7 @@ static void handleMetrics(){
   X("sd_ok", "SD currently mounted.", int(hasSD)) \
   X("sd_mhz", "SD SPI setting in MHz or 0 offline.", int(hasSD ? SdMedia::mhz : 0)) \
   X("sd_recovery", "0 ready, 1 reset, 2 selector, 3 inspect, 4 auth, 5 config, 6 publish, 7 wait, 8 absent, 9 suspect.", int(SdMedia::status())) \
+  X("sd_remounts_total", "Published runtime SD remounts.", uint64_t(SdMedia::remounts), true) \
   X("sd_cid_failures_total", "Failed SD CID probes.", uint64_t(SdMedia::cidFailures), true) \
   X("log_stalled", "Current stalled.", int(health.stalled)) \
   X("log_write_errors_total", "Failed Current writes.", health.writeErrors, true) \
@@ -1945,6 +1946,7 @@ void handleStatus(){
     out.field(F("sd_mhz"), unsigned(hasSD ? SdMedia::mhz : 0));
     out.field(F("sd_recovery"), unsigned(SdMedia::status()));
     out.field(F("sd_cid_failures_total"), SdMedia::cidFailures);
+    out.field(F("sd_remounts_total"), SdMedia::remounts);
     if(SdMedia::phase == SdMedia::Stopped || SdMedia::stage != SdMedia::Idle) out.field(F("sd_quiesced"), true);
 #ifdef IOTAWATT_XFER
     out.field(F("xfer_selector_error"), Xfer::selectorError);

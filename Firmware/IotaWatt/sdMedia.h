@@ -34,14 +34,14 @@ inline Identity identity;
 
 // Record the cause here, but do not re-enter the logger or filesystem
 // inside a card command. Boot drains the events on the cooperative thread.
-enum StopReason : uint8_t { None, Requested, Changed, Unresponsive };
+enum StopReason : uint8_t { None, Requested, Changed, Unresponsive, IOErrors, Stalled };
+inline StopReason recoveryCause; // retained after storageEvents drains stopped
 inline StopReason stopped;
 inline bool mountCidFailed;
 inline bool failing;
-inline uint32_t firstFailure, lastFailure, cidFailures, cleanSince;
+inline uint32_t firstFailure, lastFailure, cidFailures, remounts;
 inline uint8_t reportCid;
 inline bool ioFault, quiet, durable;
-inline uint32_t lastDurable;
 inline uint8_t mhz, rateHint;
 inline Identity published;
 inline bool attached;
@@ -53,7 +53,6 @@ inline void mounted(uint8_t rate, uint8_t setting){
   attached = true;
   rateHint = rate;
   mhz = setting;
-  cleanSince = millis();
   durable = ioFault = false;
 }
 // Public recovery codes. Only the recovery dispatch owns transitions.
@@ -83,7 +82,7 @@ inline bool allowClose(){ return !suppressClose; }
 
 inline void quiesce(StopReason reason = Requested){
   if(phase == Stopped) return;
-  stopped = reason;
+  stopped = recoveryCause = reason;
   phase = Stopped;
   advanceGeneration();
   MessageFile::invalidate();
@@ -104,7 +103,6 @@ inline bool check(Device* device){
   if(!device || !device->readCID(&cid)){
     readChecked = false;
     const uint32_t now = millis();
-    cleanSince = now;
     if(cidFailures != UINT32_MAX) ++cidFailures;
     if(phase == Mounting){
       mountCidFailed = true;
@@ -141,7 +139,7 @@ inline bool readable(Device* device){
 }
 inline bool current(uint32_t owner){ return ready() && owner == generation; }
 inline bool writable(uint32_t owner){
-  if(!current(owner)) return false;
+  if(stage != Idle || !current(owner)) return false;
 #ifdef IOTAWATT_HOST_TEST
   if(!hostCard || !hostCard->sectorGuard) return true;
 #endif
@@ -184,6 +182,8 @@ inline void rejectProbe(){
 
 // No implicit conversion to an unguarded handle. SdFat's destructor does
 // not sync in the pinned build. Abandon stale handles rather than closing.
+// Refuse even cached metadata changes until Publish. A sector-only
+// write fence cannot prevent a dirty directory from flushing later.
 class Fat {
   FatFile file;
   uint32_t owner = 0;
@@ -191,12 +191,12 @@ public:
   bool stale() const { return file && !current(owner); }
   explicit operator bool() const { return file && current(owner); }
   bool open(const char* path, int flags){
-    if(!ready() || file) return false;
+    if(!ready() || file || (stage != Idle && flags != O_RDONLY)) return false;
     owner = generation;
     return file.open(path, flags) && current(owner);
   }
   bool open(Fat* dir, const char* path, int flags){
-    if(!*dir || file) return false;
+    if(!*dir || file || (stage != Idle && flags != O_RDONLY)) return false;
     owner = dir->owner;
     return file.open(&dir->file, path, flags) && current(owner);
   }
@@ -279,13 +279,13 @@ public:
 };
 
 template<class P> Stream open(const P& path, uint8_t mode){
-  if(!ready()) return {};
+  if(!ready() || (stage != Idle && mode != FILE_READ)) return {};
   const auto owner = generation;
   return Stream(SD.open(path,mode),owner);
 }
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
-template<class P> bool mkdir(const P& path){ return ready() && SD.mkdir(path); }
-inline bool remove(const char* path){ return ready() && SD.remove(path); }
-inline bool rmdir(const char* path){ return ready() && SD.rmdir(path); }
-inline bool rename(const char* from, const char* to){ return ready() && SDFS.rename(from,to); }
+template<class P> bool mkdir(const P& path){ return stage == Idle && ready() && SD.mkdir(path); }
+inline bool remove(const char* path){ return stage == Idle && ready() && SD.remove(path); }
+inline bool rmdir(const char* path){ return stage == Idle && ready() && SD.rmdir(path); }
+inline bool rename(const char* from, const char* to){ return stage == Idle && ready() && SDFS.rename(from,to); }
 }

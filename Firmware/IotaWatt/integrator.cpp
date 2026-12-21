@@ -340,6 +340,7 @@ integrator::ResetResult integrator::resetLog(){
 // a remount. Catch up from this card's actual durable integration tail.
 void integrator::remount(){
     if(_state == end_s) return;
+    if(_log) _log->detachMedia(false);
     delete _log;
     _log = nullptr;
     delete _oldRec;
@@ -357,6 +358,7 @@ void integrator::end(bool removeLog){
     // A queued service may outlive this configuration by five minutes.
     // Relinquish the path now, before another integration can reuse it.
     if(_state == end_s) return;
+    if(_log && !removeLog) _log->detachMedia(true);
     bool closed = !_log || _log->closeForRotation();
     String filepath;
     if(removeLog && closed && integrationPath(filepath, _name) && sdRemove(filepath))

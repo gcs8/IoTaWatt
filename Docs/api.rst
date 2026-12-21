@@ -113,18 +113,25 @@ A different card ID stops access immediately. An unanswered ID command
 30 seconds without a successful check stop access and trigger a remount.
 A gap of 30 seconds or more between failures starts a new streak. Three
 consecutive failures of one log operation in separate retry intervals
-also trigger recovery. The five-minute DataStall restart and cap still
+also trigger recovery, except for reads and seeks. A stalled pending write
+has its own 30-second watch. If a remount produces no durable Current record,
+the next writer-triggered recovery waits at least 30 seconds, then 2, 8 and
+30 minutes. The mounted card remains available during this delay. Recovery
+admits at most six mounted candidates per rolling hour of uptime, including
+those later rejected. ``sd_remounts_total`` counts only published runtime
+remounts since boot. The five-minute DataStall restart and cap still
 apply if recovery cannot restore logging. Some stuck cards may need a
 physical power cycle.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
-remembers the reduced rate. An hour of clean recording with regular durable
-writes allows one step up. ``sd_cid_failures_total`` counts unanswered CID
+remembers the reduced rate. Mount failures and sustained CID timeouts can
+lower the rate; ordinary log errors cannot. Only a cold boot starts over at
+25 MHz. ``sd_cid_failures_total`` counts unanswered CID
 checks since boot, including mount failures. ``sd_recovery`` is 0 ready,
 1 resetting, 2 checking the transfer selector, 3 inspecting the card,
 4 refreshing credentials, 5 loading configuration, 6 publishing, 7 waiting
-to retry, 8 absent or 9 suspect. Both fields have the ``stats.`` JSON and
+to retry, 8 absent or 9 suspect. These fields have the ``stats.`` JSON and
 ``steadfast_`` metric prefixes. A remount publishes only after checking
 credentials. Only the same CID and selected log pair may resume a pending
 snapshot. A new card uses the normal startup configuration and log baselines.

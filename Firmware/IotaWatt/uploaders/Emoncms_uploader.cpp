@@ -44,6 +44,15 @@ static void emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
     f.close();
 }
 
+// Only the last accepted position, never an in-flight post. Replacement
+// teardown runs inside Selector and must not touch the candidate card.
+void Emoncms_uploader::checkpoint(){
+    if(_encrypt && _url && _lastSent > _lastSaved && SdMedia::stage == SdMedia::Idle && SdMedia::ready()){
+        emoncmsSavePosition(_lastSent, positionTarget());
+        _lastSaved = _lastSent;
+    }
+}
+
 uint32_t Emoncms_uploader::positionTarget(){
     String target = _url->build();
     target += '|';

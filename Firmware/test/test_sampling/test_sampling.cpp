@@ -129,12 +129,13 @@ static void bad_selector_unmounts(){
 static void missing_card_yields_between_rates(){
   SdMedia::phase = SdMedia::Offline;
   static std::vector<uint32_t> rates;
+  static bool probing;
   SDFS.onBegin=[](SDFSConfig cfg){
     TEST_ASSERT_EQUAL(pin_CS_SDcard,cfg.cs);
     TEST_ASSERT_TRUE(AdcBus::idle());
     rates.push_back(cfg.hz);
     hostMillis+=5;                       // simulated cost of one synchronous begin
-    if(rates.size()==5) return true;
+    if(probing && rates.size()==2) return true;
     GPOC=1u<<cfg.cs;                     // even a failed driver leaving SD selected
     return false;
   };
@@ -144,6 +145,7 @@ static void missing_card_yields_between_rates(){
   TEST_ASSERT_EQUAL(3,rates.size());
   TEST_ASSERT_TRUE(AdcBus::idle());
   rates.clear();
+  probing = true;
   hostMillis=UINT32_MAX-30000u;
   auto dispatch=[](){
     const auto before=hostMillis;
@@ -165,24 +167,18 @@ static void missing_card_yields_between_rates(){
   };
   waitForProbe(hostMillis+60000);         // first minute spans millis() wrap
   const auto first=hostMillis;
-  const unsigned expected[]={25000000,8000000,4000000,25000000,8000000};
-  for(unsigned i=0;i<5;++i){
+  for(unsigned i=0;i<2;++i){
     auto next=dispatch();
     TEST_ASSERT_EQUAL(i+1,rates.size());
-    TEST_ASSERT_EQUAL(expected[i],rates.back());
-    if(i==4){ TEST_ASSERT_EQUAL(0,next); break; }
+    TEST_ASSERT_EQUAL(4000000,rates.back());
+    if(i==1){ TEST_ASSERT_EQUAL(0,next); break; }
     TEST_ASSERT_FALSE(hasSD);
     TEST_ASSERT_EQUAL(0,starts);
     TEST_ASSERT_EQUAL(SampleOK,sampleCycle(&vt,&ct));
     TEST_ASSERT_EQUAL(0,transactions);
-    if(i==2){
-      TEST_ASSERT_EQUAL(LED_SD_INIT_FAILURE,led);
-      TEST_ASSERT_TRUE(next>=2 && next<=1000);
-      waitForProbe(first+60000);
-    } else {
-      TEST_ASSERT_EQUAL(Off,led);         // one pause per sweep, not three resets
-      TEST_ASSERT_EQUAL(100,next);
-    }
+    TEST_ASSERT_EQUAL(LED_SD_INIT_FAILURE,led);
+    TEST_ASSERT_TRUE(next>=2 && next<=1000);
+    waitForProbe(first+60000);
   }
   TEST_ASSERT_TRUE(hasSD);
   TEST_ASSERT_EQUAL(1,starts);

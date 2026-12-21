@@ -27,12 +27,13 @@ namespace LogIO {
   inline void reset(){ for(auto& s : streak) s = {}; }
 
   inline bool check(Op op, bool ok){
-    if(SdMedia::ready() && !SdSlice::active){
+    // A bad sector in a backlog can fail every LogReadRetry attempt.
+    // A seek failure on the writer is covered by the pending watchdog.
+    if(op != Read && op != Seek && SdMedia::ready() && !SdSlice::active){
       auto& s = streak[op];
       if(ok) s.count = 0;
       else {
         uint32_t now = millis();
-        SdMedia::cleanSince = now;
         if(!s.count || now - s.last > 65000) s = {now,1};
         else if(now - s.last >= 1000){
           s.last = now;

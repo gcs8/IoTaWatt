@@ -625,6 +625,10 @@ static authLoad recheckSD(){
   return locked(result);
 }
 
+// Bind deferred legacy migration to this candidate. Never reread and
+// potentially replace the verified login policy after the CID decision.
+static String legacyPayload;
+static uint32_t legacyOwner;
 static authLoad readPasswords(bool card){
   AuthMirror::Pair mirror;
   // An unread sector could be the newest one, even with no marker.
@@ -653,6 +657,11 @@ static authLoad readPasswords(bool card){
     if(result == authLoaded){
       authSource = AuthSource::SDCard;
       if(!gen){
+        if(SdMedia::stage != SdMedia::Idle){
+          legacyOwner = SdMedia::generation;
+          legacyPayload = std::move(data);
+          return authLoaded;
+        }
         Settings::Slots slots(Settings::Auth);
         if(!slots.save(data)){
           log("Auth: using legacy credentials read-only.");
@@ -678,9 +687,23 @@ static authLoad readPasswords(bool card){
   return locked(result);
 }
 
+void authPublishLegacy(){
+  if(!legacyPayload.length()) return;
+  String data = std::move(legacyPayload);
+  if(!hasSD || SdMedia::stage != SdMedia::Idle || !SdMedia::current(legacyOwner) || authSeen) return;
+  Settings::Slots slots(Settings::Auth);
+  AuthMirror::Pair mirror;
+  if(mirror.readError() || slots.hasRecord || !slots.save(data)){
+    log("Auth: using legacy credentials read-only.");
+    return;
+  }
+  refreshMirror(mirror,data,slots.slot(slots.newest()).generation);
+}
+
 void authRetryAfterMount(bool newMount){
   if(newMount){
     authRequestReset();
+    legacyPayload = String();
     // A different authority may have the same realm. Discard its peer's
     // outstanding challenges but never clear the verified generation floor.
     while(authSessions){

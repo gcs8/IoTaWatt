@@ -636,6 +636,17 @@ static void test_no_card_at_boot(){
   TEST_ASSERT_EQUAL_UINT(2, hostLog.size());
 }
 
+static void test_private_legacy_auth(){
+  legacyFile();
+  SdMedia::stage = SdMedia::Credentials;
+  authRetryAfterMount(true);
+  SdMedia::stage = SdMedia::Idle;
+  TEST_ASSERT_EQUAL_STRING("PL",outcome().c_str());
+  TEST_ASSERT_FALSE(SD.exists(A) || SD.exists(B));
+  authPublishLegacy();
+  TEST_ASSERT_TRUE(SD.exists(A) || SD.exists(B));
+}
+
 static void test_live_auth_remount(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   uint8_t older[sizeof hostMirror];
@@ -1086,6 +1097,7 @@ int main(int, char**){
   RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);
   RUN_TEST(test_power_cuts);
+  RUN_TEST(test_private_legacy_auth);
   RUN_TEST(test_live_auth_remount);
   RUN_TEST(test_mirror_reconcile);
   RUN_TEST(test_flash_cuts_without_sd);

@@ -8,15 +8,22 @@ using namespace SdMedia;
 static uint32_t since;
 static uint8_t target;
 static bool replacement, upstream;
-static constexpr uint32_t cleanInterval = 60 * 60 * 1000;
+// Six successful resets in a rolling hour, including candidates later
+// rejected by auth/config. Charge before any session or service teardown.
+// Failed bus starts still use the offline ladder and 30 s retry below.
+static constexpr uint8_t hourlyLimit = 6;
+static uint64_t available[hourlyLimit], retryAt, reportAt;
+static uint8_t slot;
+static uint32_t cooldown;
 
-static void changeRate(uint8_t rate){
-  Boot::rememberRate(rate);
-  mhz = pgm_read_byte(sdRatesMHz + rate);
-  SdSlice::speed = SD_SCK_MHZ(mhz);
-  quiet = true;
-  log("SD: SPI %u MHz.", unsigned(mhz));
-  quiet = false;
+static void report(){
+  if(monotonicMillis() < reportAt) return;
+  reportAt = monotonicMillis() + 60000;
+  const char* cause = recoveryCause == Unresponsive ? "CID timeout" :
+                      recoveryCause == Changed ? "CID changed" :
+                      recoveryCause == IOErrors ? "I/O errors" :
+                      recoveryCause == Stalled ? "writer stalled" : "requested";
+  log("SD: %s, %s at %u MHz.", cause, replacement ? "replacement" : "same card", unsigned(mhz));
 }
 
 static uint32_t failed(){
@@ -25,7 +32,9 @@ static uint32_t failed(){
   hasSD = false;
   quiet = false;
   since = millis();
-  if(target < 2){
+  // A large config, an unreadable selector or a credential timeout is
+  // not evidence of a marginal bus. Never promote a live mount either.
+  if(stage == Reset && target < 2){
     Boot::rememberRate(++target);
     stage = Reset;
     return 100;
@@ -42,21 +51,17 @@ static uint32_t dispatch(serviceBlock*){
     const auto& p = Boot::progress;
     const bool wedged = p.logPending && p.logExpected && !failing &&
       monotonicMillis() - p.logWatch >= 30000 && now - since >= 30000;
-    if((ioFault || wedged) && ready()){
-      quiesce();
+    if(durable) cooldown = 0;
+    if(phase != Stopped && !((ioFault || wedged) && ready() && !failing)) return 1000;
+    if(monotonicMillis() < available[slot]) return 1000;
+    if(ready()){
+      // Leave the UI, sessions and logger running throughout cooldown.
+      if(!durable && monotonicMillis() < retryAt) return 1000;
+      quiesce(ioFault ? IOErrors : Stalled);
       return 1; // let storageEvents drain the reason and arm DataStall
     }
-    if(phase != Stopped){
-      if(ready() && rateHint && durable && !failing && !ioFault &&
-         now - lastDurable <= 90000 && now - cleanSince >= cleanInterval){
-        // SHARED_SPI applies this on the next transaction. No need to
-        // discard a dirty half-sector or disturb a healthy logger.
-        cleanSince = now;
-        changeRate(rateHint - 1);
-      }
-      return 1000;
-    }
-    target = rateHint < 2 ? rateHint + 1 : 2;
+    target = rateHint;
+    if(recoveryCause == Unresponsive) target = rateHint < 2 ? rateHint + 1 : 2;
     Boot::rememberRate(target);
     since = now;
     stage = Reset;
@@ -64,6 +69,7 @@ static uint32_t dispatch(serviceBlock*){
   }
   if(stage == Backoff){
     if(now - since < 30000) return 1000;
+    if(monotonicMillis() < available[slot]) return 1000;
     since = now;
     stage = Reset;
     return 1;
@@ -78,6 +84,8 @@ static uint32_t dispatch(serviceBlock*){
       return failed();
     }
     if(SdSlice::over()) return failed();
+    available[slot] = monotonicMillis() + 3600000;
+    slot = (slot + 1) % hourlyLimit;
     phase = Private;
     stage = Selector;
     return 1;
@@ -127,7 +135,6 @@ static uint32_t dispatch(serviceBlock*){
       stage = Publish;
       break;
     case Publish:
-      webUpdateBegin();
       if(!ready() || failing || SdSlice::over()) return failed();
       mounted(target, pgm_read_byte(sdRatesMHz + target));
       LogIO::reset();
@@ -135,12 +142,20 @@ static uint32_t dispatch(serviceBlock*){
       since = now;
       hasSD = true;
       stage = SdMedia::Idle;
+      if(remounts != UINT32_MAX) ++remounts;
+      cooldown = cooldown ? min(1800000u, cooldown * 4) : 30000;
+      retryAt = monotonicMillis() + cooldown;
+      SdSlice::speed = SD_SCK_MHZ(mhz);
+      quiet = false;
+      authPublishLegacy();
+      if(replacement && validConfig) publishConfigFallback(upstream);
+      if(hasSD) webUpdateBegin();
       resumeSDUsers(replacement);
-      changeRate(target);
+      report();
       return 1000;
     default: return failed();
   }
-  if(!ready() || SdSlice::expired || failing) return failed();
+  if(!ready() || SdSlice::over() || failing) return failed();
   phase = Private;
   quiet = false;
   return 1;

@@ -35,6 +35,9 @@ static bool mountSD(){
   // Boot needs the card decision before loading credentials and starting HTTP.
   for(uint8_t rate = SdMedia::rateHint; rate < sizeof sdRatesMHz; ++rate){
     if(mountSDAt(rate)) return true;
+    // Nondecreasing ladder index is the boot ceiling. Even a cardless
+    // boot must not send a later probe back up the failed ladder.
+    if(rate < 2) SdMedia::rateHint = rate + 1;
     delay(100);
   }
 #endif

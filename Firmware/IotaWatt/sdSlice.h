@@ -6,7 +6,7 @@
 namespace SdSlice {
 // Defined by the patched driver: a missing middleware pass fails the link
 // instead of silently restoring multi-second waits.
-#ifdef IOTAWATT_HOST_TEST
+#if defined(IOTAWATT_HOST_TEST) && !defined(IOTA_TEST_SDFAT)
 inline uint32_t speed;
 #else
 extern uint32_t speed;

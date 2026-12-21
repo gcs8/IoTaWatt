@@ -31,8 +31,7 @@ def generate(env, src, text):
     return out
 
 
-def sliced_driver(env, node):
-    src = Path(node.srcnode().get_abspath())
+def driver(env, src):
     text = src.read_text()
 
     def replace(old, new):
@@ -58,10 +57,15 @@ def sliced_driver(env, node):
     }
     // check for timeout""")
     # SHARED_SPI reactivates at each command. Zero during initialization
-    # leaves the library's 400 kHz setting alone. No cache loss on step-up.
+    # leaves the library's 400 kHz setting alone. Never raise a live rate.
     replace("    spiActivate();", """    if (SdSlice::speed) spiSetSckSpeed(SdSlice::speed);
     spiActivate();""")
-    out = generate(env, src, text)
+    return generate(env, src, text)
+
+
+def sliced_driver(env, node):
+    src = Path(node.srcnode().get_abspath())
+    out = driver(env, src)
     return env.Object(str(out), CPPPATH=env["CPPPATH"] + [str(src.parent), env.subst("$PROJECT_SRC_DIR")])
 
 
@@ -75,7 +79,9 @@ if env.get("PIOPLATFORM") == "native":
         src = next(Path(p) / "FatLib/FatPartition.cpp" for p in env["CPPPATH"]
                    if str(p).endswith("ESP8266SdFat/src"))
         out = partition(env, src)
-        env.Append(CPPPATH=[str(out.parent), str(src.parent)])
+        spi = src.parent.parent / "SdCard/SdSpiCard.cpp"
+        driver(env, spi)
+        env.Append(CPPPATH=[str(out.parent), str(src.parent), str(spi.parent)])
 else:
     env.AddBuildMiddleware(sliced_driver, "*/SdSpiCard.cpp")
     env.AddBuildMiddleware(guarded_partition, "*/FatPartition.cpp")

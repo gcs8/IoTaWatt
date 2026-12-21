@@ -83,6 +83,16 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
       if(Current_log.lastKey() < logRecord->UNIXtime && Current_log.fileSize()){
         owner = SdMedia::generation;
+      } else if(pending && Current_log.lastKey() == logRecord->UNIXtime){
+        // Sync landed but its acknowledgement was lost. Reseed from the
+        // disk payload without draining post-snapshot samples or changing
+        // msThen. History and integrations catch up from this same tail.
+        IotaLogRecord landed;
+        if(Current_log.readSerial(&landed, Current_log.lastSerial())) return UTCtime() + 5;
+        *logRecord = landed;
+        logRecord->UNIXtime += Current_log.interval();
+        pending = false;
+        owner = SdMedia::generation;
       }
     }
     if(owner != SdMedia::generation){
