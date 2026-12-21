@@ -77,8 +77,8 @@ export async function discover() {
       // Presence is admin-only. The flag inside says whether a password is set.
       admin ||= Boolean(status.passwords);
     } catch (error) {
-      // Let poll retry discovery rather than caching a transient viewer state.
-      if (error.kind === 'busy') throw error;
+      // Retry busy or dropped requests, but let viewers proceed if access is denied.
+      if (error.kind === 'busy' || error.kind === 'offline') throw error;
     }
   }
   return {info, live, admin, name};

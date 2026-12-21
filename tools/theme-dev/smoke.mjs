@@ -251,6 +251,24 @@ async function boardWiring(browser, folder) {
     });
   });
   console.log('C6 board: legacy grid wiring recovered after config cooldown');
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.clock.install();
+      await page.route(origin + '/status?device&passwords', route => route.abort('connectionreset'), {times: 1});
+      await page.route(origin + '/config.txt', async route => {
+        const config = await (await route.fetch()).json();
+        config.inputs[1].role = 'grid';
+        await route.fulfill({json: config});
+      });
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state').filter({hasText: /Live|Retry/}).waitFor();
+      await page.clock.fastForward(31000);
+      await page.locator('#state.live').waitFor();
+      assert.equal(await page.innerText('#access'), 'Admin');
+      await page.locator('#energy p').filter({hasText: 'Grid mains'}).waitFor();
+    });
+  });
+  console.log('C6 board: Admin and grid wiring recovered after dropped access request');
 }
 
 function verifyMarkers(config, overlay) {
