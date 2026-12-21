@@ -1,0 +1,177 @@
+/api/v1/info big*1 busy*1 fresh*1 locked*1 main-73*1 mains-72*1 restricted*1 single*1 three-direct*1 three-wye*1
+  fixture 200 content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[6*string],"deprecated"~[],"fw"~string,"level"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  native 404 content-type string
+/api/v1/info peers*1
+  fixture 200 content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[8*string],"deprecated"~[],"fw"~string,"level"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  native 404 content-type string
+/api/v1/info no-sd*1
+  fixture 404 content-type string
+  native 503 content-type retry-after string
+/api/v1/info legacy-fw*1
+  match 404 content-type string
+/api/v1/live main-73*121 peers*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[10*[3*number]],"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live restricted*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[12*[3*number]],"out"~[8*null],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live busy*2 locked*1 mains-72*121
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[12*[3*number]],"out"~[8*number],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live big*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[15*[3*number]],"out"~[64*number],"t"~number,"trunc"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live single*1 three-wye*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[5*[3*number]],"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live three-direct*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[7*[3*number]],"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live fresh*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[],"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live no-sd*1
+  fixture 404 content-type string
+  native 503 content-type retry-after string
+/api/v1/live busy*1
+  fixture 503 content-type retry-after string
+  native 404 content-type string
+/api/v1/live legacy-fw*1
+  match 404 content-type string
+/api/v1/live?meta=1 main-73*1 peers*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[10*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[10*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[],"ph_labels"~[2*string],"svc"~string,"ui"~{}},"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 restricted*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[12*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[12*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[8*{"n"~string,"u"~string}],"ph_labels"~[2*string],"svc"~string,"ui"~{}},"out"~[8*null],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 busy*1 locked*1 mains-72*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[12*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[12*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[8*{"n"~string,"u"~string}],"ph_labels"~[2*string],"svc"~string,"ui"~{}},"out"~[8*number],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 big*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[15*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[15*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[64*{"n"~string,"u"~string}],"ph_labels"~[2*string],"svc"~string,"ui"~{}},"out"~[64*number],"t"~number,"trunc"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 single*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[5*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[5*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[],"ph_labels"~[1*string],"svc"~string,"ui"~{}},"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 three-wye*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[5*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[5*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[],"ph_labels"~[3*string],"svc"~string,"ui"~{}},"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 three-direct*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[7*[3*number]],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[7*{"ch"~number,"f"~number,"n"~string,"ph"~string,"ph_src"~string,"role"~string,"t"~string,"vc"~number}],"name"~string,"out"~[],"ph_labels"~[3*string],"svc"~string,"ui"~{}},"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 fresh*1
+  fixture 200 content-type {"cfg"~string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[],"meta"~{"build"~string,"fw"~string,"id"~string,"in"~[],"name"~string,"out"~[],"ph_labels"~[],"svc"~null,"ui"~{}},"out"~[],"t"~number,"up"~number,"v"~number}
+  native 404 content-type string
+/api/v1/live?meta=1 no-sd*1
+  fixture 404 content-type string
+  native 503 content-type retry-after string
+/api/v1/live?meta=1 legacy-fw*1
+  match 404 content-type string
+/api/v1/peers peers*1
+  fixture 200 content-type {"peers"~[5*{"host"~string,"kind"~string,"name"~string,"state"~string}]}
+  native 404 content-type string
+/api/v1/peers no-sd*1
+  fixture 404 content-type string
+  native 503 content-type retry-after string
+/api/v1/peers legacy-fw*1
+  match 404 content-type string
+/api/v1/summary peers*1
+  fixture 200 content-type {"V"~{"A"~number},"fw"~string,"hz"~number,"id"~string,"name"~string,"phW"~{},"product"~string,"svc"~string,"t"~number,"v"~number}
+  native 404 content-type string
+/api/v1/summary no-sd*1
+  fixture 404 content-type string
+  native 503 content-type retry-after string
+/api/v1/summary legacy-fw*1
+  match 404 content-type string
+/config.txt fresh*1
+  fixture 404 content-type string
+  native 503 content-type string
+/config.txt single*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[1*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"role"~string,"turns"~number,"type"~string},3*{"cal"~number,"channel"~number,"model"~string,"name"~string,"turns"~number,"type"~string}],"outputs"~[],"timezone"~string,"update"~string}
+/config.txt main-73*1 peers*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[2*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"influxdb"~{"begdate"~number,"bulksend"~number,"database"~string,"outputs"~[32*{"name"~string,"script"~string,"units"~string}],"postInterval"~number,"pwd"~string,"revision"~number,"stop"~bool,"tagset"~[],"type"~string,"url"~string,"user"~string},"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"phase_tag"~string,"type"~string},1*{"cal"~number,"channel"~number,"double"~bool,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},4*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},5*null],"outputs"~[],"timezone"~string,"update"~string}
+/config.txt busy*1 locked*1 mains-72*1 restricted*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[2*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"influxdb"~{"begdate"~number,"bulksend"~number,"database"~string,"outputs"~[37*{"name"~string,"script"~string,"units"~string}],"postInterval"~number,"pwd"~string,"revision"~number,"stop"~bool,"tagset"~[],"type"~string,"url"~string,"user"~string},"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"phase_tag"~string,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"phase_tag"~string,"role"~string,"turns"~number,"type"~string},1*{"cal"~string,"channel"~number,"model"~string,"name"~string,"phase"~number,"phase_tag"~string,"reverse"~bool,"role"~string,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},1*null,1*{"cal"~number,"channel"~number,"double"~bool,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},3*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},2*null],"outputs"~[8*{"name"~string,"script"~string,"units"~string}],"timezone"~string,"update"~string}
+/config.txt big*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[2*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"type"~string},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"role"~string,"turns"~number,"type"~string},12*{"cal"~number,"channel"~number,"model"~string,"name"~string,"turns"~number,"type"~string}],"outputs"~[64*{"name"~string,"script"~string,"units"~string}],"padding"~string,"timezone"~string,"update"~string}
+/config.txt three-wye*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[3*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"type"~string},3*{"cal"~number,"channel"~number,"model"~string,"name"~string,"role"~string,"turns"~number,"type"~string,"vchan"~number,"vphase"~number},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"role"~string,"turns"~number,"type"~string,"vchan"~number,"vmult"~number,"vphase"~number}],"outputs"~[],"timezone"~string,"update"~string}
+/config.txt three-direct*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"phase_labels"~[3*string],"service"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"type"~string},3*{"cal"~number,"channel"~number,"model"~string,"name"~string,"role"~string,"turns"~number,"type"~string,"vchan"~number,"vphase"~number},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase_tag"~string,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"role"~string,"turns"~number,"type"~string,"vchan"~number,"vmult"~number,"vphase"~number}],"outputs"~[],"timezone"~string,"update"~string}
+/config.txt legacy-fw*1
+  match 200 content-type x-configsha256 {"device"~{"burden"~[15*number],"channels"~string,"name"~string,"version"~number},"dstrule"~{"adj"~number,"begin"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"end"~{"instance"~number,"month"~number,"time"~number,"weekday"~number},"utc"~bool},"format"~number,"influxdb"~{"begdate"~number,"bulksend"~number,"database"~string,"outputs"~[37*{"name"~string,"script"~string,"units"~string}],"postInterval"~number,"pwd"~string,"revision"~number,"stop"~bool,"tagset"~[],"type"~string,"url"~string,"user"~string},"inputs"~[1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},1*{"cal"~string,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},1*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},1*null,1*{"cal"~number,"channel"~number,"double"~bool,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},3*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"reverse"~bool,"turns"~number,"type"~string},2*{"cal"~number,"channel"~number,"model"~string,"name"~string,"phase"~number,"turns"~number,"type"~string},2*null],"outputs"~[8*{"name"~string,"script"~string,"units"~string}],"timezone"~string,"update"~string}
+/config.txt locked*1
+  match 401 content-type www-authenticate string
+/feed/list.json restricted*1
+  match 503 content-type retry-after string
+/query?select=[time.utc.unix,Channel_1.watts]&begin=s-10m&end=s&group=5s&header=yes&limit=300 big*1 single*1 three-direct*1 three-wye*1
+  match 200 content-type {"data"~[120*[2*number]],"labels"~[2*string],"range"~[2*number]}
+/query?select=[time.utc.unix,Clothes_Dryer.watts]&begin=s-10m&end=s&group=5s&header=yes&limit=300 main-73*1 peers*1
+  match 200 content-type {"data"~[120*[2*number]],"labels"~[2*string],"range"~[2*number]}
+/query?select=[time.utc.unix,Main_Phase_1.watts]&begin=s-10m&end=s&group=5s&header=yes&limit=300 restricted*1
+  fixture 200 content-type {"data"~[120*[2*number]],"labels"~[2*string],"range"~[2*number]}
+  native 503 content-type retry-after string
+/query?select=[time.utc.unix,Main_Phase_1.watts]&begin=s-10m&end=s&group=5s&header=yes&limit=300 busy*1 legacy-fw*1 locked*1 mains-72*1
+  match 200 content-type {"data"~[120*[2*number]],"labels"~[2*string],"range"~[2*number]}
+/query?show=series main-73*1 peers*1
+  match 200 content-type {"series"~[10*{"name"~string,"unit"~string}]}
+/query?show=series busy*1 legacy-fw*1 locked*1 mains-72*1 restricted*1
+  match 200 content-type {"series"~[20*{"name"~string,"unit"~string}]}
+/query?show=series single*1 three-wye*1
+  match 200 content-type {"series"~[5*{"name"~string,"unit"~string}]}
+/query?show=series three-direct*1
+  match 200 content-type {"series"~[7*{"name"~string,"unit"~string}]}
+/query?show=series big*1
+  match 200 content-type {"series"~[79*{"name"~string,"unit"~string}]}
+/query?show=series fresh*1
+  match 200 content-type {"series"~[]}
+/recovery/login locked*1
+  match 401 content-type www-authenticate string
+/status?datalogs no-sd*1
+  fixture 200 content-type {"datalogs"~[2*{"firstkey"~number,"id"~string,"interval"~number,"lastkey"~number,"size"~number}]}
+  native 200 content-type {"datalogs"~[2*{"firstkey"~number,"id"~string,"interval"~number,"lastkey"~number,"size"~number}],"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number}}
+/status?datalogs big*1 busy*1 fresh*1 legacy-fw*1 locked*1 main-73*1 mains-72*1 peers*1 restricted*1 single*1 three-direct*1 three-wye*1
+  match 200 content-type {"datalogs"~[2*{"firstkey"~number,"id"~string,"interval"~number,"lastkey"~number,"size"~number}]}
+/status?device no-sd*1
+  fixture 200 content-type {"device"~{"allowdst"~bool,"name"~string,"timediff"~number,"update"~string}}
+  native 200 content-type {"device"~{"allowdst"~bool,"name"~string,"timediff"~number,"update"~string},"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number}}
+/status?device big*1 busy*1 fresh*1 legacy-fw*1 locked*1 main-73*1 mains-72*1 peers*1 restricted*1 single*1 three-direct*1 three-wye*1
+  match 200 content-type {"device"~{"allowdst"~bool,"name"~string,"timediff"~number,"update"~string}}
+/status?inputs&outputs restricted*1
+  fixture 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},11*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[8*{"name"~string,"units"~string,"value"~null}]}
+  native 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},11*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[8*{"name"~string,"units"~string,"value"~number}]}
+/status?inputs&outputs no-sd*1
+  fixture 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},11*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[8*{"name"~string,"units"~string,"value"~number}]}
+  native 200 content-type {"inputs"~[],"outputs"~[],"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number}}
+/status?inputs&outputs busy*1 legacy-fw*1 locked*1 mains-72*1
+  match 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},11*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[8*{"name"~string,"units"~string,"value"~number}]}
+/status?inputs&outputs big*1
+  match 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},14*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[64*{"name"~string,"units"~string,"value"~number}]}
+/status?inputs&outputs three-direct*1
+  match 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},3*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number},2*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},1*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[]}
+/status?inputs&outputs single*1 three-wye*1
+  match 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},4*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[]}
+/status?inputs&outputs main-73*1 peers*1
+  match 200 content-type {"inputs"~[1*{"Hz"~number,"Vrms"~number,"channel"~number,"phase"~number},9*{"Pf"~number,"Watts"~string,"channel"~number,"lastphase"~number,"phase"~number}],"outputs"~[]}
+/status?inputs&outputs fresh*1
+  match 200 content-type {"inputs"~[],"outputs"~[]}
+/status?passwords no-sd*1
+  fixture 200 content-type {"passwords"~{"admin"~bool,"localAccess"~bool,"user"~bool}}
+  native 200 content-type {"passwords"~{"admin"~bool},"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number}}
+/status?passwords big*1 busy*1 fresh*1 legacy-fw*1 locked*1 main-73*1 mains-72*1 peers*1 restricted*1 single*1 three-direct*1 three-wye*1
+  fixture 200 content-type {"passwords"~{"admin"~bool,"localAccess"~bool,"user"~bool}}
+  native 200 content-type {"passwords"~{"admin"~bool}}
+/status?stats restricted*1
+  fixture 200 content-type {"stats"~{"chanrate"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"lowbat"~bool,"runseconds"~number,"stack"~number,"starttime"~number,"version"~string}}
+  native 200 content-type {"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"previous_boot"~{"min_block"~number,"min_heap"~number,"prior_trace"~number,"reset_reason"~number,"restart_tag"~number,"uptime_ms"~number},"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number},"update_mode"~string}
+/status?stats big*1 busy*1 fresh*1 legacy-fw*1 locked*1 main-73*1 mains-72*1 no-sd*1 peers*1 single*1 three-direct*1 three-wye*1
+  fixture 200 content-type {"stats"~{"chanrate"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"lowbat"~bool,"runseconds"~number,"stack"~number,"starttime"~number,"version"~string}}
+  native 200 content-type {"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number},"update_mode"~string}
+/status?wifi no-sd*1
+  fixture 200 content-type {"wifi"~{"IP"~string,"RSSI"~number,"SSID"~string,"channel"~number,"connecttime"~number,"mac"~string}}
+  native 200 content-type {"stats"~{"build"~string,"chanrate"~number,"cpu_mhz"~number,"crash_streak"~number,"currenttime"~number,"cyclerate"~number,"frequency"~number,"last_durable_key"~number,"log_age_s"~null,"log_ahead"~bool,"log_failed"~bool,"log_pending"~bool,"log_stalled"~bool,"log_write_errors"~number,"lowbat"~bool,"max_loop_gap_ms"~number,"min_block"~number,"min_heap"~number,"ntp_synced"~bool,"pressure_degraded"~number,"prior_trace"~number,"product"~string,"reset_reason"~number,"restart_tag"~number,"rtc_lowbat"~bool,"rtc_ok"~bool,"runseconds"~number,"safe_mode"~bool,"sample_attempts"~number,"sample_skips"~number,"sampling_duty"~number,"sd_cid_failures_total"~number,"sd_io_errors"~{"close"~number,"open"~number,"read"~number,"rename"~number,"seek"~number,"sync"~number,"write"~number},"sd_last_failed_op"~string,"sd_mhz"~number,"sd_ok"~bool,"sd_readonly"~bool,"sd_recovery"~number,"sd_remounts_total"~number,"spi_skips"~number,"stack"~number,"starttime"~number,"storage_state"~number,"syslog_dropped"~number,"syslog_sent"~number,"tier"~number,"time_conflict"~bool,"time_source"~string,"time_step"~null,"time_valid"~bool,"uptime_ms"~number,"version"~string,"wifi_restarts"~number}}
+/status?wifi big*1 busy*1 fresh*1 legacy-fw*1 locked*1 main-73*1 mains-72*1 peers*1 restricted*1 single*1 three-direct*1 three-wye*1
+  fixture 200 content-type {"wifi"~{"IP"~string,"RSSI"~number,"SSID"~string,"channel"~number,"connecttime"~number,"mac"~string}}
+  native 200 content-type {"wifi"~{"IP"~string,"RSSI"~number,"SSID"~string,"channel"~number,"connecttime"~number,"mac"~string,"setupIP"~string}}
+/tables.txt main-73*1 mains-72*1
+  match 200 content-type {"CT"~[1*{"model"~string,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[11*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[5*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[3*number],"p60"~[3*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[7*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[5*number],"p60"~[3*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[11*number],"p60"~[11*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[13*number],"p60"~[13*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[11*number],"p60"~[11*number],"phase"~number,"turns"~number,"type"~string},2*{"mfg"~string,"model"~string,"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[3*number],"p60"~[3*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[9*number],"p60"~[13*number],"phase"~number,"turns"~number,"type"~string},2*{"mfg"~string,"model"~string,"p50"~[7*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},3*{"mfg"~string,"model"~string,"p50"~[7*number],"p60"~[7*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[3*number],"p60"~[1*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[5*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[7*number],"p60"~[5*number],"phase"~number,"turns"~number,"type"~string},3*{"mfg"~string,"model"~string,"phase"~number,"turns"~number,"type"~string},1*{"model"~string,"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[3*number],"p60"~[3*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[5*number],"p60"~[3*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[11*number],"p60"~[11*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[11*number],"p60"~[9*number],"phase"~number,"turns"~number,"type"~string},1*{"mfg"~string,"model"~string,"p50"~[13*number],"p60"~[9*number],"phase"~number,"turns"~number,"type"~string},3*{"mfg"~string,"model"~string,"phase"~number,"turns"~number,"type"~string},2*{"cal"~number,"mfg"~string,"model"~string,"phase"~number,"type"~string}],"VT"~[1*{"cal"~number,"model"~string,"p60"~[1*number],"phase"~number},1*{"cal"~number,"mfg"~string,"model"~string,"p60"~[1*number],"phase"~number},1*{"cal"~number,"model"~string,"p50"~[1*number],"p60"~[1*number]},1*{"cal"~number,"model"~string,"p50"~[1*number]},2*{"cal"~number,"model"~string,"p60"~[1*number],"phase"~number},1*{"cal"~number,"mfg"~string,"model"~string,"p50"~[1*number],"phase"~number},2*{"cal"~number,"mfg"~string,"model"~string,"p50"~[1*number]},2*{"cal"~number,"model"~string,"p50"~[1*number],"p60"~[1*number]},1*{"cal"~number,"model"~string,"p60"~[1*number]},1*{"cal"~number,"model"~string,"p50"~[1*number]},6*{"cal"~number,"model"~string,"p60"~[1*number]},2*{"cal"~number,"model"~string,"phase"~number,"type"~string}],"version"~string}

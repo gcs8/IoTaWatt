@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import posixpath
@@ -80,10 +81,22 @@ def manifest(path, folder):
     return data
 
 
-# Retain strings while removing comments, so a quoted //host is not a comment.
-COMMENTS = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|/\*.*?\*/|<!--.*?-->""", re.S)
+class Markup(HTMLParser):
+    """Only actual HTML comments may hide text, not JS/CSS delimiters."""
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        self.parts.append(self.get_starttag_text())
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+BLOCK_COMMENTS = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|/\*.*?\*/""", re.S)
 BLOCK = re.compile(r"""(?ix)
-    https?\s*:// | //(?=[a-z0-9_\[]) | (?:fetch|import)\s*\(\s*['"`]https?:
+    https?\s*: | //(?=[a-z0-9_\[])
     | new\s+WebSocket\s*\( | \b(?:eval|Function)\s*\( | document\s*\.\s*write
     | \b(?:setTimeout|setInterval)\s*\(\s*['"`] | <meta\b[^>]*\bhttp-equiv\s*=\s*['"]?\s*refresh\b
     | navigator\s*\.\s*sendBeacon | <script\b(?![^>]*\ssrc\s*=\s*['"]?[^\s'">])
@@ -97,18 +110,26 @@ def lint(name, content, recovery=False):
                       '.jpg': b'\xff\xd8', '.ico': b'\0\0\1\0'}
         require(content.startswith(signatures[Path(name).suffix]), 'invalid binary asset')
         return
-    text = html.unescape(content.decode())
+    text = content.decode()
     if name.endswith(('.js', '.mjs')):
-        # A regex literal can look like the start of a block comment. Check
-        # before stripping too, ignoring only standalone comment lines.
-        text = re.sub(r'(?m)^[ \t]*//[^\r\n\u2028\u2029]*', '', text)
-        text = re.sub(r'\A\s*/\*.*?\*/', '', text, flags=re.S)
-    else:
-        text = COMMENTS.sub(lambda m: m[1] or '', text)
-    text = text.replace('http://${peer}/api/v1/summary', '')
+        # Only remove the comment prologue. Once code starts, // can
+        # occur inside a multiline template and /* inside a regex.
+        text = re.sub(r'\A(?:\s*(?://[^\r\n\u2028\u2029]*|/\*.*?\*/))+', '', text, flags=re.S)
+    elif name.endswith(('.htm', '.html', '.svg')):
+        markup = Markup()
+        markup.feed(text)
+        markup.close()
+        text = '\n'.join(markup.parts)
+    elif name.endswith('.css'):
+        text = BLOCK_COMMENTS.sub(lambda m: m[1] or '', text)
+    text = html.unescape(text).replace('http://${peer}/api/v1/summary', '')
     if recovery:
         text = text.replace('https://gcs8.github.io/IoTaWatt/themes/catalog.json', '')
-    for source in (text, COMMENTS.sub(lambda m: m[1] or '', text)):
+    sources = [text]
+    if name.endswith(('.js', '.mjs')):
+        # Also catch calls split by block comments, e.g. eval/**/(...).
+        sources.append(BLOCK_COMMENTS.sub(lambda m: m[1] or '', text))
+    for source in sources:
         require(not BLOCK.search(source.replace(r'\/', '/')),
                 'C4: external URL, unsafe code or excluded route')
 

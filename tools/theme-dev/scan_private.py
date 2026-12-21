@@ -32,13 +32,15 @@ FIELDS = {
 KINDS = {name: kind for kind, names in FIELDS.items() for name in names.split()}
 CREDENTIAL = r'(?:token|key|pass|passwd|password|secret|auth)'
 # Match the suffix directly, without repeatedly consuming long key prefixes.
-FIELD_NAME = r'(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
+FIELD_NAME = r'(?<![\w-])(?:cacheKey|hasPassword)|(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
 FIELD = re.compile(r"""(?ix)(""" + FIELD_NAME + r""")\b['"]?\s*[:=]\s*
                     (?:"([^"\n]*)"|'([^'\n]*)'|([^\s,;}&\]]+))""")
 UPLOAD = re.compile(r'(?i)\b(?:influx\w*|uploaders?|emoncms|pvoutput)\b')
 
 
 def forbidden(name, value, uploader):
+    if name == 'cacheKey' or (name == 'hasPassword' and type(value) is bool):
+        return
     kind = KINDS.get(name.lower())
     if re.search(CREDENTIAL + r'\Z', name, re.I):
         kind = 'credential'
@@ -63,6 +65,11 @@ def matches(text):
         if not match[0].lower().startswith('02005e'):
             yield 'mac', match[0]
     for match in IPV6.finditer(text):
+        # A selector like a::before is not a partial address. Only
+        # disregard complete pseudo-element names, never a bare ::hex.
+        if re.match(r'(?i)(?:[a-f0-9]{1,4})?::(?:before|after|backdrop|cue|first-letter|first-line)\b',
+                    text[match.start():match.end() + 16]):
+            continue
         try:
             address = ipaddress.IPv6Address(match[0].rstrip('.'))
         except ValueError:
@@ -115,6 +122,8 @@ def lines(text):
             yield number, kind, value
         for m in FIELD.finditer(line):
             value = next(v for v in m.groups()[1:] if v is not None)
+            if m[1] == 'hasPassword' and m[4] in ('true', 'false'):
+                continue
             kind = forbidden(m[1], value, context)
             if kind:
                 yield number, kind, value
