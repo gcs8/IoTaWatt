@@ -1757,6 +1757,20 @@ public:
   }
 };
 
+// Fixed labels shared with /status. Never expose filenames or raw errors.
+static auto logOpName(uint8_t op){
+  switch(op){
+    case LogIO::Open:   return F("open");
+    case LogIO::Seek:   return F("seek");
+    case LogIO::Read:   return F("read");
+    case LogIO::Write:  return F("write");
+    case LogIO::Sync:   return F("sync");
+    case LogIO::Close:  return F("close");
+    case LogIO::Rename: return F("rename");
+    default:            return F("none");
+  }
+}
+
 static void handleMetrics(){
   if(hasSD && metricsAccess() != MetricsAccess::User && metricsAccess() != MetricsAccess::Open)
     return server.send(404, txtPlain_P, F("Not found"));
@@ -1814,6 +1828,13 @@ static void handleMetrics(){
   METRIC_ROWS(EMIT)
 #undef EMIT
 #undef METRIC_ROWS
+  out.family(PSTR("sd_io_errors_total"), PSTR("Failed log file operations since boot."), true);
+  for(uint8_t op = 0; op < LogIO::None; ++op){
+    out.labels(PSTR("{operation=")); out.scalar(logOpName(op)); out.write('}');
+    out.value(uint64_t(LogIO::errors[op]));
+  }
+  out.family(PSTR("sd_last_failed_op"), PSTR("Last failed log file operation since boot."));
+  out.labels(PSTR("{operation=")); out.scalar(logOpName(LogIO::last)); out.flash(PSTR("} 1\n"));
   out.family(PSTR("time_source"), PSTR("Clock source."));
   out.labels(PSTR("{source=")); out.scalar(timeSourceName(timeStatus().source)); out.flash(PSTR("} 1\n"));
   out.logs(PSTR("datalog_firstkey_seconds"), PSTR("First Unix time."), Current_log.firstKey(), History_log.firstKey());
@@ -1939,6 +1960,10 @@ void handleStatus(){
     const auto health = logHealth();
     out.field(F("log_stalled"), health.stalled);
     out.field(F("log_write_errors"), health.writeErrors);
+    out.field(F("sd_last_failed_op"), logOpName(LogIO::last));
+    out.object(F("sd_io_errors"));
+    for(uint8_t op = 0; op < LogIO::None; ++op) out.field(logOpName(op), LogIO::errors[op]);
+    out.close('}');
     out.field(F("last_durable_key"), health.durableKey);
     out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);

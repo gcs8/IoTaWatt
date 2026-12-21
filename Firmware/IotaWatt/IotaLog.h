@@ -13,6 +13,22 @@
 
 #define IOTALOG_PREFORMAT_RECORDS 24
 
+// Boot-local, shared by all logs. Count failed file operations where they
+// happen. Count failed retries separately, but not callers propagating errors.
+namespace LogIO {
+  enum Op : uint8_t { Open, Seek, Read, Write, Sync, Close, Rename, None };
+  inline uint32_t errors[None] = {};
+  inline Op last = None;
+
+  inline bool check(Op op, bool ok){
+    if(!ok){
+      last = op;
+      if(errors[op] != UINT32_MAX) ++errors[op];
+    }
+    return ok;
+  }
+}
+
 /*******************************************************************************************************
 ********************************************************************************************************
 Class IotaLog
@@ -90,7 +106,7 @@ class IotaLog
     static bool syncAll(){
       bool ok = true;
       for(auto p = _logs; p; p = p->_next){
-        if(p->IotaFile && !p->IotaFile.sync()) ok = false;
+        if(p->IotaFile && !LogIO::check(LogIO::Sync, p->IotaFile.sync())) ok = false;
       }
       return ok;
     }

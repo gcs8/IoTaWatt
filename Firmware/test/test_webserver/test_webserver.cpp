@@ -125,6 +125,75 @@ static bool validMetrics(const std::string& body){
   return !needSample && !series.empty() && body.back() == '\n';
 }
 
+static void test_log_operation_failures(){
+  auto stats = [](){
+    request({{"stats", "yes"}}); handleStatus();
+    return lastJson();
+  };
+  auto initial = stats();
+  TEST_ASSERT_TRUE(initial["stats"]["sd_last_failed_op"] == "none");
+  TEST_ASSERT_TRUE(initial["stats"]["sd_io_errors"]["open"] == 0);
+
+  const char* path = "/fault.log";
+  IotaLog probe(256, 5, 1, 0);
+  SD.failCreate = true;
+  int rc = probe.begin(path);
+  SD.failCreate = false;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, rc);
+  TEST_ASSERT_EQUAL(IotaLog::OK, probe.begin(path));
+  auto disk = SD.data(path);
+  IotaLogRecord rec;
+  rec.UNIXtime = T0;
+  hostSDSpace = 12;
+  rc = probe.write(&rec);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, rc);
+  TEST_ASSERT_EQUAL(IotaLog::OK, probe.write(&rec));
+  TEST_ASSERT_EQUAL(IotaLog::OUT_OF_RANGE, probe.write(&rec));
+  TEST_ASSERT_TRUE(stats()["stats"]["sd_last_failed_op"] == "write");
+  disk->failSeek = true;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.readSerial(&rec, 0));
+  disk->failSeek = false;
+  disk->shortRead = true;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.readSerial(&rec, 0));
+  disk->shortRead = false;
+  TEST_ASSERT_EQUAL(IotaLog::OK, probe.readSerial(&rec, 0));
+  TEST_ASSERT_TRUE(stats()["stats"]["sd_last_failed_op"] == "read");
+
+  rec.UNIXtime += 5;
+  disk->failSync = true;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.write(&rec));
+  TEST_ASSERT_FALSE(IotaLog::syncAll());
+  disk->failSync = false;
+  TEST_ASSERT_TRUE(IotaLog::syncAll());
+  auto status = stats();
+  auto counts = status["stats"]["sd_io_errors"].as<JsonObject>();
+  TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "sync");
+  TEST_ASSERT_TRUE(status["stats"]["log_write_errors"].is<uint32_t>());
+  TEST_ASSERT_TRUE(status["stats"]["sd_ok"].is<bool>() && status["stats"]["log_failed"].is<bool>());
+  for(auto op : {"open", "seek", "read", "write"}) TEST_ASSERT_TRUE_MESSAGE(counts[op] == 1, op);
+  TEST_ASSERT_TRUE(counts["sync"] == 2 && counts["rename"] == 0);
+  metricsAccess() = MetricsAccess::Open;
+  request({}); handleMetrics();
+  metricsAccess() = MetricsAccess::Off;
+  TEST_ASSERT_TRUE(validMetrics(server.content));
+  TEST_ASSERT_TRUE(server.content.find("# TYPE steadfast_sd_io_errors_total counter\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_io_errors_total{operation=\"sync\"} 2\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_last_failed_op{operation=\"sync\"} 1\n") != std::string::npos);
+
+  disk->failSync = true;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.end());
+  SD.failRename = true;
+  bool moved = IotaLog::quarantine(path, "/fault.saved");
+  SD.failRename = false;
+  TEST_ASSERT_FALSE(moved);
+  TEST_ASSERT_TRUE(SD.remove(path));
+  status = stats();
+  TEST_ASSERT_TRUE(status["stats"]["sd_io_errors"]["close"] == 1);
+  TEST_ASSERT_TRUE(status["stats"]["sd_io_errors"]["rename"] == 1);
+  TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "rename");
+}
+
 static void test_metrics_slow_reader(){
   webGuard = {};
   metricsAccess() = MetricsAccess::Open;
@@ -2881,6 +2950,7 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
+  RUN_TEST(test_log_operation_failures);
   RUN_TEST(test_metrics_slow_reader);
   RUN_TEST(test_metrics_stream_and_access);
   RUN_TEST(test_status_stream_matches_arduinojson);
