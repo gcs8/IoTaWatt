@@ -80,3 +80,31 @@ class SectorCallers(unittest.TestCase):
         table = struct.pack('<3I', 0x40201000, 0x40201010, 0x40201000)
         loads = [(0x40201004, table)]
         self.assertEqual(gate.sector_callers('fw', dis, loads, {'switcher': props})[WRITE], {'bypass'})
+
+    def test_valid_opcode_on_two_padding_bytes(self):
+        # #121: orbc swallows the first byte of l32i. The resulting l32r
+        # really does point to the raw prepare literal, but starts in addi.
+        prepare = '_ZN7FsCache7prepareEjh'
+        dis = f'''40253a74 <append>:
+40253f6d:\t05c256\tbnez\ta2, 40253fcd <append+0x559>
+40253fc8:\t001706\tj\t40254028 <append+0x5b4>
+40253fcb:\t320000\torbc\tb0, b0, b0
+40253fce:\t220921\tl32r\ta2, 4021c7f4
+40253fd1:\t221ac1\tl32r\ta12, 4021c83c
+40253fd4:\t320261\tl32r\ta6, 402207dc
+402427e0 <{prepare}>:
+'''
+        aligned = '''40253fcd:\t092132\tl32i\ta3, a1, 36
+40253fd0:\t1ac122\taddi\ta2, a1, 26
+40253fd3:\t026122\ts32i\ta2, a1, 8
+'''
+        loads = [(0x4021c83c, struct.pack('<I', 0x402427e0))]
+        with patch.object(gate.subprocess, 'check_output', return_value=aligned):
+            self.assertEqual(gate.sector_callers('fw', dis, loads, {})[prepare], set())
+            # Neither a legal opcode nor zero bytes alone justify dismissal.
+            back_edge = '40253fe0:\tfffb46\tj\t40253fd1 <append+0x55d>\n'
+            for uncertain in (dis.replace('320000', '320100'), dis.replace('40253fcd', '40253fd1'),
+                              dis.replace('40254028', '40253fcb'), dis.replace('40254028', '40253fcc'),
+                              dis.replace('40253fc8:', '40253fc7:'),
+                              dis.replace('402427e0 <', back_edge + '402427e0 <')):
+                self.assertEqual(gate.sector_callers('fw', uncertain, loads, {})[prepare], {'append'})
