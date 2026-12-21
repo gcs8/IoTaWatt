@@ -5,7 +5,7 @@ runs them and talks to the Theme API. This tree is for development. It does
 not change the UI on a device.
 
 Start with the [zero-build example](_template/README.md), read the
-[author contract](../Docs/themes.rst) and [browser policy](theme-architecture.md), or browse the
+[author contract](../Docs/themes.rst), or browse the
 [offline scenarios](_fixtures/SCHEMA.md). From the repository root:
 
 ```sh

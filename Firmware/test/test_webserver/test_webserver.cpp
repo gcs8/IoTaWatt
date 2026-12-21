@@ -1949,6 +1949,18 @@ static void test_theme_preference(){
   }
 }
 
+static void test_theme_head_does_not_set_cookie(){
+  SD.reset();
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "", {{"theme", "board"}}));
+  TEST_ASSERT_TRUE(server.sentHeaders.count("Set-Cookie"));
+
+  request({{"theme", "board"}}); server._uri = "/"; server._method = HTTP_HEAD;
+  webGuard = WebGuard();
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
+}
+
 static void assertClassic(int status){
   TEST_ASSERT_EQUAL_INT(200, status);
   const auto& body = server.responses.at(0).body;
@@ -3714,6 +3726,7 @@ int main(int, char**){
   RUN_TEST(test_theme_passive_documents);
   RUN_TEST(test_theme_head);
   RUN_TEST(test_theme_preference);
+  RUN_TEST(test_theme_head_does_not_set_cookie);
   RUN_TEST(test_theme_entry);
   RUN_TEST(test_theme_fallback);
   RUN_TEST(test_theme_install_checks);
