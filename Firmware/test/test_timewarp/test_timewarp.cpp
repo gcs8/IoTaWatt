@@ -338,6 +338,46 @@ static void test_capped_open_recovers(){
   });
 }
 
+static void test_next_visit_rechecks_card(){
+  isolated([]{
+    HostSdCard card;
+    SdMedia::phase = SdMedia::Offline;
+    SDFS.onBegin = [](SDFSConfig){ return true; };
+    TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+    SdMedia::Fat f;
+    uint8_t block[512]{};
+    TEST_ASSERT_TRUE(f.open("/probe", O_CREAT | O_RDWR));
+    TEST_ASSERT_EQUAL(512, f.write(block,sizeof block));
+    TEST_ASSERT_TRUE(f.seekSet(0));
+    loop();
+    TEST_ASSERT_EQUAL(512, f.read(block,sizeof block));
+    TEST_ASSERT_TRUE(f.seekSet(0));
+    card.failCID = true;
+    const auto before = card.cidReads;
+    loop();
+    TEST_ASSERT_EQUAL(-1, f.read(block,sizeof block));
+    TEST_ASSERT_EQUAL(before+1, card.cidReads);
+    advance(30001);
+    TEST_ASSERT_FALSE(SdMedia::check(&card));
+    TEST_ASSERT_TRUE(hasSD); // idle time between isolated misses is not an outage
+  });
+}
+
+static void test_mount_fallback_diagnostic(){
+  isolated([]{
+    HostSdCard card;
+    SdMedia::phase = SdMedia::Offline;
+    SDFS.onBegin = [](SDFSConfig){ return true; };
+    card.failCID = true;
+    TEST_ASSERT_FALSE(SdMedia::begin());
+    card.failCID = false;
+    TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+    hostLog.clear();
+    loop();
+    TEST_ASSERT_TRUE(hostLog.empty());
+  });
+}
+
 static void test_cid_outage(){
   isolated([]{
     HostSdCard card;
@@ -368,7 +408,8 @@ static void test_cid_outage(){
     TEST_ASSERT_FALSE(SdMedia::check(&card));
     TEST_ASSERT_FALSE(hasSD);
     loop(); loop();
-    TEST_ASSERT_EQUAL(2,hostLog.size());
+    TEST_ASSERT_EQUAL(3,hostLog.size()); // failed mount, first miss, quiesce
+    TEST_ASSERT_EQUAL(7,SdMedia::cidFailures);
     TEST_ASSERT_NOT_EQUAL(std::string::npos,hostLog.back().find("CMD10"));
   });
 }
@@ -593,6 +634,8 @@ int main(){
   RUN_TEST(test_stalled_visit);
   RUN_TEST(test_late_dispatch);
   RUN_TEST(test_history_seed_retry);
+  RUN_TEST(test_next_visit_rechecks_card);
+  RUN_TEST(test_mount_fallback_diagnostic);
   RUN_TEST(test_cid_outage);
   RUN_TEST(test_boot_quiesce_recovery);
   RUN_TEST(test_read_only_at_start);

@@ -11,6 +11,7 @@ from elftools.elf.elffile import ELFFile
 home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
 nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
 markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
+           b"lab_cmd10_last\0", b"lab_cmd10_max\0", b"lab_visit_max_us\0",
            b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0", b"dnsset\0", b"dnsrestore\0",
            b"lab_dns_override\0", b"lab_dns_remaining_s\0", b"lab_dns_interrupted\0")
 symbols = ("Lab::", "Lab::dnsPoll()", "handleLabCommand")

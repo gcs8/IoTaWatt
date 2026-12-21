@@ -636,6 +636,27 @@ static void test_no_card_at_boot(){
   TEST_ASSERT_EQUAL_UINT(2, hostLog.size());
 }
 
+static void test_live_auth_remount(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  uint8_t older[sizeof hostMirror];
+  memcpy(older,hostMirror,sizeof older);
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).save(payload(1).c_str()));
+  authChallenge();
+  TEST_ASSERT_TRUE(authSessions);
+  authRetryAfterMount(true); // healthy, not scheduled for retry
+  TEST_ASSERT_NULL(authSessions);
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL_UINT(3,AuthMirror::Pair().generation());
+  SD.reset(); SD.mkdir("/iotawatt"); putSlot(A,7); putSlot(B,7);
+  authRetryAfterMount(true);
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::Flash,authSource);
+  memcpy(hostMirror,older,sizeof older); // both sources older than authSeen
+  authNoCard();
+  authRetryAfterMount(true);
+  TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+}
+
 static void test_mirror_reconcile(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds());
   uint8_t saved[sizeof hostMirror];
@@ -1065,6 +1086,7 @@ int main(int, char**){
   RUN_TEST(test_console_clear_without_card);
   RUN_TEST(test_no_card_at_boot);
   RUN_TEST(test_power_cuts);
+  RUN_TEST(test_live_auth_remount);
   RUN_TEST(test_mirror_reconcile);
   RUN_TEST(test_flash_cuts_without_sd);
   RUN_TEST(test_newer_card_oom);

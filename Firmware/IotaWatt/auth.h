@@ -49,7 +49,7 @@ void  getNonce(uint8_t* nonce);
 String calcH1(const char* username, const char* realm, const char* password);
 bool authSavePwds(bool* mirrorFailed = nullptr);
 void authLoadPwds();
-void authRetryAfterMount();          // retry pending I/O only, never reload a healthy or terminal state
+void authRetryAfterMount(bool newMount = false); // periodic retry vs. explicit mount transition
 void authNoCard();                  // boot without a mounted card
 void authConsole();                 // USB serial "auth clear": see README, locked credentials
 int authCount();

@@ -30,6 +30,10 @@ class Card {
   // Device
   std::vector<Op> trace;
   bool readOnly = false;
+  // Optional T3b backing. File descriptors live across simulated reboots.
+  int image = -1;
+  bool (*gate)(bool write) = nullptr;
+  bool isDir(int h);
   int failWriteAfter = -1;                       // the write after N more successes fails, once
   std::shared_ptr<Media> media;
   std::shared_ptr<Media> blank() const;

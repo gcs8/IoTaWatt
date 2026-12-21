@@ -70,10 +70,29 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static uint8_t retry;
   bool& pending = Boot::progress.logPending;
   // A snapshot belongs to its seed, not whatever log might be open on retry.
-  static uint32_t owner;
-  if(state == logData && !SdMedia::current(owner)){
-    pending = false; // terminal failure, never retry against a new mount
-    return 0;
+  static uint32_t owner, seedMedium;
+  if(!SdMedia::ready()) return 1000;
+  if(owner != SdMedia::generation){
+    if(owner && SdMedia::resumed != SdMedia::generation){
+      pending = false; // raw reopen without recovery authorization
+      return 0;
+    }
+    if(state == logData && seedMedium == SdMedia::medium){
+      // A rejected sync can still have reached disk. Re-open before
+      // replaying and never append a duplicate or roll the tail back.
+      if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
+      if(Current_log.lastKey() < logRecord->UNIXtime && Current_log.fileSize()){
+        owner = SdMedia::generation;
+      }
+    }
+    if(owner != SdMedia::generation){
+      *logRecord = IotaLogRecord();
+      pending = clockBehind = false;
+      retry = 0;
+      state = initialize;
+      seedMedium = SdMedia::medium;
+      owner = SdMedia::generation;
+    }
   }
 
   if(state != logData){
@@ -111,7 +130,6 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       logRecord->UNIXtime = now - now % Current_log.interval();
     }
 
-    owner = SdMedia::generation;
     state = logData;
     _serviceBlock->priority = priorityHigh;
   } else {

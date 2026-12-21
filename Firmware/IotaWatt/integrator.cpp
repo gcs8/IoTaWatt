@@ -336,13 +336,30 @@ integrator::ResetResult integrator::resetLog(){
     return resetStarted;
 }
 
-void integrator::end(){
+// Never carry an integration cursor, cached sum or pending append across
+// a remount. Catch up from this card's actual durable integration tail.
+void integrator::remount(){
+    if(_state == end_s) return;
+    delete _log;
+    _log = nullptr;
+    delete _oldRec;
+    delete _newRec;
+    _oldRec = _newRec = nullptr;
+    _readRetry.reset();
+    _gap = _skipStart = _starting = false;
+    _intRec = _cache1 = _cache2 = intRecord();
+    _state = initialize_s;
+    if(_synchronized) NewService(integrator_dispatch, T_integrator, this);
+    _synchronized = false;
+}
+
+void integrator::end(bool removeLog){
     // A queued service may outlive this configuration by five minutes.
     // Relinquish the path now, before another integration can reuse it.
     if(_state == end_s) return;
     bool closed = !_log || _log->closeForRotation();
     String filepath;
-    if(closed && integrationPath(filepath, _name) && sdRemove(filepath))
+    if(removeLog && closed && integrationPath(filepath, _name) && sdRemove(filepath))
         log("%s: Integration log %s deleted.", _id, _name);
     delete _log;
     _log = nullptr;

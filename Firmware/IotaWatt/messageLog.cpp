@@ -12,6 +12,9 @@ void messageLog::flushBuffer(bool final){
     RemoteLog::sender.append(buf+prefix, length-prefix, final);
     prefix = 0;
     Serial.write(buf, length);
+    // A CID diagnostic must not issue another CMD10. Private mount work
+    // must not trigger a message scan or flush a sector to a candidate.
+    if(SdMedia::quiet){ flushing = false; return; }
 #ifdef IOTAWATT_LAB
     // A failed early append leaves SdFat's shared cache dirty. Preserve
     // boot reads of credentials/config so the admin can clear the fault.

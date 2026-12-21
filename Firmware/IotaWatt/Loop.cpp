@@ -7,6 +7,19 @@
 #endif
 
 static serviceBlock* waitingForUTC;
+// Called only by the recovery service, never from a file callback. Remove
+// both scheduled and clock-parked instances before reseeding the pair.
+void retireLogServices(){
+  for(auto head : {&serviceQueue, &waitingForUTC}){
+    for(auto link = head; *link; ){
+      auto item = *link;
+      if(item->taskID == T_datalog || item->taskID == T_history){
+        *link = item->next;
+        delete item;
+      } else link = &item->next;
+    }
+  }
+}
 uint64_t sampleAttempts; // Includes no-voltage visits, unlike completed AC cycles.
  
 void loop()
@@ -24,6 +37,9 @@ void loop()
    * 
    ******************************************************************************/
 
+#ifdef IOTAWATT_LAB
+  SdMedia::Visit visit;
+#endif
   SdMedia::startVisit();
   Boot::storageEvents();
   samplerHealth.visit(millis());

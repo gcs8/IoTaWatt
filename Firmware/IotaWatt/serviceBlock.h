@@ -23,3 +23,4 @@ struct serviceBlock {                  // Scheduler/Dispatcher list item (see co
 
 serviceBlock* NewService(Service, const uint8_t taskID=0, void* parm=0);
 void      AddService(struct serviceBlock*);
+void      retireLogServices();

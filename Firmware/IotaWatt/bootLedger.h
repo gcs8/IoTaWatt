@@ -210,6 +210,7 @@ void planUpdate(const UpdateIntent& record);
 bool updateIntent(const Ledger& snapshot, UpdateIntent& record);
 void supervise();
 void storageEvents();
+void rememberRate(uint8_t rate);
 bool rtcLow();
 void setRtcLow(bool low);
 }

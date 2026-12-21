@@ -7,6 +7,9 @@
 // FatFile::open are driven here, and the real side reproduces SDFSImpl::open (SDFS.cpp:42-75).
 // Without the ESP8266 SDK (scripts/sdfat_test.py) the suite is ignored; CI requires it.
 #include <unity.h>
+#ifdef IOTA_TEST_SDFAT
+#include "timewarp.h"
+#endif
 #include "host_sdfat.h"
 #include "real_sdfat.h"
 #include <string>
@@ -17,6 +20,7 @@ void tearDown(void){}
 #ifdef IOTA_TEST_SDFAT
 // FAT32 by SdFat's rule (at least 65525 clusters), 64 sectors per cluster, as on the device's cards.
 static const uint32_t Clusters = 65600;
+#include "recovery_image.h"
 
 struct Diff {
   HostSdCard m{Clusters};
@@ -496,6 +500,8 @@ static void test_sdfat_sources_missing(void){
 int main(int, char**){
   UNITY_BEGIN();
 #ifdef IOTA_TEST_SDFAT
+  RUN_TEST(test_runtime_images);
+  RUN_TEST(test_stuck_and_slow);
   RUN_TEST(test_ordinary_use);
   RUN_TEST(test_names_rename_and_directories);
   RUN_TEST(test_failed_close_is_not_published);

@@ -19,8 +19,27 @@ namespace LogIO {
   enum Op : uint8_t { Open, Seek, Read, Write, Sync, Close, Rename, None };
   inline uint32_t errors[None] = {};
   inline Op last = None;
+  // A read does not redeem a failed write (or vice versa). Never let a
+  // burst inside one call, a quiet night, or failed CMD10 retries trigger
+  // the operation threshold. CID has its own time-based policy.
+  struct Streak { uint32_t last; uint8_t count; };
+  inline Streak streak[None];
+  inline void reset(){ for(auto& s : streak) s = {}; }
 
   inline bool check(Op op, bool ok){
+    if(SdMedia::ready() && !SdSlice::active){
+      auto& s = streak[op];
+      if(ok) s.count = 0;
+      else {
+        uint32_t now = millis();
+        SdMedia::cleanSince = now;
+        if(!s.count || now - s.last > 65000) s = {now,1};
+        else if(now - s.last >= 1000){
+          s.last = now;
+          if(++s.count >= 3 && !SdMedia::failing) SdMedia::ioFault = true;
+        }
+      }
+    }
     if(!ok){
       last = op;
       if(errors[op] != UINT32_MAX) ++errors[op];
@@ -109,6 +128,25 @@ class IotaLog
         if(p->IotaFile && !LogIO::check(LogIO::Sync, p->IotaFile.sync())) ok = false;
       }
       return ok && SdMedia::phase != SdMedia::Stopped;
+    }
+    // Drop RAM coordinates without touching either volume or counting an
+    // intentional stale release as a close error. Keep the configured size.
+    void detachMedia(bool replacement){
+#ifndef IOTAWATT_BENCH
+      IotaFile = SdMedia::Fat();
+#endif
+      invalidate();
+      if(_index) _index->claimed = false;
+      _index = nullptr;
+      _degraded = _resync = _partial = _ackRecovered = _verifyAck = _firstPending = false;
+      _firstKey = _firstSerial = _firstGood = _lastKey = _syncedKey = 0;
+      _serialBase = _capacity = _physicalSize = 0;
+      _lastSerial = _retryFirst = -1;
+      if(replacement){
+        _upstream = false;
+        _openFailures = 0;
+        setDays(_interval == 5 ? 365 : 3652);
+      }
     }
     static void maintenance();
     static bool upstreamCard();

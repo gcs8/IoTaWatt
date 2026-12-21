@@ -330,6 +330,7 @@ static void reply(WiFiClient& client, int code, const char* body = "{}\n"){
 }
 
 struct Session {
+  const uint32_t owner = SdMedia::generation;
   WiFiClient client;
   String method, url;
   Transfer tx;
@@ -431,6 +432,11 @@ static int take(const String& method, const String& url, WiFiClient& client){
 
 void poll(uint32_t deadline, const serviceBlock* queue){
   if(!session) return;
+  if(!SdMedia::current(session->owner)){
+    session->client.stop();
+    session.reset(); // including sessions admitted before opening their file
+    return;
+  }
   const bool quiet = noSignal();
   const uint32_t start = micros();
   const uint32_t budget = quiet ? 16000 : 1200;

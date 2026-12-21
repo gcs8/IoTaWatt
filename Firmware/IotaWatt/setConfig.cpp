@@ -89,7 +89,10 @@ bool updateConfig(){
 }
 
 bool loadConfig(bool upstream){
-  factoryVref = VrefVolts; // Setup has just loaded the EEPROM reference
+  // Replacements can reload configuration in this boot. Never promote a
+  // previous card's live override into the EEPROM default.
+  static bool captured;
+  if(!captured || SdMedia::stage == SdMedia::Idle){ factoryVref = VrefVolts; captured = true; }
   Settings::Slots slots(Settings::Config);
   if(slots.ioError) slots = Settings::Slots(Settings::Config);
   int current = slots.newest();

@@ -166,7 +166,12 @@ static void test_log_operation_failures(){
   TEST_ASSERT_FALSE(IotaLog::syncAll());
   disk->failSync = false;
   TEST_ASSERT_TRUE(IotaLog::syncAll());
+  SdMedia::mhz = 8;
+  SdMedia::cidFailures = 7;
   auto status = stats();
+  TEST_ASSERT_TRUE(status["stats"]["sd_mhz"] == 8);
+  TEST_ASSERT_TRUE(status["stats"]["sd_cid_failures_total"] == 7);
+  TEST_ASSERT_TRUE(status["stats"]["sd_recovery"] == 0);
   auto counts = status["stats"]["sd_io_errors"].as<JsonObject>();
   TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "sync");
   TEST_ASSERT_TRUE(status["stats"]["log_write_errors"].is<uint32_t>());
@@ -177,6 +182,9 @@ static void test_log_operation_failures(){
   request({}); handleMetrics();
   metricsAccess() = MetricsAccess::Off;
   TEST_ASSERT_TRUE(validMetrics(server.content));
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_mhz 8\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_recovery 0\n") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("steadfast_sd_cid_failures_total 7\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("# TYPE steadfast_sd_io_errors_total counter\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sd_io_errors_total{operation=\"sync\"} 2\n") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("steadfast_sd_last_failed_op{operation=\"sync\"} 1\n") != std::string::npos);
@@ -701,7 +709,7 @@ static void test_message_tail(){
   auto file = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
   file.write("first\r\nlast\r\n");
   request({});
-  sendMsgFile(SdMedia::Stream(file, SdMedia::generation), INT32_MIN);
+  sendMsgFile(SdMedia::open(IOTA_MESSAGE_LOG_PATH), INT32_MIN);
   TEST_ASSERT_EQUAL(file.size(), server.contentLength);
   TEST_ASSERT_EQUAL_STRING("first\r\nlast\r\n",server.content.c_str());
   file.close();

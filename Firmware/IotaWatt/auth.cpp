@@ -678,8 +678,17 @@ static authLoad readPasswords(bool card){
   return locked(result);
 }
 
-void authRetryAfterMount(){
-  if(!authRetrying()) return;
+void authRetryAfterMount(bool newMount){
+  if(newMount){
+    authRequestReset();
+    // A different authority may have the same realm. Discard its peer's
+    // outstanding challenges but never clear the verified generation floor.
+    while(authSessions){
+      auto old = authSessions;
+      authSessions = old->next;
+      delete old;
+    }
+  } else if(!authRetrying()) return;
   if(hasSD) authLoadPwds();
   else if(authLogged != authFlashFallback) authNoCard();
 }
@@ -738,6 +747,10 @@ void authNoCard(){ loadPasswords(false); }
 // USB serial console (physical access only): do not clear the marker if
 // a committed record exists or an SD error prevents ruling one out.
 static void authClearMarker(){
+  if(SdMedia::stage != SdMedia::Idle){
+    Serial.println(F("auth marker kept: SD recovery in progress"));
+    return;
+  }
   if(hasSD){
     Settings::Slots slots(Settings::Auth);
     if(slots.ioError || slots.newest() >= 0){

@@ -57,9 +57,17 @@ uint32_t uploader_dispatch(struct serviceBlock* serviceBlock) {
 uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 {
     trace(T_uploader,2,_state);
+    // Retired configuration: never let a late HTTP completion persist its
+    // Emoncms cursor onto a replacement volume.
+    if(_end){
+        if(_state == HTTPwait_s){
+            if(_request) _request->abort();
+            HTTPrelease(_HTTPtoken);
+        }
+        return handle_stopped_s();
+    }
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
     if(!timeValid || !Boot::ledger.uploads()){
-        if(_end) return handle_stopped_s();
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
