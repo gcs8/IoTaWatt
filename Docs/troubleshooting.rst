@@ -144,13 +144,29 @@ a blank one does not remove a password. If the meter knows it had settings
 but neither the card nor flash has a usable copy, it locks access rather
 than admitting everyone.
 
-If the log says ``Auth: credentials unreadable, access locked. Retrying.``,
-leave the files in place. The unit retries after 5 seconds, then 30 seconds,
-then every 5 minutes. Protected routes still return HTTP 401 during retries.
-If an unreadable slot disappears, the unit stays locked rather than opening
-access or importing an older ``auth.txt``.
+Leave the files in place during a read error. The meter retries after
+5 seconds, then 30 seconds, then every 5 minutes while the error persists.
+While locked, it returns HTTP 401 on protected routes. If the current flash
+copy works, you can still sign in while the meter rechecks the mounted card.
+A failed recheck produces a reminder at most once an hour. A successful
+flash repair logs the generation once. Matching copies need no refresh.
 
-Recovery from damaged or missing credentials requires physical access:
+Without a usable flash copy, loss of a previously unreadable file stops
+timed retries rather than opening access or importing an older ``auth.txt``.
+The evidence from those reads and the highest verified generation stay in
+memory until reboot or a successful physical clear. A remount checks the
+card again but does not reset that generation. Rebooting does **not**
+guarantee access: the configured marker and flash records survive it.
+
+After an interrupted save, a meter without the card may not know whether
+new credentials took effect. It stays locked rather than accepting an old
+password. Put the original card back so it can check the saved settings.
+If the card is lost, USB ``auth clear`` can erase the flash copies and
+marker without a card. It cannot erase credentials on a missing card.
+Keep the meter on a trusted network and set a new password as soon as a
+writable card is available.
+
+To reset damaged or missing credentials with the card present:
 
 1. Power off the unit and put the SD card in a computer. Image the card first
    if you need its data.

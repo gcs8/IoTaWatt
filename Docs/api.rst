@@ -268,8 +268,11 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
   (true for ``lan``), plus ``readMode`` (``login``, ``lan`` or ``open``)
   and ``authSource`` (``sd``, ``flash`` or ``none`` for no saved settings).
-  Without an admin password, this section contains only ``admin: false``.
-  With one set, only an authenticated **admin** sees the section.
+  On an unlocked meter with no admin password, the section contains only
+  ``admin: false``. A locked meter cannot grant admin access. It omits
+  ``passwords`` from any status reply it serves and can return HTTP 401
+  for the request itself. An absent section does not mean setup is open.
+  With an admin password set, only an authenticated **admin** sees the section.
   ``/status?passwords`` alone challenges for that login. Bare and
   mixed status requests omit the section for other callers. The source says
   where the active settings came from, not whether the card is still present.

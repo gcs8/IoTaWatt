@@ -12,7 +12,7 @@ class FatFile : public File {
   uint32_t firstSector() const { return fileSector(); }
   bool isReadOnly() const { return fileReadOnly(); }
   bool isDir() const { return isDirectory(); }
-  uint8_t getError() const { return onCard() ? handle()->error : hostReadFail; }
+  uint8_t getError() const { return onCard() ? handle()->error : hostReadFail || lookupError; }
   size_t getName(char* out, size_t size) { return snprintf(out,size,"%s",name()); }
   bool openNext(FatFile* parent) {
     static_cast<File&>(*this) = parent->openNextFile();
@@ -26,9 +26,14 @@ class FatFile : public File {
     }
     if (dir->onCard()) return openCard(path, flags, *path == '/' ? nullptr : dir);
     std::string full = dir->fullPath() + (dir->fullPath() == "/" ? "" : "/") + path;
+    if (SD.lookupFails(full)) {
+      dir->lookupError = true; // SdFat reports a relative lookup fault on the parent
+      return false;
+    }
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {
+    lookupError = false;
     if (hostCard) return openCard(path, flags, nullptr);
     if ((flags & O_EXCL) && SD.exists(path)) return false;
     // SD.open(FILE_READ) also resolves root and implicit parent directories.
@@ -142,5 +147,6 @@ class FatFile : public File {
     if (onCard()) return pos;
     return ((_cluster - first) / step) * SD.clusterSize() + pos % SD.clusterSize();
   }
+  bool lookupError = false;
   uint32_t _cluster = 0;
 };
