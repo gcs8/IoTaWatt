@@ -38,7 +38,7 @@ export function get(path) {
           const seconds = /^\d+$/.test(field) ? Number(field) : (Date.parse(field) - Date.now()) / 1000;
           retryAfter = Math.min(300, Math.max(0, Number.isNaN(seconds) ? 2 : Math.ceil(seconds)));
           const until = Date.now() + 1000 * retryAfter;
-          // webGuard declines all traffic. The fixture server uses the short form.
+          // webGuard declines all traffic.
           if (status === 503 && ['Busy', 'Busy, try again shortly'].includes(text.trim())) guardUntil = until;
           else cooldown.set(url.pathname, {status, until});
         }

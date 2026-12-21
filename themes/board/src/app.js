@@ -165,6 +165,8 @@ load.onclick = async () => {
   }
 };
 
+// Retry optional wiring on live polls, never on a separate timer.
+let wiringAttempts = 0, wiringDue = Infinity;
 async function sample() {
   if (!device) {
     device = await discover();
@@ -176,14 +178,26 @@ async function sample() {
   }
   const data = await read();
   const received = Date.now();
-  const reset = !frame || frame.cfg !== data.cfg;
+  let reset = !frame || frame.cfg !== data.cfg;
   if (reset) {
     config = undefined;
-    if (device.admin && data.meta.in.length) {
-      try {
-        const tree = await get('/config.txt');
-        if (tree) config = wiring(tree);
-      } catch { /* The data plane works without optional wiring details. */ }
+    wiringAttempts = 0;
+    wiringDue = device.admin && data.meta.in.length ? 0 : Infinity;
+  }
+  if (received >= wiringDue) {
+    wiringDue = Infinity;
+    wiringAttempts++;
+    try {
+      const tree = await get('/config.txt');
+      if (tree) {
+        config = wiring(tree);
+        reset = true; // Rebuild phase labels and invalidate energy for the old scope.
+      }
+    } catch (error) {
+      if (wiringAttempts < 3 && ['busy', 'offline'].includes(error.kind)) {
+        const delay = Math.min(30000, cadence() * 2 ** wiringAttempts);
+        wiringDue = Date.now() + Math.max(delay, 1000 * error.retryAfter);
+      }
     }
   }
   if (!statsRequested) {

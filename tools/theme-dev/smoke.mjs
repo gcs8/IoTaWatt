@@ -227,6 +227,32 @@ async function boardRecovery(browser, folder) {
   console.log('C6 board: legacy blank card and route-local series recovery');
 }
 
+async function boardWiring(browser, folder) {
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.clock.install();
+      let attempts = 0;
+      await page.route(origin + '/config.txt', async route => {
+        if (++attempts === 1) return route.fulfill({status: 503,
+          headers: {'Retry-After': '60'}, body: 'Unavailable during recovery'});
+        const config = await (await route.fetch()).json();
+        config.inputs[1].role = 'grid';
+        await route.fulfill({json: config});
+      });
+      await page.goto(origin + '/themes/board/');
+      const scope = page.locator('#energy p');
+      await scope.filter({hasText: 'CT sum'}).waitFor();
+      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(11000)]);
+      await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+      assert.equal(attempts, 1);
+      await page.clock.fastForward(60000);
+      await scope.filter({hasText: 'Grid mains'}).waitFor();
+      assert.equal(attempts, 2);
+    });
+  });
+  console.log('C6 board: legacy grid wiring recovered after config cooldown');
+}
+
 function verifyMarkers(config, overlay) {
   if (overlay === null) return;
   if (typeof overlay !== 'object') {
@@ -298,6 +324,7 @@ try {
     if (manifest.id === 'board') {
       await boardLogin(browser, folder, randomUUID());
       await boardRecovery(browser, folder);
+      await boardWiring(browser, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {

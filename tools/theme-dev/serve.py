@@ -489,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
                                       dev.restricted and query.get('show') != ['series'])):
             return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
-            return self.reply(503, 'Busy', {'Retry-After': '1'})
+            return self.reply(503, 'Busy, try again shortly', {'Retry-After': '1'})
         if not args.fast:
             delay = 1.3 if path == '/query' and 'select' in query else .09
             if delay >= self.remaining():
@@ -515,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/v1/live' or (path == '/status' and 'inputs' in query):
             dev.polls += 1
             if (args.scenario == 'busy' or args.fault == 'busy') and dev.polls % 3 == 0:
-                return self.reply(503, 'Busy', {'Retry-After': '2'})
+                return self.reply(503, 'Busy, try again shortly', {'Retry-After': '2'})
         if path == '/status':
             merged: dict[str, Any] = {}
             if dev.no_sd:
