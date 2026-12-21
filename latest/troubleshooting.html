@@ -170,8 +170,22 @@ unit is running upstream firmware.</p>
 <h2>Data log damage and recovery<a class="headerlink" href="#data-log-damage-and-recovery" title="Link to this heading"></a></h2>
 <p>This fork never auto-deletes a damaged data log. If <code class="docutils literal notranslate"><span class="pre">Current</span></code> or <code class="docutils literal notranslate"><span class="pre">History</span></code>
 cannot establish valid bounds at boot or during recovery, the firmware
-quarantines the file by renaming it aside and starts a fresh log (or disables
-writes if the rename fails). You can inspect quarantined files on a computer.</p>
+normally renames the file aside and starts a fresh log. A failed rename
+stops writes to that log. You can inspect quarantined files on a computer.</p>
+<p>There is one exception. When Current is empty, History may hold the only
+copy of the cumulative totals. <code class="docutils literal notranslate"><span class="pre">Current</span> <span class="pre">held:</span> <span class="pre">History</span> <span class="pre">baseline</span> <span class="pre">unreadable</span></code>
+means the meter left History in place rather than starting those totals at
+zero. It retries at increasing intervals, up to one minute apart during
+normal logging. A readable tail lets logging resume. Merely restoring write
+access, removing the file or replacing it with an empty one on the same
+mount does not recover the totals. If the hold persists, preserve the card
+and restore the matching logs from backup. Unwritten samples are lost on a
+restart.</p>
+<p>Disabling every input while waiting for the baseline pauses the logging
+watchdog. Sampling starts a fresh five-minute deadline when inputs return.
+After two DataStall restarts without a durable Current write, the meter
+logs <code class="docutils literal notranslate"><span class="pre">StorageHeld</span></code> once per boot. It keeps retrying but suppresses further
+DataStall restarts until a Current write reaches the card.</p>
 </section>
 <section id="clock-ahead-of-logs-log-ahead">
 <h2>Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)<a class="headerlink" href="#clock-ahead-of-logs-log-ahead" title="Link to this heading"></a></h2>
