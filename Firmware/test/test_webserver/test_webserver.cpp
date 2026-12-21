@@ -738,6 +738,20 @@ static void test_message_tail(){
   TEST_ASSERT_EQUAL(MessageFile::limit, SD.data(IOTA_MESSAGE_LOG_PATH)->size);
 }
 
+static void test_delete_depth(){
+  for(int levels : {6,7}){
+    SD.reset();
+    String path;
+    for(int i=0; i<levels; ++i){ path += "/d"; TEST_ASSERT_TRUE(SD.mkdir(path)); }
+    String leaf = path + "/file";
+    auto file = SD.open(leaf, FILE_WRITE); file.write("data"); file.close();
+    request({{"path","/d"}}); handleDelete();
+    TEST_ASSERT_EQUAL_INT(levels == 6 ? 200 : 409, server.responses.at(0).code);
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists(leaf));
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d"));
+  }
+}
+
 static void test_shared_chain_delete(){
   Current_log.end(); History_log.end(); SD.reset();
   Boot::begin(Boot::PowerOn, "cut");
@@ -2045,6 +2059,25 @@ static void test_syslog_and_metrics_upload(){
   TEST_ASSERT_EQUAL_STRING(good,server.content.c_str());
 }
 
+static void test_config_upload_limits(){
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
+  for(int extra : {0,1}){
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    server.reqHeaders["X-configSHA256"] = base64encode(configSHA256,32).c_str();
+    HTTPUpload& u = server.upload();
+    u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+    std::string json = R"({"nested":[[[[[[[[[[1]]]]]]]]]]})";
+    json.resize(16384 + extra, ' ');
+    for(size_t pos=0; pos<json.size(); pos+=sizeof u.buf){
+      u.currentSize = std::min(sizeof u.buf, json.size()-pos);
+      memcpy(u.buf, json.data()+pos, u.currentSize);
+      u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    }
+    u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+    TEST_ASSERT_EQUAL_INT(extra ? 413 : 200, server.responses.at(0).code);
+  }
+}
+
 // B129: an upload of the pending configuration (/config+1.txt) must carry the hash of the configuration its
 // sender saw, which the web page always sends; without it a stale copy could be put in place.
 static void test_config_upload_needs_the_hash(void){
@@ -3114,6 +3147,7 @@ int main(int, char**){
   RUN_TEST(test_spiffs_delete_answer);
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
+  RUN_TEST(test_config_upload_limits);
   RUN_TEST(test_config_upload_needs_the_hash);
   RUN_TEST(test_syslog_and_metrics_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
@@ -3170,6 +3204,7 @@ int main(int, char**){
   RUN_TEST(test_torn_message_rename);
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
+  RUN_TEST(test_delete_depth);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_current_replacement_does_not_inherit_origin);
   RUN_TEST(test_delete_both_with_one_log);

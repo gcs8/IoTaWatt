@@ -8,7 +8,6 @@ IotaWatt/SampleCycle.cpp: 'midCrossSamples' may be used uninitialized in this fu
 IotaWatt/SampleCycle.cpp: comparison of integer expressions of different signedness: 'int16_t' {aka 'short int'} and 'unsigned int' [-Wsign-compare] | if(samples < MAX(320, (lastCrossUs - firstCrossUs) * 100 / 2604 - 10)){
 IotaWatt/Setup.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<EEsize; i++){
 IotaWatt/auth.cpp: unused parameter 'delimit' [-Wunused-parameter] | String extractParam(String& authReq, const String& param, const char delimit){
-IotaWatt/dataLog.cpp: this statement may fall through [-Wimplicit-fallthrough=] | state = synchronize;
 IotaWatt/getSamples.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | if(bufPos > (chunkSize - 15)){
 IotaWatt/historyLog.cpp: unused parameter '_serviceBlock' [-Wunused-parameter] | uint32_t historyLog(struct serviceBlock* _serviceBlock){
 IotaWatt/samplePower.cpp: unused parameter 'overSample' [-Wunused-parameter] | void samplePower(int channel, int overSample){
@@ -38,7 +37,6 @@ IotaWatt/spiffs.cpp: comparison of integer expressions of different signedness: 
 IotaWatt/splitstr.cpp: suggest parentheses around assignment used as truth value [-Wparentheses] | while (ptr = strchr(ptr, sepchar))
 IotaWatt/statService.cpp: unused parameter '_serviceBlock' [-Wunused-parameter] | uint32_t statService(struct serviceBlock* _serviceBlock) {
 IotaWatt/uploaders/Emoncms_uploader.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<padlen; i++){
-IotaWatt/uploaders/Emoncms_uploader.cpp: comparison of integer expressions of different signedness: 'size_t' {aka 'unsigned int'} and 'int32_t' {aka 'int'} [-Wsign-compare] | while(reqData.available() < uploaderBufferLimit && newRecord->UNIXtime + _interval <= Current_log.lastKey()){
 IotaWatt/uploaders/PVoutput_uploader.cpp: unused parameter 'serviceBlock' [-Wunused-parameter] | uint32_t PVoutput_uploader::tick(struct serviceBlock* serviceBlock){
 IotaWatt/uploaders/PVoutput_uploader.cpp: unused variable 'pointer' [-Wunused-variable] | char* pointer = parsePointer(section, item);
 IotaWatt/uploaders/PVoutput_uploader.h: 'PVoutput_uploader::_beginPosting' will be initialized after [-Wreorder] | uint32_t    _beginPosting;              // Earliest date to begin posting as appropriate

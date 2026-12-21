@@ -1,9 +1,35 @@
+# Core 3.1.2, 80/160 MHz. Subtotals of simultaneously live frames on the
+# 4096-byte cont stack, NOT a high-water measurement. Allow separately for
+# callers, leaf/library work, indirect calls and assembly. stack.txt gates
+# the .su frame sizes; native tests exercise input limits.
+#
+# getFeedData: FEED_MAX_IDS=64 plus the sentinel root. Destruction after
+# streaming: 65 x 16 = 1040, plus getFeedData 480. Not live during evaluation.
 IotaWatt/GetFeedData.cpp: getFeedData()::req::~req()
+#
+# Script::run(char*) 48 -> run(units) 32 -> evaluate 64 -> runRecursive
+# (initial + MAX_PAREN_DEPTH=8) x 128 = 1296 per script. VA/PF passes
+# are sequential. Only live stats (no old record) re-enter via integrator::run
+# 320 -> run("Watts"). configIntegrators encodes with an empty integration
+# list, even on reload, so no third script: 2 x 1296 + 320 = 2912 maximum.
 IotaWatt/IotaScript.cpp: double Script::evaluate(uint8_t*, IotaLogRecord*, IotaLogRecord*, units)
 IotaWatt/IotaScript.cpp: double Script::runRecursive(uint8_t**, IotaLogRecord*, IotaLogRecord*, units)
-IotaWatt/IotaScript.h: double Script::run(IotaLogRecord*, IotaLogRecord*, const char*)
-IotaWatt/IotaScript.h: double Script::run(IotaLogRecord*, IotaLogRecord*, units)
+IotaWatt/IotaScript.cpp: double Script::run(IotaLogRecord*, IotaLogRecord*, const char*)
+IotaWatt/IotaScript.cpp: double Script::run(IotaLogRecord*, IotaLogRecord*, units)
 IotaWatt/integrator.cpp: double integrator::run(IotaLogRecord*, IotaLogRecord*, units, char)
+#
+# loadConfig 192 -> activate 928 -> ConfigFile::parse <=176 -> validSection
+# 64 -> 10 containers x 48 + one scalar 272 = 2112 before scalar callees.
+# ARDUINOJSON_DEFAULT_NESTING_LIMIT counts the section root. The eleventh
+# frame returns false before reading: 11 x 48, no scalar (1888 total).
 IotaWatt/jsonSplit.cpp: bool {anonymous}::SectionReader::container(unsigned int)
+#
+# influxBase clears the old list before building a tagset of <=16. Even
+# a partially built list costs at most 16 x 16 = 256 to destroy.
 IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
-IotaWatt/webServer.cpp: bool deleteRecursive(String)
+#
+# handleDelete 96 -> at most six directory frames x 176 = 1056. Files
+# call sdRemove directly (<=32 + sdCanRemove 32 + sdUnique 144, subtotal
+# 1360). A seventh directory returns 409 without entering it; as on I/O
+# failure, earlier siblings may already be gone. Delete deeper paths first.
+IotaWatt/webServer.cpp: bool deleteRecursive(String, unsigned int)

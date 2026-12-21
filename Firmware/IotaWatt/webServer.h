@@ -46,7 +46,6 @@ bool loadFromSpiffs(String path, String dataType);
 void handleFileUpload();
 void handleUploadDone();
 void handleSpiffsUpload();
-bool deleteRecursive(String path);
 void handleDelete();
 void handleCreate();
 void printDirectory();

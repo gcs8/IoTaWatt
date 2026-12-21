@@ -178,7 +178,8 @@ struct SectionReader {
         advance();
         return true;
     }
-    bool scalar(){
+    // Keep the token buffer and JsonDocument out of every recursive frame.
+    __attribute__((noinline)) bool scalar(){
         if(c == '"') return quoted();
         // A root value can parse successfully with trailing junk. Frame it
         // so ArduinoJson must consume the entire scalar before the ']'.

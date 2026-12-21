@@ -1,16 +1,39 @@
+# .su reports only the fixed part of dynamic frames. Xtensa rounds VLAs
+# up to 16 bytes. configDevice fixes maxInputs at MAXINPUTS=15, configInputs
+# ignores extra channels. modelTable has seven 4-byte fields: 15 x 28 = 420,
+# add 432 to 208 = 640. loadConfig + activate + this + arrayCopy <=1920.
+# Recheck objdump on changes to the model, input count, ABI or compiler.
 208 dynamic IotaWatt/setConfig.cpp: bool configMasterPhaseArray()
+# Pinned framework: formulas below are additional bytes, rounded up per
+# array. Not linked in core3 or xfer at either clock: both HMACs (+hmacLength,
+# <=64 for supported digests), setTZ (+strlen_P(tz)+1), WiFiMulti (+two
+# arrays of AP count bytes), both SSL initializers (+2*cipher_cnt each).
+# Linked: SendGenericRegular adds <=64 (Stream::temporaryStackBufferSize).
+# UMM diagnostics add strlen_P(fmt)+1 for core format strings. _parseForm
+# adds boundary.length()+5. The custom /edit parser caps boundary at 70,
+# but that is NOT a global SDK limit. No constant bound claimed for SDK
+# callers. Review those paths separately before increasing stack use.
 64 dynamic framework/cores/esp8266/Crypto.cpp: String {anonymous}::createBearsslHmac(const br_hash_class*, uint8_t, const String&, const void*, size_t, size_t)
 64 dynamic framework/cores/esp8266/Crypto.cpp: String {anonymous}::createBearsslHmacCT(const br_hash_class*, uint8_t, const String&, const void*, size_t, size_t)
 80 dynamic framework/cores/esp8266/StreamSend.cpp: size_t Stream::SendGenericRegular(Print*, ssize_t, esp8266::polledTimeout::timeoutTemplate<false, esp8266::polledTimeout::YieldPolicy::DoNothing, esp8266::polledTimeout::TimePolicy::TimeUnit<esp8266::polledTimeout::TimePolicy::TimeSourceCycles, 1000> >::timeType)
 16 dynamic framework/cores/esp8266/time.cpp: void setTZ(const char*)
-64 dynamic framework/cores/esp8266/umm_malloc/umm_local.c: )
+64 dynamic framework/cores/esp8266/umm_malloc/umm_local.c: umm_info_safe_printf_P
 176 dynamic framework/libraries/ESP8266WebServer/src/Parsing-impl.h: bool esp8266webserver::ESP8266WebServerTemplate<ServerType>::_parseForm(esp8266webserver::ESP8266WebServerTemplate<ServerType>::ClientType&, const String&, uint32_t) [with ServerType = WiFiServer]
 144 dynamic framework/libraries/ESP8266WiFi/src/ESP8266WiFiMulti.cpp: wl_status_t ESP8266WiFiMulti::connectWiFiMulti(uint32_t)
 32 dynamic framework/libraries/ESP8266WiFi/src/WiFiClientSecureBearSSL.cpp: void BearSSL::br_ssl_client_base_init(br_ssl_client_context*, const uint16_t*, int)
 32 dynamic framework/libraries/ESP8266WiFi/src/WiFiClientSecureBearSSL.cpp: void BearSSL::br_ssl_server_base_init(br_ssl_server_context*, const uint16_t*, int)
+# First-party frames over 512: no growth without revisiting these callers.
+# IotaLog::write keeps retry readback and staged record copies off the heap.
+# Split the readback helper before growing records or write state.
 624 static IotaWatt/IotaLog.cpp: int IotaLog::write(IotaLogRecord*)
-944 static IotaWatt/setConfig.cpp: bool activate(int, bool, bool)
-928 static IotaWatt/updateImage.h: int OTA::install(SdMedia::Stream&, Boot::UpdateIntent::Source, bool, OTA::Intent&, String&)
+# activate owns ConfigFile plus inlined migration/mirror scratch. Move
+# copying out of line before enlarging buffers (shared with parser chain).
+928 static IotaWatt/setConfig.cpp: bool activate(int, bool, bool)
+# OTA needs hash, verification state and a 256-byte read buffer. Split
+# preflight from streaming before adding more verification state.
+912 static IotaWatt/updateImage.h: int OTA::install(SdMedia::Stream&, Boot::UpdateIntent::Source, bool, OTA::Intent&, String&)
+# SD serving includes a 512-byte read buffer. Isolate that loop or halve
+# the chunk after throughput checks rather than grow the HTTP stack.
 864 static IotaWatt/webServer.cpp: bool loadFromSdCard(String)
 4160 static framework/cores/esp8266/core_esp8266_main.cpp: void app_entry_redefinable()
 560 static framework/libraries/ESP8266SdFat/src/FatLib/FatDbg.cpp: bool FatPartition::dmpDirSector(print_t*, uint32_t)
@@ -22,3 +45,14 @@
 768 static vendor/Crypto/src/Ed25519.cpp: static bool Ed25519::verify(const uint8_t*, const uint8_t*, const void*, size_t)
 576 static vendor/Crypto/src/Ed25519.cpp: static void Ed25519::sign(uint8_t*, const uint8_t*, const uint8_t*, const void*, size_t)
 576 static vendor/Crypto/src/P521.cpp: static void P521::addPoint(limb_t*, limb_t*, limb_t*, const limb_t*, const limb_t*, const limb_t*, const limb_t*, const limb_t*)
+# Small frames that multiply with depth. See recursive.txt.
+16 static IotaWatt/GetFeedData.cpp: getFeedData()::req::~req()
+64 static IotaWatt/IotaScript.cpp: double Script::evaluate(uint8_t*, IotaLogRecord*, IotaLogRecord*, units)
+128 static IotaWatt/IotaScript.cpp: double Script::runRecursive(uint8_t**, IotaLogRecord*, IotaLogRecord*, units)
+48 static IotaWatt/IotaScript.cpp: double Script::run(IotaLogRecord*, IotaLogRecord*, const char*)
+32 static IotaWatt/IotaScript.cpp: double Script::run(IotaLogRecord*, IotaLogRecord*, units)
+320 static IotaWatt/integrator.cpp: double integrator::run(IotaLogRecord*, IotaLogRecord*, units, char)
+48 static IotaWatt/jsonSplit.cpp: bool {anonymous}::SectionReader::container(unsigned int)
+16 static IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
+176 static IotaWatt/webServer.cpp: bool deleteRecursive(String, unsigned int)
+272 static IotaWatt/jsonSplit.cpp: bool {anonymous}::SectionReader::scalar()
