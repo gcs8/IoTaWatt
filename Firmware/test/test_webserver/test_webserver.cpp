@@ -2658,6 +2658,20 @@ static void test_message_scan_cache(){
   TEST_ASSERT_EQUAL_UINT(1, SD.directoryScans - scans);
   TEST_ASSERT_EQUAL_UINT(301, current->size);
 
+  SD.create("/iotawatt/unrelated")->size = 1;
+  TEST_ASSERT_TRUE(sdRemove("/iotawatt/unrelated"));
+  scans = SD.directoryScans;
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(scans, SD.directoryScans);
+
+  hostSDSpace = 1; // a partial append with no space for the alternate
+  TEST_ASSERT_FALSE(append());
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_UINT(305, current->size);
+  scans = SD.directoryScans;
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(1, SD.directoryScans - scans);
+
   // A failed rename may already have linked .old. Retry on the same mount must see the twin.
   current->size = MessageFile::limit - 3;
   SD.failRename = true;

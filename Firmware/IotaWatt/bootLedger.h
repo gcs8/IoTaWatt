@@ -139,6 +139,7 @@ struct Progress {
   uint64_t logWatch;                        // independent of unrelated dispatch progress
   uint32_t logWriteErrors, feedStart;
   bool tracking, haveRecord, logPending, logExpected, feeding;
+  bool logSeeded, reportStorageHeld;
   static constexpr uint32_t minute = 60000;
   static constexpr uint32_t healthyInterval = 10 * minute;
   static constexpr uint32_t recent = 30000;     // normally one record every five seconds

@@ -110,6 +110,7 @@ void begin(uint8_t reason, const char* build){
   ledger.minHeap = ESP.getFreeHeap();
   ledger.minBlock = ESP.getMaxFreeBlockSize();
   progress = {};
+  progress.reportStorageHeld = ledger.held(Ledger::StorageHeld);
   webGuard = {};
   deferred = None;
   restarting = false;

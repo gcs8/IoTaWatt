@@ -237,6 +237,126 @@ static void test_late_dispatch(){
   });
 }
 
+static void test_seed_watch_follows_inputs(){
+  isolated([]{
+    step(base);
+    SD.create(IOTA_HISTORY_LOG_PATH)->readOnly = true;
+    installLogger();
+    at(0);
+    TEST_ASSERT_TRUE(Current_log.isOpen() && sampling && Boot::progress.logExpected);
+    inputChannel[0]->active(false);
+    at(1000); // before the first seed retry
+    TEST_ASSERT_FALSE(sampling || Boot::progress.logExpected);
+    at(310000);
+    Boot::supervise();
+    TEST_ASSERT_EQUAL(0, ESP.restarts);
+    TEST_ASSERT_FALSE(Boot::progress.haveRecord);
+    inputChannel[0]->active(true);
+    at(310100); // the next service visit is not due yet
+    TEST_ASSERT_TRUE(sampling && Boot::progress.logExpected);
+    TEST_ASSERT_EQUAL_UINT64(310100, Boot::progress.logWatch);
+    at(610099);
+    Boot::supervise();
+    TEST_ASSERT_EQUAL(0, ESP.restarts);
+    at(610100);
+    Boot::supervise();
+    TEST_ASSERT_EQUAL(Boot::DataStall, Boot::ledger.intent);
+  });
+}
+
+static void test_seed_samples_survive_remount(){
+  isolated([]{
+    step(base);
+    auto disk = SD.create(IOTA_HISTORY_LOG_PATH);
+    disk->size = sizeof(IotaLogRecord);
+    disk->shortRead = true;
+    installLogger();
+    at(0);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+    Current_log.detachMedia(false);
+    History_log.detachMedia(false);
+    SdMedia::advanceGeneration();
+    SdMedia::resumed = SdMedia::generation;
+    IotaLogRecord seed;
+    seed.UNIXtime = base;
+    seed.accum1[0] = 420;
+    disk->writeAt(0, reinterpret_cast<const uint8_t*>(&seed), sizeof seed);
+    disk->shortRead = false;
+    at(5000);
+    at(5000);
+    TEST_ASSERT_EQUAL_DOUBLE(425, latest(base + 5).accum1[0]);
+  });
+}
+
+static void test_storage_held_notice(){
+  isolated([]{
+    hostLog.clear();
+    for(int boot = 0; boot < 4; ++boot){
+      Boot::storageEvents(); // also runs in setup
+      Boot::supervise();
+      TEST_ASSERT_TRUE(hostLog.empty());
+      loop(); loop(); loop();
+      TEST_ASSERT_EQUAL(boot >= 2 ? 1 : 0, hostLog.size());
+      if(boot >= 2) TEST_ASSERT_NOT_EQUAL(std::string::npos, hostLog.front().find("StorageHeld"));
+      hostLog.clear();
+      Boot::restart(boot < 2 ? Boot::DataStall : Boot::Wifi);
+      start();
+      Boot::begin(Boot::Software,"warp");
+    }
+  });
+}
+
+static void test_history_seed_repaired_in_place(){
+  isolated([]{
+    step(base);
+    auto disk = SD.create(IOTA_HISTORY_LOG_PATH);
+    disk->size = 1;
+    SD.failRename = true;
+    installLogger();
+    at(0);
+    SD.failRename = false;
+    at(5000); // rename permission alone does not restore a baseline
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+    IotaLogRecord seed;
+    seed.UNIXtime = base;
+    seed.accum1[0] = 420;
+    disk->writeAt(0, reinterpret_cast<const uint8_t*>(&seed), sizeof seed);
+    disk->size = sizeof seed;
+    at(15000); // re-open without manual end() or reboot
+    for(int i = 0; i < 3; ++i) at(15000);
+    auto r = latest(base + 15);
+    TEST_ASSERT_EQUAL_DOUBLE(435, r.accum1[0]);
+    unsigned notices = 0;
+    for(auto& line : hostLog) if(line.find("Current held") != std::string::npos) ++notices;
+    TEST_ASSERT_EQUAL(1, notices);
+  });
+}
+
+static void test_history_seed_preserves_only_baseline(){
+  isolated([]{
+    step(base);
+    auto disk = SD.create(IOTA_HISTORY_LOG_PATH);
+    disk->size = 1;
+    installLogger();
+    at(0);
+    at(5000);
+    TEST_ASSERT_TRUE(SD.data(IOTA_HISTORY_LOG_PATH) == disk);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+    TEST_ASSERT_FALSE(History_log.isOpen());
+    TEST_ASSERT_TRUE(SD.remove(IOTA_HISTORY_LOG_PATH));
+    Current_log.detachMedia(false);
+    History_log.detachMedia(false);
+    SdMedia::advanceGeneration();
+    SdMedia::resumed = SdMedia::generation;
+    at(15000); // a disappeared file isn't evidence of zero either
+    TEST_ASSERT_FALSE(SD.exists(IOTA_HISTORY_LOG_PATH));
+    SD.create(IOTA_HISTORY_LOG_PATH); // still the same pair, no recovered tail
+    at(35000);
+    at(40000);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+  });
+}
+
 static void test_history_seed_retry(){
   isolated([]{
     step(base);
@@ -672,6 +792,11 @@ int main(){
   RUN_TEST(test_dst_gap_and_fold);
   RUN_TEST(test_stalled_visit);
   RUN_TEST(test_late_dispatch);
+  RUN_TEST(test_seed_watch_follows_inputs);
+  RUN_TEST(test_seed_samples_survive_remount);
+  RUN_TEST(test_storage_held_notice);
+  RUN_TEST(test_history_seed_repaired_in_place);
+  RUN_TEST(test_history_seed_preserves_only_baseline);
   RUN_TEST(test_history_seed_retry);
   RUN_TEST(test_next_visit_rechecks_card);
   RUN_TEST(test_mount_fallback_diagnostic);

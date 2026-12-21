@@ -55,8 +55,24 @@ Data log damage and recovery
 
 This fork never auto-deletes a damaged data log. If ``Current`` or ``History``
 cannot establish valid bounds at boot or during recovery, the firmware
-quarantines the file by renaming it aside and starts a fresh log (or disables
-writes if the rename fails). You can inspect quarantined files on a computer.
+normally renames the file aside and starts a fresh log. A failed rename
+stops writes to that log. You can inspect quarantined files on a computer.
+
+There is one exception. When Current is empty, History may hold the only
+copy of the cumulative totals. ``Current held: History baseline unreadable``
+means the meter left History in place rather than starting those totals at
+zero. It retries at increasing intervals, up to one minute apart during
+normal logging. A readable tail lets logging resume. Merely restoring write
+access, removing the file or replacing it with an empty one on the same
+mount does not recover the totals. If the hold persists, preserve the card
+and restore the matching logs from backup. Unwritten samples are lost on a
+restart.
+
+Disabling every input while waiting for the baseline pauses the logging
+watchdog. Sampling starts a fresh five-minute deadline when inputs return.
+After two DataStall restarts without a durable Current write, the meter
+logs ``StorageHeld`` once per boot. It keeps retrying but suppresses further
+DataStall restarts until a Current write reaches the card.
 
 Clock ahead of logs (``log_ahead``)
 -----------------------------------

@@ -48,16 +48,30 @@ void dataLogWDTFeed(){
 // Read the exact tail. A failed read is never evidence of an empty log.
 static int seedCurrent(IotaLogRecord* record){
   if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
-  IotaLog* source = &Current_log;
-  if(!Current_log.fileSize()){
-    if(int rc = History_log.begin(LIVE_HISTORY_F)) return rc;
-    source = &History_log;
+  // Keep the hold across same-card recovery, not a new CID or selector.
+  static uint32_t heldMedium;
+  if(Current_log.fileSize()){
+    if(int rc = Current_log.readSerial(record, Current_log.lastSerial())) return rc;
+  } else {
+    const bool held = heldMedium == SdMedia::medium;
+    int rc = History_log.begin(LIVE_HISTORY_F, nullptr, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
+    if(!rc && History_log.fileSize()) rc = History_log.readSerial(record, History_log.lastSerial());
+    else if(!rc && held){
+      History_log.end(); // re-open on retry, never accept a newly empty file
+      rc = IotaLog::CORRUPT;
+    }
+    if(rc){
+      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())){
+        heldMedium = SdMedia::medium;
+        log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
+      }
+      return rc;
+    }
   }
-  if(source->fileSize()){
-    if(int rc = source->readSerial(record, source->lastSerial())) return rc;
-    log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
-  }
-  if(source == &History_log) log("dataLog: New current log created.");
+  heldMedium = 0;
+  if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
+  if(!Current_log.fileSize()) log("dataLog: New current log created.");
+  Boot::progress.logSeeded = true;
   return 0;
 }
 
@@ -140,6 +154,9 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       pending = false; // raw reopen without recovery authorization
       return 0;
     }
+    // Same selected pair, still waiting for its first tail: keep the
+    // original bucket start and samples through an authorized remount.
+    if(state == seed && seedMedium == SdMedia::medium) owner = SdMedia::generation;
     if(state == logData && seedMedium == SdMedia::medium){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
@@ -179,6 +196,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       *logRecord = IotaLogRecord();
       pending = clockBehind = catchUp = false;
       retry = 0;
+      Boot::progress.logSeeded = false;
       state = initialize;
       seedMedium = SdMedia::medium;
       owner = SdMedia::generation;

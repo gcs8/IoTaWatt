@@ -45,6 +45,10 @@ inline bool sdCanRemove(const String& path, const IotaLog* except = nullptr){
 // Missing is a no-op for replacement/cleanup. Never call remove after a
 // failed existence check: a transient error isn't permission to unlink.
 inline bool sdRemove(const String& path){
-  return path.length() && (SdMedia::exists(path.c_str()) ?
-      sdCanRemove(path) && SdMedia::remove(path.c_str()) : SdMedia::ready());
+  // An interrupted unlink can free the chain but leave its name behind.
+  // Invalidate before even logging a failed safety check. FAT ignores case.
+  if(!path.length()) return false;
+  if(!strcasecmp_P(path.c_str(), PSTR(IOTA_MESSAGE_LOG_PATH))) MessageFile::invalidate();
+  return SdMedia::exists(path.c_str()) ?
+      sdCanRemove(path) && SdMedia::remove(path.c_str()) : SdMedia::ready();
 }

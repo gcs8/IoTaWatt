@@ -19,6 +19,7 @@ static void detachSDUsers(bool replacement){
   if(!replacement) return;
   getNewConfig = validConfig = sampling = webuiFromSD = false;
   metricsAccess() = MetricsAccess::Off;
+  Boot::progress.logSeeded = false;
   Boot::progress.logPending = Boot::progress.haveRecord = Boot::progress.tracking = false;
   for(auto names = get_uploader_list(); *names; ++names) delete_uploader(*names);
   if(PVoutput){ PVoutput->end(); PVoutput = nullptr; }
