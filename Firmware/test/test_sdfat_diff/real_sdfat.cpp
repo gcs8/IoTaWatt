@@ -114,8 +114,6 @@ Card::Card(Geometry g) : _i(new Impl) {
   _i->dev.count = g.reserved + 2 * g.fatSectors + g.clusters * g.sectorsPerCluster;
   media = blank();
   clock(true);
-  remount();
-  trace.clear();
 }
 Card::~Card() { FsDateTime::clearCallback(); }
 
@@ -150,6 +148,12 @@ bool Card::remove(const char* p) { return _i->vol.remove(p); }
 bool Card::rename(const char* a, const char* b) { return _i->vol.rename(a, b); }
 
 int Card::open(const char* path, int oflag) { return _i->add(_i->vol.open(path, (oflag_t)oflag)); }
+int Card::openAt(int parent, const char* path, int oflag) {
+  File32 f;
+  if (!f.open(_i->at(parent), path, (oflag_t)oflag)) return -1;
+  return _i->add(std::move(f));
+}
+uint8_t Card::getError(int h) { return _i->at(h)->getError(); }
 int Card::sdOpen(const char* path, bool write) {
   if (write) {                                   // "a+": OM_CREATE | OM_APPEND, AM_READ | AM_WRITE
     std::string parent = path;                   // SDFS.cpp:53-66 makes the parent directories first

@@ -1,7 +1,7 @@
 // HostSdCard (test/shim/host_sdfat.h) against the real thing: the pinned core 3.1.2 ESP8266SdFat,
 // compiled unchanged on the host (real_sdfat.cpp) over an in-memory card of the same geometry. Each step
-// runs on both and must return the same results and make the same device sector reads and writes, in the
-// same order. A model change that drifts from SdFat fails here with the step and both traces.
+// runs on both. Compare the scripted results and ordered device operations (kind and sector number,
+// not sector contents). Swap cases also inspect the durable data bytes on each image.
 //
 // The firmware reaches the card through SD/SDFS (fs::File) and FatFile (IotaLog); the shim's SD.open and
 // FatFile::open are driven here, and the real side reproduces SDFSImpl::open (SDFS.cpp:42-75).
@@ -26,7 +26,7 @@ struct Diff {
   size_t mt = 0, rt = 0;
   std::shared_ptr<HostSdCard::Media> mOld;
   std::shared_ptr<RealSd::Media> rOld;
-  Diff() { mt = m.trace.size(); rt = r.trace.size(); }
+  Diff() { TEST_ASSERT_TRUE(r.remount()); same("initial mount"); }
 
   // Both sides made the same device operations since the last step.
   void same(const std::string& step) {
@@ -68,6 +68,17 @@ struct Diff {
     if (flags & O_EXCL) ro |= RealSd::EXCL;
     x.r = r.open(p, ro);
     eq(s, a, x.r >= 0); same(s);
+    if (!a) return -1;
+    h.push_back(std::move(x)); return (int)h.size() - 1;
+  }
+  int openAt(int parent, const char* name, uint8_t expectedError) {
+    auto& dir = h.at(parent);
+    Handle x; x.m = std::make_unique<FatFile>();
+    bool a = x.m->open(dir.m.get(), name, O_RDONLY);
+    x.r = r.openAt(dir.r, name, RealSd::RDONLY);
+    eq(name, a, x.r >= 0); same(name);
+    TEST_ASSERT_EQUAL_UINT8(expectedError, r.getError(dir.r));
+    TEST_ASSERT_EQUAL_UINT8(expectedError, dir.m->getError());
     if (!a) return -1;
     h.push_back(std::move(x)); return (int)h.size() - 1;
   }
@@ -157,9 +168,17 @@ struct Diff {
   void failWriteAfter(int n) { m.failWriteAfter = r.failWriteAfter = n; }
   void clock(bool on) { FsDateTime::callback = on ? hostStamp : nullptr; r.clock(on); }
   void swapBlank() { mOld = m.replaceCard(); rOld = r.media; r.media = r.blank(); }
-  void swapBack() { m.replaceCard(mOld); r.media = rOld; }
+  void swapBack() { mOld = m.replaceCard(mOld); r.media.swap(rOld); }
+  // Inspect the ejected media directly, bypassing both caches and the shim's byte store.
+  void checkEjected(int i, uint8_t firstHalf, uint8_t secondHalf) {
+    HostSdCard::Sector want;
+    want.fill(secondHalf); std::fill_n(want.begin(), 256, firstHalf);
+    auto& x = h.at(i);
+    TEST_ASSERT_EQUAL_MEMORY(want.data(), mOld->sectors.at(x.m->firstSector()).data(), want.size());
+    TEST_ASSERT_EQUAL_MEMORY(want.data(), rOld->sectors.at(r.firstSector(x.r)).data(), want.size());
+  }
   void remount() {                               // runtime FatVolume::begin(): open handles survive
-    m.remount(); r.remount(); same("remount");
+    TEST_ASSERT_TRUE(m.remount()); TEST_ASSERT_TRUE(r.remount()); same("remount");
   }
 };
 
@@ -268,7 +287,9 @@ static void test_handle_survives_remount(void){
   d.write(f, 0x91, 512);
   d.sync(f);                                     // succeeds: two sectors land on the new card
   TEST_ASSERT_EQUAL_UINT(cross + 2, d.m.counts.crossVolume);
-  d.exists("/a.log");                            // but the new card has no such name
+  TEST_ASSERT_FALSE(d.exists("/a.log"));         // but the new card has no such name
+  d.swapBack();
+  d.checkEjected(f, 0x91, 0x91);
 }
 
 // Item 3: a dirty cached sector from the old card lands on the new one at the next eviction, and lookups
@@ -283,10 +304,69 @@ static void test_card_swapped_without_remount(void){
   d.write(f, 91, 256);                           // stays in the cache
   d.swapBlank();
   unsigned cross = d.m.counts.crossVolume;
-  d.exists("/iotawatt/a.log");
+  TEST_ASSERT_FALSE(d.exists("/iotawatt/a.log"));
   TEST_ASSERT_EQUAL_UINT(cross + 1, d.m.counts.crossVolume);
   d.swapBack();
-  d.exists("/iotawatt/a.log");
+  d.checkEjected(f, 91, 1);
+  d.remount();
+  TEST_ASSERT_TRUE(d.exists("/iotawatt/a.log"));
+}
+
+// #81: A's cached root sends a fresh open to B's unrelated directory at the same cluster.
+// Remount drops the cache but not the resulting handle. SdFat really does corrupt B here.
+static void test_cached_foreign_parent_survives_remount(void){
+  Diff d;
+  const char* victim = "/other/iotalog.log";
+  const char* log = "/iotawatt/iotalog.log";
+  int b = d.sdOpen(victim, true);
+  TEST_ASSERT_EQUAL_UINT(512, d.write(b, 1, 512)); TEST_ASSERT_TRUE(d.close(b));
+  d.swapBlank(); d.remount();
+  int a = d.sdOpen(log, true);
+  TEST_ASSERT_EQUAL_UINT(512, d.write(a, 2, 512)); TEST_ASSERT_TRUE(d.close(a));
+  TEST_ASSERT_TRUE(d.exists("/iotawatt"));
+  d.swapBack();
+  int stale = d.open(log, O_RDWR);
+  TEST_ASSERT_TRUE(stale >= 0);
+  d.remount();
+  TEST_ASSERT_FALSE(d.exists(log));
+  TEST_ASSERT_EQUAL_UINT(0, d.m.counts.crossVolume);
+  TEST_ASSERT_EQUAL_UINT(256, d.write(stale, 91, 256));
+  TEST_ASSERT_TRUE(d.sync(stale));
+  d.remount();
+  int check = d.open(victim, O_RDONLY);
+  TEST_ASSERT_TRUE(check >= 0);
+  TEST_ASSERT_EQUAL_INT(512, d.read(check, 512));
+  d.swapBack();
+  d.checkEjected(check, 91, 1);
+  TEST_ASSERT_EQUAL_UINT(2, d.m.counts.crossVolume);  // data and directory entry
+  d.remount();                                   // A still has its original bytes
+  int local = d.open(log, O_RDWR);
+  TEST_ASSERT_TRUE(local >= 0);
+  d.swapBack(); d.checkEjected(local, 2, 2);
+}
+
+// #66: settings.h must distinguish a missing name from an unreadable parent.
+static void test_parent_read_error(void){
+  Diff d;
+  int root = d.open("/", O_RDONLY);
+  TEST_ASSERT_EQUAL_INT(-1, d.openAt(root, "iotawatt", 0));
+  TEST_ASSERT_TRUE(d.mkdir("/iotawatt"));
+  int dir = d.openAt(root, "iotawatt", 0);
+  TEST_ASSERT_TRUE(dir >= 0);
+  int f = d.open("/iotawatt/data", O_RDWR | O_CREAT);
+  TEST_ASSERT_EQUAL_UINT(512, d.write(f, 1, 512)); TEST_ASSERT_TRUE(d.sync(f));
+  TEST_ASSERT_TRUE(d.seek(f, 0));
+  TEST_ASSERT_EQUAL_UINT(256, d.write(f, 2, 256));
+  d.readOnly(true);
+  TEST_ASSERT_FALSE(d.sync(f));
+  TEST_ASSERT_EQUAL_INT(-1, d.openAt(root, "iotawatt", 2));
+  TEST_ASSERT_EQUAL_UINT8(0, d.h.at(dir).m->getError());
+  TEST_ASSERT_EQUAL_INT(-1, d.openAt(dir, "missing", 2));
+  d.remount();
+  int fresh = d.open("/iotawatt", O_RDONLY);
+  TEST_ASSERT_TRUE(fresh >= 0);
+  TEST_ASSERT_EQUAL_INT(-1, d.openAt(fresh, "missing", 0));
+  TEST_ASSERT_TRUE(d.openAt(fresh, "data", 0) >= 0);
 }
 
 // Item 4: refused path operations still walk (and evict); closing a directory syncs the cache.
@@ -421,6 +501,8 @@ int main(int, char**){
   RUN_TEST(test_failed_close_is_not_published);
   RUN_TEST(test_handle_survives_remount);
   RUN_TEST(test_card_swapped_without_remount);
+  RUN_TEST(test_cached_foreign_parent_survives_remount);
+  RUN_TEST(test_parent_read_error);
   RUN_TEST(test_refused_paths_and_directory_close);
   RUN_TEST(test_bulk_write_then_continue);
   RUN_TEST(test_read_only_card);

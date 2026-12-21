@@ -96,7 +96,9 @@ std::vector<HostDirEntry> hostListDir(const std::string& path);
 // entry when it opened, its own position and cluster cursor, and where its entry lives.
 struct HostHandle {
   bool card = false, dir = false, writable = false, dirDirty = false, contiguous = false;
-  uint32_t volume = 0, epoch = 0;
+  uint32_t volume = 0, epoch = 0;                      // volume 0: path resolved across different cards
+  static constexpr uint8_t ReadError = 2;              // FatFile::READ_ERROR
+  uint8_t error = 0;                                   // sticky on the directory that failed
   uint32_t dirCluster = 0, index = 0; uint8_t lfn = 0;  // m_dirCluster (and so m_dirSector), m_dirIndex, m_lfnOrd
   uint32_t first = 0, cur = 0;                          // m_firstCluster, m_curCluster
   uint64_t size = 0, pos = 0;                           // m_fileSize, m_curPosition
@@ -107,7 +109,7 @@ enum : int { HOST_O_RDONLY = 0x00, HOST_O_WRONLY = 0x01, HOST_O_RDWR = 0x02, HOS
 struct HostCardHooks {
   virtual ~HostCardHooks() = default;
   // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
-  virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created) = 0;
+  virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent) = 0;
   virtual size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* buf, size_t len, bool& ok) = 0;
   virtual int read(HostHandle& h, uint64_t pos, uint8_t* buf, size_t len) = 0;
   virtual bool seek(HostHandle& h, uint64_t from, uint64_t to) = 0;
@@ -138,6 +140,7 @@ class File {
     if (_h->card) _pos = _h->pos;
   }
   HostHandle* handle() const { return _h.get(); }
+  const std::string& fullPath() const { return _name; }
   explicit operator bool() const { return (bool)_d || _isDir; }
   int read() { uint8_t b; return read(&b, 1) == 1 ? b : -1; }
   int read(uint8_t* buf, size_t len) {
@@ -227,7 +230,6 @@ class File {
   }
   static inline unsigned writes = 0;   // count of write() calls, for SD-wear style assertions
  protected:
-  const std::string& fullPath() const { return _name; }
   bool fileReadOnly() const { return _d && _d->readOnly; }
   void release() { _d.reset(); _isDir = false; }      // drop the handle without File::close()'s sync
   // FatFile::firstSector() is clusterStart(m_firstCluster): set by the first allocation, whatever the size.
@@ -271,8 +273,9 @@ class SDClass {
   File open(const String& path, int mode = FILE_READ) { return open(path.c_str(), mode); }
   // Open through the HostSdCard: oflag is SdFat's (HOST_O_*). sdfs adds what SDFSImpl::open does first
   // when creating (SDFS.cpp:53-66): mkdir of the parent directories, its result ignored.
-  File openCard(const char* path, int oflag, bool sdfs) {
-    std::string p = norm(path);
+  File openCard(const char* path, int oflag, bool sdfs, const File* parent = nullptr) {
+    // The byte store needs an absolute name. SdFat starts a relative walk at the open directory.
+    std::string p = parent ? norm((parent->fullPath() + "/" + path).c_str()) : norm(path);
     if (sdfs && (oflag & HOST_O_CREAT)) {
       size_t slash = p.rfind('/');
       if (slash != std::string::npos && slash != 0) mkdir(p.substr(0, slash).c_str());
@@ -283,7 +286,7 @@ class SDClass {
     if (it == _files.end() && (oflag & HOST_O_CREAT) && failCreate) return File();
     auto h = std::make_shared<HostHandle>();
     bool created = false;
-    if (!hostCard->open(*h, p, oflag, created)) return File();
+    if (!hostCard->open(*h, parent ? sdfatPath(path) : p, oflag, created, parent ? parent->handle() : nullptr)) return File();
     if (h->dir) return File::directory(p, h);
     if (it == _files.end()) it = _files.emplace(p, std::make_shared<HostFileData>()).first;
     return File(it->second, writable, p, h);

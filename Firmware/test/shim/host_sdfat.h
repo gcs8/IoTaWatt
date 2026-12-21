@@ -11,7 +11,7 @@
 //
 // Modeled on ESP8266SdFat as built for the ESP8266 (core 3.1.2, framework libraries/ESP8266SdFat), and
 // checked against it: test/test_sdfat_diff compiles those sources on the host and runs the same
-// operations through both, comparing results and every device sector read and write, in order.
+// operations through both, comparing results and the ordered device operation/sector trace.
 //  - Each open FatFile holds its own size, first cluster, position and cluster cursor, loaded from the
 //    directory entry as the cache shows it when it opens (FatFile.cpp:510-590). Its size and first
 //    cluster reach the entry only through its own sync() (:1197-1236). Another handle, or a reopen after
@@ -59,6 +59,7 @@
 // FatFile). powerCut() is a reboot: no handle survives it, and using one is a hard test failure, not an
 // I/O error. counts.crossVolume counts device writes of content from another volume: a dirty cached
 // sector, or a handle's data or entry, landing on a card other than the one it came from.
+// A path resolved from multiple volumes has no safe destination: volume 0 counts on either card.
 // counts.reads counts device sector reads; trace records every device operation in order.
 #pragma once
 #include "SD.h"
@@ -95,7 +96,7 @@ class HostSdCard : public HostCardHooks {
     _spc = SD.clusterBytes / 512;
     _fatSectors = ((clusters + 2) * 4 + 511) / 512;
     _media = blank();
-    mount();
+    if (!mount()) hardFail("initial mount failed");
   }
   ~HostSdCard() override { if (hostCard == this) hostCard = nullptr; FsDateTime::callback = nullptr; }
   HostSdCard(const HostSdCard&) = delete;
@@ -124,7 +125,7 @@ class HostSdCard : public HostCardHooks {
 
   void startJournal() { _snapshot = _media->sectors; journal.clear(); _journaling = true; }
   // Power fails: RAM (cache, FAT allocation cursor, handles) is gone; the card keeps what reached it.
-  void powerCut() { _epoch++; invalidate(); mount(); }
+  void powerCut() { _epoch++; if (!remount()) hardFail("reboot mount failed"); }
   // Remount the card as it was after the first k device writes since startJournal().
   void crashAt(size_t k) {
     _media->sectors = _snapshot;
@@ -136,7 +137,7 @@ class HostSdCard : public HostCardHooks {
     auto old = _media; _media = next ? next : blank(); _journaling = false; return old;
   }
   // Runtime FatVolume::begin(): handles opened before it stay live (see the header).
-  void remount() { invalidate(); mount(); }
+  bool remount() { invalidate(); return mount(); }
 
   // Logical (cache-coherent) content check against the byte store, for every file the directory tree
   // shows, over the bytes its entry publishes: model self-test.
@@ -158,18 +159,30 @@ class HostSdCard : public HostCardHooks {
   }
 
   // ---- HostCardHooks ----
-  bool open(HostHandle& h, const std::string& path, int oflag, bool& created) override {
+  bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent = nullptr) override {
     h = HostHandle{}; h.card = true; h.volume = _media->id; h.epoch = _epoch;
     created = false;
     bool write = (oflag & 3) == HOST_O_WRONLY || (oflag & 3) == HOST_O_RDWR;
     std::vector<std::string> parts;
     if (!split(path, &parts)) return false;      // parsePathName() refuses it: no I/O
     if (parts.empty()) { h.dir = true; h.first = Root; return true; }   // openRoot(): no I/O, any flags
-    uint32_t dir;
-    if (!walkParent(parts, &dir)) return false;
+    if (parent) { live(*parent); h.volume = parent->volume; }
+    uint32_t dir = parent ? parent->first : Root;
     Search s;
-    int rc = find(dir, parts.back(), s);
-    if (rc < 0) return false;
+    int rc;
+    for (size_t i = 0; ; i++) {
+      s = Search{};
+      rc = find(dir, parts[i], s, i == 0 ? parent : nullptr);
+      if (rc < 0) return false;
+      // Keep the source of every component, even when the next cache fill is local.
+      if (!parent && !i) h.volume = s.volume;
+      else if (h.volume != s.volume) h.volume = 0;
+      if (i + 1 == parts.size()) break;
+      if (!rc) return false;
+      cacheSync();                              // close the intermediate, result unchecked
+      if (s.type != DirEntry) return false;
+      dir = s.first;
+    }
     if (rc == 1) {
       if (oflag & HOST_O_EXCL) return false;
       if (write && s.type == DirEntry) return false;
@@ -178,6 +191,7 @@ class HostSdCard : public HostCardHooks {
     } else {
       if (!(oflag & HOST_O_CREAT) || !write) return false;
       if (!create(dir, parts.back(), s, &h.index, &h.lfn)) return false;
+      touch(h);
       h.dirCluster = dir; created = true;
     }
     h.writable = write;
@@ -356,7 +370,11 @@ class HostSdCard : public HostCardHooks {
   // A directory entry as found: in directory `dir` (a cluster) at `index`, after `lfn` LFN slots.
   struct Found { uint32_t dir = Root, index = 0, first = 0, size = 0; uint8_t lfn = 0, type = 0; };
   // FatFileLFN::open's search state: where free slots begin, and where the search stopped.
-  struct Search : Found { uint32_t curIndex = 0, freeIndex = 0, freeFound = 0; bool atFree = false; };
+  struct Search : Found {
+    uint32_t curIndex = 0, freeIndex = 0, freeFound = 0;
+    bool atFree = false;
+    uint32_t volume = 0;
+  };
   struct Cache { uint32_t sector = UINT32_MAX; Sector buf{}; uint8_t status = 0; uint32_t volume = 0; } _cache;
 
   uint32_t _clusters, _spc, _fatSectors, _clock = 0, _allocStart = 1, _epoch = 0;
@@ -554,18 +572,24 @@ class HostSdCard : public HostCardHooks {
   // FatFileLFN.cpp:287-345 in one directory: read entries in order until the name (1), or a never-used
   // entry or the end of the directory (0, noting where free slots begin); -1 on an I/O error, or when a
   // long name matched but its short entry does not belong to it.
-  int find(uint32_t dir, const std::string& name, Search& s) {
+  int find(uint32_t dir, const std::string& name, Search& s, HostHandle* parent = nullptr) {
+    auto readError = [&]() {
+      if (parent) parent->error |= HostHandle::ReadError;  // readDirCache() calls read()
+      return -1;
+    };
     unsigned need = slotsFor(name), nameOrd = (name.size() + 12) / 13;
     uint8_t lfn = 0, lfnOrd = 0, order = 0;
     uint32_t owner = 0;
     for (uint32_t i = 0;; i++) {
       s.curIndex = i;
       if (i == _spc * 16) {                      // the directory's last cluster: read() asks the FAT
-        int fg = fatGet(dir); if (fg < 0) return -1;
+        int fg = fatGet(dir); if (fg < 0) return readError();
         if (fg) hardFail("a directory longer than one cluster is not modeled");
         return 0;
       }
-      uint8_t* b = prepare(entrySector(dir, i), FOR_READ); if (!b) return -1;
+      uint8_t* b = prepare(entrySector(dir, i), FOR_READ); if (!b) return readError();
+      if (!i) s.volume = _cache.volume;
+      else if (s.volume != _cache.volume) s.volume = 0;
       const uint8_t* e = b + (i % 16) * 32;
       uint8_t st = e[0];
       if (st == Deleted || !st) {
@@ -615,18 +639,6 @@ class HostSdCard : public HostCardHooks {
     memset(e, 0, 32); e[0] = FileEntry; put32(e + 4, id);
     if (FsDateTime::callback) put32(e + 20, ++_clock);     // create time
     return true;                                 // vol->cacheDirty(): written by a later sync or eviction
-  }
-  // FatFile::open's walk to the last component's directory: each intermediate is opened read-only, then
-  // closed (a cacheSync, result unchecked); a file there opens, but cannot be searched.
-  bool walkParent(const std::vector<std::string>& parts, uint32_t* dir) {
-    *dir = Root;
-    for (size_t i = 0; i + 1 < parts.size(); i++) {
-      Search s; if (find(*dir, parts[i], s) != 1) return false;
-      cacheSync();
-      if (s.type != DirEntry) return false;
-      *dir = s.first;
-    }
-    return true;
   }
   // FatFile::mkdir(parent, fname) (FatFile.cpp:346-412). A cut part way leaves an empty file that owns
   // the cluster, as on the device.
@@ -704,7 +716,7 @@ class HostSdCard : public HostCardHooks {
   }
   // Mount: rebuild the byte store from the card alone, then read the boot sector as FatPartition::init
   // does (it stays in the cache).
-  void mount() {
+  bool mount() {
     hostCard = nullptr;
     SD.reset();
     _dirClusters = {Root}; _allocStart = 1;
@@ -730,8 +742,9 @@ class HostSdCard : public HostCardHooks {
       }
     };
     scan(Root, "");
-    prepare(0, FOR_READ);
+    if (!prepare(0, FOR_READ)) return false;
     hostCard = this;
     FsDateTime::callback = hostStamp;
+    return true;
   }
 };

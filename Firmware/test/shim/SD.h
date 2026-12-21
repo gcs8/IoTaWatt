@@ -12,25 +12,23 @@ class FatFile : public File {
   uint32_t firstSector() const { return fileSector(); }
   bool isReadOnly() const { return fileReadOnly(); }
   bool isDir() const { return isDirectory(); }
-  bool getError() const { return hostReadFail; }
+  uint8_t getError() const { return onCard() ? handle()->error : hostReadFail; }
   bool openNext(FatFile* parent) {
     static_cast<File&>(*this) = parent->openNextFile();
     return bool(*this);
   }
   bool open(FatFile* dir, const char* path, int flags) {
-    if(!dir->isDir() || hostReadFail) return false;
+    if (!dir->isDir()) return false;
+    if (hostReadFail) {
+      if (dir->onCard() && *path != '/') dir->handle()->error |= HostHandle::ReadError;
+      return false;
+    }
+    if (dir->onCard()) return openCard(path, flags, *path == '/' ? nullptr : dir);
     std::string full = dir->fullPath() + (dir->fullPath() == "/" ? "" : "/") + path;
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {
-    if (hostCard) {                       // a HostSdCard: FatFile::open, one path walk with these flags
-      int oflag = (flags & O_ACCMODE) == O_RDWR ? HOST_O_RDWR : (flags & O_ACCMODE) == O_WRONLY ? HOST_O_WRONLY : HOST_O_RDONLY;
-      if (flags & O_CREAT) oflag |= HOST_O_CREAT;
-      if (flags & O_EXCL) oflag |= HOST_O_EXCL;
-      static_cast<File&>(*this) = SD.openCard(path, oflag, false);
-      _cluster = 0;
-      return bool(*this);
-    }
+    if (hostCard) return openCard(path, flags, nullptr);
     if ((flags & O_EXCL) && SD.exists(path)) return false;
     // SD.open(FILE_READ) also resolves root and implicit parent directories.
     if (!(flags & O_CREAT) && !SD.exists(path) && !SD.isDir(path)) return false;
@@ -120,6 +118,14 @@ class FatFile : public File {
     return ok;
   }
  private:
+  bool openCard(const char* path, int flags, FatFile* dir) {
+    int oflag = (flags & O_ACCMODE) == O_RDWR ? HOST_O_RDWR : (flags & O_ACCMODE) == O_WRONLY ? HOST_O_WRONLY : HOST_O_RDONLY;
+    if (flags & O_CREAT) oflag |= HOST_O_CREAT;
+    if (flags & O_EXCL) oflag |= HOST_O_EXCL;
+    static_cast<File&>(*this) = SD.openCard(path, oflag, false, dir);
+    _cluster = 0;
+    return bool(*this);
+  }
   // Move the cursor across every cluster boundary a transfer from pos to end crossed: the boundary
   // step above covers the first cluster only (a 64 KiB write crosses two). Returns the links stepped.
   uint32_t advance(uint32_t pos, uint32_t end) {
