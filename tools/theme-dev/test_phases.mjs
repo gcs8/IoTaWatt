@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import {suggestion} from '../../themes/_template/phases.js';
 
 const vt = {type: 'VT', phase_tag: 'A'};
@@ -12,3 +13,31 @@ for (const [phase_tag, vphase, vmult] of [['B', 120, 1], ['C', 240, 1], ['AB', -
   assert.equal(suggestion('three', {phase_tag, vphase, vmult}, vt), null);
   assert.deepEqual(suggestion('three', {phase_tag}, vt), {vphase, vmult, double: false});
 }
+
+test('a reversed split main already measures B; correcting scale keeps its polarity', () => {
+  const main = {phase_tag: 'B', phase: 0.1, reverse: true, vphase: 0};
+  assert.equal(suggestion('split', main, vt), null);
+  const doubled = {...main, double: true};
+  Object.assign(doubled, suggestion('split', doubled, vt));
+  assert.deepEqual(doubled, {...main, vmult: 1, double: false});
+  assert.equal(suggestion('split', doubled, vt), null);
+  // A flipped clamp can also use reverse for orientation, not leg selection.
+  assert.equal(suggestion('split', {...main, phase_tag: 'A'}, vt), null);
+});
+
+test('equivalent rotations and voltage scales need no Apply', () => {
+  assert.equal(suggestion('three', {phase_tag: 'B', vphase: -240}, vt), null);
+  assert.equal(suggestion('three', {phase_tag: 'CA', vphase: 210, vmult: 1.73}, vt), null);
+  assert.equal(suggestion('split', {phase_tag: 'AB', vmult: 2}, vt), null);
+});
+
+test('correct only the non-equivalent setting', () => {
+  const ct = {phase_tag: 'CA', vphase: 210};
+  Object.assign(ct, suggestion('three', ct, vt));
+  assert.equal(ct.vphase, 210);
+  assert.equal(ct.vmult, 1.732);
+  const rounded = {phase_tag: 'AB', vmult: 1.73};
+  Object.assign(rounded, suggestion('three', rounded, vt));
+  assert.equal(rounded.vphase, -30);
+  assert.equal(rounded.vmult, 1.73);
+});
