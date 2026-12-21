@@ -704,7 +704,7 @@ static void transferLimit(int code){
 // Keep Content-Length (including Safari's partial message tail) so a cut
 // connection is detectable even on HTTP/1.0. No chunk terminator or forced
 // close on success. Scanning to the next newline spends the same budget.
-static void streamFile(File& file, const char* type, int32_t relPos = 0){
+static void streamFile(SdMedia::Stream& file, const char* type, int32_t relPos = 0){
   WebStream out(millis(), 10000);
   uint32_t size = file.size();
   uint32_t pos = relPos < 0 ? size - MIN(size, 0U - uint32_t(relPos)) : MIN(size, uint32_t(relPos));
@@ -731,7 +731,7 @@ static void streamFile(File& file, const char* type, int32_t relPos = 0){
   }
 }
 
-void sendMsgFile(File& file, int32_t relPos){
+void sendMsgFile(SdMedia::Stream file, int32_t relPos){
   streamFile(file, txtPlain_P, relPos);
 }
 
@@ -782,7 +782,7 @@ bool loadFromSdCard(String path){
     ConfigFile config;
     bool repair = !validConfig && !getNewConfig;
     if(!config.open(configSource())){
-      if(!repair || configSource() != Legacy || SD.exists(F(IOTA_CONFIG_PATH))){
+      if(!repair || configSource() != Legacy || SdMedia::exists(F(IOTA_CONFIG_PATH))){
         returnFail(F("Config unavailable"), 503);
         return true;
       }
@@ -814,13 +814,13 @@ bool loadFromSdCard(String path){
   // The tail viewer should follow the writer after a torn log rename.
   // Leave explicit file downloads alone for recovery.
   if(lowerPath == F(IOTA_MESSAGE_LOG_PATH) && server.hasArg(F("textpos")) &&
-     SD.exists(F("/iotawatt/iotamsgs.alt")) && !sdUnique(path))
+     SdMedia::exists(F("/iotawatt/iotamsgs.alt")) && !sdUnique(path))
     path = F("/iotawatt/iotamsgs.alt");
-  File dataFile = SD.open(path.c_str());
+  SdMedia::Stream dataFile = SdMedia::open(path.c_str());
   if(dataFile.isDirectory()){
     path += F("/index.htm");
     dataType = F("text/html");
-    dataFile = SD.open(path.c_str());
+    dataFile = SdMedia::open(path.c_str());
   }
 
   if( ! authenticate(sdLevel(path))) return true;  // S37: the same rule as the router's (a folder: its index.htm)
@@ -884,11 +884,7 @@ bool loadFromSpiffs(String path, String dataType){
         // underneath it has.
 
 static bool uploadPutInPlace(const char* part, const char* path){
-#if defined(CORE_3_0) || defined(IOTAWATT_HOST_TEST)
-  return SD.rename(part, path);
-#else
-  return SDFS.rename(part, path);
-#endif
+  return SdMedia::rename(part, path);
 }
 
 static bool uploadAccepted = false;       // this upload's START accepted it; handleUploadDone() answers
@@ -1116,7 +1112,7 @@ static void finishConfigUpload(Settings::Slots& slots){
 
 // Shared between handleFileUpload() and handleUpdateUpload(); ESP8266WebServer
 // services one request at a time, and both close any open handle at UPLOAD_FILE_START.
-static File uploadFile;
+static SdMedia::Stream uploadFile;
 static std::unique_ptr<Settings::Slots> pendingConfig;
 
 void handleFileUpload(){
@@ -1175,7 +1171,7 @@ void handleFileUpload(){
     partPath = upload.filename + F(".part");
     if(partPath.length() != upload.filename.length()+5) return unavailable();
     if(!sdRemove(partPath)) return returnFail(F("Unsafe SD delete"), 409);
-    if( ! (uploadFile = SD.open(partPath.c_str(), FILE_WRITE))){
+    if( ! (uploadFile = SdMedia::open(partPath.c_str(), FILE_WRITE))){
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
     }
@@ -1190,7 +1186,8 @@ void handleFileUpload(){
         return returnFail(F("Config exceeds the 16 KiB limit."), 413);
       }
       if(!uploadFailed && !pendingConfig->append(upload.buf, upload.currentSize)) uploadFailed = true;
-    } else if(uploadFile) {
+    } else if(uploadAccepted && !uploadFile) uploadFailed = true;
+    else if(uploadFile) {
       if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadFailed = true;
     }
   }
@@ -1201,14 +1198,15 @@ void handleFileUpload(){
     pendingConfig.reset();
   }
   else if(upload.status == UPLOAD_FILE_END){
+    if(uploadAccepted && !uploadFile) uploadFailed = true;
     if(uploadFile){
-      uploadFile.close();
+      if(!uploadFile.close()) uploadFailed = true;
       if(uploadFailed){
         sdRemove(partPath.c_str());
         return;
       }
-      if(SD.exists(upload.filename.c_str())){
-        File old = SD.open(upload.filename.c_str());
+      if(SdMedia::exists(upload.filename.c_str())){
+        SdMedia::Stream old = SdMedia::open(upload.filename.c_str());
         bool directory = old && old.isDirectory();
         if(old) old.close();
         if(directory){                    // a directory of that name: refuse, keep everything as it was
@@ -1263,13 +1261,13 @@ void handleSpiffsUpload(){
 }
 
 bool deleteRecursive(String path){
-  File file = SD.open(path.c_str());
+  SdMedia::Stream file = SdMedia::open(path.c_str());
   if(!file.isDirectory()){
     file.close();
     return sdRemove(path);
   }
   file.rewindDirectory();
-  while(File entry = file.openNextFile()){
+  while(SdMedia::Stream entry = file.openNextFile()){
     String child = path + "/" + entry.name();
     bool directory = entry.isDirectory();
     entry.close();
@@ -1277,7 +1275,7 @@ bool deleteRecursive(String path){
     yield();
   }
   file.close();
-  return SD.rmdir(path.c_str());
+  return SdMedia::rmdir(path.c_str());
 }
 
 void handleDelete(){
@@ -1290,7 +1288,7 @@ void handleDelete(){
     returnOK();
     return;
   } 
-    if(path == "/" || !SD.exists((char *)path.c_str())) {
+    if(path == "/" || !SdMedia::exists((char *)path.c_str())) {
     returnFail(F("BAD PATH"), 400);
     return;
   }
@@ -1327,19 +1325,16 @@ void handleCreate(){
   lower.toLowerCase();
   if(protectedSettings(lower) || lower == F(IOTA_CONFIG_PATH) || lower == F(IOTA_CONFIG_NEW_PATH))
     return returnFail(F("Protected"), 403);
-  if(path == "/" || SD.exists((char *)path.c_str())) {
+  if(path == "/" || SdMedia::exists((char *)path.c_str())) {
     returnFail(F("BAD PATH"), 400);
     return;
   }
 
   if(path.indexOf('.') > 0){
-    File file = SD.open((char *)path.c_str(), FILE_WRITE);
-    if(file){
-      file.write((const char *)0);
-      file.close();
-    }
+    SdMedia::Stream file = SdMedia::open((char *)path.c_str(), FILE_WRITE);
+    if(!file || !file.close()) return unavailable();
   } else {
-    SD.mkdir((char *)path.c_str());
+    if(!SdMedia::mkdir(path.c_str())) return unavailable();
   }
   returnOK();
 }
@@ -1354,7 +1349,9 @@ void printDirectory() {
     response = spiffsDirectory(path.substring(11));
   }
   else {
-    if(path != F("/") && !SD.exists((char *)path.c_str())) return returnFail(F("BAD PATH"));
+    if(path != F("/") && !SdMedia::exists((char *)path.c_str())) return returnFail(F("BAD PATH"));
+    if(!SdMedia::ready()) return unavailable();
+    const auto owner = SdMedia::generation;
     Dir dir = SDFS.openDir(path);
     JsonDocument jsonDoc;
     JsonArray array = jsonDoc.to<JsonArray>();
@@ -1363,22 +1360,25 @@ void printDirectory() {
       object[F("type")] = F("dir");
       object[F("name")] = F("esp_spiffs");
     }
+    if(!SdMedia::current(owner)) return unavailable();
     dir.rewind();
-    while(dir.next()){
+    while(SdMedia::current(owner) && dir.next()){
       if(dir.isDirectory() && !dir.fileName().equalsIgnoreCase(F("system volume information"))){
         JsonObject object = array.add<JsonObject>();
         object[F("type")] = F("dir");
         object[F("name")] = String(dir.fileName());
       }
     }
+    if(!SdMedia::current(owner)) return unavailable();
     dir.rewind();
-    while(dir.next()){
+    while(SdMedia::current(owner) && dir.next()){
       if(dir.isFile()){
         JsonObject object = array.add<JsonObject>();
         object[F("type")] = F("file");
         object[F("name")] = String(dir.fileName());
       }
     }
+    if(!SdMedia::current(owner)) return unavailable();
     serializeJson(array, response);
   }  
   server.send(200, appJson_P, response);
@@ -1800,7 +1800,7 @@ static void handleMetrics(){
   X("wifi_rssi_dbm", "Station RSSI.", int32_t(WiFi.RSSI())) \
   X("wifi_reconnects_total", "Wi-Fi reconnects.", wifiReconnects, true) \
   X("wifi_restarts_total", "Radio restarts.", wifiRestarts, true) \
-  X("sd_ok", "Mounted at boot.", int(hasSD)) \
+  X("sd_ok", "SD currently mounted.", int(hasSD)) \
   X("log_stalled", "Current stalled.", int(health.stalled)) \
   X("log_write_errors_total", "Failed Current writes.", health.writeErrors, true) \
   X("last_durable_key", "Synced Current Unix time or 0.", uint64_t(health.durableKey)) \
@@ -1939,6 +1939,7 @@ void handleStatus(){
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
     out.field(F("sd_ok"), hasSD);
+    if(SdMedia::phase == SdMedia::Stopped) out.field(F("sd_quiesced"), true);
 #ifdef IOTAWATT_XFER
     out.field(F("xfer_selector_error"), Xfer::selectorError);
 #ifdef IOTAWATT_LAB
@@ -2325,15 +2326,15 @@ void handleCommand(){
     bool history = arg == F("history") || arg == F("both");
     if(!current && !history) return returnFail(F("Specify current, history, or both."), 400);
     if(current && history){
-      current = SD.exists(LIVE_CURRENT);
-      history = SD.exists(LIVE_HISTORY);
+      current = SdMedia::exists(LIVE_CURRENT);
+      history = SdMedia::exists(LIVE_HISTORY);
     }
     // Preflight both *before* retiring either writer, then check again at unlink.
     if((current && !sdCanRemove(LIVE_CURRENT, &Current_log)) ||
        (history && !sdCanRemove(LIVE_HISTORY, &History_log)))
       return returnFail(F("Unsafe SD delete"), 409);
-    bool ok = (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
-              (!current || (sdCanRemove(LIVE_CURRENT) && SD.remove(LIVE_CURRENT) &&
+    bool ok = SdMedia::ready() && (!current || Current_log.closeForRotation()) && (!history || History_log.closeForRotation()) &&
+              (!current || (sdCanRemove(LIVE_CURRENT) && SdMedia::remove(LIVE_CURRENT) &&
                             IotaLog::retireCurrent())) && (!history || sdRemove(LIVE_HISTORY));
     if(ok) server.send(200, txtPlain_P, F("ok"));
     else returnFail(F("SD delete failed"), 409);
@@ -2547,6 +2548,7 @@ static uint32_t uploadStartMs = 0;                // when the file part started 
         // Room for a single staged image. Unknown: attempt checked writes.
 static bool sdHasRoom(uint64_t bytes){
   fs::FSInfo64 info;
+  if(!SdMedia::ready()) return false;
   if( ! SDFS.info64(info)) return true;
   return info.totalBytes - info.usedBytes >= bytes;
 }
@@ -2554,7 +2556,7 @@ static bool sdHasRoom(uint64_t bytes){
 void handleUpdateUpload(){
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
-    if(uploadFile) uploadFile.close();
+    uploadFile.close(); // release even a stale previous upload before opening another
     uploadReceived = uploadUnsafe = false;
     uploadSize = 0;
     uploadError = nullptr;
@@ -2564,7 +2566,7 @@ void handleUpdateUpload(){
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)
     }
-    SD.mkdir(F("download"));
+    SdMedia::mkdir(F("download"));
     if(!sdRemove(F("download/upload.tmp"))){
       uploadUnsafe = true;
       uploadAuthorized = false;
@@ -2574,7 +2576,7 @@ void handleUpdateUpload(){
       uploadError = PSTR("the SD card is too full");
       return;
     }
-    uploadFile = SD.open(F("download/upload.tmp"), FILE_WRITE);
+    uploadFile = SdMedia::open(F("download/upload.tmp"), FILE_WRITE);
     if(!uploadFile || uploadFile.size()){
       if(uploadFile) uploadFile.close();
       uploadError = PSTR("cannot create staging file");
@@ -2608,8 +2610,7 @@ void handleUpdateUpload(){
   }
   else if(upload.status == UPLOAD_FILE_END){
     if(uploadFile){
-      uploadFile.close();
-      uploadReceived = ! uploadError;
+      uploadReceived = uploadFile.close() && !uploadError;
       if(uploadReceived) log("Updater: upload received in %u seconds; the data has a gap for that time.",
                              (unsigned)((millis() - uploadStartMs + 500) / 1000));
     }
@@ -2623,7 +2624,7 @@ void handleUpdateUpload(){
 }
 
 static void installStaged(const String& path, OTA::Intent::Source source, uint32_t expected){
-  File file = SD.open(path.c_str(),FILE_READ);
+  SdMedia::Stream file = SdMedia::open(path.c_str(),FILE_READ);
   OTA::Intent result{};
   String error;
   int code = 400;

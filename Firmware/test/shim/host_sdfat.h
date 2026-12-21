@@ -42,7 +42,7 @@
 // directory sector contents differ from a real card (their positions do not); a long name whose short
 // alias collides with an existing one skips makeUniqueSfn()'s extra scan; no access-date updates on
 // read; directory listing (openNextFile, SDFS.openDir) is served from the byte store without sector
-// reads. fs::File does not sync on destruction (SDFSFileImpl::~ does; FatFile does not, as
+// reads. fs::File only syncs on destruction with implicitClose set (FatFile never does, as
 // DESTRUCTOR_CLOSES_FILE is 0): a destructor write would land after a thrown PowerCut. Sector writes are
 // atomic, and a multi-sector write is a run of them: tearing belongs to T3b (real SdFat over an image).
 // The byte store (SD.data()) mirrors the writes of this mount's handles; each mount rebuilds it.
@@ -121,11 +121,20 @@ class HostSdCard : public HostCardHooks {
     Found f; if (!resolve(path, &f) || f.type != FileEntry) return 0;
     return get32(logical(entrySector(f.dir, f.index)).data() + (f.index % 16) * 32 + 16);
   }
+  std::shared_ptr<Media> swapOnWrite;
+  bool failCID = false;
+  unsigned cidReads = 0;
+  bool readCID(uint32_t* id) override {
+    ++cidReads;
+    if (failCID) return false;
+    *id = volumeId(); return true;
+  }
+  void discardCache() override { _cache = {}; }
   bool dirty() const { return _cache.status & DIRTY; }
 
   void startJournal() { _snapshot = _media->sectors; journal.clear(); _journaling = true; }
   // Power fails: RAM (cache, FAT allocation cursor, handles) is gone; the card keeps what reached it.
-  void powerCut() { _epoch++; if (!remount()) hardFail("reboot mount failed"); }
+  void powerCut() { sectorGuard = nullptr; closeGuard = nullptr; _epoch++; if (!remount()) hardFail("reboot mount failed"); }
   // Remount the card as it was after the first k device writes since startJournal().
   void crashAt(size_t k) {
     _media->sectors = _snapshot;
@@ -262,7 +271,7 @@ class HostSdCard : public HostCardHooks {
       } else {                                   // cacheSafeRead: the device, after syncing an overlap
         uint32_t ns = left >= 1024 ? std::min<uint32_t>(left / 512, _spc - soc) : 1;
         if (_cache.sector >= sector && _cache.sector < sector + ns && !cacheSync()) return -1;
-        for (uint32_t i = 0; i < ns; i++) { Sector s = deviceRead(sector + i); memcpy(dst + done + 512 * i, s.data(), 512); }
+        for (uint32_t i = 0; i < ns; i++) { Sector s; if (!deviceRead(sector + i, s)) return -1; memcpy(dst + done + 512 * i, s.data(), 512); }
         n = 512 * ns;
       }
       h.pos += n; done += n;
@@ -412,12 +421,16 @@ class HostSdCard : public HostCardHooks {
     if (_cache.sector == s) return _cache.buf;
     auto it = _media->sectors.find(s); return it == _media->sectors.end() ? Sector{} : it->second;
   }
-  Sector deviceRead(uint32_t s) {
+  bool deviceRead(uint32_t s, Sector& dest) {
+    if (sectorGuard && !sectorGuard(false)) return false;
     counts.reads++; trace.push_back({'R', s});
-    auto it = _media->sectors.find(s); return it == _media->sectors.end() ? Sector{} : it->second;
+    auto it = _media->sectors.find(s); dest = it == _media->sectors.end() ? Sector{} : it->second;
+    return true;
   }
   // The device boundary. volume: where the content came from; another card's content is counted.
   bool device(uint32_t s, const uint8_t* src, uint32_t volume) {
+    if (swapOnWrite) replaceCard(std::move(swapOnWrite));
+    if (sectorGuard && !sectorGuard(true)) return false;
     if (cutAfterWrites == 0) { cutAfterWrites = -1; throw PowerCut{}; }
     if (readOnly || failWriteAfter == 0) { failWriteAfter = -1; counts.rejected++; trace.push_back({'X', s}); return false; }
     if (failWriteAfter > 0) failWriteAfter--;
@@ -444,7 +457,7 @@ class HostSdCard : public HostCardHooks {
   uint8_t* prepare(uint32_t s, uint8_t opt) {
     if (_cache.sector != s) {
       if (!cacheSync()) return nullptr;
-      if (!(opt & NO_READ)) _cache.buf = deviceRead(s);
+      if (!(opt & NO_READ) && !deviceRead(s, _cache.buf)) return nullptr;
       _cache.status = 0; _cache.sector = s; _cache.volume = _media->id;
     }
     _cache.status |= opt & (DIRTY | MIRROR);

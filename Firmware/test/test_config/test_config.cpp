@@ -392,7 +392,7 @@ static void test_reject_scalar_prefixes(){
   unsigned accepted = 0;
   for(const char* bad : {R"([{"channel":0"name":"Main"}])", "[trueoops]", "[0:1]"}){
     putFile("/section", bad);
-    File file = SD.open("/section");
+    auto file = SdMedia::open("/section");
     accepted += validSection(file,0,strlen(bad),true,false);
   }
   TEST_ASSERT_EQUAL_UINT(0,accepted);
@@ -402,7 +402,7 @@ static void test_section_parser_matches_arduinojson(){
   // Mutate the interior of real section spans (the splitter supplies the
   // outer delimiters). ArduinoJson also accepts a prefix, so check EOF.
   putFile("/config.txt", FULL);
-  File config = SD.open("/config.txt");
+  auto config = SdMedia::open("/config.txt");
   JsonDocument summary;
   TEST_ASSERT_FALSE(deserializeJson(summary,configSummary(config,config.size())));
   uint32_t seed = 1307;
@@ -422,7 +422,7 @@ static void test_section_parser_matches_arduinojson(){
       else if(i%3 == 1) text.erase(at,1);
       else text[at] = c;
       putFile("/section",text);
-      File file = SD.open("/section");
+      auto file = SdMedia::open("/section");
       JsonDocument doc;
       bool expected = !deserializeJson(doc,file) && file.position() == text.size();
       bool actual = validSection(file,0,text.size(),false,false);
@@ -440,7 +440,7 @@ static void test_section_parser_matches_arduinojson(){
         JsonDocument doc;
         bool expected = !deserializeJson(doc,text);
         putFile("/config.txt",text);
-        File file = SD.open("/config.txt");
+        auto file = SdMedia::open("/config.txt");
         ConfigFile source;
         bool accepted = source.open(Legacy) && source.parse();
         if(accepted != expected || validSection(file,0,text.size(),false,true) != expected) ++mismatches;

@@ -24,6 +24,8 @@ void loop()
    * 
    ******************************************************************************/
 
+  SdMedia::startVisit();
+  Boot::storageEvents();
   samplerHealth.visit(millis());
   setLedState();
 

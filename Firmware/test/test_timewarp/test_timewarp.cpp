@@ -272,6 +272,29 @@ static void test_cached_fill_does_not_rearm(){
   });
 }
 
+// Even if the log object is reopened after a fault, the scheduler must
+// retire its pending snapshot, not replay it into the new log.
+static void test_pending_snapshot_stays_with_seed(){
+  isolated([]{
+    HostSdCard card;
+    cachedGapFill(card, 0);
+    SdMedia::quiesce();
+    Current_log.end();
+    History_log.end();
+    card.readOnly = false;
+    card.replaceCard();
+    card.powerCut();
+    SdMedia::phase = SdMedia::Ready; // force a new mount under the old service
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    unsigned before = card.counts.total();
+    at(5000);
+    TEST_ASSERT_TRUE(logFailed);
+    TEST_ASSERT_FALSE(Boot::progress.logPending);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.lastKey());
+    TEST_ASSERT_EQUAL_UINT(before, card.counts.total());
+  });
+}
+
 static void test_synced_fill_rearms(){
   isolated([]{
     HostSdCard card;
@@ -312,6 +335,71 @@ static void test_capped_open_recovers(){
     for(unsigned ms = 1200000; ms <= 1265000; ms += 5000) at(ms);
     record(base + 1265, 1265);
     TEST_ASSERT_FALSE(Boot::ledger.held(Boot::Ledger::StorageHeld));
+  });
+}
+
+static void test_cid_outage(){
+  isolated([]{
+    HostSdCard card;
+    SDFS.onBegin = [](SDFSConfig){ return true; };
+    SdMedia::phase = SdMedia::Offline;
+    card.failCID = true;
+    hostLog.clear();
+    for(int i=0; i<3; ++i){
+      TEST_ASSERT_FALSE(SdMedia::begin());
+      loop();
+    }
+    TEST_ASSERT_EQUAL(1,hostLog.size());
+    TEST_ASSERT_FALSE(Boot::progress.logExpected);
+    card.failCID = false;
+    TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+    hostMillisOffset = UINT32_MAX - 20000;
+    card.failCID = true;
+    TEST_ASSERT_FALSE(SdMedia::check(&card));
+    advance(15000);
+    card.failCID = false;
+    TEST_ASSERT_TRUE(SdMedia::check(&card)); // reset the streak
+    card.failCID = true;
+    TEST_ASSERT_FALSE(SdMedia::check(&card));
+    advance(29999);
+    TEST_ASSERT_FALSE(SdMedia::check(&card));
+    TEST_ASSERT_TRUE(hasSD);
+    advance(1);
+    TEST_ASSERT_FALSE(SdMedia::check(&card));
+    TEST_ASSERT_FALSE(hasSD);
+    loop(); loop();
+    TEST_ASSERT_EQUAL(2,hostLog.size());
+    TEST_ASSERT_NOT_EQUAL(std::string::npos,hostLog.back().find("CMD10"));
+  });
+}
+
+static void test_boot_quiesce_recovery(){
+  isolated([]{
+    HostSdCard card;
+    SDFS.onBegin = [](SDFSConfig){ return true; };
+    for(int attempt = 0; attempt < 3; ++attempt){
+      SdMedia::phase = SdMedia::Offline;
+      card.powerCut();
+      TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+      TEST_ASSERT_FALSE(Boot::progress.logExpected);
+      card.replaceCard();
+      TEST_ASSERT_FALSE(SdMedia::check(&card));
+      TEST_ASSERT_FALSE(hasSD);
+      loop(); // no clock, sampling or logger
+      TEST_ASSERT_TRUE(Boot::progress.logExpected);
+      advance(299999);
+      loop();
+      Boot::supervise();
+      TEST_ASSERT_EQUAL(attempt,ESP.restarts);
+      advance(1);
+      Boot::supervise();
+      if(attempt == 2) break;
+      TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
+      start(); // next boot resets uptime, not the RTC restart budget
+      Boot::begin(Boot::Software,"warp");
+    }
+    TEST_ASSERT_TRUE(Boot::ledger.held(Boot::Ledger::StorageHeld));
+    TEST_ASSERT_EQUAL(2,ESP.restarts);
   });
 }
 
@@ -505,8 +593,11 @@ int main(){
   RUN_TEST(test_stalled_visit);
   RUN_TEST(test_late_dispatch);
   RUN_TEST(test_history_seed_retry);
+  RUN_TEST(test_cid_outage);
+  RUN_TEST(test_boot_quiesce_recovery);
   RUN_TEST(test_read_only_at_start);
   RUN_TEST(test_cached_fill_does_not_rearm);
+  RUN_TEST(test_pending_snapshot_stays_with_seed);
   RUN_TEST(test_synced_fill_rearms);
   RUN_TEST(test_capped_open_recovers);
   RUN_TEST(test_load_after_stall);

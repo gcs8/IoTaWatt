@@ -23,7 +23,7 @@ static uint32_t emoncmsTargetHash(const String& target){
 }
 
 static uint32_t emoncmsReadPosition(uint32_t targetHash){
-    File f = SD.open(F(EMONCMS_POSITION_FILE), FILE_READ);
+    SdMedia::Stream f = SdMedia::open(F(EMONCMS_POSITION_FILE), FILE_READ);
     if( ! f) return 0;
     char buf[24] = {0};
     f.read((uint8_t*)buf, sizeof(buf) - 1);
@@ -36,7 +36,7 @@ static uint32_t emoncmsReadPosition(uint32_t targetHash){
 
 static void emoncmsSavePosition(uint32_t lastSent, uint32_t targetHash){
     if(!sdRemove(F(EMONCMS_POSITION_FILE))) return;
-    File f = SD.open(F(EMONCMS_POSITION_FILE), FILE_WRITE);
+    SdMedia::Stream f = SdMedia::open(F(EMONCMS_POSITION_FILE), FILE_WRITE);
     if( ! f) return;
     char buf[24];
     int n = snprintf_P(buf, sizeof(buf), PSTR("%u %08x"), lastSent, targetHash);

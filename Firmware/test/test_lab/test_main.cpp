@@ -10,6 +10,7 @@
 #include "host_datalog_deps.h"
 #include "host_sdfat.h"
 #include "IotaLog.cpp"
+#include "sdMedia.cpp"
 #include "IotaScript.cpp"
 #include "timeRules.cpp"
 #include "utilities.cpp"
@@ -102,10 +103,10 @@ static void test_scratch(){
 // Stand in only for the physical sector writes and time service (real
 // PCF8523 and NTP paths in test_ntp). Count attempts past the wrappers.
 static unsigned sectors, rtcCalls;
-extern "C" bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(void*,uint32_t,const uint8_t*){
+extern "C" bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(SdMedia::Device*,uint32_t,const uint8_t*){
   ++sectors; return true;
 }
-extern "C" bool __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(void*,uint32_t,const uint8_t*,uint32_t n){
+extern "C" bool __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(SdMedia::Device*,uint32_t,const uint8_t*,uint32_t n){
   sectors += n; return true;
 }
 int Lab::writeRTC(bool restore, uint32_t epoch){
@@ -167,6 +168,11 @@ static void refusedUpdates(){
   }
 }
 static void test_sector_rejection(){
+  HostSdCard card;
+  SdMedia::phase = SdMedia::Offline;
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SDFS.onBegin = nullptr;
   adminH1 = login;
   TEST_ASSERT_TRUE(Xfer::boot());
   Boot::begin(Boot::Software,"test");
@@ -174,16 +180,16 @@ static void test_sector_rejection(){
   TEST_ASSERT_EQUAL(200,command("sdro","on","1"));
   refusedUpdates();
   for(int i=0; i<3; ++i){
-    TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(nullptr,1,nullptr));
-    TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(nullptr,1,nullptr,2));
+    TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+    TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(&card,1,nullptr,2));
     TEST_ASSERT_EQUAL(0,sectors);
     Boot::begin(Boot::Software,"test");
     TEST_ASSERT_TRUE(Xfer::boot());
     TEST_ASSERT_TRUE(Lab::readOnly());
   }
   TEST_ASSERT_EQUAL(200,command("sdro","on","0"));
-  TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(nullptr,1,nullptr));
-  TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(nullptr,1,nullptr,2));
+  TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+  TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(&card,1,nullptr,2));
   TEST_ASSERT_EQUAL(3,sectors);
   TEST_ASSERT_EQUAL(200,command("sdro","on","1"));
   --RTC_USER_MEM[91]; // intervening non-lab boot: lab checkpoint no longer matches ledger
@@ -207,6 +213,18 @@ static void test_sector_rejection(){
   Boot::begin(Boot::PowerOn,"test");
   TEST_ASSERT_FALSE(Lab::readOnly());
   TEST_ASSERT_TRUE(Lab::rtcInjected());
+  // With the lab fault off, the shared production wrappers must still
+  // reject a changed CID and never call either real write entry point.
+  card.replaceCard();
+  TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(&card,1,nullptr,2));
+  TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+  TEST_ASSERT_EQUAL(3,sectors);
+  server.reset();
+  handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"sd_ok\":false") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("\"sd_quiesced\":true") != std::string::npos);
+  hasSD = true;
+  SdMedia::phase = SdMedia::Ready; // next test starts with the byte store
 }
 
 static void drainProbe(){

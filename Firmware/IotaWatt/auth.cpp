@@ -466,7 +466,7 @@ bool authSavePwds(bool* mirrorFailed){
 // SD.exists() conflates missing files with I/O errors. Only a clean
 // directory lookup can establish the absence of legacy credentials.
 static bool noLegacyPassword(){
-  FatFile root, dir, entry;
+  SdMedia::Fat root, dir, entry;
   char name[10];
   strcpy_P(name, PSTR("iotawatt"));
   if(!root.open("/", O_RDONLY)) return false;
@@ -479,7 +479,7 @@ static authLoad readSD(String& contents, uint32_t& gen, bool mirrored){
   using Settings::Choice;
   using Settings::State;
   Settings::Slots slots(Settings::Auth);
-  File file = SD.open(F(IOTA_AUTH_PATH), FILE_READ);
+  SdMedia::Stream file = SdMedia::open(F(IOTA_AUTH_PATH), FILE_READ);
   // A lookup error counts as a legacy file: it can only lead to a lock.
   bool legacy = file || !noLegacyPassword();
   Choice choice = Settings::decide(slots.slot(0), slots.slot(1), mirrored || AuthMarker::isSet(), legacy);

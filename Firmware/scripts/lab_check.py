@@ -13,8 +13,7 @@ nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
 markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
            b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0", b"dnsset\0", b"dnsrestore\0",
            b"lab_dns_override\0", b"lab_dns_remaining_s\0", b"lab_dns_interrupted\0")
-symbols = ("Lab::", "Lab::dnsPoll()", "handleLabCommand", "__wrap__ZN16DedicatedSpiCard11writeSector",
-           "__wrap__ZN16DedicatedSpiCard12writeSectors")
+symbols = ("Lab::", "Lab::dnsPoll()", "handleLabCommand")
 
 
 def check(path, data, needles, lab=False):
@@ -38,12 +37,15 @@ def check_wrapping(elf):
     # from the ELF, not objdump's nearest symbol for the pool address.
     dis = subprocess.check_output([nm.with_name("xtensa-lx106-elf-objdump"), "-d", elf], text=True)
     labels = re.findall(r"^([0-9a-f]+) <(\w+)>:", dis, re.M)
-    targets = {int(addr, 16): name for addr, name in labels if "DedicatedSpiCard1" in name and "writeSector" in name}
+    targets = {int(addr, 16): name for addr, name in labels
+               if ("DedicatedSpiCard1" in name and "Sector" in name) or "FsCache7prepare" in name
+               or "FatFile5closeEv" in name or "FatFile4syncEv" in name}
     callers = {name: set() for name in targets.values()}
     with elf.open("rb") as f:
         loads = [(s["p_vaddr"], s.data()) for s in ELFFile(f).iter_segments(type="PT_LOAD")]
     owner = None
-    for line in dis.splitlines():
+    lines = dis.splitlines()
+    for index, line in enumerate(lines):
         if line.endswith(">:"):
             owner = line.split("<", 1)[1][:-2]
             continue
@@ -52,19 +54,39 @@ def check_wrapping(elf):
             continue
         addr = int(ref[2], 16)
         if ref[1] == "l32r":
+            # objdump also decodes inline jump tables as instructions. An
+            # apparent literal load falling straight into an illegal opcode
+            # cannot be a call. Keep even non-adjacent valid loads in scope.
+            if index + 1 < len(lines) and re.search(r"\bexcw\b", lines[index + 1]):
+                continue
             addr = next((int.from_bytes(data[addr-base:addr-base+4], "little") for base, data in loads
                          if base <= addr <= base + len(data) - 4), None)
         if addr in targets:
             callers[targets[addr]].add(owner)
     single = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
     multi = "_ZN16DedicatedSpiCard12writeSectorsEjPKhj"
-    # SdSpiCard.cpp:700 delegates internally to writeSectors(..., 1).
-    # That call has already passed the single-sector wrapper.
-    for real, internal in ((single, set()), (multi, {single})):
+    read = "_ZN16DedicatedSpiCard10readSectorEjPh"
+    reads = "_ZN16DedicatedSpiCard11readSectorsEjPhj"
+    prepare = "_ZN7FsCache7prepareEjh"
+    # SdSpiCard.cpp delegates internally from single to multiple sectors.
+    # That call has already passed the single-sector wrapper. Require the
+    # boot cache and dirty eviction paths, not just direct file transfers.
+    routes = ((single, set(), {"_ZN7FatFile5writeEPKvj", "_ZN7FsCache4syncEv"}),
+              (multi, {single}, {"_ZN7FatFile5writeEPKvj"}),
+              (read, set(), {prepare}), (reads, {read}, {"_ZN7FatFile4readEPvj"}),
+              (prepare, set(), {"_ZN12FatPartition4initEP16DedicatedSpiCardh"}))
+    for real, internal, required in routes:
         wrapper = "__wrap_" + real
-        if callers.get(real) != {wrapper} | internal or "_ZN7FatFile5writeEPKvj" not in callers.get(wrapper, set()):
+        if callers.get(real) != {wrapper} | internal or not required <= callers.get(wrapper, set()):
             raise SystemExit(f"{elf}: sector routing failed: {callers}")
-    print(f"{elf}: all external sector writes go through the wrappers")
+    # FatFile also has internal same-object calls. The SDFS destructor must
+    # cross both external fences, even after a replacement mount is ready.
+    for method, callee in (("flush", "4sync"), ("close", "5close")):
+        owner = f"_ZN4sdfs12SDFSFileImpl5{method}Ev"
+        real = f"_ZN7FatFile{callee}Ev"
+        if owner not in callers.get("__wrap_" + real, set()) or owner in callers.get(real, set()):
+            raise SystemExit(f"{elf}: SDFS {method} bypasses generation fence: {callers}")
+    print(f"{elf}: SDFS release, cache and external sector I/O go through the wrappers")
 
 
 if __name__ == "__main__":
@@ -81,7 +103,7 @@ if __name__ == "__main__":
             check(elf, names, ("PVoutputTick(",))
             check(elf, names, ("uploader_dispatch(", "Lab::DnsProbe::"), probe)
             check(image, image.read_bytes(), (b"lab_dns_probe\0",), probe)
-            check_wrapping(elf)
+        check_wrapping(elf)
         print(f"{target}: lab strings and symbols {'present' if lab else 'absent'}")
     for path in map(Path, sys.argv[1:]):
         check(path, path.read_bytes(), markers)

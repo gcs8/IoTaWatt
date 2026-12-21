@@ -34,8 +34,8 @@ static bool readSelector(){
   for(auto& slot : slots) slot = Cursor{};
   // SD.exists() folds read errors into "missing". Open each component
   // relative to its parent so a directory I/O error fails the mount.
-  FatFile a, b;
-  FatFile *parent = &a, *child = &b;
+  SdMedia::Fat a, b;
+  SdMedia::Fat *parent = &a, *child = &b;
   if(!parent->open("/",O_RDONLY)) return false;
   for(const char* name : {"iotawatt","xfer","active"}){
     bool dir = parent->isDir();
@@ -48,7 +48,7 @@ static bool readSelector(){
     if(!found) return true;
     std::swap(parent,child);
   }
-  FatFile& f = *parent;
+  SdMedia::Fat& f = *parent;
   uint32_t n = f.fileSize();
   uint8_t value;
   bool ok = !f.isDir() && (n == 0 || (n == 1 && f.read(&value,1) == 1 && value == 1));
@@ -63,8 +63,8 @@ bool boot(){
   selectorError = !ok;
 #ifdef IOTAWATT_LAB
   Lab::scratch = false;
-  if(!ok || (!SD.exists(LAB_DIR) && !SD.mkdir(LAB_DIR))) return false;
-  FatFile dir;
+  if(!ok || (!SdMedia::exists(LAB_DIR) && !SdMedia::mkdir(LAB_DIR))) return false;
+  SdMedia::Fat dir;
   if(!dir.open(LAB_DIR, O_RDONLY)) return false;
   bool directory = dir.isDir();
   Lab::scratch = dir.close() && directory;
@@ -74,12 +74,12 @@ bool boot(){
 #endif
 }
 static bool ensureDir(){
-  return SD.exists(IMPORT_DIR) || SD.mkdir(IMPORT_DIR);
+  return SdMedia::exists(IMPORT_DIR) || SdMedia::mkdir(IMPORT_DIR);
 }
 // SD.exists() cannot distinguish a missing entry from a failed lookup.
 // Require a clean directory read before accepting absence.
 static bool absent(const char* name){
-  FatFile dir, entry;
+  SdMedia::Fat dir, entry;
   if(!dir.open(IMPORT_DIR,O_RDONLY)) return false;
   bool missing = dir.isDir() && !entry.open(&dir,name,O_RDONLY) && !dir.getError();
   if(entry) entry.close();
@@ -87,7 +87,7 @@ static bool absent(const char* name){
 }
 static int activate(){
   if(sealed) return 409;
-  FatFile f;
+  SdMedia::Fat f;
   for(unsigned i : {Current, History}){
     if(!slots[i].checked || !sdUnique(path(i)) || !f.open(path(i), O_RDONLY)) return 409;
     bool match = f.fileSize() == slots[i].checked && f.firstSector() == slots[i].sector;
@@ -135,7 +135,7 @@ static int admit(const String& method, const String& url, const webHeaders& h, u
 }
 
 struct Transfer {
-  FatFile file;
+  SdMedia::Fat file;
 #ifdef IOTAWATT_HOST_TEST
   SHA256 hash;
 #else
@@ -270,6 +270,7 @@ struct Transfer {
     return 200;
   }
   int close(int code, uint32_t start){
+    if(file.stale()) return 500;
     if(!file) return code;
     auto& c = slots[slot];
     if(code == 200 && offset && !left){

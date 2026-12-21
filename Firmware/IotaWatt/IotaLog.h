@@ -6,7 +6,7 @@
 #ifndef IotaLog_h
 #define IotaLog_h
 #include "SPI.h"
-#include "SD.h"
+#include "sdMedia.h"
 #ifdef IOTAWATT_BENCH
 #include "../bench/ramFile.h"
 #endif
@@ -100,7 +100,7 @@ class IotaLog
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
     int end();
     // isOpen() also tests logical health. Even a degraded reader may own a handle.
-    bool closeForRotation(){ return !IotaFile || end() == OK; }
+    bool closeForRotation(){ return SdMedia::ready() && (!IotaFile || end() == OK); }
     // Loop context only. A successful write inside a preallocated extent
     // may still be in SdFat's sector cache, including an integration log.
     static bool syncAll(){
@@ -108,7 +108,7 @@ class IotaLog
       for(auto p = _logs; p; p = p->_next){
         if(p->IotaFile && !LogIO::check(LogIO::Sync, p->IotaFile.sync())) ok = false;
       }
-      return ok;
+      return ok && SdMedia::phase != SdMedia::Stopped;
     }
     static void maintenance();
     static bool upstreamCard();
@@ -160,7 +160,7 @@ class IotaLog
     }
   protected:
 #else
-    FatFile  IotaFile;                     // File::flush() discards SdFat's sync result
+    SdMedia::Fat  IotaFile;                     // File::flush() discards SdFat's sync result
 #endif
     // Pack the flags so the serial origin costs no extra static RAM.
     bool     _degraded : 1;

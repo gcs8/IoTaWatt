@@ -19,17 +19,5 @@ void setReadOnly(bool on){
 }
 }
 
-// GNU ld --wrap. Exact 3.1.2 ABI (this, sector, source[, count]). All
-// FatFile and FsCache calls cross this object boundary. No SDK edits,
-// and no change to readSector(s), syncDevice or the filesystem cache.
-extern "C" {
-bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(void*, uint32_t, const uint8_t*);
-bool __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(void*, uint32_t, const uint8_t*, uint32_t);
-bool __wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(void* card, uint32_t sector, const uint8_t* src){
-  return !Lab::readOnly() && __real__ZN16DedicatedSpiCard11writeSectorEjPKh(card,sector,src);
-}
-bool __wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(void* card, uint32_t sector, const uint8_t* src, uint32_t count){
-  return !Lab::readOnly() && __real__ZN16DedicatedSpiCard12writeSectorsEjPKhj(card,sector,src,count);
-}
-}
+// The common sector gate in sdMedia.cpp checks readOnly() on lab builds.
 #endif

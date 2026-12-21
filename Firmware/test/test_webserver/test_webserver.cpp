@@ -701,7 +701,7 @@ static void test_message_tail(){
   auto file = SD.open(IOTA_MESSAGE_LOG_PATH, FILE_WRITE);
   file.write("first\r\nlast\r\n");
   request({});
-  sendMsgFile(file, INT32_MIN);
+  sendMsgFile(SdMedia::Stream(file, SdMedia::generation), INT32_MIN);
   TEST_ASSERT_EQUAL(file.size(), server.contentLength);
   TEST_ASSERT_EQUAL_STRING("first\r\nlast\r\n",server.content.c_str());
   file.close();
