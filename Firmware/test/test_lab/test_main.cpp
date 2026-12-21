@@ -33,7 +33,11 @@ static const ip_addr_t* dns_getserver(unsigned i){ return &servers[i]; }
 static void dns_setserver(unsigned i, const ip_addr_t* ip){ servers[i] = *ip; }
 static bool ip_addr_cmp(const ip_addr_t* a, const ip_addr_t* b){ return !memcmp(a,b,sizeof *a); }
 static bool ip_addr_isany(const ip_addr_t* a){ return !(a->a | a->b | a->c | a->d); }
+// Model blocking delays in the handler without sleeping on the host.
+static void advanceDelay(unsigned long ms){ hostMillis += ms; }
+#define delay advanceDelay
 #include "webServer.cpp"
+#undef delay
 #include "webui.cpp"
 #include "historyLog.cpp"
 
@@ -186,6 +190,7 @@ static void test_interlocks(){
   adminH1 = login;
   TEST_ASSERT_EQUAL(409,command("sdro","on","1"));
   TEST_ASSERT_EQUAL(409,command("rtcset","utc","2087942400"));
+  TEST_ASSERT_EQUAL(409,command("stall"));
   TEST_ASSERT_EQUAL(409,command("rtcrestore"));
   SD.reset();
   TEST_ASSERT_TRUE(Xfer::boot());
@@ -205,6 +210,33 @@ static void test_interlocks(){
   Boot::begin(Boot::Software,"test");
   TEST_ASSERT_EQUAL(200,command("rtcrestore"));
   TEST_ASSERT_EQUAL(2,rtcCalls);
+}
+static void test_stall(){
+  SD.reset();
+  TEST_ASSERT_TRUE(Xfer::boot());
+  adminH1 = login;
+  hostMillis = UINT32_MAX - 500;
+  const auto start = hostMillis;
+  TEST_ASSERT_EQUAL(403,command("stall",nullptr,nullptr,false));
+  hostAuthResult = false;
+  TEST_ASSERT_EQUAL(401,command("stall"));
+  hostAuthResult = true;
+  TEST_ASSERT_EQUAL(400,command("stall","ms","20000"));
+  Lab::setRtcInjected(true);
+  TEST_ASSERT_EQUAL(409,command("stall"));
+  Lab::setRtcInjected(false);
+  Lab::setReadOnly(true);
+  TEST_ASSERT_EQUAL(409,command("stall"));
+  Lab::setReadOnly(false);
+  TEST_ASSERT_EQUAL_UINT64(start,hostMillis);
+  TEST_ASSERT_EQUAL(200,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 2000,hostMillis);
+  hostMillis = start + 14999;
+  TEST_ASSERT_EQUAL(429,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 14999,hostMillis);
+  ++hostMillis;
+  TEST_ASSERT_EQUAL(200,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 17000,hostMillis);
 }
 static void test_no_transfer(){
   WiFiClient client;
@@ -419,6 +451,7 @@ int main(){
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
   RUN_TEST(test_interlocks);
+  RUN_TEST(test_stall);
   RUN_TEST(test_no_transfer);
   RUN_TEST(test_sector_rejection);
   RUN_TEST(test_dns_override);
