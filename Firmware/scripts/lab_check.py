@@ -55,9 +55,9 @@ def inline_jump_table(pc, properties, loads):
 
 def misaligned_reference(elf, start, pc):
     # A jump can be followed by zero padding, then another basic block.
-    # Starting at the padding, objdump may decode excw and stay out of
-    # sync for several instructions. Only discard a reference if decoding
-    # from a known branch destination proves it starts inside an instruction.
+    # Starting at the padding, objdump can decode even legal opcodes
+    # out of sync. Only discard a reference if decoding from a known
+    # branch destination proves it starts inside an instruction.
     dis = subprocess.check_output(
         [objdump, "-d", f"--start-address={start}", f"--stop-address={pc + 3}", elf], text=True)
     cursor = start
@@ -83,6 +83,10 @@ def sector_callers(elf, dis, loads, properties):
     callers = {name: set() for name in targets.values()}
     owner = None
     start = None
+    # Only a prior branch in this function can seed recovery. Even a later
+    # branch can contradict it, so collect vetoes across the full image.
+    branch_re = re.compile(r"\t(?:b[\w.]+|j)\t.*?\b([0-9a-f]+) <")
+    destinations = {int(a, 16) for a in branch_re.findall(dis)}
     branches = set()
     lines = dis.splitlines()
     for index, line in enumerate(lines):
@@ -91,19 +95,23 @@ def sector_callers(elf, dis, loads, properties):
             branches.clear()
             start = None
             continue
-        branch = re.search(r"\t(?:b[\w.]+|j)\t.*?\b([0-9a-f]+) <", line)
+        branch = branch_re.search(line)
         if branch:
             branches.add(int(branch[1], 16))
         if index and "\tj\t" in lines[index - 1]:
             start = None
-            pad = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]{6})\s+excw\b", line)
+            # One or two zero bytes after j can combine with the next
+            # block to decode as a legal instruction (e.g. orbc), not
+            # just excw. Require an unambiguous target inside that word.
+            pad = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]{6})\s+", line)
             if pad:
-                # One or two zero bytes swallowed by the illegal decode.
-                for n in (1, 2):
-                    dest = int(pad[1], 16) + n
-                    if pad[2].endswith("00" * n) and dest in branches:
+                pc = int(pad[1], 16)
+                entries = destinations.intersection((pc, pc + 1, pc + 2))
+                jump = int(lines[index - 1].split(":", 1)[0], 16)
+                if jump + 3 == pc and len(entries) == 1 and pc not in entries:
+                    dest = entries.pop()
+                    if dest in branches and pad[2].endswith("00" * (dest - pc)):
                         start = dest
-                        break
         ref = re.search(r"\t(call0|j|l32r)\t(?:a\d+, )?([0-9a-f]+)\b", line)
         if not ref:
             continue
@@ -120,7 +128,7 @@ def sector_callers(elf, dis, loads, properties):
             pc = int(line.split(":", 1)[0], 16)
             if inline_jump_table(pc, properties.get(owner, b""), loads):
                 continue
-            if (start is not None and start < pc and pc not in branches
+            if (start is not None and start < pc and pc not in destinations
                     and misaligned_reference(elf, start, pc)):
                 continue
             callers[targets[addr]].add(owner)
@@ -151,8 +159,13 @@ def check_wrapping(elf):
               (prepare, set(), {"_ZN12FatPartition4initEP16DedicatedSpiCardh"}))
     for real, internal, required in routes:
         wrapper = "__wrap_" + real
-        if callers.get(real) != {wrapper} | internal or not required <= callers.get(wrapper, set()):
-            raise SystemExit(f"{elf}: sector routing failed: {callers}")
+        expected = {wrapper} | internal
+        actual = callers.get(real, set())
+        missing = required - callers.get(wrapper, set())
+        if actual != expected or missing:
+            raise SystemExit(f"{elf}: sector routing failed: {real}: unexpected raw callers "
+                             f"{sorted(actual - expected)}, missing raw callers {sorted(expected - actual)}, "
+                             f"missing wrapper callers {sorted(missing)}")
     # FatFile also has internal same-object calls. The SDFS destructor must
     # cross both external fences, even after a replacement mount is ready.
     for method, callee in (("flush", "4sync"), ("close", "5close")):
