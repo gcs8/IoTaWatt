@@ -171,7 +171,7 @@ static void test_sector_rejection(){
   HostSdCard card;
   SdMedia::phase = SdMedia::Offline;
   SDFS.onBegin = [](SDFSConfig){ return true; };
-  TEST_ASSERT_TRUE(SdMedia::begin());
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
   SDFS.onBegin = nullptr;
   adminH1 = login;
   TEST_ASSERT_TRUE(Xfer::boot());
@@ -219,6 +219,11 @@ static void test_sector_rejection(){
   TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(&card,1,nullptr,2));
   TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
   TEST_ASSERT_EQUAL(3,sectors);
+  server.reset();
+  handleStatus();
+  TEST_ASSERT_TRUE(server.content.find("\"sd_ok\":false") != std::string::npos);
+  TEST_ASSERT_TRUE(server.content.find("\"sd_quiesced\":true") != std::string::npos);
+  hasSD = true;
   SdMedia::phase = SdMedia::Ready; // next test starts with the byte store
 }
 

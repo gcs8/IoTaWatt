@@ -525,7 +525,7 @@ static void boot(HostSdCard& card){
   card.powerCut();
   SdMedia::phase = SdMedia::Offline; // new firmware boot, no old handles
   SDFS.onBegin = [](SDFSConfig){ return true; };
-  TEST_ASSERT_TRUE(SdMedia::begin());
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
   SDFS.onBegin = nullptr;
 }
 
@@ -615,6 +615,82 @@ static void test_swap_at_sector_commit(){
   TEST_ASSERT_TRUE(image == replacement->sectors);
 }
 
+// The second byte needs no sector traffic. A missing pre-check would
+// acknowledge it and advance the cursor even though CMD10 cannot complete.
+static void test_buffered_cid_retry(){
+  HostSdCard card;
+  boot(card);
+  SdMedia::Fat file;
+  TEST_ASSERT_TRUE(file.open("/partial", O_RDWR | O_CREAT));
+  const uint8_t data[] = {1,2};
+  TEST_ASSERT_EQUAL(1, file.write(data,1));
+  TEST_ASSERT_TRUE(card.dirty());
+  card.failCID = true;
+  TEST_ASSERT_EQUAL(0, file.write(data+1,1));
+  TEST_ASSERT_TRUE(card.dirty() && hasSD);
+  TEST_ASSERT_EQUAL(1, file.curPosition());
+  card.failCID = false;
+  TEST_ASSERT_EQUAL(1, file.write(data+1,1));
+  TEST_ASSERT_TRUE(file.close());
+  boot(card);
+  TEST_ASSERT_TRUE(file.open("/partial", O_RDONLY));
+  uint8_t got[2];
+  TEST_ASSERT_EQUAL(2, file.read(got,2));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(data,got,2);
+}
+
+static void test_read_window(){
+  HostSdCard card;
+  boot(card);
+  SdMedia::Fat file;
+  uint8_t buf[512]{};
+  TEST_ASSERT_TRUE(file.open("/bulk",O_RDWR | O_CREAT));
+  for(int i=0; i<32; ++i) TEST_ASSERT_EQUAL(512,file.write(buf,512));
+  TEST_ASSERT_TRUE(file.close());
+  TEST_ASSERT_TRUE(file.open("/bulk",O_RDONLY));
+  SdMedia::startVisit();
+  const auto before = card.cidReads;
+  for(int i=0; i<32; ++i) TEST_ASSERT_EQUAL(512,file.read(buf,512));
+  TEST_ASSERT_EQUAL_UINT(before+1,card.cidReads);
+  TEST_ASSERT_TRUE(file.seekSet(0));
+  SdMedia::startVisit();
+  card.failCID = true;
+  TEST_ASSERT_EQUAL(-1,file.read(buf,512)); // direct sector
+  TEST_ASSERT_EQUAL(-1,file.read(buf,1));   // cache fill
+  TEST_ASSERT_TRUE(hasSD);
+  card.failCID = false;
+  TEST_ASSERT_EQUAL(1,file.read(buf,1));
+}
+
+static void test_stale_sdfs_last_release(){
+  HostSdCard card;
+  boot(card);
+  card.implicitClose = true;
+  const uint8_t b = 7;
+  for(int path = 0; path < 3; ++path){
+    unsigned before;
+    {
+      auto upload = SdMedia::open("/upload.part", FILE_WRITE);
+      TEST_ASSERT_EQUAL(1, upload.write(&b,1));
+      SdMedia::quiesce();
+      card.replaceCard();
+      card.sectorGuard = nullptr; // reinitialize the raw card before begin
+      TEST_ASSERT_TRUE(card.remount()); // no power cut: old File still alive
+      SdMedia::phase = SdMedia::Offline;
+      SDFS.onBegin = [](SDFSConfig){ return true; };
+      TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+      SDFS.onBegin = nullptr;
+      before = card.counts.total();
+      if(path == 0) TEST_ASSERT_FALSE(upload.close());
+      if(path == 1) upload = SdMedia::Stream(); // static upload slot reused
+    }
+    TEST_ASSERT_EQUAL_UINT(before,card.counts.total());
+    TEST_ASSERT_EQUAL_UINT(0,card.counts.crossVolume);
+  }
+  { auto fresh = SdMedia::open("/fresh",FILE_WRITE); TEST_ASSERT_EQUAL(1,fresh.write(&b,1)); }
+  TEST_ASSERT_FALSE(card.dirty()); // positive control for implicit sync
+}
+
 static void test_fault_retires_all_handles(){
   HostSdCard card;
   boot(card);
@@ -664,6 +740,9 @@ int main(int, char**){
   RUN_TEST(test_populated_swap);
   RUN_TEST(test_blank_swap);
   RUN_TEST(test_reinsert);
+  RUN_TEST(test_buffered_cid_retry);
+  RUN_TEST(test_read_window);
+  RUN_TEST(test_stale_sdfs_last_release);
   RUN_TEST(test_fault_retires_all_handles);
   RUN_TEST(test_swap_at_sector_commit);
   return UNITY_END();

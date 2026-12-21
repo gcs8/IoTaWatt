@@ -209,6 +209,7 @@ void restart(Tag tag, void (*acknowledge)(bool synced) = nullptr);
 void planUpdate(const UpdateIntent& record);
 bool updateIntent(const Ledger& snapshot, UpdateIntent& record);
 void supervise();
+void storageEvents();
 bool rtcLow();
 void setRtcLow(bool low);
 }

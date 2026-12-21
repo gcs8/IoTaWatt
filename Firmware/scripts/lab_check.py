@@ -38,7 +38,8 @@ def check_wrapping(elf):
     dis = subprocess.check_output([nm.with_name("xtensa-lx106-elf-objdump"), "-d", elf], text=True)
     labels = re.findall(r"^([0-9a-f]+) <(\w+)>:", dis, re.M)
     targets = {int(addr, 16): name for addr, name in labels
-               if ("DedicatedSpiCard1" in name and "Sector" in name) or "FsCache7prepare" in name}
+               if ("DedicatedSpiCard1" in name and "Sector" in name) or "FsCache7prepare" in name
+               or "FatFile5closeEv" in name or "FatFile4syncEv" in name}
     callers = {name: set() for name in targets.values()}
     with elf.open("rb") as f:
         loads = [(s["p_vaddr"], s.data()) for s in ELFFile(f).iter_segments(type="PT_LOAD")]
@@ -78,7 +79,14 @@ def check_wrapping(elf):
         wrapper = "__wrap_" + real
         if callers.get(real) != {wrapper} | internal or not required <= callers.get(wrapper, set()):
             raise SystemExit(f"{elf}: sector routing failed: {callers}")
-    print(f"{elf}: cache and external sector reads/writes go through the wrappers")
+    # FatFile also has internal same-object calls. The SDFS destructor must
+    # cross both external fences, even after a replacement mount is ready.
+    for method, callee in (("flush", "4sync"), ("close", "5close")):
+        owner = f"_ZN4sdfs12SDFSFileImpl5{method}Ev"
+        real = f"_ZN7FatFile{callee}Ev"
+        if owner not in callers.get("__wrap_" + real, set()) or owner in callers.get(real, set()):
+            raise SystemExit(f"{elf}: SDFS {method} bypasses generation fence: {callers}")
+    print(f"{elf}: SDFS release, cache and external sector I/O go through the wrappers")
 
 
 if __name__ == "__main__":

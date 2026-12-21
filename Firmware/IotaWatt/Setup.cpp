@@ -55,7 +55,8 @@ void setup()
   hasSD = mountSD();
   const bool upstream = hasSD && IotaLog::upstreamCard(); // before our first message
   if(hasSD) log("SD initialized.");
-  else log("SD unavailable. Retrying once a minute.");
+  else if(SdMedia::phase != SdMedia::Stopped) log("SD unavailable. Retrying once a minute.");
+  Boot::storageEvents();
   
   //*************************************** Check RTC   *****************************
   
@@ -180,6 +181,7 @@ declare_uploaders();
   NewService(WiFiService, T_WiFi); 
   NewService(timeSync, T_timeSync);
   NewService(statService, T_stats);
+  Boot::storageEvents();
   if(!hasSD){
     setLedCycle(LED_SD_INIT_FAILURE);
     if(SdMedia::phase != SdMedia::Stopped) NewService(probeSD);

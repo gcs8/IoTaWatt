@@ -40,7 +40,7 @@ public:
       if(source == Flash || source == FlashPrev){
         char p[20];
         strcpy_P(p, source == Flash ? PSTR(IOTA_CONFIG_PATH) : PSTR(IOTA_CONFIG_PATH ".prev"));
-        file = spiffsOpenRead(p);
+        file = SdMedia::Stream(spiffsOpenRead(p), 0); // flash has no SD generation
       }
       else file = SdMedia::open(source == Legacy ? F(IOTA_CONFIG_PATH) : F(IOTA_CONFIG_OLD_PATH));
       if(!file || file.isDirectory()) return false;

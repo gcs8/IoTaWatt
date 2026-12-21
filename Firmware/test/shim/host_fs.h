@@ -106,12 +106,14 @@ struct HostHandle {
 // SdFat's open flags (FsApiConstants.h with USE_FCNTL_H 0, as on the ESP8266).
 enum : int { HOST_O_RDONLY = 0x00, HOST_O_WRONLY = 0x01, HOST_O_RDWR = 0x02, HOST_O_AT_END = 0x04,
              HOST_O_CREAT = 0x10, HOST_O_EXCL = 0x40 };
+inline bool hasSD = true;
 struct HostCardHooks {
   virtual ~HostCardHooks() = default;
-  bool changed = false; // latched removal, including reinsertion of the same card
   virtual bool readCID(uint32_t* id) = 0;
   virtual void discardCache() = 0;
-  bool (*sectorGuard)() = nullptr; // only installed by a firmware mount
+  bool implicitClose = false; // opt in outside power-cut tests
+  bool (*closeGuard)() = nullptr;
+  bool (*sectorGuard)(bool write) = nullptr; // only installed by a firmware mount
   // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
   virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent) = 0;
   virtual size_t write(HostFileData& d, HostHandle& h, uint64_t pos, const uint8_t* buf, size_t len, bool& ok) = 0;
@@ -198,7 +200,10 @@ class File {
     return !onCard() || hostCard->sync(*_h);
   }
   void close() {                                    // SdFat close() is sync(), even on a read handle or a directory
-    if (onCard() && (_d || _isDir)) hostCard->sync(*_h);
+    if (onCard() && (_d || _isDir)) {
+      if (!hostCard->closeGuard || hostCard->closeGuard()) hostCard->sync(*_h);
+      if (hostCard->implicitClose) _h->card = false;
+    }
     _d.reset(); _isDir = false;
   }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
@@ -288,7 +293,12 @@ class SDClass {
     bool writable = (oflag & 3) != HOST_O_RDONLY;
     if (writable && it != _files.end() && it->second->readOnly) return File();
     if (it == _files.end() && (oflag & HOST_O_CREAT) && failCreate) return File();
-    auto h = std::make_shared<HostHandle>();
+    auto h = std::shared_ptr<HostHandle>(new HostHandle, [card = hostCard, sdfs](HostHandle* handle){
+      // SDFSFileImpl closes its FatFile on last release, including assignment.
+      if (sdfs && card == hostCard && card->implicitClose && handle->card &&
+          (!card->closeGuard || card->closeGuard())) card->sync(*handle);
+      delete handle;
+    });
     bool created = false;
     if (!hostCard->open(*h, parent ? sdfatPath(path) : p, oflag, created, parent ? parent->handle() : nullptr)) return File();
     if (h->dir) return File::directory(p, h);

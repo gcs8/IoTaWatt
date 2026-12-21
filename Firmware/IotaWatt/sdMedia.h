@@ -18,7 +18,7 @@ inline uint32_t generation = 1;
 using Device = HostCardHooks;
 using Identity = uint32_t;
 inline Phase phase = Ready;
-inline void discard(){ if(hostCard) hostCard->discardCache(); }
+inline void discard(){ hasSD = false; if(hostCard) hostCard->discardCache(); }
 #else
 using Device = DedicatedSpiCard;
 using Identity = cid_t;
@@ -28,39 +28,63 @@ void discard();
 inline Device* card;
 inline Identity identity;
 
-inline void quiesce(){
+// Record the cause here, but do not re-enter the logger or filesystem
+// inside a card command. Boot drains the events on the cooperative thread.
+enum StopReason : uint8_t { None, Requested, Changed, Unresponsive };
+inline StopReason stopped;
+inline bool mountCidFailed;
+inline bool failing;
+inline uint32_t firstFailure;
+inline bool readChecked;
+inline bool suppressClose;
+inline bool allowClose(){ return !suppressClose; }
+
+inline void quiesce(StopReason reason = Requested){
   if(phase == Stopped) return;
+  stopped = reason;
   phase = Stopped;
   ++generation;
   MessageFile::invalidate();
   discard(); // never flush, even indirectly via a file close
   SDFS.end();
 }
-// Capture CID before even the first partition read. No card-detect pin:
-// removal is observable at the next command, not at physical ejection.
-// A missing/changed identity is not a retryable bad sector. Never rebind
-// on the first write, or infer identity from matching paths or geometry.
+// Bind before the first partition read. An unanswered CMD10 is not proof
+// of a swap. Refuse this I/O; retain dirty bytes until failed probes span
+// 30 s (six normal logger intervals, well below the 5 min DataStall watch).
+// No timer alone discards data: another failure must confirm the outage.
 inline bool check(Device* device){
   if(phase != Mounting && phase != Ready) return false;
   Identity cid;
-  if(device && device->readCID(&cid)){
-    if(!card && phase == Mounting){
-      card = device;
-      identity = cid;
-    }
-    if(card == device && !memcmp(&cid, &identity, sizeof cid)) return true;
+  if(!device || !device->readCID(&cid)){
+    readChecked = false;
+    if(phase == Mounting){
+      mountCidFailed = true;
+      phase = Offline;
+    } else if(!failing){
+      failing = true;
+      firstFailure = millis();
+    } else if(uint32_t(millis() - firstFailure) >= 30000) quiesce(Unresponsive);
+    return false;
   }
-  if(phase == Ready) quiesce();
-  else phase = Offline; // only the absent-at-boot ladder may retry
+  failing = false;
+  if(!card && phase == Mounting){
+    card = device;
+    identity = cid;
+  }
+  if(card == device && !memcmp(&cid, &identity, sizeof cid)) return true;
+  if(phase == Ready) quiesce(Changed);
+  else phase = Offline;
   return false;
 }
 
-inline bool ready(){
-#ifdef IOTAWATT_HOST_TEST
-  // A simulated physical removal is latched even for an identical CID.
-  if(phase == Ready && hostCard && hostCard->changed) quiesce();
-#endif
-  return phase == Ready;
+inline bool ready(){ return phase == Ready; }
+// CMD10 stops CMD18. Share a positive read check for one cooperative
+// visit, including the entire FAT walk. Never grant a write on that basis.
+inline void startVisit(){ readChecked = false; }
+inline bool readable(Device* device){
+  if(phase != Mounting && !ready()) return false;
+  if(readChecked && card == device) return true;
+  return readChecked = check(device);
 }
 inline bool current(uint32_t owner){ return ready() && owner == generation; }
 inline bool writable(uint32_t owner){
@@ -76,13 +100,16 @@ inline bool begin(){
   ++generation;
   MessageFile::invalidate();
   phase = Mounting;
+  failing = false;
+  startVisit();
   discard();
   card = nullptr;
   bool mounted = SDFS.begin();
 #ifdef IOTAWATT_HOST_TEST
   if(mounted && hostCard){
     mounted = check(hostCard);
-    hostCard->sectorGuard = []{ return phase == Ready && check(hostCard); };
+    hostCard->sectorGuard = [](bool write){ return write ? ready() && check(hostCard) : readable(hostCard); };
+    hostCard->closeGuard = allowClose;
   }
 #else
   // Fail closed if the linked driver did not cross the partition read gate.
@@ -144,16 +171,31 @@ public:
   }
 };
 
-// SDFS owns the shared File implementation, including implicit destructor
-// syncs. The sector fence below the filesystem covers those too. A raw File
-// from spiffsOpenRead is flash, not subject to SD availability.
+// Last release of a shared SDFS File calls both flush and close. Disarm
+// both FatFile entry points while dropping a stale reference, even if a
+// different generation is already Ready. Only flash may use owner zero.
 class Stream {
   File file;
   uint32_t owner = 0;
   bool valid() const { return !owner || current(owner); }
+  void abandon(){
+    suppressClose = true;
+    file = File();
+    suppressClose = false;
+  }
 public:
   Stream() = default;
-  Stream(File f, uint32_t id = 0): file(f), owner(id) {}
+  explicit Stream(File f, uint32_t id): file(f), owner(id) {}
+  Stream(const Stream&) = default;
+  Stream& operator=(const Stream& next){
+    if(this != &next){
+      if(!valid()) abandon();
+      file = next.file;
+      owner = next.owner;
+    }
+    return *this;
+  }
+  ~Stream(){ if(!valid()) abandon(); }
   explicit operator bool() const { return valid() && file; }
   bool isDirectory(){ return valid() && file.isDirectory(); }
   const char* name(){ return valid() ? file.name() : nullptr; }
@@ -171,7 +213,7 @@ public:
   size_t readBytesUntil(char c, char* buf, size_t n){ return valid() ? file.readBytesUntil(c,buf,n) : 0; }
   size_t write(const uint8_t* data, size_t n){ return writable(owner) ? file.write(data,n) : 0; }
   bool close(){
-    if(!valid()){ file = File(); return false; }
+    if(!valid()){ abandon(); return false; }
     file.close();
     return valid();
   }

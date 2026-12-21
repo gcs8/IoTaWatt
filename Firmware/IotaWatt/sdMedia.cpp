@@ -37,6 +37,14 @@ static bool allowWrite(Device* device){
 // SDFS or log from inside an SPI transaction.
 extern "C" {
 #ifndef IOTAWATT_HOST_TEST
+bool __real__ZN7FatFile5closeEv(FatFile*);
+bool __real__ZN7FatFile4syncEv(FatFile*);
+bool __wrap__ZN7FatFile5closeEv(FatFile* file){
+  return SdMedia::allowClose() && __real__ZN7FatFile5closeEv(file);
+}
+bool __wrap__ZN7FatFile4syncEv(FatFile* file){
+  return SdMedia::allowClose() && __real__ZN7FatFile4syncEv(file);
+}
 uint8_t* __real__ZN7FsCache7prepareEjh(FsCache*, uint32_t, uint8_t);
 uint8_t* __wrap__ZN7FsCache7prepareEjh(FsCache* cache, uint32_t sector, uint8_t option){
   if(SdMedia::phase != SdMedia::Mounting && !SdMedia::ready()) return nullptr;
@@ -46,10 +54,10 @@ uint8_t* __wrap__ZN7FsCache7prepareEjh(FsCache* cache, uint32_t sector, uint8_t 
 bool __real__ZN16DedicatedSpiCard10readSectorEjPh(DedicatedSpiCard*, uint32_t, uint8_t*);
 bool __real__ZN16DedicatedSpiCard11readSectorsEjPhj(DedicatedSpiCard*, uint32_t, uint8_t*, uint32_t);
 bool __wrap__ZN16DedicatedSpiCard10readSectorEjPh(DedicatedSpiCard* card, uint32_t sector, uint8_t* dst){
-  return SdMedia::check(card) && __real__ZN16DedicatedSpiCard10readSectorEjPh(card,sector,dst);
+  return SdMedia::readable(card) && __real__ZN16DedicatedSpiCard10readSectorEjPh(card,sector,dst);
 }
 bool __wrap__ZN16DedicatedSpiCard11readSectorsEjPhj(DedicatedSpiCard* card, uint32_t sector, uint8_t* dst, uint32_t count){
-  return SdMedia::check(card) && __real__ZN16DedicatedSpiCard11readSectorsEjPhj(card,sector,dst,count);
+  return SdMedia::readable(card) && __real__ZN16DedicatedSpiCard11readSectorsEjPhj(card,sector,dst,count);
 }
 #endif
 bool __real__ZN16DedicatedSpiCard11writeSectorEjPKh(SdMedia::Device*, uint32_t, const uint8_t*);

@@ -213,6 +213,23 @@ void restart(Tag tag, void (*acknowledge)(bool)){
   ESP.restart();
 }
 
+// Called outside SdFat and messageLog. A stop during setup can leave us
+// without a logger or even a valid clock. Never postpone an existing watch.
+void storageEvents(){
+  static bool reportedMount;
+  if(SdMedia::mountCidFailed && !reportedMount){
+    reportedMount = true;
+    log("SD mount failed: no CID response (CMD10).");
+  }
+  if(SdMedia::phase != SdMedia::Stopped) return;
+  if(!progress.logExpected) progress.watch(monotonicMillis());
+  auto cause = SdMedia::stopped;
+  SdMedia::stopped = SdMedia::None;
+  if(cause == SdMedia::Changed) log("SD quiesced: card CID changed.");
+  else if(cause == SdMedia::Unresponsive) log("SD quiesced: CMD10 failed for 30 s.");
+  else if(cause == SdMedia::Requested) log("SD quiesced.");
+}
+
 void supervise(){
   // Cover setup and yielding handlers even before logging starts. Allow the bounded OTA lease.
   const uint64_t now = monotonicMillis();

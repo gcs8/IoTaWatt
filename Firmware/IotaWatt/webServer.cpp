@@ -1800,7 +1800,7 @@ static void handleMetrics(){
   X("wifi_rssi_dbm", "Station RSSI.", int32_t(WiFi.RSSI())) \
   X("wifi_reconnects_total", "Wi-Fi reconnects.", wifiReconnects, true) \
   X("wifi_restarts_total", "Radio restarts.", wifiRestarts, true) \
-  X("sd_ok", "Mounted at boot.", int(hasSD)) \
+  X("sd_ok", "SD currently mounted.", int(hasSD)) \
   X("log_stalled", "Current stalled.", int(health.stalled)) \
   X("log_write_errors_total", "Failed Current writes.", health.writeErrors, true) \
   X("last_durable_key", "Synced Current Unix time or 0.", uint64_t(health.durableKey)) \
@@ -1939,6 +1939,7 @@ void handleStatus(){
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
     out.field(F("sd_ok"), hasSD);
+    if(SdMedia::phase == SdMedia::Stopped) out.field(F("sd_quiesced"), true);
 #ifdef IOTAWATT_XFER
     out.field(F("xfer_selector_error"), Xfer::selectorError);
 #ifdef IOTAWATT_LAB
@@ -2555,7 +2556,7 @@ static bool sdHasRoom(uint64_t bytes){
 void handleUpdateUpload(){
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
-    if(uploadFile) uploadFile.close();
+    uploadFile.close(); // release even a stale previous upload before opening another
     uploadReceived = uploadUnsafe = false;
     uploadSize = 0;
     uploadError = nullptr;
