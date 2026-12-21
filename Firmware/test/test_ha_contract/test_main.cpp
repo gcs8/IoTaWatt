@@ -1,7 +1,7 @@
 // Record the real routes, including CSVquery, SD file serving and Digest challenges.
 #include <unity.h>
 #include <fstream>
-#define CORE_3_0                             // exercise the real request hook
+#define CORE_3_0                             // core 3 router; call handleRequest directly, not via the hook
 #define IOTAWATT_HOST_WEB                     // CSVquery uses the web stand-ins (one fake server)
 #include "host_auth_deps.h"
 #include "IotaLog.cpp"
@@ -62,6 +62,16 @@ static void get(std::string url, int expected = 200, unsigned heap = 40000){
   }
 }
 
+// Record the real challenge, then the payload independently. The loopback
+// replay validates the client's Digest response before serving the payload.
+static void digestGet(const std::string& url, unsigned heap = 40000){
+  adminH1 = new uint8_t[16]{};
+  get(url, 401, heap);
+  delete[] adminH1;
+  adminH1 = nullptr;
+  get(url, 200, heap);
+}
+
 static void record_poll(){
   static IotaInputChannel* channels[2];
   inputChannel = channels;
@@ -102,39 +112,32 @@ static void record_poll(){
   statRecord.accum2[0] = 60;
   statRecord.accum1[1] = statRecord.accum2[1] = 600;
   Boot::begin(Boot::PowerOn, "test");
-  adminH1 = new uint8_t[16]{};
-  get("/config.txt", 401);
-  get("/status?wifi=yes", 401);
-  delete[] adminH1;
-  adminH1 = nullptr;
-  get("/config.txt");
-  get("/status?wifi=yes");
-  get("/status?inputs=yes&outputs=yes");
-  get("/query?show=series");
-  get("/status?datalogs=yes");
+  digestGet("/config.txt");
+  // connect() and initial discovery each ask for Wi-Fi status.
+  digestGet("/status?wifi=yes");
+  digestGet("/status?wifi=yes");
+  digestGet("/status?datalogs=yes");
   const std::string wh = "/query?select=[time.iso,Main.wh.d3,Double.wh.d3]&begin=";
   const std::string current = "/query?select=[Volts.volts,Main.watts,Double.watts]";
   for(int day = 0; day < 2; ++day){
     hostUTC = hostLocalTime = start + 3570 + day * 60;
-    get(current + "&begin=s-30s&end=s&group=30s");
-    get("/query?select=[time.iso,Main.wh,Double.wh]&begin=d&end=s&group=all");
-    get(wh + "1795388400&end=s&group=all");
-    get(wh + (day ? "2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z" :
-                    "2026-11-22T23:59:00Z&end=2026-11-22T23:59:30Z") + "&group=all");
+    digestGet("/status?inputs=yes&outputs=yes");
+    digestGet("/query?show=series");
+    digestGet(current + "&begin=s-30s&end=s&group=30s");
+    digestGet("/query?select=[time.iso,Main.wh,Double.wh]&begin=d&end=s&group=all");
+    digestGet(wh + "1795388400&end=s&group=all");
+    digestGet(wh + (day ? "2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z" :
+                          "2026-11-22T23:59:00Z&end=2026-11-22T23:59:30Z") + "&group=all");
   }
   for(auto policy : {"zero", "skip"})
-    get(current + "&begin=1795388370&end=1795388430&group=30s&missing=" + policy);
+    digestGet(current + "&begin=1795388370&end=1795388430&group=30s&missing=" + policy);
 
   // A capped unit must still challenge and answer a stats-only poll.
   for(int i = 0; i < 3; ++i){
     Boot::restart(Boot::Heap);
     Boot::begin(Boot::Software, "test");
   }
-  adminH1 = new uint8_t[16]{};
-  get("/status?stats=yes", 401, 5000);
-  delete[] adminH1;
-  adminH1 = nullptr;
-  get("/status?stats=yes", 200, 5000);
+  digestGet("/status?stats=yes", 5000);
   TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
 }
 

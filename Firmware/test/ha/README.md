@@ -17,9 +17,10 @@ CI compares native output with the committed capture, then replays the
 fresh native file. Review intentional wire changes before replacing the golden.
 The native test uses synthetic SD data and the host shim's deterministic nonce.
 It records challenges with auth enabled and successes with auth disabled.
-Replay checks the client's Digest retry fields, not the password proof (see
-`test_auth` for firmware verification). No hardware or Home Assistant instance
-is involved.
+Each request consumes a fresh 401/200 pair. Replay checks the Digest response
+with the synthetic `admin` / `fixture` login before serving each success.
+`test_auth` covers firmware verification. No hardware or Home Assistant
+instance is involved.
 
 `ha-iotawattpy` 0.3.0 does not itself request config.txt or set `missing`.
 The tests use its `Connection` for the config download and an HTTPX request
