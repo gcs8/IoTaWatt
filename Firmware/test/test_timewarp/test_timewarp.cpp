@@ -186,12 +186,6 @@ static void test_dst_gap_and_fold(){
   });
 }
 
-// A fix must remove its gate and leave the strict assertions in CI.
-static bool strict(){
-  const char* mode = getenv("TIMEWARP_STRICT");
-  return mode && strcmp(mode, "1") == 0;
-}
-
 static void test_late_dispatch(){
   isolated([]{
     logger();
@@ -361,14 +355,13 @@ static void test_load_after_stall(){
   isolated([]{
     stall(0);
     auto r = latest(base + 25);
-    if(!strict()){
-      bool backfilled = fabs(r.accum1[0] - 20) < 1e-6 && fabs(r.logHours * 3600 - 25) < 1e-6;
-      TEST_ASSERT_TRUE_MESSAGE(backfilled, "#65 signature changed: investigate or remove the known-failure gate");
-      exit(77);
-    }
-    // Three observed seconds at 3600 W, plus at most a subsecond sample span.
-    TEST_ASSERT_TRUE_MESSAGE(r.accum1[0] >= 3 - 1e-6 && r.accum1[0] < 4, "expected 3 to <4 Wh after stall");
-  }, "#65: first successful reading after a stall backfills the gap");
+    // The load first appears at +22. Only the last three seconds are at 3600 W.
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3, r.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 3, r.accum2[0]);
+    // The synthetic visits are 5, 17 and 3 seconds apart.
+    TEST_ASSERT_EQUAL_DOUBLE(22, inputChannel[0]->sampleGapSeconds());
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 25, r.logHours * 3600);
+  });
 }
 
 static void test_decade(){

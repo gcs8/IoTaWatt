@@ -453,6 +453,18 @@ static void accumulate_across_millis_wrap(){
   TEST_ASSERT_TRUE(hostLog[0].find("age capped")!=std::string::npos);
 }
 
+static void logger_does_not_renew_acquisition(){
+  hostMillis=UINT32_MAX-999; wave();
+  ct.setPower(3600,7200);
+  hostMillis+=2400; ct.ageBuckets(millis()); // logger, just before the next sample
+  hostMillis+=100; ct.setPower(-3600,3600);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9,2.5,ct.dataBucket.wattHrs);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9,5,ct.dataBucket.VAHrs);
+  hostMillis+=250; ct.setPower(-7200,10800); // normal cadence uses the new reading
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9,2,ct.dataBucket.wattHrs);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9,5.75,ct.dataBucket.VAHrs);
+}
+
 static void waveform_energy(){
   // Peak V * peak I * cos(lag) / 2. A current third harmonic adds
   // apparent but no real power against a pure sine voltage.
@@ -467,6 +479,7 @@ static void waveform_energy(){
     double v=1500*130*2.5/3200, i=load.peak*load.cal*2.5/3200;
     double watts=v*i*cos(load.lag+load.phase*M_PI/180)/2;
     double tolerance=load.peak==3 ? .002 : fabs(watts)*.0002;
+    samplePower(1,0); // establish the load at t=0 before the first hour-long gap
     for(int hour=0;hour<720;hour++){
       hostMillis+=3600000; pos=transfers=us=0;
       samplePower(1,0);
@@ -692,6 +705,7 @@ int main(){
   RUN_TEST(asymmetric_loads_are_not_bias_faults);
   RUN_TEST(no_voltage_is_not_an_adc_fault);
   RUN_TEST(accumulate_across_millis_wrap);
+  RUN_TEST(logger_does_not_renew_acquisition);
   RUN_TEST(waveform_energy);
   RUN_TEST(sample_phase_uses_channel_references);
   RUN_TEST(phase_sweep_bit_identical);

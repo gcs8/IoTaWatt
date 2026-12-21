@@ -363,6 +363,22 @@ static void test_status_password_visibility(){
 }
 
 static void test_status_inputs_and_outputs(void){
+  IotaInputChannel power(1);
+  power._type = channelTypePower;
+  power.active(true);
+  power.setPower(0, 0);
+  hostMillis += 2500;
+  power.ageBuckets(millis());
+  hostMillis += 250;
+  power.setPower(3600, 3600);
+  auto saved = chans[1];
+  chans[1] = &power;
+  request({{"inputs", ""}}); handleStatus();
+  chans[1] = saved;
+  auto gaps = lastJson();
+  TEST_ASSERT_TRUE(gaps["inputs"][1]["sample_gap_seconds"] == 1.75);
+  TEST_ASSERT_TRUE(gaps["inputs"][2]["sample_gap_seconds"].isNull());
+
   chans[1]->_sampleFault = BadAref;
   statRecord = IotaLogRecord(); statRecord.accum1[0] = 120.5; statRecord.accum2[0] = 60;
   statRecord.accum1[1] = 900; statRecord.accum2[1] = 1000;            // 900 W, 1000 VA: PF 0.9

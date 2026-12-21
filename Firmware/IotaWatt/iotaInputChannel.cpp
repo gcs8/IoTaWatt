@@ -22,6 +22,8 @@ void IotaInputChannel::reset(){
     _signed = false; 
     _reverse = false;
     _double = false;
+    _sampleGapMs = 0;
+    dataBucket.value1 = dataBucket.value2 = 0; // no stale load on reactivation
     _sampleFault = SampleOK;
     _holdCycles = _missedVisits = 0;
 }
@@ -59,9 +61,21 @@ void IotaInputChannel::setHz(float Hz){
 
 void IotaInputChannel::setPower(float watts, float VA){
     if(_type != channelTypePower) return;
+    // A full sweep of 15 inputs at 50 Hz normally takes under a second.
+    // Stats and Current can advance timeThen without sampling this input.
+    constexpr uint32_t normalMs = 1000;
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - _lastPowerMs;
+    _lastPowerMs = now;
+    if(elapsed > normalMs){
+        // Finish the gap at the previous W and VA, just as a logger tick
+        // would. ageBuckets still suppresses billing through ADC faults.
+        _sampleGapMs += elapsed - normalMs;
+        ageBuckets(now);
+    }
     dataBucket.watts = watts;
     dataBucket.VA = VA;
-    ageBuckets(millis());
+    if(elapsed <= normalMs) ageBuckets(now); // normal end-of-cycle estimator
     _sampleFault = SampleOK;
     _holdCycles = _missedVisits = 0;
 }
