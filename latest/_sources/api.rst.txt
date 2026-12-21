@@ -104,8 +104,14 @@ With the SD card mounted, ``false`` or an absent ``metrics`` key disables
 scrapes. On a cardless boot the meter cannot read this key. A saved token
 or ``open`` read mode enables the diagnostic scrape under the saved read
 rules. Otherwise expect HTTP 503 after login. ``steadfast_sd_ok`` is 0
-when the meter has no mounted card. This reports the mount, not write
-health. The meter aborts an unfinished stream after 15 seconds.
+when the meter has no mounted card. Like ``stats.sd_ok``, this reports the
+current mount, not write health or just the boot result. It becomes true
+on a successful late mount and false if the meter stops using the card.
+Only in that stopped state does status include ``stats.sd_quiesced: true``.
+A different card ID stops access immediately. An unanswered ID command
+(CMD10) fails the I/O but preserves pending writes. Failed checks spanning
+30 seconds without a successful check stop access until restart.
+The meter aborts an unfinished metrics stream after 15 seconds.
 
 All families start with ``steadfast_``. HELP and TYPE describe each reading.
 ``pressure_degraded`` matches ``stats.pressure_degraded``: 0 means neither

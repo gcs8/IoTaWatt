@@ -203,8 +203,14 @@ can see channel names, consumption and device health.</p>
 scrapes. On a cardless boot the meter cannot read this key. A saved token
 or <code class="docutils literal notranslate"><span class="pre">open</span></code> read mode enables the diagnostic scrape under the saved read
 rules. Otherwise expect HTTP 503 after login. <code class="docutils literal notranslate"><span class="pre">steadfast_sd_ok</span></code> is 0
-when the meter has no mounted card. This reports the mount, not write
-health. The meter aborts an unfinished stream after 15 seconds.</p>
+when the meter has no mounted card. Like <code class="docutils literal notranslate"><span class="pre">stats.sd_ok</span></code>, this reports the
+current mount, not write health or just the boot result. It becomes true
+on a successful late mount and false if the meter stops using the card.
+Only in that stopped state does status include <code class="docutils literal notranslate"><span class="pre">stats.sd_quiesced:</span> <span class="pre">true</span></code>.
+A different card ID stops access immediately. An unanswered ID command
+(CMD10) fails the I/O but preserves pending writes. Failed checks spanning
+30 seconds without a successful check stop access until restart.
+The meter aborts an unfinished metrics stream after 15 seconds.</p>
 <p>All families start with <code class="docutils literal notranslate"><span class="pre">steadfast_</span></code>. HELP and TYPE describe each reading.
 <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> matches <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code>: 0 means neither
 restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
