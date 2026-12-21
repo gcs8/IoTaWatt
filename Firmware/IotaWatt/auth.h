@@ -28,6 +28,7 @@ struct AuthOptions {
 };
 inline AuthOptions authOptions;
 inline AuthSource authSource = AuthSource::None;
+inline uint32_t authRevision; // a credential reload cancels an in-flight /edit
 
 inline void metricsHash(const char* token, uint8_t* hash){
   SHA256 sha;

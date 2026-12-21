@@ -36,7 +36,7 @@ enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH
 enum HTTPUploadStatus { UPLOAD_FILE_START, UPLOAD_FILE_WRITE, UPLOAD_FILE_END, UPLOAD_FILE_ABORTED };
 struct HTTPUpload { HTTPUploadStatus status; String filename, name, type; size_t totalSize = 0, currentSize = 0; uint8_t buf[2048]; };
 struct ESP8266WebServer {
-  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE, CLIENT_IS_GIVEN };
+  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE, CLIENT_IS_GIVEN, CLIENT_REQUEST_IS_HANDLED };
   using ContentTypeFunction = void*;
 };
 struct HostClient {
@@ -44,7 +44,8 @@ struct HostClient {
   IPAddress local = WiFi.localIP();
   IPAddress localIP(){ return local; }
   const char* peekBuffer(){ return received.data(); }
-  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return received.size(); }
+  size_t span = SIZE_MAX;
+  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return std::min(span,received.size()); }
   uint32_t idleMs = 0;
   void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
@@ -182,6 +183,9 @@ class HostWebServer {
   void beginEdit(){ _method = HTTP_POST; reqHeaders.clear(); }
   bool editHeader(const String& name, const String& value){ reqHeaders[name.str()] = value.str(); return true; }
   bool allocateUpload(){ _upload = {}; return true; }
+  void endEdit(){ _upload = {}; }
+  unsigned dispatches = 0;
+  void handleClient(){ ++dispatches; }
   bool streamHeader(String& header, const char* type, size_t length){
     setContentLength(length);
     send(200,type,"");
@@ -278,10 +282,14 @@ inline bool   wifiSwitching() { return hostWifiSwitching; }
 inline String wifiScanJson() { return hostWifiScan; }
 inline bool getNewConfig = false;
 inline uint8_t configSHA256[32];
-inline std::map<std::string, std::string> hostSpiffs;
+
 #include "host_flash.h"
 inline String spiffsRead(const char* p) { return hostSpiffs.count(p) ? String(hostSpiffs[p]) : String(); }
-inline bool   spiffsRemove(const char* p) { return hostSpiffs.erase(p); }
+inline bool   spiffsRemove(const char* p, bool = true) { return hostSpiffs.erase(p); }
+inline bool spiffsPublishEdit(const char* stage, const char* path){
+  if(!hostSpiffs.count(stage)) return false;
+  hostSpiffs[path] = hostSpiffs[stage]; hostSpiffs.erase(stage); return true;
+}
 inline String spiffsDirectory(String) { return String("[]"); }
 
 // ---- uploaders reported by /status ----

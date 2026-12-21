@@ -38,10 +38,18 @@ inline uint8_t   publicKey[32];
 inline char*     deviceName = (char*)"IotaWatt";
 inline const char hexcodes_P[] = "0123456789abcdef";                 // as common.cpp
 inline const char base64codes_P[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-inline bool      spiffsFileExists(const char*) { return false; }
-inline int       hostSpiffsWrites = 0;          // counted: tests check what reaches the ESP filesystem
-inline size_t    spiffsWrite(const char*, String, bool = false) { hostSpiffsWrites++; return 0; }
-inline size_t    spiffsWrite(const char*, uint8_t*, size_t len, bool = false) { hostSpiffsWrites++; return len; }
+inline int hostSpiffsWrites = 0;
+inline std::map<std::string, std::string> hostSpiffs;
+inline bool spiffsFileExists(const char* p){ return hostSpiffs.count(p); }
+inline size_t spiffsWrite(const char* p, uint8_t* buf, size_t n, bool append = false){
+  ++hostSpiffsWrites;
+  if(!append) hostSpiffs[p].clear();
+  hostSpiffs[p].append((const char*)buf,n);
+  return n;
+}
+inline size_t spiffsWrite(const char* p, String s, bool append = false){
+  return spiffsWrite(p,(uint8_t*)s.c_str(),s.length(),append);
+}
 
 // ---- WiFi, HTTP tokens, scheduler ----
 constexpr int WIFI_AP = 2;

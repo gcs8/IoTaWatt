@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "FS.h"
 #include "spiffs.h"
+#include "editStage.h"
 #include <ArduinoJson.h>
 #ifdef ESP8266
 #include <flash_hal.h>
@@ -89,6 +90,23 @@ static Region inspectSpiffs(){
     return Region::Fresh;
 }
 
+// SPIFFS directories are prefix scans. At boot, bound the work even
+// for unrelated names and never remove a file on prefix alone.
+static bool removeMatching(const String& folder, bool stagesOnly){
+    bool removed = false;
+    Dir dir = SPIFFS.openDir(folder);
+    unsigned scanned = 0;
+    while((!stagesOnly || scanned < 32) && dir.next()){
+        if(stagesOnly){
+            ++scanned;
+            yield();
+            if(!editStageName(dir.fileName().c_str())) continue;
+        }
+        if(SPIFFS.remove(dir.fileName())) removed = true;
+    }
+    return removed;
+}
+
 bool spiffsBegin(){
     if(mountState) return mountState > 0;
     mountState = -1; // latch failures and prevent reentry while yielding
@@ -100,7 +118,28 @@ bool spiffsBegin(){
         log("Formatted fresh SPIFFS region.");
     }
     if(SPIFFS.begin()) mountState = 1;
+    if(mountState > 0) removeMatching(F("/.edit-"), true);
     return mountState > 0;
+}
+
+static bool moveFile(const char* from, const char* to){
+    return SPIFFS.rename(from, to);
+}
+
+// Unlike the settings mirror, a user file doesn't own a .prev sibling.
+// Park the old file only across the rename and roll back on failure.
+bool spiffsPublishEdit(const char* stage, const char* path){
+    if(!spiffsBegin()) return false;
+    if(!spiffsFileExists(path)) return moveFile(stage,path);
+    String backup = String(stage) + F(".old");
+    if(backup.length() != strlen(stage)+4 || spiffsFileExists(backup.c_str()) ||
+       !moveFile(path,backup.c_str())) return false;
+    if(!moveFile(stage,path)){
+        moveFile(backup.c_str(),path);
+        return false;
+    }
+    spiffsRemove(backup.c_str(),false);
+    return true;
 }
 
 bool spiffsRename(const char* from, const char* to){
@@ -111,7 +150,7 @@ bool spiffsRename(const char* from, const char* to){
         if(SPIFFS.exists(prev) && !SPIFFS.remove(prev)) return false;
         if(!SPIFFS.rename(to, prev.c_str())) return false;
     }
-    return SPIFFS.rename(from, to);
+    return moveFile(from, to);
 }
 //************************************* Write a file to the SPIFFS****************************************************
 size_t spiffsWrite(const char* path, const String& contents, bool append){
@@ -149,21 +188,17 @@ String spiffsRead(const char* path){
     return contents;
 }
 //************************************* remove a file from the SPIFFS ****************************************************
-bool spiffsRemove(const char* path){
+bool spiffsRemove(const char* path, bool recursive){
     if( ! spiffsBegin()) return false;
         // B140: openDir() matches every file whose name starts with path, so removing /table.txt also
         // removed /table.txt.bak. A file is removed by its own name. SPIFFS has no folders: the Files page
         // shows the names with a '/' in them as folders (spiffsDirectory), and deleting one of those takes
         // the files under it, path + "/...", and nothing else. False when nothing was removed.
     if(SPIFFS.exists(path)) return SPIFFS.remove(path);
+    if(!recursive) return false; // staging files never own a pseudo-directory
     String folder = path;
     folder += "/";
-    bool removed = false;
-    Dir dir = SPIFFS.openDir(folder);
-    while(dir.next()){
-        if(SPIFFS.remove(dir.fileName())) removed = true;
-    }
-    return removed;
+    return removeMatching(folder, false);
 }
 //************************************* does a SPIFFS path exist? ****************************************************
 bool spiffsFileExists(const char* path){

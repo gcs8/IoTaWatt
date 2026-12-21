@@ -1494,6 +1494,34 @@ static void test_graph_progress_and_continuation(){
   TEST_ASSERT_TRUE(server.client().finalChunk && server.content.find("(time limit)") != std::string::npos);
 }
 
+// The same long CSV on both transports. A 250 ms log read crosses
+// the hard cap mid-row (9,750 ms -> 10,000), after a successful frame.
+static void test_csv_hard_expiry(){
+  std::string complete;
+  for(bool http10 : {false,true}){
+    for(unsigned readMs : {0u,250u}){
+      request({{"select","[time.iso,Main.watts,Spare.watts,Total.watts,Volts.volts]"},
+               {"begin","s-3h"},{"end","s"},{"group","10s"},{"format","csv"}});
+      auto& c = server.client(); c.http10 = http10;
+      uint32_t start = millis();
+      hostReadMs = readMs;
+      handleQuery();
+      hostReadMs = 0;
+      TEST_ASSERT_EQUAL(200, server.responses.at(0).code);
+      TEST_ASSERT_EQUAL(!http10 && !readMs, c.finalChunk);
+      TEST_ASSERT_EQUAL(http10 || readMs, c.stopped);
+      if(!readMs){
+        if(!http10) complete = server.content;
+        TEST_ASSERT_TRUE(server.content == complete);
+      } else {
+        TEST_ASSERT_EQUAL_UINT32(10000, millis()-start);
+        TEST_ASSERT_TRUE(!server.content.empty() && server.content.size() < complete.size());
+        TEST_ASSERT_TRUE(complete.compare(0,server.content.size(),server.content) == 0);
+      }
+    }
+  }
+}
+
 static void test_query_oom_and_retry(){
   for(bool series : {true, false}){
     // Scratch space, the query itself, both columns and both endpoint records.
@@ -2195,21 +2223,255 @@ static void test_config_upload_from_another_device(void){
   adminH1 = nullptr;
 }
 
+// Drive the real loop around the parked socket, with only the device
+// boundaries stubbed. Other handler tests use the fixture scheduler.
+namespace MeterLoop {
+static serviceBlock* serviceQueue;
+void AddService(serviceBlock*);
+static uint32_t lastCrossUs;
+static bool sampling;
+static void samplePower(int,int){ hostMicros += 22000; lastCrossUs = micros(); hostMicros += 1000; }
+static void setLedState(){}
+static void authConsole(){}
+static void wifiPortalPoll(){}
+static void wifiRefreshName(){}
+static bool updateConfig(){ return false; }
+static uint64_t millisAtUTCTime(uint32_t){ return 0; }
+#define IotaWatt_h
+#include "Loop.cpp"
+#undef IotaWatt_h
+}
+
+static const std::string editHead = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
+static std::string editHeaders(size_t size){
+  return "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " + std::to_string(size) + "\r\n\r\n";
+}
+static auto startEdit(const std::string& wire){
+  request({}); server._uri = "/edit"; server._method = HTTP_POST;
+  auto& c = server.client(); c.idleMs = 1; c.received = wire;
+  return webRequestHook("POST", "/edit", &c, nullptr);
+}
+static void finishEdit(){
+  unsigned visits = 0;
+  while(webPollEdit()) TEST_ASSERT_TRUE(++visits <= 12000);
+  TEST_ASSERT_TRUE(server.client().stopped);
+}
+
+// 50 Hz: wait 2 ms, acquire one cycle, process for 1 ms. A service
+// consumes all remaining slack, so HTTP gets just one turn per sample.
+static void busyEdit(const std::string& wire){
+  SD.reset(); webGuard = {};
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED, startEdit(wire));
+  auto& c = server.client();
+  c.span = 1460;
+  bingoTime = micros()+1500;
+  TEST_ASSERT_TRUE(webPollEdit());
+  TEST_ASSERT_EQUAL(wire.size(),c.received.size());
+  auto savedHz = frequency;
+  frequency = 50;
+  unsigned visits = 0, services = 0, dispatches = server.dispatches;
+  auto attempts = MeterLoop::sampleAttempts;
+  uint32_t start = millis();
+  hostMicros = UINT32_MAX-2000;
+  bingoTime = 0;
+  MeterLoop::NewService([&](serviceBlock*){
+    ++services;
+    hostMicros = bingoTime;
+    return c.stopped ? 0u : 1u;
+  },T_datalog,nullptr);
+  while(!c.stopped && visits++ < 500){
+    size_t before = c.received.size();
+    auto tick = micros();
+    MeterLoop::loop();
+    if(!c.stopped) TEST_ASSERT_LESS_OR_EQUAL(6144, before-c.received.size());
+    hostMillis += (micros()-tick)/1000;
+  }
+  frequency = savedHz;
+  hostMicros = 0; bingoTime = 0x7FFFFFFF;
+  TEST_ASSERT_TRUE(c.stopped);
+  TEST_ASSERT_EQUAL(dispatches,server.dispatches);
+  TEST_ASSERT_EQUAL(visits,services);
+  TEST_ASSERT_EQUAL(visits,MeterLoop::sampleAttempts-attempts);
+  printf("edit: %u visits at 50 Hz, %u ms\n", visits,unsigned(millis()-start));
+  TEST_ASSERT_FALSE(webPollEdit());
+  TEST_ASSERT_EQUAL(1, server.responses.size());
+  TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  TEST_ASSERT_LESS_THAN_UINT32(9700,millis()-start);
+}
+
+static void test_edit_busy_headers(){
+  std::string extra;
+  for(int i=0; i<18; ++i) extra += "X-Hint-" + std::to_string(i) + ": value\r\n";
+  auto body = editHead + "ok\r\n--b--\r\n";
+  busyEdit(extra + editHeaders(body.size()) + body);
+  TEST_ASSERT_EQUAL_STRING("ok", sdText("/keep.txt").c_str());
+}
+
+static void test_edit_empty_poll(){
+  SD.reset(); webGuard = {};
+  startEdit(editHeaders(10000) + editHead + std::string(2048,'x'));
+  auto& c = server.client();
+  auto start = millis();
+  hostYieldUs = 1000; // a blocking yield loop must expire, not hang the test
+  while(!c.received.empty()) TEST_ASSERT_TRUE(webPollEdit());
+  auto part = SD.data("/keep.txt.part");
+  auto staged = part ? part->size : 0;
+  bool owned = webPollEdit();
+  hostYieldUs = 0;
+  auto elapsed = millis()-start;
+  c.gone = true;
+  finishEdit();
+  TEST_ASSERT_TRUE(owned);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(2,elapsed); // at most one empty peek per visit
+  TEST_ASSERT_EQUAL(3*512,staged); // aligned, not a whole HTTPUpload buffer
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
+}
+
+static void test_edit_boundary_auth(){
+  std::string wire = "Content-Type: multipart/form-data; boundary=" + std::string(71,'b') + "\r\nContent-Length: 1\r\n\r\n";
+  hostAdminResult = false;
+  startEdit(wire); finishEdit();
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL(401,server.responses.at(0).code);
+  startEdit(wire); finishEdit();
+  TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
+}
+
+static void test_edit_header_deadline(){
+  SD.reset(); webGuard = {};
+  hostMillis = UINT32_MAX-250;
+  auto start = millis();
+  startEdit("Content-Length: 1\r\n");
+  server.client().idleMs = 0; // drive this clock explicitly, even on an empty peek
+  TEST_ASSERT_LESS_THAN_UINT32(500, millis()-start);
+  webPollEdit();
+  hostMillis = uint64_t(start)+499;
+  server.client().received = "X-Hint: a\r\n";
+  webPollEdit();
+  TEST_ASSERT_TRUE(server.responses.empty());
+  ++hostMillis;
+  server.client().received = "\r\n";
+  finishEdit();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_UINT32(500,millis()-start);
+  TEST_ASSERT_TRUE(server.responses.at(0).body.find("header") != std::string::npos);
+  TEST_ASSERT_TRUE(server.responses.at(0).body.find("/xfer/") == std::string::npos);
+
+  const std::string body = editHead + "ok\r\n--b--\r\n";
+  startEdit(editHeaders(body.size()));
+  while(!server.client().received.empty()) TEST_ASSERT_TRUE(webPollEdit());
+  hostMillis += 600; // the short budget does not apply to multipart headers
+  server.client().received = body;
+  finishEdit();
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+}
+
+static void test_edit_cancel_before_publish(){
+  SD.reset(); webGuard = {};
+  for(int cancel=0; cancel<8; ++cancel){
+    std::string body = editHead + std::string(5000,'x') + "\r\n--b--\r\n";
+    auto start = millis();
+    startEdit(editHeaders(body.size()) + body);
+    auto& c = server.client();
+    for(int i=0; i<32 && !c.received.empty(); ++i) webPollEdit();
+    TEST_ASSERT_TRUE(c.received.empty());
+    TEST_ASSERT_TRUE(SD.exists("/keep.txt.part") && !SD.exists("/keep.txt"));
+    if(cancel == 0) c.gone = true;
+    if(cancel == 1) hostMillis += 9700u - uint32_t(millis()-start);
+    if(cancel == 3) ++authRevision;
+    if(cancel == 4) SdMedia::rejected();
+    if(cancel == 5) c.netifIndex = SOFTAP_IF+1;
+    if(cancel == 6) c.local = IPAddress(192,0,2,99);
+    if(cancel == 7) SdMedia::stage = SdMedia::Inspect; // still Ready, same generation
+    if(cancel == 2){
+      SdMedia::advanceGeneration(); // replacement already Ready, same staging name
+      SD.reset(); SD.create("/keep.txt.part");
+    }
+    finishEdit();
+    SdMedia::stage = SdMedia::Idle;
+    TEST_ASSERT_FALSE(SD.exists("/keep.txt"));
+    bool fenced = cancel == 2 || cancel == 4 || cancel == 7;
+    TEST_ASSERT_EQUAL(fenced, SD.exists("/keep.txt.part"));
+    if(fenced){ SdMedia::blocked = false; SD.reset(); }
+    if(!cancel || cancel == 5 || cancel == 6) TEST_ASSERT_TRUE(server.responses.empty());
+    else TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  }
+}
+
+static void test_edit_fragmented_config(){
+  SD.reset(); webGuard = {}; configSource() = Legacy; getNewConfig = false;
+  std::string body = editHead;
+  body.replace(body.find("/keep.txt"),9,IOTA_CONFIG_NEW_PATH);
+  body += "{\"new\":1}" + std::string(2100,' ') + "\r\n--b--";
+  const std::string wire = "X-configSHA256: " + std::string(base64encode(configSHA256,32).c_str()) +
+                           "\r\n" + editHeaders(body.size()) + body;
+  for(bool cancel : {true,false}){
+    startEdit("");
+    auto& c = server.client();
+    TEST_ASSERT_FALSE(c.stopped);
+    for(char ch : wire){
+      c.received += ch;
+      TEST_ASSERT_TRUE(webPollEdit());
+    }
+    TEST_ASSERT_TRUE(pendingConfig && !getNewConfig);
+    c.gone = cancel;
+    finishEdit();
+    TEST_ASSERT_FALSE(pendingConfig);
+    TEST_ASSERT_EQUAL(!cancel,getNewConfig);
+    if(cancel) TEST_ASSERT_EQUAL(Legacy,configSource());
+    else TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  }
+  getNewConfig = false; configSource() = Legacy;
+}
+
+static void test_edit_flash_without_writable_sd(){
+  hostSpiffs.clear(); webGuard = {};
+  auto body = editHead + "new\r\n--b--\r\n";
+  body.insert(body.find("/keep.txt"),"/esp_spiffs");
+  SdMedia::readOnly = SdMedia::blocked = true;
+  startEdit(editHeaders(body.size()) + body);
+  while(!server.client().received.empty() && !server.client().stopped) webPollEdit();
+  SdMedia::advanceGeneration();
+  SdMedia::stage = SdMedia::Reset;
+  hasSD = false;
+  finishEdit();
+  hasSD = true;
+  SdMedia::stage = SdMedia::Idle;
+  SdMedia::readOnly = SdMedia::blocked = false;
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(hostSpiffs["/keep.txt"] == "new");
+}
+
+static void test_edit_flash_stage(){
+  hostSpiffs = {{"/keep.txt","old"}}; webGuard = {};
+  request({{"path","/esp_spiffs/.edit-01ab89ef.old"}}); handleCreate();
+  TEST_ASSERT_EQUAL(403,server.responses.at(0).code);
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  upload("/esp_spiffs/.edit-00000000", "reserved");
+  TEST_ASSERT_EQUAL(403,server.responses.at(0).code);
+  std::string body = editHead + std::string(4096,'x') + "\r\n--b--\r\n";
+  body.insert(body.find("/keep.txt"),"/esp_spiffs");
+  for(bool cancel : {true,false}){
+    startEdit(editHeaders(body.size()) + body);
+    for(int i=0; i<32 && !server.client().received.empty(); ++i) webPollEdit();
+    TEST_ASSERT_TRUE(hostSpiffs.at("/keep.txt") == "old");
+    server.client().gone = cancel;
+    finishEdit();
+    TEST_ASSERT_EQUAL(1,hostSpiffs.size());
+    TEST_ASSERT_TRUE(hostSpiffs.at("/keep.txt") == (cancel ? "old" : std::string(4096,'x')));
+  }
+}
+
 static void test_edit_request_budget(){
   SD.reset(); webGuard = {};
   auto post = [](size_t size, const std::string& body, const std::string& extra = ""){
-    request({}); server._uri = "/edit"; server._method = HTTP_POST;
-    auto& c = server.client();
-    c.idleMs = 1;
-    c.received = extra + "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " +
-                 std::to_string(size) + "\r\n\r\n" + body;
     auto start = millis();
-    auto action = webRequestHook("POST", "/edit", &c, nullptr);
-    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, action);
+    startEdit(extra + editHeaders(size) + body);
+    finishEdit();
     TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000, millis()-start);
     TEST_ASSERT_EQUAL(1, server.responses.size());
   };
-  const std::string head = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
+  const auto& head = editHead;
   const std::string body = head + "ok\r\n--b--\r\n";
   post(body.size(),body,"Sec-Fetch-Site: cross-site\r\n");
   TEST_ASSERT_EQUAL(403,server.responses.front().code);
@@ -2220,11 +2482,15 @@ static void test_edit_request_budget(){
   auto full = head + std::string(1u<<20,'x') + "\r\n--b--\r\n";
   post(full.size()+1,head);
   TEST_ASSERT_EQUAL(413,server.responses.front().code);
-  post(full.size(),full);
-  TEST_ASSERT_EQUAL(200,server.responses.front().code);
-  TEST_ASSERT_EQUAL(1u<<20,SD.data("/keep.txt")->size);
+  busyEdit(editHeaders(full.size()) + full);
+  TEST_ASSERT_TRUE(sdText("/keep.txt") == std::string(1u<<20,'x'));
   post(body.size(),body);
   TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  hostSDSpace = 1;
+  post(body.size(),body);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL(500,server.responses.front().code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
   const auto parts = head + "partial\r\n" + body;
   post(parts.size(),parts);
   TEST_ASSERT_EQUAL(400, server.responses.front().code);
@@ -2255,6 +2521,12 @@ static void test_upload_answers(void){
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
   TEST_ASSERT_EQUAL_STRING("new", sdText("/keep.txt").c_str());
 
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  SD.renameAcrossSectors("/keep.txt","/twin.txt",1);
+  upload("/keep.txt", "unsafe");
+  TEST_ASSERT_EQUAL(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
+  TEST_ASSERT_EQUAL_STRING("new",sdText("/twin.txt").c_str());
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   upload("/keep.txt", "partial", false);                         // the connection broke off
   TEST_ASSERT_EQUAL_STRING_MESSAGE("new", sdText("/keep.txt").c_str(), "an aborted upload lost the file");
@@ -2875,6 +3147,9 @@ static void test_xfer_admission(){
   TEST_ASSERT_EQUAL(1,hostDecides);
   TEST_ASSERT_TRUE(Xfer::busy());
   checkLanStatus(); // a stalled body does not own the web server
+  auto editBody = editHead + "no\r\n--b--\r\n";
+  startEdit(editHeaders(editBody.size()) + editBody); finishEdit();
+  TEST_ASSERT_TRUE(Xfer::busy());
   hostMillis += 4999;
   Xfer::session->client.received = "x"; // one byte restarts the entire idle window
   Xfer::poll(micros()+4000,nullptr);
@@ -2884,6 +3159,8 @@ static void test_xfer_admission(){
   ++hostMillis; // the empty poll above must not count as progress
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_FALSE(Xfer::busy());
+  TEST_ASSERT_EQUAL(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt") || SD.exists("/keep.txt.part"));
   // A fresh Ready volume must not inherit the parked request body.
   c.received = "X-IotaWatt-Request: 1\r\nContent-Length: 512\r\n\r\n";
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_IS_GIVEN,webRequestHook("PUT","/xfer/test/0",&c,nullptr));
@@ -3177,6 +3454,7 @@ int main(int, char**){
   RUN_TEST(test_graph_progress_and_continuation);
   RUN_TEST(test_query_oom_and_retry);
   RUN_TEST(test_query_total_budget);
+  RUN_TEST(test_csv_hard_expiry);
   RUN_TEST(test_slow_query_setup);
   RUN_TEST(test_stream_low_heap_stack_fallback);
   RUN_TEST(test_stream_connection_scope);
@@ -3202,6 +3480,12 @@ int main(int, char**){
   RUN_TEST(test_syslog_and_metrics_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
+  RUN_TEST(test_edit_empty_poll);
+  RUN_TEST(test_edit_busy_headers);
+  RUN_TEST(test_edit_boundary_auth);
+  RUN_TEST(test_edit_header_deadline);
+  RUN_TEST(test_edit_fragmented_config);
+  RUN_TEST(test_edit_flash_stage);
   RUN_TEST(test_edit_request_budget);
   RUN_TEST(test_slow_file_streams);
   RUN_TEST(test_upload_answers);
@@ -3268,6 +3552,8 @@ int main(int, char**){
   RUN_TEST(test_remote_burst);
   RUN_TEST(test_remote_low_heap);
   RUN_TEST(test_remote_boundaries);
+  RUN_TEST(test_edit_flash_without_writable_sd);
+  RUN_TEST(test_edit_cancel_before_publish); // fences the fixture log generation
 #ifndef IOTAWATT_XFER
   RUN_TEST(test_release_import_paths);
 #else

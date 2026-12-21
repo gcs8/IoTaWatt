@@ -16,6 +16,7 @@
 #include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
+#include "editStage.h"
 #include "configFile.h"
 #include "sdDelete.h"
 #include "updateImage.h"
@@ -624,7 +625,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
 #include "xfer.h"
 #endif
 #ifdef CORE_3_0
-static void editRequest(WiFiClient& client);
+static ESP8266WebServer::ClientFuture editRequest(WiFiClient& client);
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
   authRequestReset();                                   // a new request: nothing of the last one carries over
@@ -647,8 +648,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   }
 #endif
   if(method == F("POST") && url == F("/edit")){
-    editRequest(*client);
-    return ESP8266WebServer::CLIENT_MUST_STOP;
+    return editRequest(*client);
   }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
@@ -997,172 +997,236 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
+static bool flashUpload(const String& filename){
+  return filename.startsWith(F("/esp_spiffs/"));
+}
+
 #ifdef CORE_3_0
-// The core's _uploadReadByte waits forever between two bytes, even when
-// the last WRITE callback checked a deadline. Own POST /edit from the
-// request hook. Files and config each send a single named multipart file.
-// Keep PUT, DELETE and the separate firmware updater on the core parser.
+// The core keeps _currentClient on CLIENT_REQUEST_IS_HANDLED. While
+// an edit owns it, loop() polls here INSTEAD of calling handleClient()
+// again. That also preserves collected headers and the single Digest
+// decision through START. No parser or upload allocation on idle units.
 class EditRequest {
   static constexpr uint32_t maxBytes = 1024*1024;
-  WiFiClient& client;
-  const uint32_t start = millis();
+  static constexpr size_t block = 3*512;
+  enum Phase { Headers, Boundary, Disposition, PartHeaders, Data, Publish } phase = Headers;
+  const uint32_t start = millis(), owner = SdMedia::generation, credentials = authRevision;
   uint32_t left = 4096; // total request headers, then remaining Content-Length
-  int error = 400;
+  uint32_t length = 0;
+  bool haveLength = false, badBoundary = false, sdTarget = false;
+  String text, marker;
 
-  // Reserve the last 300 ms for the reply (header/body) and TCP close.
-  bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
-  size_t ready(){
-    while(!expired()){
-      size_t n = client.peekAvailable();
-      if(n) return MIN(n, left);
-      if(!client.connected()) return 0;
-      yield();
+  // Both clocks start at the hook, not at the last packet. Reserve
+  // the last 300 ms of the whole request for response and TCP close.
+  bool expired() const {
+    return uint32_t(millis()-start) >= (phase == Headers ? 500 : 10000-300);
+  }
+
+  // 0: continue. Positive: error to send. Negative: done
+  // or already answered (including a Digest challenge or path refusal).
+  int header(){
+    if(!text.length()){
+      if(!authenticate(authAdmin) || !requestConfirmed()) return -1;
+#ifdef IOTAWATT_XFER
+      if(Xfer::busy()) return 409;
+#endif
+      if(badBoundary) return 400;
+      if(length > maxBytes+4096) return 413;
+      if(!length || marker.length() <= 4) return 400;
+      left = length;
+      phase = Boundary;
+      return 0;
     }
-    error = 503;
+    int colon = text.indexOf(':');
+    if(colon <= 0) return 400;
+    String name = text.substring(0,colon), value = text.substring(colon+1);
+    if(name.length()+value.length()+1 != text.length()) return 503;
+    value.trim();
+    if(!server.editHeader(name,value)) return 503;
+    if(name.equalsIgnoreCase(F("Transfer-Encoding"))) return 400;
+    if(name.equalsIgnoreCase(F("Content-Length"))){
+      if(haveLength || !value.length()) return 400;
+      haveLength = true;
+      for(unsigned i=0; i<value.length(); ++i){
+        char c = value[i];
+        if(c<'0' || c>'9') return 400;
+        if(length <= maxBytes+4096) length = length*10 + c-'0';
+      }
+    } else if(name.equalsIgnoreCase(F("Content-Type"))){
+      int at = value.indexOf(F("boundary="));
+      if(at >= 0 && value.startsWith(F("multipart/form-data;"))){
+        String boundary = value.substring(at+9);
+        if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
+          boundary = boundary.substring(1,boundary.length()-1);
+        if(boundary.length() > 70){
+          badBoundary = true; // finish collecting credentials before refusing
+          return 0;
+        }
+        marker = String(F("\r\n--")) + boundary;
+        if(marker.length()!=boundary.length()+4) return 503;
+      }
+    }
     return 0;
   }
 
-  bool line(String& text){
-    text.remove(0);
-    while(left){
-      size_t n = ready();
-      if(!n) return false;
-      const char* p = client.peekBuffer();
-      auto end = static_cast<const char*>(memchr(p, '\n', n));
-      if(end) n = end-p+1;
-      if(text.length()+n > 1024 || memchr(p, 0, n) || !text.concat(p,n)) return false;
-      client.peekConsume(n);
-      left -= n;
-      if(end){
-        if(text.length()<2 || text[text.length()-2]!='\r') return false;
-        text.remove(text.length()-2);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Keep a possible split delimiter in the upload buffer. Only publish
-  // after the closing boundary, never on a disconnect or a second part.
-  bool receive(HTTPUpload& u, const String& marker){
-    const size_t keep = marker.length()+4; // -- and optional CRLF
-    while(left){
-      size_t n = ready();
-      if(!n) return false;
-      n = MIN(n, sizeof u.buf-u.currentSize);
-      memcpy(u.buf+u.currentSize, client.peekBuffer(), n);
-      client.peekConsume(n);
-      left -= n;
-      u.currentSize += n;
-      if(left && u.currentSize < sizeof u.buf) continue;
-      size_t bytes = u.currentSize;
-      if(!left){
-        if(bytes >= 2 && u.buf[bytes-2]=='\r' && u.buf[bytes-1]=='\n') bytes -= 2;
-        if(bytes < keep-2 || u.buf[bytes-1]!='-' || u.buf[bytes-2]!='-') return false;
-        bytes -= keep-2;
-        if(memcmp(u.buf+bytes, marker.c_str(), marker.length())) return false;
-      } else bytes -= keep;
-      for(size_t i=0; i<bytes; ++i){
-        if(u.buf[i]=='\r' && !memcmp(u.buf+i, marker.c_str(), marker.length())) return false;
-      }
-      if(expired()) return false;
-      if(bytes > maxBytes-u.totalSize){ error = 413; return false; }
-      u.status = UPLOAD_FILE_WRITE;
-      u.currentSize = bytes;
+  int line(){
+    if(phase == Headers) return header();
+    if(length-left > 4096) return 400;
+    if(phase == Boundary){
+      if(text != marker.c_str()+2) return 400;
+      phase = Disposition;
+    } else if(phase == Disposition){
+      if(strncasecmp_P(text.c_str(), PSTR("Content-Disposition:"),20)) return 400;
+      int at = text.indexOf(F("filename=\""));
+      if(at < 0 || !text.endsWith(F("\"")) || unsigned(at)+11 >= text.length()) return 400;
+      if(webGuardRefuse(webHeavy,false)) return -1;
+      if(!server.allocateUpload()) return 503;
+      auto& u = server.upload();
+      u.filename = text.substring(at+10,text.length()-1);
+      if(u.filename.length()+at+11 != text.length()) return 503;
+      if(u.filename.indexOf('"') != -1) return 400;
+      sdTarget = !flashUpload(u.filename);
+      phase = PartHeaders;
+    } else if(!text.length()){
+      if(left < marker.length()+2) return 400;
+      if(left > maxBytes+marker.length()+4) return 413;
+      text = String(); // release any long header line before opening the file
+      server.upload().status = UPLOAD_FILE_START;
       handleFileUpload();
-      if(!uploadAccepted || uploadFailed) return false;
-      u.totalSize += bytes;
-      if(left) memmove(u.buf, u.buf+bytes, keep);
-      u.currentSize = left ? keep : 0;
-      yield();
+      if(!uploadAccepted){ handleUploadDone(); return -1; }
+      phase = Data;
+      if(uploadFailed) return 500;
     }
-    return !expired();
+    return 0;
   }
 
-  void refuse(){
-    if(expired() || error == 503) return transferLimit(503);
-    if(error == 413) return transferLimit(413);
-    returnFail(F("Expected one multipart file"), 400);
+  // At most one contiguous TCP span and one aligned block per call.
+  // Carry enough bytes to recognize a split delimiter, with or without
+  // the optional trailing CRLF. Never consume the next request.
+  int receive(WiFiClient& client, size_t& n){
+    HTTPUpload& u = server.upload();
+    const size_t keep = marker.length()+4;
+    static_assert(block+78 <= sizeof u.buf, "upload buffer must hold boundary carry");
+    n = MIN(n, block+keep-u.currentSize);
+    memcpy(u.buf+u.currentSize, client.peekBuffer(), n);
+    client.peekConsume(n);
+    left -= n;
+    u.currentSize += n;
+    if(left && u.currentSize < block+keep) return 0;
+    size_t bytes = u.currentSize;
+    if(!left){
+      if(bytes >= 2 && u.buf[bytes-2]=='\r' && u.buf[bytes-1]=='\n') bytes -= 2;
+      if(bytes < keep-2 || u.buf[bytes-1]!='-' || u.buf[bytes-2]!='-') return 400;
+      bytes -= keep-2;
+      if(memcmp(u.buf+bytes, marker.c_str(), marker.length())) return 400;
+    } else bytes -= keep;
+    for(size_t i=0; i<bytes; ++i){
+      if(u.buf[i]=='\r' && !memcmp(u.buf+i, marker.c_str(), marker.length())) return 400;
+    }
+    if(bytes > maxBytes-u.totalSize) return 413;
+    if(expired()) return 503;
+    u.status = UPLOAD_FILE_WRITE;
+    u.currentSize = bytes;
+    handleFileUpload();
+    if(!uploadAccepted) return -1;
+    if(uploadFailed) return 500;
+    u.totalSize += bytes;
+    if(left) memmove(u.buf, u.buf+bytes, keep);
+    else phase = Publish; // recheck cancellation *after* the last write
+    u.currentSize = left ? keep : 0;
+    return 0;
+  }
+
+  int readLine(WiFiClient& client, size_t& n){
+    n = MIN(n,1024u);
+    const char* p = client.peekBuffer();
+    auto end = static_cast<const char*>(memchr(p, '\n', n));
+    if(end) n = end-p+1;
+    if(text.length()+n > 1024 || memchr(p, 0, n)) return 400;
+    if(!text.concat(p,n)) return 503;
+    client.peekConsume(n);
+    left -= n;
+    if(!end) return 0;
+    if(text.length()<2 || text[text.length()-2]!='\r') return 400;
+    text.remove(text.length()-2);
+    if(expired()) return 503;
+    int code = line();
+    text.remove(0);
+    return code;
+  }
+
+  int step(WiFiClient& client){
+    // Drain a full receive window, not just one line or pbuf per sample.
+    // Even with a continuously readable peer, yield after 6 KiB, at the
+    // sampler guard, or after the final write (publish on a fresh visit).
+    size_t budget = 4*block;
+    do {
+      if(!client.connected() || WebConnection::index(client) != STATION_IF+1 ||
+         !WiFi.isConnected() || !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP()) return -1;
+      if(expired() || credentials != authRevision) return 503;
+      // The destination is unknown until Content-Disposition. Keep the
+      // original generation for SD, including changes during headers.
+      if(sdTarget && (!hasSD || !SdMedia::current(owner) || !SdMedia::canWrite())) return 503;
+      if(int32_t(bingoTime-micros()) <= 1500) return 0;
+      if(phase == Publish){
+        // No network read or dispatch between cancellation checks and END.
+        server.upload().status = UPLOAD_FILE_END;
+        handleFileUpload();
+        handleUploadDone();
+        return -1;
+      }
+      if(!left) return 400;
+      size_t n = client.peekAvailable();
+      if(!n) return 0; // never wait for a packet inside loop()
+      n = MIN(n,MIN(left,budget));
+      int code = phase == Data ? receive(client,n) : readLine(client,n);
+      if(code) return code;
+      budget -= n; // both readers return the number actually consumed in n
+    } while(budget && phase != Publish);
+    return 0;
   }
 
 public:
-  explicit EditRequest(WiFiClient& c): client(c) {}
-  void run(){
-    server.beginEdit();
-    if(!hasSD) return unavailable();
-    String text, boundary;
-    uint32_t length = 0;
-    bool haveLength = false;
-    while(true){
-      if(!line(text)) return refuse();
-      if(!text.length()) break;
-      int colon = text.indexOf(':');
-      if(colon <= 0) return refuse();
-      String name = text.substring(0,colon), value = text.substring(colon+1);
-      if(name.length()+value.length()+1 != text.length()) return unavailable();
-      value.trim();
-      if(!server.editHeader(name,value)) return unavailable();
-      if(name.equalsIgnoreCase(F("Transfer-Encoding"))) return refuse();
-      if(name.equalsIgnoreCase(F("Content-Length"))){
-        if(haveLength || !value.length()) return refuse();
-        haveLength = true;
-        for(unsigned i=0; i<value.length(); ++i){
-          char c = value[i];
-          if(c<'0' || c>'9') return refuse();
-          if(length <= maxBytes+4096) length = length*10 + c-'0';
-        }
-      } else if(name.equalsIgnoreCase(F("Content-Type"))){
-        int at = value.indexOf(F("boundary="));
-        if(at >= 0 && value.startsWith(F("multipart/form-data;"))){
-          boundary = value.substring(at+9);
-          if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
-            boundary = boundary.substring(1,boundary.length()-1);
-        }
-      }
-    }
-    if(!authenticate(authAdmin) || !requestConfirmed()) return;
-    if(length > maxBytes+4096) return transferLimit(413);
-    if(!length || !boundary.length() || boundary.length()>70) return refuse();
-    left = length;
-    String marker = String(F("\r\n--")) + boundary;
-    if(marker.length()!=boundary.length()+4 || !line(text) || text != marker.substring(2)) return refuse();
-    if(!line(text) || strncasecmp_P(text.c_str(), PSTR("Content-Disposition:"),20)) return refuse();
-    int at = text.indexOf(F("filename=\""));
-    if(at < 0 || !text.endsWith(F("\"")) || unsigned(at)+11 >= text.length()) return refuse();
-    if(webGuardRefuse(webHeavy,false)) return;
-    if(!server.allocateUpload()) return unavailable();
-    HTTPUpload& u = server.upload();
-    u.filename = text.substring(at+10,text.length()-1);
-    if(u.filename.length()+at+11 != text.length()) return unavailable();
-    if(u.filename.indexOf('"') != -1) return refuse();
-    do {
-      if(!line(text) || length-left>4096) return refuse();
-    } while(text.length());
-    if(left < marker.length()+2 || expired()) return refuse();
-    if(left > maxBytes+marker.length()+4) return transferLimit(413);
-    u.status = UPLOAD_FILE_START;
-    handleFileUpload();
-    if(!uploadAccepted){ handleUploadDone(); return; }
-    if(!receive(u,marker)){
-      bool answer = uploadAccepted;
-      bool failed = uploadFailed;
-      u.status = UPLOAD_FILE_ABORTED;
+  bool poll(){
+    auto& client = server.client();
+    int code = step(client);
+    if(!code) return false;
+    if(phase >= Data && uploadStarted){
+      server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
-      if(!answer) return;
-      if(failed) return returnFail(F("Upload write failed"));
-      return refuse();
     }
-    u.status = UPLOAD_FILE_END;
-    handleFileUpload();
-    handleUploadDone();
+    if(code == 503 && phase == Headers && expired()) returnFail(F("Upload header timeout"), 503);
+    else if(code == 503 && !expired()) returnFail(F("Upload unavailable"), 503);
+    else if(code == 503 || code == 413) transferLimit(code);
+#ifdef IOTAWATT_XFER
+    else if(code == 409) returnFail(F("Transfer in progress"), 409);
+#endif
+    else if(code == 500) returnFail(F("Upload write failed"));
+    else if(code == 400) returnFail(F("Expected one multipart file"), 400);
+    drainReceived(client);
+    client.stop(100);
+    server.endEdit();
+    authRequestReset();
+    return true;
   }
 };
 
-static void editRequest(WiFiClient& client){
+static std::unique_ptr<EditRequest> edit;
+static ESP8266WebServer::ClientFuture editRequest(WiFiClient& client){
   client.setTimeout(100);
-  EditRequest(client).run();
+  server.beginEdit();
+  edit.reset(new(std::nothrow) EditRequest);
+  if(edit) return ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED;
+  unavailable();
   drainReceived(client);
   client.stop(100);
+  return ESP8266WebServer::CLIENT_MUST_STOP;
+}
+
+bool webPollEdit(){
+  if(!edit) return false;
+  if(edit->poll()) edit.reset();
+  return true;
 }
 #endif
 
@@ -1220,7 +1284,7 @@ void handleFileUpload(){
     uploadAccepted = false;
     if(webGuardRefuse(webHeavy, false)) return webCloseRefused(server.client());
   }
-  if(upload.filename.startsWith(F("/esp_spiffs/"))){
+  if(flashUpload(upload.filename)){
     handleSpiffsUpload();
     if(upload.status == UPLOAD_FILE_ABORTED) uploadAccepted = uploadFailed = uploadStarted = false;
     return;
@@ -1307,6 +1371,7 @@ void handleFileUpload(){
           return;
         }
         if(!sdRemove(upload.filename)){
+          sdRemove(partPath);
           uploadAccepted = false;
           return returnFail(F("Unsafe SD delete"), 409);
         }
@@ -1320,12 +1385,13 @@ void handleFileUpload(){
   } else if(upload.status == UPLOAD_FILE_ABORTED){
     if(pendingConfig) pendingConfig->abandon();
     pendingConfig.reset();
-    if(uploadFile){
-      uploadFile.close();
-      sdRemove(partPath.c_str());
-    }
-    uploadAccepted = uploadFailed = uploadStarted = false;      // the core calls no final handler after this
-    log("WebServer: Upload aborted: %s", upload.filename.c_str());
+    // Always release a stale Stream (suppresses its implicit sync), but
+    // never resolve the old path or log its name on a new generation.
+    const bool staged = bool(uploadFile);
+    bool current = uploadFile.close();
+    if(staged && current) sdRemove(partPath);
+    uploadAccepted = uploadFailed = uploadStarted = false;
+    if(current && staged) log("WebServer: Upload aborted: %s", upload.filename.c_str());
   }
 }
 
@@ -1343,12 +1409,35 @@ void handleSpiffsUpload(){
       { auto&& refused = server.client(); webCloseRefused(refused); }   // S37: refused: stop reading the body
       return;
     }
-    uploadAccepted = true;                // B106: handleUploadDone() answers
+    // Files on flash must also survive a disconnect. Use a short sibling
+    // independent of the target length (SPIFFS names are at most 31 B).
     upload.filename.toLowerCase();
-    spiffsWrite(upload.filename.substring(11).c_str(), "", 0);        // Create a null file
-
+    if(editStageName(upload.filename.c_str()+11)){
+      authorized = false;
+      return returnFail(F("Reserved flash staging name"), 403);
+    }
+    char tmp[20];
+    snprintf_P(tmp,sizeof tmp,PSTR("/.edit-%08x"),unsigned(millis()));
+    upload.name = tmp;
+    if(upload.name != tmp || spiffsFileExists(tmp)){
+      authorized = false;
+      return unavailable();
+    }
+    spiffsWrite(tmp,"",false);
+    if(!spiffsFileExists(tmp)){
+      authorized = false;
+      return returnFail(F("Couldn't create the file."));
+    }
+    uploadAccepted = true;
   } else if(upload.status == UPLOAD_FILE_WRITE){
-      spiffsWrite(upload.filename.substring(11).c_str(), upload.buf, upload.currentSize, true);   // append to the file (true)
+    if(spiffsWrite(upload.name.c_str(), upload.buf, upload.currentSize, true) != upload.currentSize)
+      uploadFailed = true;
+  } else {
+    if(upload.status == UPLOAD_FILE_END && !uploadFailed){
+      if(spiffsPublishEdit(upload.name.c_str(),upload.filename.c_str()+11)) return;
+      uploadFailed = true;
+    }
+    spiffsRemove(upload.name.c_str(),false);
   }
 }
 
@@ -1409,6 +1498,7 @@ void handleCreate(){
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
+    if(editStageName(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 403);
     if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();

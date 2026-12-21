@@ -18,7 +18,7 @@ inline uint32_t hostMicros = 0;                    // tests advance this across 
 inline uint32_t micros() { return hostMicros; }
 inline long hostYields = 0;   // counted: long loops must yield (B111)
 inline uint32_t hostYieldUs = 0; // optional elapsed time per cooperative step
-inline void yield() { hostYields++; hostMicros += hostYieldUs; }
+inline void yield() { hostYields++; hostMicros += hostYieldUs; hostMillis += hostYieldUs/1000; }
 #include "host_string.h"                 // ::String, which ArduinoJson uses (ARDUINOJSON_ENABLE_ARDUINO_STRING)
 
 struct ip_addr;                                    // lwIP's address: test/alloc/test_transport/fake/lwip
