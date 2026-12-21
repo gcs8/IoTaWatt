@@ -3,7 +3,7 @@
 namespace Theme {
 // Empty means no explicit choice: preserve sdwebui for legacy installations.
 inline char device[24]{};
-static const char BUILTIN_DEFAULT[] PROGMEM = "classic"; // Phase 1, never an SD lookup
+static const char BUILTIN_DEFAULT[] PROGMEM = "classic"; // Phase 1: B75, not /themes/classic/
 
 // Validate the entire span, including embedded NULs. Only classic may name
 // a reserved UI. Recovery is an action, not a persistent preference.

@@ -414,7 +414,7 @@ void handleRequest(){
   } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
 #ifdef IOTAWATT_EMBED_WEBUI
-  if(method == HTTP_GET && Theme::dispatch(uri)) return;
+  if((method == HTTP_GET || method == HTTP_HEAD) && Theme::dispatch(uri)) return;
 #endif
   if(!hasSD){
     // A flash login can use RAM diagnostics. SD-dependent work still
@@ -746,7 +746,11 @@ static void cookieId(const String& header, char* out){
     if(!stop) stop = end;
     if(stop - p >= 9 && !strncmp_P(p, PSTR("sf_theme="), 9)){
       p += 9;
-      if(valid(p, stop - p)) memcpy(out, p, stop - p); // caller zero-initializes
+      const size_t n = stop - p;
+      if(valid(p, n)){
+        memcpy(out, p, n);
+        out[n] = 0;
+      }
       return;
     }
     if(stop == end) break;
@@ -782,11 +786,14 @@ static bool redirect(const String& target){
 
 static bool classic(){
   // T-F4 replaces the recovery alias. Never consult the SD root for rescue.
-  return webuiServe("/index.htm", PSTR("text/html"));
+  char path[sizeof("/index.htm")];
+  strcpy_P(path, PSTR("/index.htm"));
+  return webuiServe(path, PSTR("text/html"));
 }
 
 static __attribute__((noinline)) bool dispatch(const String& uri){
   if(uri == F("/recovery")) return classic();
+  if(server.method() != HTTP_GET) return false; // HEAD must not set preferences
   if(uri != F("/") && uri != F("/index.htm")) return false;
   if(server.hasArg(F("download")) || server.hasArg(F("textpos"))) return false;
   const String& ui = server.arg(F("ui"));
@@ -805,13 +812,14 @@ static __attribute__((noinline)) bool dispatch(const String& uri){
     return redirect(F("/"));
   }
   if(Boot::ledger.tier != Boot::Normal || !hasSD || !SdMedia::ready()) return classic();
-  char cookie[sizeof device]{};
+  char cookie[sizeof device];
+  cookie[0] = 0;
   cookieId(server.header(F("Cookie")), cookie);
   if(!*cookie && !*device) return false; // existing B75 default, including sdwebui
   bool missing = false;
   for(const char* id : {cookie, device}){
     if(!*id || (missing && !strcmp(id, cookie))) continue;
-    if(!strcmp_P(id, BUILTIN_DEFAULT)) return classic();
+    if(!strcmp_P(id, BUILTIN_DEFAULT)) break;
     if(installed(id)){
       char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
       snprintf_P(target, sizeof target, missing ? PSTR("/themes/%s/?fallback=missing:%s") :
@@ -820,7 +828,9 @@ static __attribute__((noinline)) bool dispatch(const String& uri){
     }
     missing = true;
   }
-  return classic();
+  // An explicit classic or an exhausted preference list still honors B75.
+  // Forced recovery and restricted boots returned above, before any SD lookup.
+  return webuiFromSD ? false : classic();
 }
 }
 #endif
