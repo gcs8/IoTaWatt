@@ -56,6 +56,21 @@ static void test_remove_is_name_exact(void){
   TEST_ASSERT_TRUE(spiffsFileExists("/tables/x"));
 }
 
+static void test_edit_publish(){
+  spiffsWrite("/dest", String("old"));
+  spiffsWrite("/dest.prev", String("keep"));
+  spiffsWrite("/stage/child", String("keep"));
+  TEST_ASSERT_FALSE(spiffsRemove("/stage",false));
+  TEST_ASSERT_TRUE(spiffsFileExists("/stage/child"));
+  TEST_ASSERT_FALSE(spiffsPublishEdit("/stage","/dest")); // missing stage: restore destination
+  TEST_ASSERT_EQUAL_STRING("old",spiffsRead("/dest").c_str());
+  spiffsWrite("/stage", String("new"));
+  TEST_ASSERT_TRUE(spiffsPublishEdit("/stage","/dest"));
+  TEST_ASSERT_EQUAL_STRING("new",spiffsRead("/dest").c_str());
+  TEST_ASSERT_EQUAL_STRING("keep",spiffsRead("/dest.prev").c_str());
+  TEST_ASSERT_FALSE(spiffsFileExists("/stage.old"));
+}
+
 static void test_remove_missing_file(void){
   spiffsWrite("/nope2", String("keep"));
   TEST_ASSERT_FALSE(spiffsRemove("/nope"));                     // nothing by that name: says so
@@ -170,6 +185,7 @@ int main(int, char**){
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);
+  RUN_TEST(test_edit_publish);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
   RUN_TEST(test_directory_listing);

@@ -91,6 +91,13 @@ public:
     _contentLength = CONTENT_LENGTH_NOT_SET;
     _currentUpload.reset();
   }
+  // Match the pinned core's !keepCurrentClient cleanup after the hook
+  // parked this socket in HC_WAIT_CLOSE. Never parse a pipelined tail.
+  void endEdit(){
+    _currentClient = WiFiClient();
+    _currentStatus = HC_NONE;
+    _currentUpload.reset();
+  }
   bool editHeader(const String& name, const String& value){
     return !_collectHeader(name.c_str(), value.c_str()) || header(name) == value;
   }

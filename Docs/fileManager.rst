@@ -40,14 +40,26 @@ Click **Upload** (or drop a file on the toolbar or a folder) to upload into the
 current folder. Overwriting an existing file requires confirmation. **New
 file** and **New folder** create entries in the current folder.
 
-The meter pauses sampling during legacy transfers. ``POST /edit`` accepts a
-single named multipart file with a Content-Length. The upload limit is 1 MiB
-(16 KiB for configuration). Allow 10 seconds per upload or SD file download,
-including the text preview. Oversized uploads return 413. A timeout before
-streaming returns 503. A slow download closes early if a write stalls for
-3 seconds or the total budget runs out. Check the received length before
-using a download. For bulk log imports, use ``/xfer/`` on the separate
-transfer build. That route is not available on release firmware.
+``POST /edit`` accepts one named multipart file with a Content-Length. The
+limit is 1 MiB (16 KiB for configuration). Send the HTTP headers promptly:
+after the request line, the meter allows 500 ms for all headers together.
+That time counts toward the 10-second upload budget, including a 300 ms
+reserve for the reply and close. Oversized uploads return 413. A timeout
+returns 503 if the connection still works.
+
+The meter checks for a sample between upload steps, even while waiting for
+network data. Each step reads at most one header line or one block of up to
+2 KiB, or finishes the transfer. A single card operation, flash erase or
+settings validation can still delay a sample. Other HTTP requests wait for
+this upload to finish. A disconnect or timeout before publication cancels
+the staged upload. A failed or removed card can leave a ``.part`` file;
+the meter does not remove it from a replacement card. If the reply is lost,
+check the destination before retrying.
+
+SD downloads (including text previews) still pause sampling. They close
+early after a 3-second write stall or 10 seconds total. Check the received
+length before using a download. For bulk log imports, use ``/xfer/`` on the
+separate transfer build. That route is not available on release firmware.
 
 Protected files
 ---------------

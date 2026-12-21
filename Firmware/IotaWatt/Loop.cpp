@@ -100,8 +100,15 @@ void loop()
   trace(T_LOOP,3);
   wifiPortalPoll();
   if(serverAvailable){
-    authRequestReset();                 // S37: one request per handleClient() call: its own login decision
-    server.handleClient();
+    // A parked POST owns the core client, upload buffer and Digest
+    // decision. Each visit still samples first and dispatches below.
+#ifdef CORE_3_0
+    if(!webPollEdit())
+#endif
+    {
+      authRequestReset();
+      server.handleClient();
+    }
     trace(T_LOOP,3);
     yield();
   }

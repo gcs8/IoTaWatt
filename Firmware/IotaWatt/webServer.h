@@ -35,6 +35,7 @@ enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge };
 webEarlyAction webEarlyCheck(const char* method, const String& path, const char* block, size_t len,
                              uint32_t remoteIP, size_t& headerLength);
 #ifdef CORE_3_0
+bool webPollEdit();
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction);
 #endif

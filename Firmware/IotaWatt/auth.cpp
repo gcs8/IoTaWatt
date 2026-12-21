@@ -528,6 +528,7 @@ static bool hexDigits(const char* p, size_t n){
 }
 
 static void clearPasswords(){
+  ++authRevision;
   delete[] adminH1;
   adminH1 = nullptr;
   delete[] userH1;
