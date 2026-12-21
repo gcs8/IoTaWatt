@@ -1,6 +1,6 @@
 /*******************************************************************************************************
  *  Local time and daylight saving rules: UTC2Local(), local2UTC(), testRule().
- *  Moved unchanged from timeServices.cpp so they can be unit tested on the host (test/test_timerules).
+ *  The firmware and the host rule tests use the same Gregorian conversion.
  ******************************************************************************************************/
 #ifdef IOTAWATT_HOST_TEST
 #include "host_iotawatt.h"           // host unit tests (Firmware/test/shim)
@@ -10,6 +10,8 @@ extern tzRule* timezoneRule;
 #else
 #include "IotaWatt.h"
 #endif
+
+#include "civilTime.h"
 
 uint32_t UTC2Local(uint32_t UTCtime){
     // A negative offset near the epoch must not wrap into December 1969
@@ -46,21 +48,19 @@ uint32_t  local2UTC(uint32_t localTime){
 }
 
 bool testRule(uint32_t standardTime, dateTimeRule dtrule){
-    uint8_t daysInMonth[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    DateTime now = DateTime(standardTime);
-    int year = now.year();
-    if(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) daysInMonth[1] = 29;   // was always 28
-    if(now.month() < dtrule.month) return false;
-    if(now.month() > dtrule.month) return true;
-    int fwdm = ((standardTime-(now.day()-1)*86400)/86400+4)%7+1;     // weekday of first day in month
-    int lwdm = (fwdm+daysInMonth[now.month()-1]-2)%7+1;         // weekday of last day in month
+    Civil::Date now = Civil::fromDays(standardTime / 86400);
+    int days = Civil::monthLength(now.year, now.month);
+    if(now.month < dtrule.month) return false;
+    if(now.month > dtrule.month) return true;
+    int fwdm = ((standardTime-(now.day-1)*86400)/86400+4)%7+1;     // weekday of first day in month
+    int lwdm = (fwdm+days-2)%7+1;         // weekday of last day in month
     int startDay;
     if(dtrule.instance > 0){
         startDay = (dtrule.weekday-fwdm+7)%7+1+(dtrule.instance-1)*7;
     } else {
-        startDay = daysInMonth[now.month()-1]-(lwdm-dtrule.weekday+7)%7+dtrule.instance*7+7;
+        startDay = days-(lwdm-dtrule.weekday+7)%7+dtrule.instance*7+7;
     }
-    if(now.day() < startDay) return false;
-    if(now.day() > startDay) return true;
-    return (now.hour()*60+now.minute()) >= dtrule.time;
+    if(now.day < startDay) return false;
+    if(now.day > startDay) return true;
+    return int(standardTime / 60 % 1440) >= dtrule.time;
 }

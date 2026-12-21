@@ -151,6 +151,9 @@ static void test_calendar_across_2038(void){
     {"2038-01-19T03:14:07Z", "2038-01-19T05:00:00", "1h", "[[2147483650],[2147486400]]"},
     {"2147483648", "2038-01-21", "1d", "[[2147483650],[2147558400]]"},
     {"M", "M+3M", "1M", "[[2208988800],[2211667200],[2214172800]]"},
+    {"2100-02-28", "2100-03-02T00:00:00Z", "1d", "[[4107456000],[4107542400]]"},
+    {"2104-02-29Z", "2104-03-01", "1d", "[[4233686400]]"},
+    {"2106-02-07T06:28:10Z", "2106-02-07T06:28:15Z", "all", "[[4294967290]]"},
     {"4294857600", "4294967295", "1d", "[[4294857600],[4294944000]]"},
     {"0000000005", "4294967295", "all", "[[5]]"},
     {"2147483650", "2208988800", "1000000w", "[[2147483650]]"},
@@ -163,7 +166,9 @@ static void test_calendar_across_2038(void){
 
 static void test_reject_wrapped_ranges(void){
   hostLocalTime = hostUTC = 2208988800u;
-  for(const char* bad : {"4294967301", "4294967301999", "9999999999", "4294969322", "-4294965270", "y-71y", "y+67y"}){
+  for(const char* bad : {"4294967301", "4294967301999", "9999999999", "4294969322", "-4294965270", "y-71y", "y+67y",
+                         "2026-01-01T12:00:60", "2026-01-01T24:01", "2023-02-29",
+                         "2100-02-29Z", "2100-02-29T00:00:00", "2106-02-07T06:28:16Z"}){
     query({{"select", "[time.utc.unix]"}, {"begin", bad}, {"end", "4294967295"}, {"group", "all"}}, false);
     query({{"select", "[time.utc.unix]"}, {"begin", "0000000005"}, {"end", bad}, {"group", "all"}}, false);
   }
@@ -407,6 +412,12 @@ static void test_iso8601_exhaustive_and_boundaries(void){
   buildLog();
 }
 
+// Five divides UINT32_MAX, but a ten-second log would round this begin back to 4.
+static void test_range_rounding_overflow(){
+  Current_log.~IotaLog(); new (&Current_log) IotaLog(256,10,365,24);
+  query({{"select", "[time.utc.unix]"}, {"begin", "4294967291"}, {"end", "4294967295"}, {"group", "all"}}, false);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();                        // mktime() as on the device (no TZ: UTC)
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -438,5 +449,6 @@ int main(int, char**){
   RUN_TEST(test_groups_always_advance);
   RUN_TEST(test_iso8601_exhaustive_and_boundaries);
   RUN_TEST(test_fuzz_random_arguments);
+  RUN_TEST(test_range_rounding_overflow);
   return UNITY_END();
 }
