@@ -1,8 +1,19 @@
 # Board 0.1
 
 Run `python3 tools/theme-dev/serve.py themes/board --scenario mains-72`
-from the repository root. No build required. See `../_kit/README.md` for
-updating the shared source. Only the Board folder is needed on SD.
+from the repository root to preview the committed `dist/`. Install only the
+contents of `dist/` under `themes/board/` on SD.
+
+After editing `src/`, `public/` or the [shared kit](../_kit/README.md), use
+[the pinned tools](../README.md#reproduce-theme-ci) from the repository root:
+
+```sh
+/usr/bin/python3 -B tools/theme-dev/package.py themes/board board.zip
+unzip -o board.zip -d themes/board/dist
+```
+
+Use a new archive name and remove obsolete files from `dist/` before committing.
+C2 checks the entire committed directory against a fresh build.
 
 This preview is read-only. It doesn't change firmware defaults. Graphs,
 Setup and Tools point back to the built-in UI. Use Recovery on firmware

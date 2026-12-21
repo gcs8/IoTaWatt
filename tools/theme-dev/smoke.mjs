@@ -3,7 +3,7 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -17,9 +17,10 @@ if (shots) mkdirSync(shots, {recursive: true});
 const read = path => readFileSync(path, 'utf8');
 const load = path => JSON.parse(read(path));
 
-async function preview(folder, scenario, record, visit) {
+async function preview(folder, scenario, record, visit, digest) {
   const args = ['-B', join(import.meta.dirname, 'serve.py'), folder, '--port', '0',
     '--scenario', scenario, '--fast', '--smoke'];
+  if (digest) args.push('--digest', digest);
   if (record) args.push('--sentinels', '--record', record);
   const server = spawn('python3', args, {stdio: ['ignore', 'pipe', 'inherit']});
   const closed = once(server, 'close');
@@ -88,6 +89,9 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
         }).catch(() => failures.push('invalid query response')));
       }
     });
+    if (manifest.id === 'board') {
+      await page.addInitScript(scheme => localStorage.setItem('sf.board.appearance', scheme), colorScheme);
+    }
     await page.addInitScript(() => {
       window.sf = {ready() { window.readyAt ??= performance.now(); }};
     });
@@ -102,6 +106,9 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
     assert.ok(state.ready <= 5000, 'late sf.ready()');
     assert.ok(!state.overflow, 'horizontal overflow');
     assert.ok(await page.locator('a[href="/recovery"]').first().isVisible(), 'missing recovery link');
+    if (manifest.id === 'board') {
+      assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
+    }
     if (manifest.id === 'template') {
       const headings = {'#/': 'Live readings', '#/graphs': 'Last ten minutes',
         '#/setup/inputs': 'Setup', '#/tools': 'Tools'};
@@ -134,6 +141,90 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
   } finally {
     await context.close();
   }
+}
+
+async function boardPage(browser, origin, visit, httpCredentials) {
+  const page = await browser.newPage({httpCredentials, serviceWorkers: 'block'});
+  try {
+    const failures = [];
+    page.setDefaultTimeout(5000);
+    page.on('pageerror', () => failures.push('uncaught page error'));
+    await page.route('**/*', route => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      failures.push('external request');
+      return route.abort();
+    });
+    await page.routeWebSocket('**/*', socket => { failures.push('websocket'); socket.close(); });
+    await visit(page);
+    assert.deepEqual(failures, []);
+  } finally {
+    await page.close();
+  }
+}
+
+// Exercise the browser's Digest challenge and subsequent discovery on reload.
+async function boardLogin(browser, folder, password) {
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      const configs = [];
+      page.on('response', response => {
+        if (response.url() === origin + '/config.txt') configs.push(response.status());
+      });
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state.live').waitFor();
+      assert.match(await page.innerText('#access'), /Viewer/);
+      assert.deepEqual(configs, []);
+      await Promise.all([page.waitForEvent('load'), page.click('#login')]);
+      await page.locator('#state.live').waitFor();
+      assert.equal(await page.innerText('#access'), 'Admin');
+      assert.ok(await page.isHidden('#login'));
+      assert.deepEqual(configs, [200]);
+    }, {origin, username: 'admin', password});
+  }, `admin:${password}`);
+  console.log('C6 board: legacy Digest viewer to admin, config read after login');
+}
+
+// Force the legacy path on a blank card, then test name recovery with real
+// inputs. A route cooldown must not stall stats, first paint or live polls.
+async function boardRecovery(browser, folder) {
+  for (const scenario of ['fresh', 'legacy-fw']) {
+    await preview(folder, scenario, null, async origin => {
+      await boardPage(browser, origin, async page => {
+        const series = [], polls = [];
+        await page.clock.install();
+        if (scenario === 'fresh') {
+          await page.route(origin + '/api/v1/info', route => route.fulfill({status: 404}));
+        } else {
+          await page.route(origin + '/query?show=series', route => route.fulfill({status: 503,
+            headers: {'Retry-After': '60'}, body: 'Unavailable during recovery'}), {times: 1});
+        }
+        page.on('response', response => {
+          if (response.url() === origin + '/query?show=series') series.push(response.status());
+          if (response.url() === origin + '/status?inputs&outputs') polls.push(response.status());
+        });
+        await page.goto(origin + '/themes/board/');
+        await page.locator('#state.live').waitFor();
+        assert.deepEqual(series, [503]);
+        assert.equal(await page.inputValue('#cadence'), '5');
+        assert.deepEqual(await page.locator('#cadence option').evaluateAll(opts => opts.map(o => o.value)), ['5', '10']);
+        if (scenario === 'fresh') {
+          assert.ok(await page.getByText(/No inputs configured/).isVisible());
+        } else {
+          const name = page.locator('a[href="#/graphs/1"] b');
+          assert.equal(await name.innerText(), 'Input 1');
+          await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(11000)]);
+          await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+          assert.deepEqual(polls, [200, 200]);
+          assert.deepEqual(series, [503]);
+          await page.clock.fastForward(60000);
+          await name.filter({hasText: 'Main_Phase_1'}).waitFor();
+          assert.deepEqual(series, [503, 200]);
+          await page.locator('#bank small').filter({hasText: 'Main_Phase_1'}).first().waitFor();
+        }
+      });
+    });
+  }
+  console.log('C6 board: legacy blank card and route-local series recovery');
 }
 
 function verifyMarkers(config, overlay) {
@@ -204,6 +295,10 @@ try {
   assert.ok(folders.length);
   for (const folder of folders) {
     const manifest = load(join(folder, 'theme.json'));
+    if (manifest.id === 'board') {
+      await boardLogin(browser, folder, randomUUID());
+      await boardRecovery(browser, folder);
+    }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
       await preview(folder, scenario, null, async origin => {

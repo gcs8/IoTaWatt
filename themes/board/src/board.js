@@ -1,4 +1,4 @@
-import {fmt, watts} from './kit/format.js';
+import {fmt, watts} from '../../_kit/format.js';
 
 export const $ = query => document.querySelector(query);
 export function el(tag, ...children) {
@@ -32,16 +32,17 @@ function svg(tag, attrs) {
   for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
   return node;
 }
-function spark(values) {
+function spark(values, minimumSpan = 50) {
   const graph = svg('svg', {viewBox: '0 0 180 40', preserveAspectRatio: 'none', 'aria-hidden': true});
   const valid = values.filter(Number.isFinite);
   if (valid.length < 2) return graph;
   const min = Math.min(...valid), max = Math.max(...valid);
+  const middle = (max + min) / 2, span = Math.max(minimumSpan, max - min);
   let d = '', start = true;
   values.forEach((value, i) => {
     if (!Number.isFinite(value)) { start = true; return; }
     const x = 172 * i / Math.max(values.length - 1, 1) + 4;
-    const y = max === min ? 20 : 37 - 34 * (value - min) / (max - min);
+    const y = 20 - 34 * (value - middle) / span;
     d += `${start ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
     start = false;
     if (i === values.length - 1) graph.append(svg('circle', {cx: x, cy: y, r: 2.5}));
@@ -152,9 +153,11 @@ function build() {
     observer.observe(pad);
   }
   $('#pcb').style.setProperty('--rows', Math.max(...rows, 1));
-  if (!inputs.length) board.append(
-    el('p', 'No inputs configured. Start with a voltage reference, then add current transformers.'),
-    el('p', link('Open the built-in UI', '/?ui=embedded'), ' to configure this meter.'));
+  $('#setup-inputs').hidden = inputs.length > 0;
+  $('#view').hidden = !inputs.length;
+  const table = $('#pcb').classList.contains('compact');
+  $('table').hidden = !inputs.length || !table;
+  $('#probe').hidden = !inputs.length || table;
   observer.observe($('#pcb'));
   observer.observe($('#chip'));
   inspect();
@@ -162,6 +165,8 @@ function build() {
   for (const output of model.outputs) {
     const value = el('strong');
     const card = el('div', el('b', output.name), value);
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', output.name);
     if (output.feeds?.length) {
       const feeders = output.feeds.map(ch => inputs.find(i => i.ch === ch)?.name || channel(ch));
       card.append(el('small', 'From ' + feeders.join(' + ')));
@@ -211,7 +216,7 @@ export function draw(next, reset, data, today) {
   const volts = fmt(ref?.value, 'V', 1), hz = fmt(ref ? ref.hz : data.hz, 'Hz', 2);
   const name = data.meta.name || 'Steadfast';
   $('#unit').textContent = name;
-  $('#supply').textContent = [ref?.phaseName && 'VT ' + ref.phaseName, volts, hz].filter(Boolean).join(' · ');
+  $('#supply').textContent = [ref?.phaseName && 'VT ' + ref.phaseName, volts, hz].filter(part => part && part !== '—').join(' · ');
   $('#chip').replaceChildren(el('b', name), el('small', 'U1 · ' + (inputs.length ? scope : 'Awaiting setup')),
     el('strong', watts(total)), el('span', [fmt(va, 'VA'), fmt(amps, 'A', 1)].filter(s => s !== '—').join(' · ')),
     el('dl', ...list([['Voltage', volts], ['Frequency', hz], ['VT reference', ref?.phaseName || '—'],
@@ -225,7 +230,7 @@ export function draw(next, reset, data, today) {
     const details = row.vt ? `${fmt(row.hz, 'Hz', 2)} · ${row.model || 'Voltage reference'}`
       : `${current} · PF ${pf}${row.role === 'grid' ? ' · Grid' : ''}`;
     pad.replaceChildren(el('span', channel(row.ch)), el('b', row.name), tag, el('strong', primary(row)),
-      el('span', details), spark(record(row.ch, row.value)));
+      el('span', details), spark(record(row.ch, row.value), row.vt ? 2 : 50));
     if (!row.vt) pad.querySelector('span:last-of-type').append(el('em', energyByChannel.has(row.ch)
       ? ' · ' + fmt(energyByChannel.get(row.ch), 'kWh', 2) : ''));
     const exportPower = !row.vt && row.value < 0;
@@ -246,6 +251,8 @@ export function draw(next, reset, data, today) {
   phases();
   const values = record('total', total);
   const known = values.filter(Number.isFinite);
-  $('#trend div').replaceChildren(el('small', scope + ' · Live'), spark(values), el('span', known.length > 1 ?
-    `${watts(Math.min(...known))} min · ${watts(Math.max(...known))} max` : 'Waiting for samples'));
+  const trend = $('#trend div');
+  trend.replaceChildren(el('small', scope + ' · Live'));
+  if (known.length < 2) trend.append(Object.assign(el('span', 'Collecting…'), {className: 'collecting'}));
+  else trend.append(spark(values), el('span', `${watts(Math.min(...known))} min · ${watts(Math.max(...known))} max`));
 }

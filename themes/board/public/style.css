@@ -15,7 +15,7 @@
 }
 * {box-sizing:border-box;min-width:0}
 [hidden] {display:none !important}
-body {margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+body {margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--mono);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 a {color:var(--b);text-underline-offset:3px}
 button,select {font:600 12px var(--mono);cursor:pointer;background:var(--inset);color:var(--ink);border:1px solid var(--line);padding:8px 11px;border-radius:3px}
 button:hover,select:hover,button[aria-pressed=true] {color:var(--a);background:var(--tint);border-color:var(--a)}
@@ -101,8 +101,9 @@ header {min-height:68px;padding:10px 0}
 #chip>span {display:block;color:var(--muted);margin-top:5px;font-size:12px}
 #chip dl {margin-top:18px;text-align:left;border-top:1px solid #374050;padding-top:15px}
 #pads {display:contents}
-#pads>p {position:relative;grid-column:1;grid-row:1;max-width:300px;justify-self:center;font-size:16px}
-#pads>p:last-child {grid-column:3}
+#setup-inputs {display:grid;justify-items:center;text-align:center;gap:8px;padding:18px;border-top:1px dashed var(--line)}
+#setup-inputs p {color:var(--muted)}
+#setup-inputs a {display:inline-grid;align-items:center;min-height:44px;padding:0 14px;border:1px solid;border-radius:3px}
 .pad em {font-style:normal}
 .pad {grid-column:var(--side);grid-row:var(--row);position:relative;display:grid;gap:4px 9px;align-items:center;
   grid-template-columns:auto 1fr auto auto;margin:4px 0;padding:10px 12px;color:var(--ink);background:var(--panel);
@@ -135,7 +136,9 @@ th:nth-child(2) {text-align:left}
 #trend #history {margin-top:10px}
 #trend svg {display:block;width:100%;height:68px;color:var(--a);fill:currentColor;stroke-width:2;background:var(--inset);margin:8px 0}
 #trend span {font:12px var(--mono)}
-#uploads p,#energy p {margin:15px 0;color:var(--muted)}
+#trend .collecting {display:grid;place-items:center;height:68px;margin:8px 0;background:var(--inset);color:var(--muted)}
+#uploads p,#energy p,#bank>p {font-size:12px;color:var(--muted)}
+#uploads p,#energy p {margin:10px 0 15px}
 #bank {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:9px;padding:15px;border-top:1px dashed var(--line);background:var(--mask)}
 #bank>div {display:grid;grid-template-columns:1fr auto;gap:5px 10px;padding:12px;border:1px dashed var(--muted);border-radius:3px;font:13px/1.4 var(--mono)}
 #bank strong {color:var(--b)}
@@ -180,7 +183,6 @@ footer a:first-child {margin-left:auto}
   #chip small {margin:4px 0 6px}
   #traces,#pcb:before,#pcb:after,#probe {display:none}
   #pads {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:8px}
-  #pads>p,#pads>p:last-child {grid-column:auto;grid-row:auto;font-size:14px}
   .pad {grid-row:auto;grid-column:auto;margin:0;padding:10px;font-size:13px}
   button,select {min-height:44px}
   #legend {margin:0 auto 0 0}
@@ -204,6 +206,8 @@ footer a:first-child {margin-left:auto}
   .pad svg {display:none}
   #legend {font-size:11px;gap:8px}
   #population {font-size:11px}
+  #state.live + #age {flex:1 0 calc(100% - 75px)}
+  #access {margin-left:auto}
   #logs {order:1;width:100%}
   #state:not(.live) {width:100%;text-wrap:balance}
   #summaries {grid-template-columns:1fr}

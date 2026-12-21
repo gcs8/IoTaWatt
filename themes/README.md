@@ -19,9 +19,9 @@ licence URLs in leading JS comments. For mid-file comments and the full gate
 tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
 
-The planned default is Board. Instrument, Loadcenter, Home and Classic will
-also be SD themes. Classic is optional. A small read-only `Basic` view and
-Recovery will live in flash. None of those packages ships in this scaffold.
+[Board](board/README.md) is a read-only preview and the planned default.
+Instrument, Loadcenter, Home and Classic will also be SD themes. Classic is
+optional. A small read-only `Basic` view and Recovery will live in flash.
 
 ## Reproduce theme CI
 

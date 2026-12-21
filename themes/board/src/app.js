@@ -1,6 +1,6 @@
-import {get, discover, reader, poll, energy, trend} from './kit/api.js';
-import {readings, wiring} from './kit/power.js';
-import {fmt, duration} from './kit/format.js';
+import {get, discover, reader, poll, energy, trend} from '../../_kit/api.js';
+import {readings, wiring} from '../../_kit/power.js';
+import {fmt, duration} from '../../_kit/format.js';
 import {$, el, link, list, draw, historyTrace, showEnergy} from './board.js';
 
 function toggle(group, value, apply) {
@@ -39,19 +39,22 @@ const page = $('#page');
 const state = $('#state');
 function access(required = false) {
   login.hidden = !required && device?.admin;
-  login.href = device?.info.caps.includes('themes') ? '/recovery/login?to=' + encodeURIComponent(location.pathname) : '/?ui=embedded';
-  $('#access').textContent = required ? 'Authentication required' : device?.admin ? '' : 'Viewer · read only';
+  $('#access').textContent = required ? 'Authentication required' : device?.admin ? 'Admin' : 'Viewer · read only';
 }
 
-login.onclick = async event => {
-  if (device?.info.caps.includes('themes')) return;
-  event.preventDefault();
+login.onclick = async () => {
+  if (device?.info.caps.includes('themes')) {
+    location.assign('/recovery/login?to=' + encodeURIComponent(location.pathname));
+    return;
+  }
+  login.disabled = true;
   try {
     // A deliberate login is the only time we request a stand-alone challenge.
     const result = await get('/status?passwords');
-    if (result.passwords) location.reload();
-    else $('#access').textContent = 'Admin login unavailable';
+    if (result.passwords) return location.reload();
+    $('#access').textContent = 'Admin login unavailable';
   } catch { $('#access').textContent = 'Login cancelled or unavailable'; }
+  login.disabled = false;
 };
 
 function health() {
@@ -165,6 +168,9 @@ load.onclick = async () => {
 async function sample() {
   if (!device) {
     device = await discover();
+    const interval = $('#cadence');
+    if (device.live) interval.prepend(new Option('Live 2s', '2', true, true));
+    interval.disabled = false;
     read = reader(device);
     access();
   }

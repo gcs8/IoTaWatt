@@ -1,8 +1,9 @@
 // All requests to the meter share one queue, including consuming each body.
 // Digest is handled by the browser. Never collect or persist login details.
 let tail = Promise.resolve();
-let retryAt = 0;
-const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 503: 'busy'};
+let guardUntil = 0;
+const cooldown = new Map();
+const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 const failure = (kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(kind), {kind, status, retryAfter});
 
@@ -10,9 +11,16 @@ export function get(path) {
   const job = tail.then(async () => {
     const url = new URL(path, location.origin);
     if (url.origin !== location.origin || url.username || url.password) throw failure('forbidden');
-    while (retryAt > Date.now()) {
-      await new Promise(resolve => setTimeout(resolve, Math.min(retryAt - Date.now(), 30000)));
+    while (guardUntil > Date.now()) {
+      await new Promise(resolve => setTimeout(resolve, guardUntil - Date.now()));
     }
+    // Never sleep in the shared queue for a route-specific refusal. A history
+    // request during recovery must leave the live and status routes usable.
+    const blocked = cooldown.get(url.pathname);
+    if (blocked?.until > Date.now()) {
+      throw failure('busy', blocked.status, Math.ceil((blocked.until - Date.now()) / 1000));
+    }
+    cooldown.delete(url.pathname);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), url.pathname === '/query' ? 20000 : 15000);
     try {
@@ -25,10 +33,14 @@ export function get(path) {
       if (url.pathname === '/config.txt' && status === 404) return null;
       if (!response.ok) {
         let retryAfter = 0;
-        if (status === 503) {
-          const field = response.headers.get('Retry-After');
-          retryAfter = Number(field) || (Date.parse(field) - Date.now()) / 1000 || 2;
-          retryAt = Date.now() + 1000 * retryAfter;
+        if (status === 503 || status === 429) {
+          const field = response.headers.get('Retry-After')?.trim();
+          const seconds = /^\d+$/.test(field) ? Number(field) : (Date.parse(field) - Date.now()) / 1000;
+          retryAfter = Math.min(300, Math.max(0, Number.isNaN(seconds) ? 2 : Math.ceil(seconds)));
+          const until = Date.now() + 1000 * retryAfter;
+          // webGuard declines all traffic. The fixture server uses the short form.
+          if (status === 503 && ['Busy', 'Busy, try again shortly'].includes(text.trim())) guardUntil = until;
+          else cooldown.set(url.pathname, {status, until});
         }
         throw failure(kinds[status] || 'http', status, retryAfter);
       }
@@ -62,8 +74,12 @@ export async function discover() {
     try {
       const status = await get('/status?device&passwords');
       name = status.device?.name;
-      if (!admin) admin = status.passwords?.admin === false;
-    } catch { /* Missing access information never grants permission. */ }
+      // Presence is admin-only. The flag inside says whether a password is set.
+      admin ||= Boolean(status.passwords);
+    } catch (error) {
+      // Let poll retry discovery rather than caching a transient viewer state.
+      if (error.kind === 'busy') throw error;
+    }
   }
   return {info, live, admin, name};
 }
@@ -89,17 +105,23 @@ export function reader(device) {
     const signature = JSON.stringify([data.inputs.map(i => [i.channel, 'Vrms' in i]),
       outputs.map(o => [o.name, o.units])]);
     if (signature !== shape) {
-      try { series = (await get('/query?show=series')).series; }
-      catch (error) {
-        // Restricted boot can deny history while still serving live readings.
-        if (![404, 503].includes(error.status)) throw error;
-        series = [];
+      series = shape = undefined;
+      try {
+        const result = await get('/query?show=series');
+        if (Array.isArray(result?.series) && data.inputs.every((_, i) => result.series[i]?.name)) {
+          series = result.series;
+          shape = signature;
+        }
+      } catch (error) {
+        // A blank card or restricted boot can deny history but still serve live data.
+        if (error.status !== 404 && error.kind !== 'busy') throw error;
       }
-      shape = signature;
     }
     const inputs = data.inputs.map((i, index) => ({ch: i.channel, t: 'Vrms' in i ? 'V' : 'P',
       n: series?.[index]?.name || `Input ${i.channel}`}));
-    return {legacy: true, cfg: signature, meta: {name: device.name, in: inputs,
+    // Resolving provisional names also invalidates the dashboard's wiring,
+    // phase legend and totals, even when the channel numbers haven't changed.
+    return {legacy: true, cfg: shape ?? 'pending:' + signature, meta: {name: device.name, in: inputs,
       out: outputs.map(o => ({n: o.name, u: o.units}))}, out: outputs.map(o => o.value),
       in: data.inputs.map(i => [i.channel, 'Vrms' in i ? i.Vrms : i.Watts, i.Hz, i.sample_fault, i.Pf])};
   };
@@ -116,6 +138,7 @@ export function poll(read, cadence, update, failed) {
   async function tick() {
     if (stopped || document.hidden) return;
     running = true;
+    let retry = 0;
     try {
       const data = await read();
       delay = 0;
@@ -124,9 +147,10 @@ export function poll(read, cadence, update, failed) {
       if (stopped) return;
       delay = Math.min(30000, 2 * (delay || cadence()));
       if (['auth', 'forbidden', 'incompatible'].includes(error.kind)) stop();
-      failed(error, Math.max(delay, 1000 * (error.retryAfter || 0)), stopped);
+      retry = Math.max(delay, 1000 * (error.retryAfter || 0));
+      failed(error, retry, stopped);
     } finally {
-      next = Date.now() + (delay || cadence());
+      next = Date.now() + (retry || cadence());
       running = false;
       schedule();
     }

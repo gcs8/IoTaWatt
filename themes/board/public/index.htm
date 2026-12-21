@@ -22,8 +22,8 @@
   <main>
     <header>
       <h1 id="unit">Steadfast</h1><span id="supply"></span>
-      <select id="cadence" aria-label="Refresh interval">
-        <option value="2">Live 2s</option><option value="5">Live 5s</option><option value="10">Live 10s</option>
+      <select id="cadence" disabled aria-label="Refresh interval">
+        <option value="5">Live 5s</option><option value="10">Live 10s</option>
       </select>
       <div class="switch" aria-label="Appearance" role="group" id="appearance">
         <button value="dark">Dark</button><button value="light">Light</button><button value="system">System</button>
@@ -32,7 +32,7 @@
     <div class="strip">
       <strong role="status" id="state">Connecting…</strong><span id="age"></span>
       <span id="logs"></span><a href="#/status">Status</a><a href="/recovery">Recovery ↗</a>
-      <span id="access"></span><a id="login" hidden>Log in as admin</a>
+      <span id="access"></span><button id="login" hidden>Log in as admin</button>
     </div>
     <div id="alerts"></div>
     <div id="start">Waiting for the meter. If Board cannot start, open
@@ -50,6 +50,11 @@
           <svg id="traces" aria-hidden="true"></svg>
           <div id="chip"></div>
           <div id="pads"></div>
+        </div>
+        <div id="setup-inputs" hidden>
+          <h2>No inputs configured</h2>
+          <p>Start with a voltage reference, then add current transformers.</p>
+          <a href="/?ui=embedded">Open the built-in UI</a>
         </div>
         <table hidden><caption>Input readings</caption>
           <thead><tr><th>CH</th><th>Input</th><th>Phase</th><th>Reading</th><th>Amps</th><th>PF / Hz</th></tr></thead>
