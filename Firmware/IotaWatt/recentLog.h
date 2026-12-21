@@ -3,13 +3,15 @@
 
 struct IotaLogRecord;
 namespace RecentLog {
-// The logger's seed stays frozen throughout a blocked generation. Keep
-// only deltas in float; never round the cumulative energy or time base.
+// The seed and undrained buckets are owned by the logger. Keep a private
+// double baseline so floats only have to represent recent changes.
 struct Window {
   const IotaLogRecord* seed;
+  double first[15], second[15];
   uint32_t newest;
   struct Row {
-    uint32_t UNIXtime, elapsed;
+    uint64_t elapsed;
+    uint32_t UNIXtime;
     float first[15], second[15];
   } rows[8];
 };

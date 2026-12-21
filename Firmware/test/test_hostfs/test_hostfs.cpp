@@ -757,6 +757,19 @@ static void test_stale_sdfs_last_release(){
   TEST_ASSERT_FALSE(card.dirty()); // positive control for implicit sync
 }
 
+static void test_directory_error_is_not_eof(){
+  HostSdCard card;
+  boot(card);
+  TEST_ASSERT_TRUE(SdMedia::mkdir("/dir"));
+  SdMedia::Fat parent, child;
+  TEST_ASSERT_TRUE(parent.open("/dir",O_RDONLY));
+  hostReadFail = true;
+  bool opened = child.openNext(&parent);
+  hostReadFail = false;
+  TEST_ASSERT_FALSE(opened);
+  TEST_ASSERT_TRUE(parent.getError()); // sticky, even after the transient clears
+}
+
 static void test_fault_retires_all_handles(){
   HostSdCard card;
   boot(card);
@@ -811,6 +824,7 @@ int main(int, char**){
   RUN_TEST(test_buffered_cid_retry);
   RUN_TEST(test_read_window);
   RUN_TEST(test_stale_sdfs_last_release);
+  RUN_TEST(test_directory_error_is_not_eof);
   RUN_TEST(test_fault_retires_all_handles);
   RUN_TEST(test_swap_at_sector_commit);
   return UNITY_END();

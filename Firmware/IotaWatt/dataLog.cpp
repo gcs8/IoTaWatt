@@ -81,10 +81,11 @@ namespace RecentLog {
 static_assert(MAXINPUTS == 15);
 static bool active(){ return window && SdMedia::servingReadOnly() && owner == SdMedia::generation; }
 static Window::Row& slot(uint32_t key){ return window->rows[(key / 5) % 8]; }
-static void observe(const IotaLogRecord& seed, uint32_t msThen){
+static void observe(const IotaLogRecord& seed, uint64_t msThen){
   if(owner != SdMedia::generation){
     owner = SdMedia::generation;
-    window = new (std::nothrow) Window{&seed,0,{}};
+    window = new (std::nothrow) Window{};
+    if(window) window->seed = &seed;
     if(!window) log("dataLog: not enough RAM for live polling; serving stored data only.");
   }
   if(!window) return;
@@ -97,17 +98,29 @@ static void observe(const IotaLogRecord& seed, uint32_t msThen){
   auto& row = slot(key);
   row.UNIXtime = key;
   const uint32_t now = millis();
-  row.elapsed = now - msThen;
+  row.elapsed = monotonicMillis() - msThen;
   for(int i = 0; i < maxInputs; ++i){
     auto input = inputChannel[i];
     if(input) input->ageBuckets(now);
-    row.first[i] = input ? input->dataBucket.accum1 : 0;
-    row.second[i] = input ? input->dataBucket.accum2 : 0;
+    // Move the origin to this boundary. Each surviving row undergoes
+    // at most seven translations in a normal eight-sample window.
+    const double a = input ? input->dataBucket.accum1 : 0;
+    const double b = input ? input->dataBucket.accum2 : 0;
+    const double da = a - window->first[i], db = b - window->second[i];
+    for(auto& older : window->rows){
+      if(!older.UNIXtime || &older == &row) continue;
+      older.first[i] -= da;
+      older.second[i] -= db;
+    }
+    window->first[i] = a;
+    window->second[i] = b;
+    row.first[i] = row.second[i] = 0;
   }
 }
 }
 
-static uint32_t startBuckets(){
+static uint64_t startBuckets(){
+  const auto start = monotonicMillis();
   const uint32_t now = millis();
   for(int i = 0; i < maxInputs; ++i){
     if(auto input = inputChannel[i]){
@@ -115,7 +128,7 @@ static uint32_t startBuckets(){
       StatCursor::at(i).drain(input->dataBucket);
     }
   }
-  return now;
+  return start;
 }
 
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
@@ -123,7 +136,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static states state = initialize;
   static IotaLogRecord* logRecord = new IotaLogRecord;
   static IotaLogRecord oldRecord;
-  static uint32_t msThen;
+  static uint64_t msThen;
   static bool clockBehind;
   static uint8_t retry;
   bool& pending = Boot::progress.logPending;
@@ -178,6 +191,9 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       }
       // A rejected first write has no disk tail. Its snapshot still owns
       // the captured buckets, and the next interval owns all newer samples.
+      // Without a pending snapshot or disk tail there is no verified
+      // continuity. Re-seed from History, accepting a partial interval
+      // loss rather than carrying an unconfirmed baseline into a new log.
       if(Current_log.lastKey() < logRecord->UNIXtime && (pending || Current_log.fileSize())){
         owner = SdMedia::generation;
       } else if(pending && Current_log.lastKey() == logRecord->UNIXtime){
@@ -273,6 +289,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     // Only older missed boundaries are fills. Consume elapsed time exactly
     // once at the newest due key, even if dispatch is a few seconds late.
     if(!pending && now - logRecord->UNIXtime < Current_log.interval()){
+      const auto elapsedTo = monotonicMillis();
       uint32_t msNow = millis();
       for(int i = 0; i < maxInputs; ++i){
         if(auto input = inputChannel[i]){
@@ -285,8 +302,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
           StatCursor::at(i).drain(bucket);
         }
       }
-      logRecord->logHours += double(msNow - msThen) / MS_PER_HOUR;
-      msThen = msNow;
+      logRecord->logHours += double(elapsedTo - msThen) / MS_PER_HOUR;
+      msThen = elapsedTo;
     }
 
     // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
@@ -367,8 +384,8 @@ uint32_t logReadKey(IotaLogRecord* callerRecord) {
       callerRecord->UNIXtime = key;
       callerRecord->logHours += double(row.elapsed) / MS_PER_HOUR;
       for(int i = 0; i < maxInputs; ++i){
-        callerRecord->accum1[i] += row.first[i];
-        callerRecord->accum2[i] += row.second[i];
+        callerRecord->accum1[i] += RecentLog::window->first[i] + row.first[i];
+        callerRecord->accum2[i] += RecentLog::window->second[i] + row.second[i];
       }
       return IotaLog::OK;
     }

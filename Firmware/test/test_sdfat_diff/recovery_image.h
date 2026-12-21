@@ -73,7 +73,7 @@ struct Reader : HostCardHooks {
       auto& r = *static_cast<Reader*>(hostCard);
       r.attempts.push_back(config.hz);
       if(r.absent) return false;
-      SdSlice::answered = true; // model a CMD0 response before the data fault
+      SdSlice::dataClock = true; // initialization completed before the data fault
       if(r.stuck){ --r.stuck; advance(8); return false; }
       return r.fat.remount();
     };
@@ -518,6 +518,12 @@ static void test_probe_cleanup(){
     }
     TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt/IW123ABC.TMP"));
     r.mount(a);
+    r.latency = 16; // one read exhausts this mount's shared sweep budget
+    SdRecovery::dispatch(nullptr);
+    r.latency = 0;
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(SdMedia::exists("/iotawatt/IW0123AB.TMP"));
+    r.mount(a);
     SdRecovery::dispatch(nullptr);
     TEST_ASSERT_FALSE(SdMedia::exists("/iotawatt/IW0123AB.TMP"));
     TEST_ASSERT_FALSE(SdMedia::exists("/iotawatt/IW000002.TMP"));
@@ -863,7 +869,8 @@ static void test_reset_transport(){
     SdRecovery::dispatch(nullptr);
     TEST_ASSERT_FALSE(SdSlice::polling);
     TEST_ASSERT_EQUAL(2,scriptedPolls());
-    TEST_ASSERT_EQUAL(1,SdMedia::rateHint); // CMD0 answered before the poll timeout
+    TEST_ASSERT_EQUAL(0,SdMedia::rateHint); // ACMD41 never reached the data clock
+    TEST_ASSERT_EQUAL(SdMedia::Backoff,SdMedia::stage);
   });
   Warp::isolated([]{
     using namespace Image;
@@ -880,6 +887,7 @@ static void test_reset_transport(){
       advance(2);
     }
     TEST_ASSERT_EQUAL(SdMedia::Selector,SdMedia::stage);
+    TEST_ASSERT_TRUE(SdSlice::dataClock);
   });
 }
 static void test_private_expiry(){
@@ -908,6 +916,48 @@ static void test_private_expiry(){
     }
   });
 }
+static void test_intermittent_bus(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk disk;
+    Reader r;
+    r.mount(disk);
+    integrations = new ScriptSet;
+    auto recover = [&](unsigned expected){
+      SdMedia::quiesce(SdMedia::Unresponsive);
+      for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_TRUE(hasSD);
+      TEST_ASSERT_EQUAL(expected,SdMedia::mhz);
+      TEST_ASSERT_EQUAL(expected * 1000000,SdSlice::speed);
+      advance(60000);
+    };
+    recover(25);
+    // An unanswered remount and eventual reinsertion are not bus evidence.
+    SdMedia::quiesce(SdMedia::Unresponsive);
+    r.absent = true;
+    SdRecovery::dispatch(nullptr);
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_EQUAL(SdMedia::Backoff,SdMedia::stage);
+    r.absent = false;
+    advance(30000);
+    for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD);
+    recover(25);
+    recover(25);
+    recover(8);
+    recover(8);
+    TEST_ASSERT_EQUAL(8000000,r.attempts.back());
+    TEST_ASSERT_EQUAL(6,SdMedia::remounts);
+    Boot::begin(Boot::Software,"warp");
+    TEST_ASSERT_EQUAL(1,SdMedia::rateHint);
+    advance(3600000); // hourly slots and the last timeout have expired
+    recover(8);
+    recover(8);
+    recover(4);
+    recover(4);
+  });
+}
+
 static void test_rolling_remount_limit(){
   Warp::isolated([]{
     using namespace Image;

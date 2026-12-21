@@ -617,6 +617,12 @@ int IotaLog::recover(){
 						drop = lap - beyond;
 					}
 					if(drop && (drop < minimum || drop > slots || lap % drop)) continue;
+					// One missing EOF record cannot prove the whole suffix is
+					// padding. Check the proposed first unused slot as well.
+					if(drop && drop < slots - 1){
+						uint32_t boundary = lapAt(drop);
+						if(boundary != UINT32_MAX && boundary % slots == 0) continue;
+					}
 					uint32_t eof = lapAt(slots - 1);
 					if(eof != UINT32_MAX && eof % slots == 0) continue;
 				}
@@ -728,7 +734,9 @@ int IotaLog::recover(){
 			// At the left edge, verify the missing neighbour only on demand.
 			if(current && capacity && valid && last - s == 63 && s > uint32_t(first.serial)){
 				uint32_t slot = (s - 1) % capacity;
-				previousGood = lapAt(slot) == s - 1 - slot;
+				LogHeader prior;
+				previousGood = readAt(slot * _recordSize, &prior, sizeof prior) && prior.valid(_interval) &&
+				               uint32_t(prior.serial) == s - 1 && prior.key >= first.key && prior.key <= newest.key;
 			}
 			isolated = current && capacity && previousGood && valid;
 			previousGood = false;
@@ -930,7 +938,7 @@ int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 int IotaLog::reconcile(){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
-	if(IotaFile.fileSize() < _physicalSize) return ioError();
+	if(!LogIO::check(LogIO::Read, IotaFile.fileSize() >= _physicalSize)) return ioError();
 	if(!_resync) return OK;
 	invalidate();
 	uint32_t previous = _lastKey;
@@ -989,7 +997,8 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 			rec = IotaLogRecord();
 			for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
 				pos += _recordSize;
-				if(!LogIO::check(LogIO::Seek, IotaFile.curPosition() == pos)) return ioError();
+				// The preceding write acknowledged all bytes but left a stale cursor.
+				if(!LogIO::check(LogIO::Write, IotaFile.curPosition() == pos)) return ioError();
 				if(!LogIO::check(LogIO::Write, IotaFile.write((uint8_t*)&rec, _recordSize) == _recordSize)) return ioError();
 				remember();
 			}

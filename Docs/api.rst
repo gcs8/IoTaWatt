@@ -142,7 +142,8 @@ named ``/iotawatt/IWxxxxxx.TMP`` at most once every 30 seconds, subject to
 the remount limit and retry delay. It checks the entry on disk and removes
 it before starting a normal remount at the same rate. On a healthy mount
 the meter checks for empty probe files left by an interrupted test and
-removes them.
+removes them. The sweep has one 16 ms wait budget per mount. A large
+directory can leave harmless empty files until a later mount.
 
 After recovery on the same card and log pair, Current retries the pending
 record and carries measured energy forward once. It fills up to 70 minutes
@@ -155,9 +156,13 @@ total is correct, but the graph cannot show when you used it during the outage.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
-remembers the reduced rate. Mount failures and sustained CID timeouts can
-lower the rate; ordinary log errors cannot. Only a cold boot starts over at
-25 MHz. ``sd_cid_failures_total`` counts unanswered CID
+remembers the reduced rate. A failed mount at the data clock can lower
+that rate. An initialization timeout (including ACMD41) cannot. The meter
+also steps down once after three consecutive CID timeout recoveries in
+15 minutes if each succeeds on the first attempt with the same card and
+log selection. A failed attempt, a replacement or a different recovery
+cause breaks the streak. Ordinary log errors alone do not lower the rate.
+Only a cold boot starts over at 25 MHz. ``sd_cid_failures_total`` counts unanswered CID
 checks since boot, including mount failures. ``sd_recovery`` is 0 ready,
 1 resetting, 2 checking the transfer selector, 3 inspecting the card,
 4 refreshing credentials, 5 loading configuration, 6 publishing, 7 waiting
@@ -242,14 +247,22 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   Current, History, integration logs and the Current format receipt, not
   every file on the card. Counters start at zero on boot and stop at
   4,294,967,295. Each failed attempt counts, including retries, short reads
-  and short writes. A missing optional receipt, a rejected key or an invalid
-  record alone does not count. ``log_write_errors`` still counts failed
+  and short writes. A file shorter than its published extent counts as a
+  read failure. A stale cursor after a write during preformat counts as a
+  write failure, not a seek. A missing optional receipt, a rejected key or
+  an invalid record alone does not count. ``log_write_errors`` still counts failed
   Current write requests, which can fail during a seek, read or sync too.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
   ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
-  healthy channels.
+  healthy channels. For power inputs, ``sample_gap_seconds`` sums the
+  excess over one second between power updates, including the wait from
+  activation to the first update. Slow sweeps, ADC faults, interrupted
+  cycles and no-voltage probing all count if they delay updates. In transfer
+  builds six or more 200 ms probes can add time even at zero load. This
+  measures timing, not lost energy. It resets on input reset or reboot.
+  Zero is omitted, so absence can also mean older firmware.
 * ``outputs``. Array of ``name``, ``units``, and ``value``. Restricted mode
   suppresses evaluation (``null``) only after a script fault.
 * ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
