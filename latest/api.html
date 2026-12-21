@@ -238,7 +238,8 @@ named <code class="docutils literal notranslate"><span class="pre">/iotawatt/IWx
 the remount limit and retry delay. It checks the entry on disk and removes
 it before starting a normal remount at the same rate. On a healthy mount
 the meter checks for empty probe files left by an interrupted test and
-removes them.</p>
+removes them. The sweep has one 16 ms wait budget per mount. A large
+directory can leave harmless empty files until a later mount.</p>
 <p>After recovery on the same card and log pair, Current retries the pending
 record and carries measured energy forward once. It fills up to 70 minutes
 of overdue keys, one per dispatch. Intermediate fills do not reconstruct the load profile.
@@ -248,9 +249,13 @@ minute after recovery. This can look like a spike in History. The energy
 total is correct, but the graph cannot show when you used it during the outage.</p>
 <p><code class="docutils literal notranslate"><span class="pre">stats.sd_mhz</span></code> and <code class="docutils literal notranslate"><span class="pre">steadfast_sd_mhz</span></code> report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
-remembers the reduced rate. Mount failures and sustained CID timeouts can
-lower the rate; ordinary log errors cannot. Only a cold boot starts over at
-25 MHz. <code class="docutils literal notranslate"><span class="pre">sd_cid_failures_total</span></code> counts unanswered CID
+remembers the reduced rate. A failed mount at the data clock can lower
+that rate. An initialization timeout (including ACMD41) cannot. The meter
+also steps down once after three consecutive CID timeout recoveries in
+15 minutes if each succeeds on the first attempt with the same card and
+log selection. A failed attempt, a replacement or a different recovery
+cause breaks the streak. Ordinary log errors alone do not lower the rate.
+Only a cold boot starts over at 25 MHz. <code class="docutils literal notranslate"><span class="pre">sd_cid_failures_total</span></code> counts unanswered CID
 checks since boot, including mount failures. <code class="docutils literal notranslate"><span class="pre">sd_recovery</span></code> is 0 ready,
 1 resetting, 2 checking the transfer selector, 3 inspecting the card,
 4 refreshing credentials, 5 loading configuration, 6 publishing, 7 waiting
@@ -325,15 +330,23 @@ of these names, or the string <code class="docutils literal notranslate"><span c
 Current, History, integration logs and the Current format receipt, not
 every file on the card. Counters start at zero on boot and stop at
 4,294,967,295. Each failed attempt counts, including retries, short reads
-and short writes. A missing optional receipt, a rejected key or an invalid
-record alone does not count. <code class="docutils literal notranslate"><span class="pre">log_write_errors</span></code> still counts failed
+and short writes. A file shorter than its published extent counts as a
+read failure. A stale cursor after a write during preformat counts as a
+write failure, not a seek. A missing optional receipt, a rejected key or
+an invalid record alone does not count. <code class="docutils literal notranslate"><span class="pre">log_write_errors</span></code> still counts failed
 Current write requests, which can fail during a seek, read or sync too.</p>
 </li>
 <li><p><code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Array of active inputs in channel order. Includes <code class="docutils literal notranslate"><span class="pre">channel</span></code>
 plus voltage fields (<code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>) or power fields (<code class="docutils literal notranslate"><span class="pre">Watts</span></code>
 string, <code class="docutils literal notranslate"><span class="pre">Pf</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>, <code class="docutils literal notranslate"><span class="pre">lastphase</span></code>, optional <code class="docutils literal notranslate"><span class="pre">reversed</span></code>). Includes
 <code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (<code class="docutils literal notranslate"><span class="pre">2</span></code> to <code class="docutils literal notranslate"><span class="pre">6</span></code>) only while a fault is active; omitted on
-healthy channels.</p></li>
+healthy channels. For power inputs, <code class="docutils literal notranslate"><span class="pre">sample_gap_seconds</span></code> sums the
+excess over one second between power updates, including the wait from
+activation to the first update. Slow sweeps, ADC faults, interrupted
+cycles and no-voltage probing all count if they delay updates. In transfer
+builds six or more 200 ms probes can add time even at zero load. This
+measures timing, not lost energy. It resets on input reset or reboot.
+Zero is omitted, so absence can also mean older firmware.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">outputs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">units</span></code>, and <code class="docutils literal notranslate"><span class="pre">value</span></code>. Restricted mode
 suppresses evaluation (<code class="docutils literal notranslate"><span class="pre">null</span></code>) only after a script fault.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">wifi</span></code>. <code class="docutils literal notranslate"><span class="pre">connecttime</span></code>, <code class="docutils literal notranslate"><span class="pre">SSID</span></code>, <code class="docutils literal notranslate"><span class="pre">IP</span></code>, <code class="docutils literal notranslate"><span class="pre">setupIP</span></code> (chosen non-LAN
