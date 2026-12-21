@@ -73,7 +73,9 @@ static void test_password_file_keeps_its_realm(void){
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(1, backup));
   TEST_ASSERT_EQUAL_STRING(file.c_str(),backup.c_str());
   TEST_ASSERT_TRUE(file.startsWith("realm:house\n"));
+  auto revision = authRevision;
   authLoadPwds();                                              // frees what it replaces
+  TEST_ASSERT_NOT_EQUAL(revision,authRevision); // invalidate any parked /edit decision
   TEST_ASSERT_EQUAL_STRING("house", authRealm);
   TEST_ASSERT_NOT_NULL(adminH1);
   TEST_ASSERT_NOT_NULL(userH1);

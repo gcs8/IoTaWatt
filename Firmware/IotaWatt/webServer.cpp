@@ -16,6 +16,7 @@
 #include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
+#include "editStage.h"
 #include "configFile.h"
 #include "sdDelete.h"
 #include "updateImage.h"
@@ -996,6 +997,10 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
+static bool flashUpload(const String& filename){
+  return filename.startsWith(F("/esp_spiffs/"));
+}
+
 #ifdef CORE_3_0
 // The core keeps _currentClient on CLIENT_REQUEST_IS_HANDLED. While
 // an edit owns it, loop() polls here INSTEAD of calling handleClient()
@@ -1008,7 +1013,7 @@ class EditRequest {
   const uint32_t start = millis(), owner = SdMedia::generation, credentials = authRevision;
   uint32_t left = 4096; // total request headers, then remaining Content-Length
   uint32_t length = 0;
-  bool haveLength = false;
+  bool haveLength = false, badBoundary = false, sdTarget = false;
   String text, marker;
 
   // Both clocks start at the hook, not at the last packet. Reserve
@@ -1017,12 +1022,15 @@ class EditRequest {
     return uint32_t(millis()-start) >= (phase == Headers ? 500 : 10000-300);
   }
 
-  // 0: continue next visit. Positive: error to send. Negative: done
+  // 0: continue. Positive: error to send. Negative: done
   // or already answered (including a Digest challenge or path refusal).
   int header(){
     if(!text.length()){
       if(!authenticate(authAdmin) || !requestConfirmed()) return -1;
-      if(!SdMedia::canWrite()) return 503;
+#ifdef IOTAWATT_XFER
+      if(Xfer::busy()) return 409;
+#endif
+      if(badBoundary) return 400;
       if(length > maxBytes+4096) return 413;
       if(!length || marker.length() <= 4) return 400;
       left = length;
@@ -1050,7 +1058,10 @@ class EditRequest {
         String boundary = value.substring(at+9);
         if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
           boundary = boundary.substring(1,boundary.length()-1);
-        if(boundary.length() > 70) return 400;
+        if(boundary.length() > 70){
+          badBoundary = true; // finish collecting credentials before refusing
+          return 0;
+        }
         marker = String(F("\r\n--")) + boundary;
         if(marker.length()!=boundary.length()+4) return 503;
       }
@@ -1074,6 +1085,7 @@ class EditRequest {
       u.filename = text.substring(at+10,text.length()-1);
       if(u.filename.length()+at+11 != text.length()) return 503;
       if(u.filename.indexOf('"') != -1) return 400;
+      sdTarget = !flashUpload(u.filename);
       phase = PartHeaders;
     } else if(!text.length()){
       if(left < marker.length()+2) return 400;
@@ -1088,10 +1100,10 @@ class EditRequest {
     return 0;
   }
 
-  // At most one contiguous TCP span and one aligned block per visit.
+  // At most one contiguous TCP span and one aligned block per call.
   // Carry enough bytes to recognize a split delimiter, with or without
   // the optional trailing CRLF. Never consume the next request.
-  int receive(WiFiClient& client, size_t n){
+  int receive(WiFiClient& client, size_t& n){
     HTTPUpload& u = server.upload();
     const size_t keep = marker.length()+4;
     static_assert(block+78 <= sizeof u.buf, "upload buffer must hold boundary carry");
@@ -1125,25 +1137,7 @@ class EditRequest {
     return 0;
   }
 
-  int step(WiFiClient& client){
-    if(!client.connected() || WebConnection::index(client) != STATION_IF+1 ||
-       !WiFi.isConnected() || !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP()) return -1;
-    if(expired() || !hasSD || !SdMedia::current(owner) || credentials != authRevision ||
-       (phase != Headers && !SdMedia::canWrite())) return 503;
-    if(int32_t(bingoTime-micros()) <= 1500) return 0;
-    if(phase == Publish){
-      // Do not consume more network data or dispatch another service
-      // between this cancellation check and the existing commit path.
-      server.upload().status = UPLOAD_FILE_END;
-      handleFileUpload();
-      handleUploadDone();
-      return -1;
-    }
-    if(!left) return 400;
-    size_t n = client.peekAvailable();
-    if(!n) return 0; // never wait for a packet inside loop()
-    n = MIN(n,left);
-    if(phase == Data) return receive(client,n);
+  int readLine(WiFiClient& client, size_t& n){
     n = MIN(n,1024u);
     const char* p = client.peekBuffer();
     auto end = static_cast<const char*>(memchr(p, '\n', n));
@@ -1161,6 +1155,37 @@ class EditRequest {
     return code;
   }
 
+  int step(WiFiClient& client){
+    // Drain a full receive window, not just one line or pbuf per sample.
+    // Even with a continuously readable peer, yield after 6 KiB, at the
+    // sampler guard, or after the final write (publish on a fresh visit).
+    size_t budget = 4*block;
+    do {
+      if(!client.connected() || WebConnection::index(client) != STATION_IF+1 ||
+         !WiFi.isConnected() || !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP()) return -1;
+      if(expired() || credentials != authRevision) return 503;
+      // The destination is unknown until Content-Disposition. Keep the
+      // original generation for SD, including changes during headers.
+      if(sdTarget && (!hasSD || !SdMedia::current(owner) || !SdMedia::canWrite())) return 503;
+      if(int32_t(bingoTime-micros()) <= 1500) return 0;
+      if(phase == Publish){
+        // No network read or dispatch between cancellation checks and END.
+        server.upload().status = UPLOAD_FILE_END;
+        handleFileUpload();
+        handleUploadDone();
+        return -1;
+      }
+      if(!left) return 400;
+      size_t n = client.peekAvailable();
+      if(!n) return 0; // never wait for a packet inside loop()
+      n = MIN(n,MIN(left,budget));
+      int code = phase == Data ? receive(client,n) : readLine(client,n);
+      if(code) return code;
+      budget -= n; // both readers return the number actually consumed in n
+    } while(budget && phase != Publish);
+    return 0;
+  }
+
 public:
   bool poll(){
     auto& client = server.client();
@@ -1170,7 +1195,12 @@ public:
       server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
     }
-    if(code == 503 || code == 413) transferLimit(code);
+    if(code == 503 && phase == Headers && expired()) returnFail(F("Upload header timeout"), 503);
+    else if(code == 503 && !expired()) returnFail(F("Upload unavailable"), 503);
+    else if(code == 503 || code == 413) transferLimit(code);
+#ifdef IOTAWATT_XFER
+    else if(code == 409) returnFail(F("Transfer in progress"), 409);
+#endif
     else if(code == 500) returnFail(F("Upload write failed"));
     else if(code == 400) returnFail(F("Expected one multipart file"), 400);
     drainReceived(client);
@@ -1254,7 +1284,7 @@ void handleFileUpload(){
     uploadAccepted = false;
     if(webGuardRefuse(webHeavy, false)) return webCloseRefused(server.client());
   }
-  if(upload.filename.startsWith(F("/esp_spiffs/"))){
+  if(flashUpload(upload.filename)){
     handleSpiffsUpload();
     if(upload.status == UPLOAD_FILE_ABORTED) uploadAccepted = uploadFailed = uploadStarted = false;
     return;
@@ -1382,10 +1412,14 @@ void handleSpiffsUpload(){
     // Files on flash must also survive a disconnect. Use a short sibling
     // independent of the target length (SPIFFS names are at most 31 B).
     upload.filename.toLowerCase();
+    if(editStageName(upload.filename.c_str()+11)){
+      authorized = false;
+      return returnFail(F("Reserved flash staging name"), 403);
+    }
     char tmp[20];
     snprintf_P(tmp,sizeof tmp,PSTR("/.edit-%08x"),unsigned(millis()));
     upload.name = tmp;
-    if(upload.name != tmp || !strcmp(tmp,upload.filename.c_str()+11) || spiffsFileExists(tmp)){
+    if(upload.name != tmp || spiffsFileExists(tmp)){
       authorized = false;
       return unavailable();
     }
@@ -1464,6 +1498,7 @@ void handleCreate(){
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
+    if(editStageName(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 403);
     if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();

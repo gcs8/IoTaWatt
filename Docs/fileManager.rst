@@ -40,26 +40,40 @@ Click **Upload** (or drop a file on the toolbar or a folder) to upload into the
 current folder. Overwriting an existing file requires confirmation. **New
 file** and **New folder** create entries in the current folder.
 
-``POST /edit`` accepts one named multipart file with a Content-Length. The
-limit is 1 MiB (16 KiB for configuration). Send the HTTP headers promptly:
-after the request line, the meter allows 500 ms for all headers together.
-That time counts toward the 10-second upload budget, including a 300 ms
-reserve for the reply and close. Oversized uploads return 413. A timeout
-returns 503 if the connection still works.
+``POST /edit`` accepts one named multipart file with a Content-Length and a
+boundary of at most 70 characters. The file limit is 1 MiB (16 KiB for
+configuration). Send the HTTP headers promptly: after the request line,
+the meter allows 500 ms for all headers together. That time counts toward
+the 10-second upload budget, including a 300 ms reserve for the reply and
+close. Oversized uploads return 413. A timeout returns 503 if the connection
+still works.
 
-The meter checks for a sample between upload steps, even while waiting for
-network data. Each step reads at most one header line or one block of up to
-2 KiB, or finishes the transfer. A single card operation, flash erase or
-settings validation can still delay a sample. Other HTTP requests wait for
-this upload to finish. A disconnect or timeout before publication cancels
-the staged upload. A failed or removed card can leave a ``.part`` file;
-the meter does not remove it from a replacement card. If the reply is lost,
-check the destination before retrying.
+The ESP8266 core reads the request line before the meter starts that timer.
+An incomplete line can still block sampling until the stream times out.
+The server does not send ``100 Continue``. With ``Expect: 100-continue``,
+curl normally waits a second before sending data, using part of the budget.
+
+Once the request line arrives, the meter processes buffered lines and data
+without waiting for another packet. Each pass reads at most 6 KiB and stops
+when 1.5 ms or less remains before sampling. A single card operation, flash
+erase or settings validation can still delay a sample. Other HTTP requests
+wait for this upload to finish. A disconnect or timeout before publication
+cancels the staged upload. A failed or removed card can leave a ``.part``
+file; the meter does not remove it from a replacement card. If the reply is
+lost, check the destination before retrying.
+
+Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must
+have room for **both the old and new copies** plus filesystem overhead.
+Keep a separate backup: a power cut between renames can lose the destination.
+At boot, the meter checks up to 32 names starting with ``/.edit-`` on flash
+and removes reserved staging files named ``/.edit-xxxxxxxx`` or
+``/.edit-xxxxxxxx.old`` (eight lowercase hexadecimal digits).
 
 SD downloads (including text previews) still pause sampling. They close
 early after a 3-second write stall or 10 seconds total. Check the received
 length before using a download. For bulk log imports, use ``/xfer/`` on the
-separate transfer build. That route is not available on release firmware.
+separate transfer build. It returns 409 for an authenticated ``POST /edit``
+while a transfer is active. Release firmware has no ``/xfer/`` route.
 
 Protected files
 ---------------

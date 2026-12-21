@@ -56,6 +56,22 @@ static void test_remove_is_name_exact(void){
   TEST_ASSERT_TRUE(spiffsFileExists("/tables/x"));
 }
 
+static void test_edit_boot_cleanup(){
+  for(auto path : {"/.edit-0123abcd", "/.edit-00000000.old", "/.edit-deadbeef.old.bak",
+                   "/.edit-0123abcd/child", "/.edit-nothex00", "/other.old"}) SPIFFS.files[path] = "old";
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_FALSE(SPIFFS.exists("/.edit-0123abcd"));
+  TEST_ASSERT_FALSE(SPIFFS.exists("/.edit-00000000.old"));
+  TEST_ASSERT_EQUAL(4,SPIFFS.files.size());
+  spiffsWrite("/.edit-00000001", String("active"));
+  TEST_ASSERT_TRUE(spiffsFileExists("/.edit-00000001")); // no sweep on subsequent calls
+  mountState = 0;
+  SPIFFS.files.clear();
+  for(int i=0; i<40; ++i) SPIFFS.files["/.edit-000000" + std::to_string(10+i)] = "";
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL(8,SPIFFS.files.size()); // bounded even with many leftovers
+}
+
 static void test_edit_publish(){
   spiffsWrite("/dest", String("old"));
   spiffsWrite("/dest.prev", String("keep"));
@@ -185,6 +201,7 @@ int main(int, char**){
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);
+  RUN_TEST(test_edit_boot_cleanup);
   RUN_TEST(test_edit_publish);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);

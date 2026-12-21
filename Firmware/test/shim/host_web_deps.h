@@ -44,7 +44,8 @@ struct HostClient {
   IPAddress local = WiFi.localIP();
   IPAddress localIP(){ return local; }
   const char* peekBuffer(){ return received.data(); }
-  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return received.size(); }
+  size_t span = SIZE_MAX;
+  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return std::min(span,received.size()); }
   uint32_t idleMs = 0;
   void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
