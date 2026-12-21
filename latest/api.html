@@ -352,8 +352,11 @@ since startup. See <a class="reference internal" href="integrators.html"><span c
 <li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code> and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>
 (true for <code class="docutils literal notranslate"><span class="pre">lan</span></code>), plus <code class="docutils literal notranslate"><span class="pre">readMode</span></code> (<code class="docutils literal notranslate"><span class="pre">login</span></code>, <code class="docutils literal notranslate"><span class="pre">lan</span></code> or <code class="docutils literal notranslate"><span class="pre">open</span></code>)
 and <code class="docutils literal notranslate"><span class="pre">authSource</span></code> (<code class="docutils literal notranslate"><span class="pre">sd</span></code>, <code class="docutils literal notranslate"><span class="pre">flash</span></code> or <code class="docutils literal notranslate"><span class="pre">none</span></code> for no saved settings).
-Without an admin password, this section contains only <code class="docutils literal notranslate"><span class="pre">admin:</span> <span class="pre">false</span></code>.
-With one set, only an authenticated <strong>admin</strong> sees the section.
+On an unlocked meter with no admin password, the section contains only
+<code class="docutils literal notranslate"><span class="pre">admin:</span> <span class="pre">false</span></code>. A locked meter cannot grant admin access. It omits
+<code class="docutils literal notranslate"><span class="pre">passwords</span></code> from any status reply it serves and can return HTTP 401
+for the request itself. An absent section does not mean setup is open.
+With an admin password set, only an authenticated <strong>admin</strong> sees the section.
 <code class="docutils literal notranslate"><span class="pre">/status?passwords</span></code> alone challenges for that login. Bare and
 mixed status requests omit the section for other callers. The source says
 where the active settings came from, not whether the card is still present.
