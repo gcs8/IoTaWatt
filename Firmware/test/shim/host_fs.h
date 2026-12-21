@@ -29,6 +29,7 @@ struct HostFileData {
   static const uint64_t PAGE = 4096;
   static inline uint32_t nextSector = 1;
   uint32_t sector = nextSector++;
+  uint32_t modified = 0;
   uint64_t size = 0;
   bool shortRead = false, failSeek = false, failSync = false;
   unsigned reads = 0, syncs = 0, backwardSeeks = 0;
@@ -210,6 +211,12 @@ class File {
   }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
   bool isDirectory() const { return _isDir; }
+  bool fileStamp(uint32_t& modified, uint32_t& cluster) const {
+    if (!_d || hostReadFail) return false;
+    modified = _d->modified;
+    cluster = onCard() ? _h->first : fileSector();
+    return true;
+  }
   File openNextFile() { return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
   void rewindDirectory() { _next = 0; _entries = hostListDir(_name); }
   // Arduino Stream search helpers (no timeouts on a file)

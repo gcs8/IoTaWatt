@@ -40,6 +40,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
 #endif
 void returnOK();
 void returnFail(String msg, int code=500);
+bool webNotModified(const char* tag, const char* type, size_t length);
 bool loadFromSdCard(String path);
 bool loadFromSpiffs(String path, String dataType);
 void handleFileUpload();

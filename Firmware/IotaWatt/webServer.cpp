@@ -228,7 +228,7 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
 }
 
         // The level an SD (or ESP) file needs, from its path. The SD card (FAT) ignores case, so do the
-        // checks (S3). Root files and /user/ are for the user login; /config* and every other
+        // checks (S3). Root files, /user/ and /themes/ are user-readable; /config* and every other
         // folder need the admin login, as do the ESP's files (/esp_spiffs/: settings, S25). A folder
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
@@ -237,7 +237,7 @@ authLevel sdLevel(const String& path){
   lower.toLowerCase();
   if( ! lower.startsWith("/")) lower = '/' + lower;
   if(lower.startsWith(F("/esp_spiffs/")) || lower.startsWith(F("/config"))) return authAdmin;
-  if(lower.startsWith(F("/user/"))) return authUser;
+  if(lower.startsWith(F("/user/")) || lower.startsWith(F("/themes/"))) return authUser;
   return lower.substring(1).indexOf('/') == -1 ? authUser : authAdmin;
 }
 
@@ -673,17 +673,69 @@ void returnFail(String msg, int HTTPcode) {
         // Content type from the file name's extension; fallback when it isn't one of these.
         // The table is in flash (PROGMEM): on the ESP8266 plain string constants take RAM.
 
-static const struct { char ext[5]; char type[23]; } contentTypes[] PROGMEM = {
+static const struct { char ext[13]; char type[26]; } contentTypes[] PROGMEM = {
   {".htm", "text/html"}, {".css", "text/css"}, {".js", "application/javascript"},
   {".png", "image/png"}, {".gif", "image/gif"}, {".jpg", "image/jpeg"}, {".ico", "image/x-icon"},
-  {".xml", "text/xml"}, {".pdf", "application/pdf"}, {".zip", "application/zip"}
+  {".xml", "text/xml"}, {".pdf", "application/pdf"}, {".zip", "application/zip"},
+  {".svg", "image/svg+xml"}, {".json", "application/json"}, {".mjs", "text/javascript"},
+  {".woff2", "font/woff2"}, {".webp", "image/webp"}, {".txt", "text/plain; charset=utf-8"},
+  {".webmanifest", "application/manifest+json"}
 };
 
-static String contentType(const String& path, const String& fallback){
-  for(auto& t : contentTypes){
-    if(path.endsWith(String(FPSTR(t.ext)))) return String(FPSTR(t.type));
+static PGM_P contentType(const String& path){
+  const char* ext = strrchr(path.c_str(), '.');
+  if(ext) for(auto& t : contentTypes){
+    if(!strcasecmp_P(ext, t.ext)) return t.type;
   }
-  return fallback;
+  return txtPlain_P;
+}
+
+// Match a coding, not a substring. An explicit gzip weight must be positive.
+static bool acceptsGzip(const String& header){
+  const char* p = header.c_str();
+  while(*p){
+    while(*p == ' ' || *p == '\t') ++p;
+    if(!strncasecmp_P(p, PSTR("gzip"), 4)){
+      p += 4;
+      while(*p == ' ' || *p == '\t') ++p;
+      if(!*p || *p == ',') return true;
+      if(*p == ';'){
+        ++p;
+        while(*p == ' ' || *p == '\t') ++p;
+        if(!strncasecmp_P(p, PSTR("q="), 2)){
+          p += 2;
+          if(*p == '1') return true;
+          if(*p == '0' && p[1] == '.'){
+            p += 2;
+            while(*p == '0') ++p;
+            if(*p >= '1' && *p <= '9') return true;
+          }
+        }
+      }
+    }
+    while(*p && *p != ',') ++p;
+    if(*p) ++p;
+  }
+  return false;
+}
+
+static bool hashedAsset(const char* name){
+  while((name = strchr(name, '-'))){
+    ++name;
+    unsigned n = 0;
+    while((name[n] >= '0' && name[n] <= '9') || (name[n] >= 'a' && name[n] <= 'f')) ++n;
+    if(n == 8 && name[n] == '.') return true;
+  }
+  return false;
+}
+
+bool webNotModified(const char* tag, const char* type, size_t length){
+  server.sendHeader(F("ETag"), tag);
+  if(server.method() != HTTP_GET || server.header(F("If-None-Match")) != tag) return false;
+  // The core always sends Content-Length. A 304 advertises the 200 length but sends no body.
+  server.setContentLength(length);
+  server.send(304, type);
+  return true;
 }
 
 static bool protectedSettings(const String& lower){
@@ -735,17 +787,63 @@ void sendMsgFile(SdMedia::Stream file, int32_t relPos){
   streamFile(file, txtPlain_P, relPos);
 }
 
+// Keep the sibling handle and tag buffer off the config export's stack frame.
+// Never negotiate a partial response, source view or explicit download.
+static __attribute__((noinline)) bool serveStaticSd(const String& path, String& lower, SdMedia::Stream& file,
+                          const char* type, bool gzipOK, bool userFile){
+  const bool theme = lower.startsWith(F("/themes/"));
+  const bool document = theme && lower.endsWith(F(".htm"));
+  const bool stored = lower.endsWith(F(".gz"));
+  bool encoded = false;
+  if(!stored && (gzipOK || !file)){
+    if(!lower.concat(F(".gz"))){ unavailable(); return true; }
+    if(!protectedSettings(lower)){
+      auto gz = SdMedia::open(lower.c_str());
+      if(gz && !gz.isDirectory()){
+        if(!gzipOK){
+          server.sendHeader(F("Vary"), F("Accept-Encoding"));
+          server.send(406, txtPlain_P, F("gzip required"));
+          return true;
+        }
+        file = gz;
+        encoded = true;
+      }
+    }
+  }
+  if(!file || file.isDirectory()) return false;
+  uint32_t modified, cluster;
+  if(!file.fileStamp(modified, cluster)){ unavailable(); return true; }
+  // Direct theme .gz reads verify the stored bytes during installation.
+  if(theme && stored) type = PSTR("application/octet-stream");
+  if(encoded || (!theme && path.endsWith(F(".gz")))) server.sendHeader(F("Content-Encoding"), F("gzip"));
+  server.sendHeader(F("Vary"), F("Accept-Encoding"));
+  const char* name = strrchr(path.c_str(), '/') + 1;
+  server.sendHeader(F("Cache-Control"), userFile && hashedAsset(name) ?
+      F("public, max-age=31536000, immutable") : F("no-cache"));
+  if(document){
+    server.sendHeader(F("Content-Security-Policy"),
+      F("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'"));
+  }
+  char tag[37]; // W/" + three 10-digit uint32s + two separators + quote + NUL
+  snprintf_P(tag, sizeof tag, PSTR("W/\"%u-%u-%u\""), unsigned(file.size()), unsigned(modified), unsigned(cluster));
+  if(!webNotModified(tag, type, file.size())) streamFile(file, type);
+  file.close();
+  return true;
+}
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
   if( ! path.startsWith("/")) path = '/' + path;
-  String dataType = FPSTR(txtPlain_P);
   if(path.endsWith("/")) path += F("index.htm");
   if(path.equals(F("/edit"))){
     path += F(".htm");
   }
   
-  if(path.endsWith(F(".src"))) path = path.substring(0, path.lastIndexOf("."));
-  else dataType = contentType(path, dataType);
+  bool source = path.endsWith(F(".src"));
+  if(source) path.remove(path.length() - 4);
+  const char* dataType = source ? txtPlain_P : contentType(path);
   if( ! sdPathSafe(path.c_str())){                  // S20: what the checks below see is what SdFat opens
     returnFail(F("BAD PATH"), 400);
     return true;
@@ -753,17 +851,18 @@ bool loadFromSdCard(String path){
 
   if(!hasSD){
 #ifdef IOTAWATT_EMBED_WEBUI
-    return webuiServe(path.c_str(), dataType.c_str());
+    return webuiServe(path.c_str(), dataType);
 #else
     return false;
 #endif
   }
   if(path.startsWith(F("/esp_spiffs/"))){
     if( ! authenticate(sdLevel(path))) return true; // S25: settings (the burden file): control plane, admin
-    return loadFromSpiffs(path.substring(11), dataType);
+    return loadFromSpiffs(path.substring(11), FPSTR(dataType));
   }
 
   String lowerPath = path;              // S3: the SD card (FAT) ignores case, so must these checks
+  if(!lowerPath.length()){ unavailable(); return true; }
   lowerPath.toLowerCase();
   // Upgrades leave old files on FAT. Reserve both graph namespaces and the
   // shipped assets before opening anything, even with sdwebui or .src.
@@ -797,10 +896,9 @@ bool loadFromSdCard(String path){
       returnFail(F("Config not current"), 409);
       return true;
     }
-    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");
     server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
     server.setContentLength(config.size());
-    server.send(200, dataType.c_str(), "");
+    server.send(200, server.arg(F("download")) == F("true") ? PSTR("application/octet-stream") : txtPlain_P, "");
     uint8_t buf[512];
     for(size_t left=config.size(); left; ){
       size_t n = MIN(left, sizeof buf);
@@ -818,49 +916,35 @@ bool loadFromSdCard(String path){
     path = F("/iotawatt/iotamsgs.alt");
   SdMedia::Stream dataFile = SdMedia::open(path.c_str());
   if(dataFile.isDirectory()){
-    path += F("/index.htm");
-    dataType = F("text/html");
+    if(!path.concat(F("/index.htm")) || !lowerPath.concat(F("/index.htm"))){ unavailable(); return true; }
+    dataType = PSTR("text/html");
     dataFile = SdMedia::open(path.c_str());
   }
 
-  if( ! authenticate(sdLevel(path))) return true;  // S37: the same rule as the router's (a folder: its index.htm)
-
+  authLevel level = sdLevel(path);
+  if(!authenticate(level)) return true;  // S37: recheck the resolved index.htm
+  bool gzipOK = acceptsGzip(server.header(F("Accept-Encoding")));
+  bool download = server.arg(F("download")) == F("true");
+  if(download) dataType = PSTR("application/octet-stream");
 #ifdef IOTAWATT_EMBED_WEBUI
-  {
-          // The embedded copy is gzipped. A client that doesn't accept gzip (curl without --compressed,
-          // scripts) gets the SD copy if there is one (B75); ?download=true is a download either way.
-    bool sdCopy = (bool)dataFile && ! dataFile.isDirectory();
-    bool gzipOK = server.header(F("Accept-Encoding")).indexOf(F("gzip")) >= 0;
-    if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == F("embedded")) &&
-       (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
-      bool download = server.arg(F("download")) == F("true");
-      webuiServe(path.c_str(), download ? PSTR("application/octet-stream") : dataType.c_str());
-      return true;
-    }
+  // B75: clients that don't accept gzip get the plain SD copy if available.
+  bool sdCopy = dataFile && !dataFile.isDirectory();
+  if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == F("embedded")) &&
+     (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
+    return webuiServe(path.c_str(), dataType);
   }
 #endif
 
-  if (server.hasArg(F("download"))){
-    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");  
-    else if(server.arg(F("download")) == F("yes")){
-      if(!webGuardRefuse(F("/query"))) handleQuery();
-      return true;
-    }
-  } 
-
-  if (!dataFile){
-    return false;
+  if(server.arg(F("download")) == F("yes")){
+    if(!webGuardRefuse(F("/query"))) handleQuery();
+    return true;
   }
-
-  if(server.hasArg(F("textpos"))){
-    sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
-  }
-
-  else {
-    if(path.endsWith(F(".gz")) && dataType != F("application/octet-stream"))
-      server.sendHeader(F("Content-Encoding"), F("gzip"));
-    streamFile(dataFile, dataType.c_str());
-  }
+  bool tail = server.hasArg(F("textpos"));
+  if(server.method() == HTTP_GET && !source && !download && !tail)
+    return serveStaticSd(path, lowerPath, dataFile, dataType, gzipOK, level == authUser);
+  if(!dataFile) return false;
+  if(tail) sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
+  else streamFile(dataFile, dataType);
   dataFile.close();
   return true;
 }
