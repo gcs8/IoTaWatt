@@ -332,6 +332,7 @@ uint32_t  getFeedData(); //(struct serviceBlock*);
 
 uint32_t  logReadKey(IotaLogRecord* callerRecord);
 uint32_t  logFirstKey();
+uint32_t  logLastKey();
 
 void      setLedCycle(const char*);
 void      endLedCycle();

@@ -113,6 +113,8 @@ struct HostCardHooks {
   virtual void discardCache() = 0;
   bool implicitClose = false; // opt in outside power-cut tests
   bool (*closeGuard)() = nullptr;
+  void (*rejected)() = nullptr;
+  virtual bool probeRead() = 0;
   bool (*sectorGuard)(bool write) = nullptr; // only installed by a firmware mount
   // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
   virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent) = 0;

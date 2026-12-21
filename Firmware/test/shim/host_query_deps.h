@@ -18,3 +18,4 @@ inline uint32_t UTCtime() { return hostUTC; }
 inline uint32_t UTCtime(uint32_t local) { return local - hostLocalOffset; }   // fixed offset, no DST in these tests
 inline int logReadKey(IotaLogRecord* r) { return Current_log.readKey(r); }
 inline uint32_t logFirstKey() { return Current_log.firstKey(); }
+inline uint32_t logLastKey() { return Current_log.lastKey(); }

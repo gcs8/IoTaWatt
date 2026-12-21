@@ -288,7 +288,7 @@ int IotaLog::openCurrent(){
 	// Only a failed initial scan can retry the handoff. Once we touch the
 	// receipt, even a failed write or verification must not rearm inference.
 	bool upstream = _upstream;
-	_upstream = false;
+	if(!SdMedia::blocked) _upstream = false;
 	char path[receiptBytes];
 	strcpy_P(path, LIVE_RECEIPT_P);
 	SdMedia::Fat file;
@@ -297,7 +297,7 @@ int IotaLog::openCurrent(){
 	if(file.open(path, O_RDONLY)){
 		// Also cover a cut after removal or creation but before retirement.
 		// No replacement may receive its first write with a live old map.
-		if(!_physicalSize) return clearOrigin(file, path) ? OK : IO_ERROR;
+		if(!_physicalSize && !SdMedia::blocked) return clearOrigin(file, path) ? OK : IO_ERROR;
 		// Ordinary recovery always wins, including after cluster reuse.
 		bool mapped = rc == CORRUPT && sector && usableReceipt(file) &&
 			readReceipt(file, fmt) && fmt.magic == CurrentFormat::Magic &&
@@ -306,6 +306,7 @@ int IotaLog::openCurrent(){
 		_serialBase = fmt.base;
 		return recover(); // fixed coordinates, no inference
 	}
+	if(SdMedia::blocked) return rc;
 	// A failed read/open is not permission to import. Exclusive create
 	// also rules out a marker that was present but could not be opened.
 	if(!LogIO::check(LogIO::Open, file.open(path, O_RDWR | O_CREAT | O_EXCL))) return _physicalSize ? rc : IO_ERROR;
@@ -387,7 +388,8 @@ int IotaLog::begin(const char* path, bool* quarantined){
 	_lastSerial = -1;
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
-	bool create = !SdMedia::exists(_path);
+	const bool readOnly = SdMedia::blocked;
+	bool create = !readOnly && !SdMedia::exists(_path);
 	if(create){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
@@ -395,7 +397,8 @@ int IotaLog::begin(const char* path, bool* quarantined){
 			if(!SdMedia::exists(dir) && !LogIO::check(LogIO::Open, SdMedia::mkdir(dir))) return IO_ERROR;
 		}
 	}
-	if(!LogIO::check(LogIO::Open, IotaFile.open(_path, create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR))) return IO_ERROR;
+	const int mode = readOnly ? O_RDONLY : create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR;
+	if(!LogIO::check(LogIO::Open, IotaFile.open(_path, mode))) return IO_ERROR;
 	_clusterBytes = SD.clusterSize();
 	if(!LogIO::check(LogIO::Open, _clusterBytes != 0)){
 		LogIO::check(LogIO::Close, IotaFile.close());
@@ -423,6 +426,7 @@ int IotaLog::begin(const char* path, bool* quarantined){
 		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
 		_lastSerial = _retryFirst = -1;
 		if(end() != OK) return IO_ERROR;
+		if(SdMedia::blocked) return rc;
 		// Share the integration scan limit with the pending upstream handoff.
 		// Ordinary Current and History I/O failures still retry as before.
 		if(rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;
@@ -939,6 +943,7 @@ int IotaLog::reconcile(){
 }
 
 int IotaLog::write(IotaLogRecord* callerRecord){
+	if(SdMedia::blocked) return IO_ERROR;
 	int status = reconcile();
 	if(_ackRecovered && callerRecord->UNIXtime != _lastKey) _verifyAck = true;
 	if(status) return status;

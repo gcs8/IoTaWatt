@@ -37,7 +37,7 @@ uint32_t integrator::dispatch(struct serviceBlock *serviceBlock)
 {
     trace(T_integrator,2,_state);
     // Never open or advance an integration on a pre-anchor scheduler tick.
-    if(!timeValid && _state != end_s) return 1000;
+    if((!timeValid || (SdMedia::blocked && _state != initialize_s)) && _state != end_s) return 1000;
     switch (_state) {
         case initialize_s:
             serviceBlock->priority = priorityLow;
@@ -106,7 +106,7 @@ uint32_t integrator::handle_initialize_s(){
     // the file is only necessary when we don't already have a handle.
     if(!_log || !_log->isOpen()){
         _baseline = -1;
-        if(!SdMedia::exists(INT_DIRECTORY_F) && !SdMedia::mkdir(INT_DIRECTORY_F)) return ioFailed();
+        if(!SdMedia::blocked && !SdMedia::exists(INT_DIRECTORY_F) && !SdMedia::mkdir(INT_DIRECTORY_F)) return ioFailed();
         String filepath;
         if(!integrationPath(filepath, _name)) return ioFailed();
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
@@ -173,6 +173,10 @@ uint32_t integrator::handle_initialize_s(){
     }
     _ioFailures = 0;
     _intRec = start;
+    if(SdMedia::blocked){
+        _synchronized = true; // serve the existing tail, never catch up on read-only media
+        return 0;
+    }
     _state = integrate_s;
     return 1;
 }
@@ -290,7 +294,7 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
 // The catch-up service has exited by the time dataLog takes over. Restart
 // it on a failed live write, before accepting any more direct updates.
 void integrator::newLogEntry(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
-    if(!_synchronized) return;
+    if(!_synchronized || SdMedia::blocked) return;
     if(newRecord->UNIXtime == _intRec.UNIXtime + _interval && append(oldRecord, newRecord)) return;
     _synchronized = false;
     NewService(integrator_dispatch, T_integrator, this);

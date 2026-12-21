@@ -5,6 +5,7 @@
 #define IOTAWATT_HOST_HISTORY
 #define CORE_3_0
 #define IOTAWATT_HOST_WEB
+#define IOTAWATT_HOST_FEED
 #include <unity.h>
 #include "host_web_deps.h"
 #include "host_datalog_deps.h"
@@ -23,6 +24,7 @@
 #include "uploaders/influxDB_uploader.cpp"
 #include "dataLog.cpp"
 #include "CSVquery.cpp"
+#include "GetFeedData.cpp"
 #include "webGuard.cpp"
 constexpr int DNS_MAX_SERVERS = 2;
 #include <lwip/udp.h>
@@ -37,13 +39,36 @@ static bool ip_addr_isany(const ip_addr_t* a){ return !(a->a | a->b | a->c | a->
 
 void authRequestReset(){}
 String authChallenge(){ return "challenge"; }
-bool auth(authLevel level){ return level == authAdmin && hostAuthResult; }
+bool auth(authLevel level){ return hostAuthResult && (level == authAdmin || level == authUser || level == authOpenMetrics); }
 uint32_t __crc_val = 42;
 void setUp(){}
 void tearDown(){}
 
 static uint8_t login[16]{};
 static int command(const char* action, const char* key=nullptr, const char* value=nullptr, bool confirm=true, const char* minutes=nullptr);
+static void recoverStep();
+static void checkReadService(){
+  auto get = [](const char* uri, std::map<std::string,std::string> args, const char* expected){
+    server.reset(); webGuard = {};
+    server._uri = uri;
+    server.argv = args;
+    handleRequest();
+    TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),uri);
+    TEST_ASSERT_EQUAL_MESSAGE(200,server.responses.front().code,uri);
+    TEST_ASSERT_TRUE_MESSAGE(server.client().finalChunk,uri);
+    TEST_ASSERT_TRUE_MESSAGE(server.content.find(expected) != std::string::npos,server.content.c_str());
+  };
+  // Both endpoints predate Current. Distinct power rules out a substitute
+  // from an in-memory bucket, a zero-filled gap or the other log.
+  get("/query",{{"select","[Main.watts]"},{"begin","2087942280"},{"end","2087942340"},{"group","60s"}},"4200");
+  get("/feed/data.json",{{"id","IPMain"},{"start","2087942340"},{"end","2087942340"},{"interval","60"}},"[[4200.0]]");
+  get("/query",{{"select","[Main.watts]"},{"begin","2087942410"},{"end","2087942415"},{"group","5s"}},"900");
+  get("/query",{{"select","[Main.watts]"},{"begin","s-30s"},{"end","s"},{"group","30s"}},"900");
+  get("/feed/list.json",{},"IPMain");
+  get("/status",{},"\"sd_readonly\":true");
+  get("/status",{{"stats",""}},"\"sd_readonly\":true");
+  get("/metrics",{},"steadfast_sd_readonly 1\n");
+}
 static void test_scratch(){
   HostSdCard card;
   SD.reset();
@@ -58,33 +83,62 @@ static void test_scratch(){
     TEST_ASSERT_EQUAL(sizeof bytes, file.write(bytes,sizeof bytes));
     file.close();
   }
+  SDFS.onBegin = [](SDFSConfig){
+    hostCard->sectorGuard = nullptr;
+    return static_cast<HostSdCard*>(hostCard)->remount();
+  };
+  SdMedia::phase = SdMedia::Offline;
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SdMedia::mounted(0,25);
   TEST_ASSERT_TRUE(Xfer::boot() && Xfer::imported);
   serviceBlock sb;
   integrations = new ScriptSet();
-  maxInputs = 0;
+  IotaInputChannel power(0);
+  IotaInputChannel* channels[] = {&power};
+  inputChannel = channels; maxInputs = 1;
+  power.active(true); power._type = channelTypePower; power._name = charstar("Main");
+  power.setPower(900,900);
+  metricsAccess() = MetricsAccess::Open;
   hostUTC = 2087942400;
   for(int i=0; i<20; ++i){
     dataLog(&sb);
     hostMillis += 5000;
     hostUTC += 5;
   }
-  historyLog(&sb);
+  IotaLogRecord h;
+  h.UNIXtime = 2087942280;
+  TEST_ASSERT_EQUAL(0,History_log.write(&h));
+  h.UNIXtime += 60; h.accum1[0] = 70; h.logHours = 1.0/60;
+  TEST_ASSERT_EQUAL(0,History_log.write(&h));
   TEST_ASSERT_TRUE(IotaLog::syncAll());
   adminH1 = login;
   const auto before = Current_log.durableKey();
   for(const char* on : {"1", "0"}){
     TEST_ASSERT_EQUAL(200,command("sdro","on",on));
     card.readOnly = Lab::readOnly(); // apply the wrapper decision at the model's sector boundary
-    for(int i=0; i<8; ++i){
+    for(int i=0; i<(card.readOnly ? 720 : 50); ++i){
       dataLog(&sb);
+      recoverStep();
       hostMillis += 5000;
-      hostUTC += 5;
+      hostLocalTime = hostUTC += 5;
+      if(card.readOnly && i%12 == 11) checkReadService();
     }
     if(*on == '1'){
       TEST_ASSERT_TRUE(card.counts.rejected && Boot::progress.logPending);
-      TEST_ASSERT_EQUAL_UINT32(before,Current_log.durableKey());
+      TEST_ASSERT_TRUE(SdMedia::servingReadOnly() && !card.dirty());
+      const auto rejected = card.counts.rejected;
+      TEST_ASSERT_EQUAL(0,SdMedia::remounts);
+      TEST_ASSERT_FALSE(SdMedia::open("/keep",FILE_WRITE));
+      TEST_ASSERT_FALSE(SdMedia::remove(IMPORT_CURRENT));
+      TEST_ASSERT_FALSE(SdMedia::mkdir("/private"));
+      Settings::Slots slots(Settings::Config);
+      TEST_ASSERT_FALSE(slots.begin());
+      TEST_ASSERT_EQUAL(rejected,card.counts.rejected);
+      TEST_ASSERT_TRUE(Current_log.durableKey() >= before);
     }
   }
+  // Drain overdue service visits without stepping forward another interval.
+  for(int i=0;i<800 && Current_log.lastKey()<hostUTC;++i) dataLog(&sb);
   TEST_ASSERT_FALSE(Boot::progress.logPending);
   TEST_ASSERT_TRUE(Current_log.durableKey() > before);
   for(auto path : {IMPORT_CURRENT, IMPORT_HISTORY, IMPORT_RECEIPT}){
@@ -98,6 +152,8 @@ static void test_scratch(){
     TEST_ASSERT_TRUE(SD.open(path).size() >= sizeof(IotaLogRecord));
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/lab/config.log"));
   Current_log.end(); History_log.end();
+  SDFS.onBegin = nullptr;
+  maxInputs = 0; inputChannel = nullptr; power.reset();
 }
 
 // Stand in only for the physical sector writes and time service (real
@@ -202,6 +258,9 @@ static void test_sector_rejection(){
     TEST_ASSERT_TRUE(Lab::readOnly());
   }
   TEST_ASSERT_EQUAL(200,command("sdro","on","0"));
+  TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+  TEST_ASSERT_TRUE(SdMedia::probeWrite());
+  SdMedia::mounted(0,25);
   TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
   TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard12writeSectorsEjPKhj(&card,1,nullptr,2));
   TEST_ASSERT_EQUAL(3,sectors);
@@ -322,13 +381,17 @@ static void test_dns_override(){
 // The lab image uses the same private Selector and Publish as production.
 static const uint8_t sdRatesMHz[] = {25,8,4};
 static bool mountSDAt(uint8_t,bool){ return SdMedia::begin(); }
-static void detachSDUsers(bool){}
+static void detachSDUsers(bool){
+  for(auto b : hostServices){ TEST_ASSERT_EQUAL(T_datalog,b->taskID); delete b; }
+  hostServices.clear();
+}
 static void resumeSDUsers(bool){}
 void authRetryAfterMount(bool){}
 void authPublishLegacy(){}
 static bool loadConfig(bool){ return true; }
 void publishConfigFallback(bool){}
 #include "sdRecovery.h"
+static void recoverStep(){ SdRecovery::dispatch(nullptr); }
 
 static void test_lab_replacement(){
   HostSdCard card;
@@ -352,6 +415,7 @@ static void test_lab_replacement(){
 }
 
 int main(){
+  setenv("TZ","UTC",1); tzset(); // match device calendar arithmetic
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
   RUN_TEST(test_interlocks);

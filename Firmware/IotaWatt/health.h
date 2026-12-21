@@ -52,9 +52,9 @@ struct LogHealth {
 inline LogHealth logHealth(){
   const auto& p = Boot::progress;
   const bool capped = Boot::ledger.held(Boot::Ledger::StorageHeld);
-  const bool stalled = logFailed || capped ||
-    (p.logExpected && monotonicMillis() - p.logWatch > Boot::Progress::recent);
-  const auto state = !hasSD ? LogHealth::Offline : capped || logFailed ? LogHealth::Degraded :
+  const bool degraded = SdMedia::servingReadOnly() || logFailed || capped;
+  const bool stalled = degraded || (p.logExpected && monotonicMillis() - p.logWatch > Boot::Progress::recent);
+  const auto state = !hasSD ? LogHealth::Offline : degraded ? LogHealth::Degraded :
                      stalled ? LogHealth::Stalled : p.haveRecord ? LogHealth::Recording : LogHealth::Waiting;
   return {stalled, p.logWriteErrors, Current_log.durableKey(), state};
 }

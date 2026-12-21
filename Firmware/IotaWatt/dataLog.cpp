@@ -60,6 +60,36 @@ static int seedCurrent(IotaLogRecord* record){
   return 0;
 }
 
+namespace RecentLog {
+// One HA poll (30 s), plus the leading boundary and one dispatch of slack.
+// Index by actual key; never interpolate through a missed dispatch or clock step.
+static uint32_t owner, newest;
+static bool active(){ return SdMedia::servingReadOnly() && owner == SdMedia::generation; }
+static IotaLogRecord rows[8];
+static IotaLogRecord& slot(uint32_t key){ return rows[(key / 5) % 8]; }
+static void observe(const IotaLogRecord& seed, uint32_t msThen){
+  const uint32_t key = UTCtime() / 5 * 5;
+  if(key <= Current_log.lastKey()) return;
+  if(owner != SdMedia::generation || key < newest){
+    for(auto& row : rows) row.UNIXtime = 0;
+    owner = SdMedia::generation;
+  } else if(key == newest) return;
+  newest = key;
+  auto& row = slot(key);
+  row = seed;
+  row.UNIXtime = key;
+  const uint32_t now = millis();
+  row.logHours += double(now - msThen) / MS_PER_HOUR;
+  for(int i = 0; i < maxInputs; ++i){
+    auto input = inputChannel[i];
+    if(!input) continue;
+    input->ageBuckets(now);
+    row.accum1[i] += input->dataBucket.accum1;
+    row.accum2[i] += input->dataBucket.accum2;
+  }
+}
+}
+
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   enum states {initialize, seed, logData};
   static states state = initialize;
@@ -71,7 +101,26 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   bool& pending = Boot::progress.logPending;
   // A snapshot belongs to its seed, not whatever log might be open on retry.
   static uint32_t owner, seedMedium;
+  static bool catchUp;
   if(!SdMedia::ready()) return 1000;
+  if(SdMedia::blocked){
+    if(!SdMedia::servingReadOnly() || !timeValid || !sampling) return 1000;
+    catchUp = true;
+    if(!Current_log.isOpen()) return 1000;
+    // A boot message can be the first rejected write, before the logger
+    // has even selected its baseline. Don't seed from an unreadable tail.
+    if(state != logData || seedMedium != SdMedia::medium){
+      *logRecord = IotaLogRecord();
+      if(seedCurrent(logRecord)) return 1000;
+      logRecord->UNIXtime += Current_log.interval();
+      if(state != seed || seedMedium != SdMedia::medium) msThen = millis();
+      seedMedium = SdMedia::medium;
+      state = logData;
+      pending = false;
+    }
+    RecentLog::observe(*logRecord,msThen);
+    return 1000;
+  }
   if(owner != SdMedia::generation){
     if(owner && SdMedia::resumed != SdMedia::generation){
       pending = false; // raw reopen without recovery authorization
@@ -81,6 +130,21 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
+      // Two Current rows share a sector. If eviction rejected both, put
+      // the already acknowledged half back before retrying the pending
+      // one. A rejection in another writer can also evict our last row.
+      const auto interval = Current_log.interval();
+      if(catchUp && Current_log.lastKey() && logRecord->UNIXtime - Current_log.lastKey() == 2 * interval){
+        auto& cached = pending ? oldRecord : *logRecord;
+        if(cached.serial > 0 && cached.serial - 1 == Current_log.lastSerial()){
+          if(pending){
+            if(Current_log.write(&cached)) return UTCtime() + interval;
+          } else {
+            logRecord->UNIXtime -= interval;
+            pending = true;
+          }
+        }
+      }
       // A rejected first write has no disk tail. Its snapshot still owns
       // the captured buckets, and the next interval owns all newer samples.
       if(Current_log.lastKey() < logRecord->UNIXtime && (pending || Current_log.fileSize())){
@@ -99,7 +163,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     }
     if(owner != SdMedia::generation){
       *logRecord = IotaLogRecord();
-      pending = clockBehind = false;
+      pending = clockBehind = catchUp = false;
       retry = 0;
       state = initialize;
       seedMedium = SdMedia::medium;
@@ -168,7 +232,9 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
     // Apply the startup gap limit to live clock steps too. Don't monopolize
     // the high-priority queue writing empty intervals, or relabel a retry.
-    if(!pending && now > logRecord->UNIXtime && now - logRecord->UNIXtime > GapFill){
+    // Permit one hour of read-only service plus recovery time. Still
+    // bound a bad clock jump, and pace catch-up below to let other jobs run.
+    if(!pending && now - logRecord->UNIXtime > (catchUp ? 3600 + GapFill : GapFill)){
       logRecord->UNIXtime = now - now % Current_log.interval();
     }
 
@@ -213,9 +279,11 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       ((integrator*)s->getParm())->newLogEntry(&oldRecord, logRecord);
     }
     Boot::recorded(durable);
+    if(now - logRecord->UNIXtime < Current_log.interval()) catchUp = false;
   }
 
   logRecord->UNIXtime += Current_log.interval();
+  if(catchUp && logRecord->UNIXtime <= UTCtime()) return 10;
   return clockBehind ? UTCtime() + Current_log.interval() : logRecord->UNIXtime;
 }
 
@@ -252,12 +320,24 @@ uint32_t dataLog(serviceBlock* service){
 
 uint32_t logFirstKey(){
   uint32_t first = Current_log.firstKey();
-  if(History_log.isOpen() && History_log.firstKey() && History_log.firstKey() < first) first = History_log.firstKey();
+  if(History_log.isOpen() && History_log.firstKey() && (!first || History_log.firstKey() < first)) first = History_log.firstKey();
   return first;
+}
+
+// Web clients alone can see RAM samples. Never advance a durable cursor,
+// seed a log or tell an uploader about an uncommitted key.
+uint32_t logLastKey(){
+  uint32_t last = Current_log.lastKey();
+  if(SdMedia::servingReadOnly() && !last && History_log.isOpen()) last = History_log.lastKey();
+  return RecentLog::active() && RecentLog::newest > last ? RecentLog::newest : last;
 }
 
 uint32_t logReadKey(IotaLogRecord* callerRecord) {
   uint32_t key = callerRecord->UNIXtime;
+  if(RecentLog::active() && key > Current_log.lastKey() && key <= RecentLog::newest){
+    auto& row = RecentLog::slot(key);
+    if(row.UNIXtime == key){ *callerRecord = row; return IotaLog::OK; }
+  }
 
       // If history not open, 
       // use current
@@ -269,7 +349,7 @@ uint32_t logReadKey(IotaLogRecord* callerRecord) {
       // If before current log, 
       // use history
 
-  if(key < Current_log.firstKey()){
+  if(key < Current_log.firstKey() || (SdMedia::servingReadOnly() && !Current_log.firstKey())){
     return History_log.readKey(callerRecord);
   }
 

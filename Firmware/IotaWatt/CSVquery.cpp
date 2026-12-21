@@ -132,7 +132,7 @@ bool CSVquery::setup(uint32_t start){
     uint32_t end = nextGroup(_begin, _groupUnits, _groupMult);
     if(_begin < _end && (_limit == 1 || end == _end)){
         // The web handler can run just before the next datalog dispatch.
-        uint32_t last = Current_log.lastKey();
+        uint32_t last = logLastKey();
         uint32_t now = UTCtime();
         uint32_t required = MIN(end, now);
         bool stalled = !_timeOnly && required > last && required - last > 2 * Current_log.interval();
@@ -153,7 +153,7 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     record->UNIXtime = key;
     if(_timeOnly) return true;
     // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
-    uint32_t last = Current_log.lastKey();
+    uint32_t last = logLastKey();
     if(last && key > last) record->UNIXtime = last;
     int rc = logReadKey(record);
     if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey() && !expired()){

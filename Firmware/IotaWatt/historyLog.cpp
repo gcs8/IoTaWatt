@@ -63,7 +63,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   static uint32_t mount;
-  if(!SdMedia::ready()) return 1000;
+  if(!SdMedia::ready() || SdMedia::blocked) return 1000;
   if(mount != SdMedia::generation){
     delete logRecord;
     logRecord = nullptr;

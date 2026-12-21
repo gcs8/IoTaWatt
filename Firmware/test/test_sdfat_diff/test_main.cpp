@@ -512,6 +512,7 @@ int main(int, char**){
   RUN_TEST(test_probe_readonly_thrash);
   RUN_TEST(test_landed_snapshot);
   RUN_TEST(test_first_snapshot);
+  RUN_TEST(test_cached_pair);
   RUN_TEST(test_wired_remounts);
   RUN_TEST(test_runtime_images);
   RUN_TEST(test_private_expiry);

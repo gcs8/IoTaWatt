@@ -415,7 +415,7 @@ static int take(const String& method, const String& url, WiFiClient& client){
   return 409; // even a test/status probe can change the imported directory sector
 #endif
   uint32_t peer = uint32_t(client.remoteIP());
-  if(busy() || !hasSD || !validConfig ||
+  if(busy() || !hasSD || !SdMedia::canWrite() || !validConfig ||
      webGuardCheck(webGuard,webHeavy,ESP.getFreeHeap(),millis(),peer,false,
                    ESP.getMaxFreeBlockSize()) != webGuardOK) return 503;
   // Lab clients must send the request line and headers together. Never wait
