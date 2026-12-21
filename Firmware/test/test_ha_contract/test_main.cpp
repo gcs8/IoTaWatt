@@ -123,13 +123,16 @@ static void record_poll(){
   digestGet("/status?datalogs=yes");
   const std::string wh = "/query?select=[time.iso,Main.wh.d3,Double.wh.d3]&begin=";
   const std::string current = "/query?select=[Volts.volts,Main.watts,Double.watts]";
-  for(int day = 0; day < 2; ++day){
-    hostUTC = hostLocalTime = start + 3570 + day * 60;
+  auto poll = [&](unsigned offset){
+    hostUTC = hostLocalTime = start + offset;
     digestGet("/status?inputs=yes&outputs=yes");
     digestGet("/query?show=series");
     digestGet(current + "&begin=s-30s&end=s&group=30s");
     digestGet("/query?select=[time.iso,Main.wh,Double.wh]&begin=d&end=s&group=all");
     digestGet(wh + "1795388400&end=s&group=all");
+  };
+  for(int day = 0; day < 2; ++day){
+    poll(3570 + day * 60);
     digestGet(wh + (day ? "2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z" :
                           "2026-11-22T23:59:00Z&end=2026-11-22T23:59:30Z") + "&group=all");
   }
@@ -143,6 +146,17 @@ static void record_poll(){
   }
   digestGet("/status?stats=yes", 5000);
   TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
+
+  // Keep the historical wire capture byte-identical. HA omits per-period
+  // sensors and polls twice as often, including the zero-length daily range.
+  if(capture.is_open()){
+    capture.close();
+    capture.open(std::string(getenv("IOTA_HA_CAPTURE")) + ".cadence");
+  }
+  Boot::begin(Boot::PowerOn,"test");
+  digestGet("/status?wifi=yes");
+  digestGet("/status?datalogs=yes");
+  for(auto offset : {3570,3600,3630}) poll(offset);
 }
 
 // Outside the capture: exercise both sides of the admission boundary

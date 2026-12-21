@@ -1454,7 +1454,7 @@ static void test_delayed_ack_only_confirms_the_landed_sample(){
 // copy (its home still holds the previous lap), or itself a stale lap.
 // Use the write order, not the recovered bounds, as the query oracle.
 static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
-                           bool quarantine = false, int n = 1024, int wrap = 813){
+                           bool quarantine = false, int n = 1024, int wrap = 813, int priorKey = -1){
   SD.reset();
   const int first = 6*n + wrap, last = first + n - 1;
   auto file = SD.create(IOTA_CURRENT_LOG_PATH);
@@ -1474,6 +1474,7 @@ static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
     if(copies.count(slot)) actual = copies.at(slot);
     if(actual == s) good.push_back(s);
     auto r = actual < 0 ? IotaLogRecord() : sample(actual);
+    if(s == last - 64 && priorKey >= 0) r.UNIXtime = sample(priorKey).UNIXtime;
     file->writeAt(slot * 256, (uint8_t*)&r, sizeof r);
   }
   auto before = file->pages;
@@ -1509,6 +1510,36 @@ static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
     TEST_ASSERT_EQUAL_INT(0, log.end());
   }
 }
+
+// A one-day ring whose newest serial can also address slot zero in a
+// 60-record shorter ring. Require independent evidence at both ends of
+// the supposed padding: either witness may itself be the second fault.
+static void checkFalsePadding(int damaged){
+  constexpr int slots = 17280, drop = 17220, last = 287 * slots + drop;
+  static_assert(last == 289 * drop);
+  auto file = SD.create(PATH);
+  file->size = slots * 256;
+  for(int i = 0; i < slots; ++i){
+    if(i == damaged) continue;
+    IotaLogRecord r;
+    // The displaced write missed its home, which still holds lap 286.
+    r.serial = i == 0 ? last : (i < drop ? 287 : 286) * slots + i;
+    r.UNIXtime = T0 + 5 * r.serial;
+    r.logHours = r.serial / 720.0;
+    file->writeAt(i * 256,(uint8_t*)&r,sizeof r);
+  }
+  IotaLog log(256,5,1,32);
+  bool moved = false;
+  TEST_ASSERT_EQUAL(0,log.begin(PATH,&moved));
+  TEST_ASSERT_FALSE(moved);
+  TEST_ASSERT_EQUAL(slots * 256,log.fileSize());
+  TEST_ASSERT_EQUAL(last - 1,log.lastSerial());
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,log.readSerial(&row,log.lastSerial()));
+  TEST_ASSERT_EQUAL(T0 + 5 * log.lastSerial(),row.UNIXtime);
+}
+static void test_padding_boundary(){ checkFalsePadding(17279); }
+static void test_padding_eof(){ checkFalsePadding(17220); }
 
 static void test_foreign_at_lap_pivot(){
   // First bisection of [3, 960). A stale lap passes serial % capacity.
@@ -1551,6 +1582,8 @@ static void test_foreign_tail_limit(){
 }
 
 static void test_foreign_tail_boundary(){
+  for(int key : {1,9000})
+    foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}}, true, 1024, 813, key);
   // last - 63 plus a torn sector. Never assume an unseen neighbour is good.
   foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}});
   foreignCurrent({}, {{748, -1}, {749, 7500}, {780, -1}, {781, -1}}, true);
@@ -1633,8 +1666,10 @@ static void test_stale_checkpoint_before_write(){
 static void test_stale_cursor_before_preformat(){
   IotaLog log(256, 5, 1, 1);
   TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  const auto writes = LogIO::errors[LogIO::Write];
   FatFile::staleAfterWrite = true;
   TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, put(log, T0));
+  TEST_ASSERT_EQUAL(writes+1,LogIO::errors[LogIO::Write]);
   IotaLogRecord r;
   SD.data(PATH)->readAt(0, (uint8_t*)&r, sizeof r);
   TEST_ASSERT_EQUAL_UINT32(T0, r.UNIXtime); // not overwritten by padding
@@ -1647,6 +1682,8 @@ int main(int, char**){
   RUN_TEST(test_repeated_missed_overwrites);
   RUN_TEST(test_foreign_tail_limit);
   RUN_TEST(test_foreign_tail_boundary);
+  RUN_TEST(test_padding_boundary);
+  RUN_TEST(test_padding_eof);
   RUN_TEST(test_stale_read_seek);
   RUN_TEST(test_stale_checkpoint_before_write);
   RUN_TEST(test_stale_cursor_before_preformat);

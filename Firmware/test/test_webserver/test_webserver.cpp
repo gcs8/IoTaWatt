@@ -74,6 +74,9 @@ static std::string b64(const std::string& s){            // standard base64 (as 
 }
 
 void setUp(void){
+  for(auto& count : LogIO::errors) count = 0;
+  LogIO::last = LogIO::None;
+  LogIO::reset();
   RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
@@ -151,6 +154,11 @@ static void test_log_operation_failures(){
   TEST_ASSERT_EQUAL(IotaLog::OK, probe.write(&rec));
   TEST_ASSERT_EQUAL(IotaLog::OUT_OF_RANGE, probe.write(&rec));
   TEST_ASSERT_TRUE(stats()["stats"]["sd_last_failed_op"] == "write");
+  auto size = disk->size;
+  disk->size = 0;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,probe.readSerial(&rec,0));
+  disk->size = size;
+  TEST_ASSERT_TRUE(stats()["stats"]["sd_io_errors"]["read"] == 1);
   disk->failSeek = true;
   TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.readSerial(&rec, 0));
   disk->failSeek = false;
@@ -182,7 +190,8 @@ static void test_log_operation_failures(){
   TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "sync");
   TEST_ASSERT_TRUE(status["stats"]["log_write_errors"].is<uint32_t>());
   TEST_ASSERT_TRUE(status["stats"]["sd_ok"].is<bool>() && status["stats"]["log_failed"].is<bool>());
-  for(auto op : {"open", "seek", "read", "write"}) TEST_ASSERT_TRUE_MESSAGE(counts[op] == 1, op);
+  TEST_ASSERT_TRUE(counts["read"] == 2);
+  for(auto op : {"open", "seek", "write"}) TEST_ASSERT_TRUE_MESSAGE(counts[op] == 1, op);
   TEST_ASSERT_TRUE(counts["sync"] == 2 && counts["rename"] == 0);
   metricsAccess() = MetricsAccess::Open;
   request({}); handleMetrics();
@@ -2887,6 +2896,17 @@ static void test_xfer_admission(){
   Xfer::reply(c,200,body.c_str());
   TEST_ASSERT_TRUE(c.written.find("200 OK") != std::string::npos);
   TEST_ASSERT_TRUE(c.written.find("Content-Length: 287\r\n\r\n" + body) != std::string::npos);
+  TEST_ASSERT_FALSE(c.aborted);
+}
+static void test_xfer_short_reply(){
+  std::string body(287,'x');
+  for(unsigned fail : {2,1}){
+    HostClient shortReply;
+    shortReply.shortAt = fail;
+    Xfer::reply(shortReply,200,body.c_str());
+    TEST_ASSERT_EQUAL(fail,shortReply.writes);
+    TEST_ASSERT_TRUE(shortReply.aborted);
+  }
 }
 static void test_xfer_voltage_returns(){
   startXfer();
@@ -2981,6 +3001,11 @@ static void test_xfer_odd_tail(){
 }
 static void test_xfer_integrations(){
   Xfer::imported = true;
+  for(auto name : {"sub/Net", "sub\\Net"}){
+    String path;
+    TEST_ASSERT_FALSE(integrationPath(path,name));
+    TEST_ASSERT_EQUAL(0,path.length());
+  }
   integrator in; startNet(in);
   auto original = SD.data(netLog);
   auto bytes = original->pages;
@@ -3081,6 +3106,11 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/512/512",zeroSector));
   hostMillis += 5000; // replenish the heavy-request bucket
+  FatFile::failLookup = "integrations";
+  int rc = transfer("POST","/xfer/activate");
+  FatFile::failLookup = nullptr;
+  TEST_ASSERT_EQUAL(409,rc);
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
   SD.mkdir(IMPORT_DIR "/integrations");
   TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
   TEST_ASSERT_TRUE(SD.rmdir(IMPORT_DIR "/integrations"));
@@ -3089,6 +3119,12 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_EQUAL(500,transfer("POST","/xfer/activate"));
   TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
   TEST_ASSERT_TRUE(SD.remove(IMPORT_DIR "/alias"));
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
+  hostMillis += 5000;
+  SD.missOnce = IMPORT_RECEIPT; // sdRemove sees false absence, receipt is still there
+  TEST_ASSERT_EQUAL(500,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_NULL(SD.missOnce);
+  TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
   TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
   cutBytes = 0; // lost power before the selector byte reached the card
   try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
@@ -3132,8 +3168,8 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
-  RUN_TEST(test_log_operation_failures);
   RUN_TEST(test_metrics_slow_reader);
+  RUN_TEST(test_log_operation_failures);
   RUN_TEST(test_metrics_stream_and_access);
   RUN_TEST(test_status_stream_matches_arduinojson);
   RUN_TEST(test_routed_peer_before_setup);
@@ -3241,6 +3277,7 @@ int main(int, char**){
   RUN_TEST(test_xfer_resume);
   RUN_TEST(test_xfer_admission);
   RUN_TEST(test_xfer_partial_progress);
+  RUN_TEST(test_xfer_short_reply);
   RUN_TEST(test_xfer_put_sync);
   RUN_TEST(test_xfer_live_resume);
   RUN_TEST(test_xfer_odd_tail);

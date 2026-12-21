@@ -322,17 +322,19 @@ static void reply(WiFiClient& client, int code, const char* body = "{}\n"){
     PSTR("HTTP/1.1 %d %s\r\n%sConnection: close\r\nCache-Control: no-store\r\n"
          "Content-Type: application/json\r\nContent-Length: %u\r\n\r\n"),
     code,code == 200 ? "OK" : "Error",challenge.c_str(),length);
+  bool sent = false;
   if(n > 0 && size_t(n) < sizeof response){
 #ifdef IOTAWATT_HOST_TEST
-    client.write(response,n);
-    client.write(body,length);
+    sent = client.write(response,n) == size_t(n) && client.write(body,length) == length;
 #else
     auto pcb = WebConnection::pcb(client);
-    if(pcb && (pcb->state == ESTABLISHED || pcb->state == CLOSE_WAIT) &&
+    sent = pcb && (pcb->state == ESTABLISHED || pcb->state == CLOSE_WAIT) &&
        tcp_write(pcb,response,n,TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE) == ERR_OK &&
-       tcp_write(pcb,body,length,TCP_WRITE_FLAG_COPY) == ERR_OK) tcp_output(pcb);
+       tcp_write(pcb,body,length,TCP_WRITE_FLAG_COPY) == ERR_OK && tcp_output(pcb) == ERR_OK;
 #endif
   }
+  // A graceful stop could flush a queued 200 header without its body.
+  if(!sent){ client.abort(); return; }
   // Do not wait for a body or a slow peer's ACK on rejection.
   for(unsigned i=0; i<8 && client.peekAvailable(); ++i) client.peekConsume(client.peekAvailable());
   client.stop(1);

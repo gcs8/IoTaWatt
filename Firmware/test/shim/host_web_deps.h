@@ -74,7 +74,9 @@ struct HostClient {
   int read(uint8_t* b, size_t n) { n = std::min(n, received.size()); memcpy(b, received.data(), n); received.erase(0, n); return (int)n; }
   IPAddress ip = IPAddress(192, 168, 1, 10);       // tests may change the caller
   IPAddress remoteIP() { return ip; }
-  size_t write(const char* b, size_t n) { written.append(b, n); return n; }
+  bool aborted = false;
+  void abort(){ aborted = stopped = true; }
+  size_t write(const char* b, size_t n) { return write((const uint8_t*)b,n); }
   size_t write(const uint8_t* b, size_t n) {
     ++writes;
     auto data = (const char*)b;

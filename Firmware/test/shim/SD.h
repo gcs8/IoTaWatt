@@ -12,15 +12,22 @@ class FatFile : public File {
   uint32_t firstSector() const { return fileSector(); }
   bool isReadOnly() const { return fileReadOnly(); }
   bool isDir() const { return isDirectory(); }
+  static inline const char* failLookup = nullptr;
   uint8_t getError() const { return onCard() ? handle()->error : hostReadFail || lookupError; }
   size_t getName(char* out, size_t size) { return snprintf(out,size,"%s",name()); }
   bool openNext(FatFile* parent) {
+    if(hostReadFail){
+      if(parent->onCard()) parent->handle()->error |= HostHandle::ReadError;
+      else parent->lookupError = true;
+      return false;
+    }
     static_cast<File&>(*this) = parent->openNextFile();
     return bool(*this);
   }
   bool open(FatFile* dir, const char* path, int flags) {
     if (!dir->isDir()) return false;
-    if (hostReadFail) {
+    if (hostReadFail || (failLookup && !strcmp(failLookup,path))) {
+      dir->lookupError = true;
       if (dir->onCard() && *path != '/') dir->handle()->error |= HostHandle::ReadError;
       return false;
     }

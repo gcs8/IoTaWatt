@@ -379,6 +379,9 @@ template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path)
 inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
 // A power cut can strand a probe. Sweep once after publication, never
 // during a private mount. Only the exact, clusterless 8.3 names are ours.
+// Keep one 16 ms budget, not one per entry. A large directory can leave
+// harmless empty files for the next mount. Never restart at the head on
+// every visit or retain a directory cursor across unrelated mutations.
 inline void cleanupProbes(){
   cleanupPending = false;
   SdSlice::Budget budget(16000);
@@ -389,6 +392,7 @@ inline void cleanupProbes(){
   path[sizeof(PROBE_DIR)-1] = '/';
   char* name = path + sizeof(PROBE_DIR);
   while(canWrite() && !SdSlice::over() && entry.openNext(&dir)){
+    // Keep the explicit directory veto even though FAT directories own a cluster.
     bool probe = !entry.isDir() && !entry.isReadOnly() && !entry.fileSize() && !entry.firstSector() &&
                  entry.getName(name,14) == 12 && name[0] == 'I' && name[1] == 'W' &&
                  name[8] == '.' && name[9] == 'T' && name[10] == 'M' && name[11] == 'P';

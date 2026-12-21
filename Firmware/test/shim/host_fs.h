@@ -277,6 +277,7 @@ class SDClass {
   bool lookupFails(const std::string& path) const {
     return !failLookup.empty() && !strcasecmp(path.c_str(), failLookup.c_str());
   }
+  const char* missOnce = nullptr;
   void (*onOpen)() = nullptr;
   File open(const char* path, int mode = FILE_READ) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
@@ -321,6 +322,7 @@ class SDClass {
     return File(it->second, writable, p, h);
   }
   bool exists(const char* path) {
+    if(missOnce && !strcmp(missOnce,path)){ missOnce = nullptr; return false; }
     std::string p = norm(path);
     if (hostCard) return hostCard->exists(p);
     return _files.count(p) || _dirs.count(p);
@@ -381,7 +383,7 @@ class SDClass {
   // test helpers
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
-  void reset() { failLookup.clear(); cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  void reset() { failLookup.clear(); missOnce = nullptr; cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
   // Directory-only slice of the ESP8266SdFat sector model: the last SFN
   // in one 512-byte sector moves to the next sector. The shared cache
   // flushes link-new before unlink-old. A cut discards the dirty cache.

@@ -182,12 +182,19 @@ struct Diff {
   void swapBlank() { mOld = m.replaceCard(); rOld = r.media; r.media = r.blank(); }
   void swapBack() { mOld = m.replaceCard(mOld); r.media.swap(rOld); }
   // Inspect the ejected media directly, bypassing both caches and the shim's byte store.
-  void checkEjected(int i, uint8_t firstHalf, uint8_t secondHalf) {
-    HostSdCard::Sector want;
-    want.fill(secondHalf); std::fill_n(want.begin(), 256, firstHalf);
+  void checkEjected(int i, uint8_t firstHalf, uint8_t rest, unsigned sectors = 1) {
     auto& x = h.at(i);
-    TEST_ASSERT_EQUAL_MEMORY(want.data(), mOld->sectors.at(x.m->firstSector()).data(), want.size());
-    TEST_ASSERT_EQUAL_MEMORY(want.data(), rOld->sectors.at(r.firstSector(x.r)).data(), want.size());
+    // The fixtures fit one cluster. Never silently assume contiguity beyond it.
+    TEST_ASSERT_LESS_OR_EQUAL(m.clusterBytes(),sectors * 512);
+    TEST_ASSERT_EQUAL(sectors * 512,x.m->size());
+    TEST_ASSERT_EQUAL(sectors * 512,r.fileSize(x.r));
+    HostSdCard::Sector want;
+    for(unsigned j=0; j<sectors; ++j){
+      want.fill(rest);
+      if(!j) std::fill_n(want.begin(), 256, firstHalf);
+      TEST_ASSERT_EQUAL_MEMORY(want.data(), mOld->sectors.at(x.m->firstSector()+j).data(), want.size());
+      TEST_ASSERT_EQUAL_MEMORY(want.data(), rOld->sectors.at(r.firstSector(x.r)+j).data(), want.size());
+    }
   }
   void remount() {                               // runtime FatVolume::begin(): open handles survive
     TEST_ASSERT_TRUE(m.remount()); TEST_ASSERT_TRUE(r.remount()); same("remount");
@@ -331,10 +338,10 @@ static void test_cached_foreign_parent_survives_remount(void){
   const char* victim = "/other/iotalog.log";
   const char* log = "/iotawatt/iotalog.log";
   int b = d.sdOpen(victim, true);
-  TEST_ASSERT_EQUAL_UINT(512, d.write(b, 1, 512)); TEST_ASSERT_TRUE(d.close(b));
+  TEST_ASSERT_EQUAL_UINT(1024, d.write(b, 1, 1024)); TEST_ASSERT_TRUE(d.close(b));
   d.swapBlank(); d.remount();
   int a = d.sdOpen(log, true);
-  TEST_ASSERT_EQUAL_UINT(512, d.write(a, 2, 512)); TEST_ASSERT_TRUE(d.close(a));
+  TEST_ASSERT_EQUAL_UINT(1024, d.write(a, 2, 1024)); TEST_ASSERT_TRUE(d.close(a));
   TEST_ASSERT_TRUE(d.exists("/iotawatt"));
   d.swapBack();
   int stale = d.open(log, O_RDWR);
@@ -349,12 +356,12 @@ static void test_cached_foreign_parent_survives_remount(void){
   TEST_ASSERT_TRUE(check >= 0);
   TEST_ASSERT_EQUAL_INT(512, d.read(check, 512));
   d.swapBack();
-  d.checkEjected(check, 91, 1);
+  d.checkEjected(check, 91, 1, 2);
   TEST_ASSERT_EQUAL_UINT(2, d.m.counts.crossVolume);  // data and directory entry
   d.remount();                                   // A still has its original bytes
   int local = d.open(log, O_RDWR);
   TEST_ASSERT_TRUE(local >= 0);
-  d.swapBack(); d.checkEjected(local, 2, 2);
+  d.swapBack(); d.checkEjected(local, 2, 2, 2);
 }
 
 // #66: settings.h must distinguish a missing name from an unreadable parent.
@@ -523,6 +530,7 @@ int main(int, char**){
   RUN_TEST(test_runtime_images);
   RUN_TEST(test_private_expiry);
   RUN_TEST(test_reset_transport);
+  RUN_TEST(test_intermittent_bus);
   RUN_TEST(test_rolling_remount_limit);
   RUN_TEST(test_io_threshold);
   RUN_TEST(test_stuck_and_slow);

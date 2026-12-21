@@ -30,7 +30,28 @@ static void report(){
   log("SD: %s, %s at %u MHz.", cause, replacement ? "replacement" : "same card", unsigned(mhz));
 }
 
+// A marginal bus can pass every mount yet lose CMD10 under load. Count
+// only uninterrupted same-card recoveries, not a pull followed by a later
+// insertion. Three in 15 minutes at one rate trigger one downward step.
+// Apply it at Publish via the driver activation hook, never by remounting
+// again or bypassing the rolling limit. Keep the two previous deadlines.
+static uint64_t older, newer;
+static bool firstAttempt;
+static void checkRate(){
+  const auto now = monotonicMillis();
+  if(!firstAttempt || replacement || recoveryCause != Unresponsive || target == 2){
+    older = newer = 0;
+  } else if(now < older){
+    Boot::rememberRate(++target);
+    older = newer = 0;
+  } else {
+    older = newer;
+    newer = now + 900000;
+  }
+}
+
 static uint32_t failed(){
+  firstAttempt = false;
   SdSlice::polling = false;
   if(phase != Stopped) rejectProbe();
   hasSD = false;
@@ -38,7 +59,7 @@ static uint32_t failed(){
   since = millis();
   // A large config, an unreadable selector or a credential timeout is
   // not evidence of a marginal bus. Never promote a live mount either.
-  if(stage == Reset && SdSlice::answered && target < 2){
+  if(stage == Reset && SdSlice::dataClock && target < 2){
     Boot::rememberRate(++target);
     stage = Reset;
     return 100;
@@ -111,6 +132,7 @@ static uint32_t dispatch(serviceBlock*){
       quiesce(ioFault ? IOErrors : Stalled);
       return 1; // let storageEvents drain the reason and arm DataStall
     }
+    firstAttempt = true;
     target = rateHint;
     // A CID timeout alone cannot distinguish a pulled card from a bus fault.
     since = now;
@@ -186,6 +208,7 @@ static uint32_t dispatch(serviceBlock*){
       break;
     case Publish:
       if(!ready() || failing || SdSlice::over()) return failed();
+      checkRate();
       mounted(target, pgm_read_byte(sdRatesMHz + target));
       LogIO::reset();
       resumed = generation;
