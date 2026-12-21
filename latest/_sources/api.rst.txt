@@ -120,8 +120,38 @@ the next writer-triggered recovery waits at least 30 seconds, then 2, 8 and
 admits at most six mounted candidates per rolling hour of uptime, including
 those later rejected. ``sd_remounts_total`` counts only published runtime
 remounts since boot. The five-minute DataStall restart and cap still
-apply if recovery cannot restore logging. Some stuck cards may need a
-physical power cycle.
+apply to unresponsive cards. Some stuck cards may need a physical power cycle.
+
+``stats.sd_readonly`` and ``steadfast_sd_readonly`` distinguish a card
+that rejected a sector write but still answers an identity check and an
+uncached read. In this state ``sd_ok`` stays true, ``sd_recovery`` is 9
+and ``storage_state`` is 3 (degraded). Replace the card. The meter pauses
+SD writers, including settings changes and transfer, but keeps serving
+the existing logs. Successful read checks every five seconds prevent a
+DataStall restart without claiming a durable record. A read failure sends
+the card back through normal recovery.
+
+Queries and feeds can also use eight recent five-second boundaries in RAM
+for live polling if enough memory is available. Otherwise the meter logs a
+warning once and serves stored data only. Live readings do not advance
+``last_durable_key``. A missing boundary outside that window is not a fresh
+reading. RAM samples and pending energy do not survive a reboot.
+
+While the card stays readable, the meter tries to create an empty file
+named ``/iotawatt/IWxxxxxx.TMP`` at most once every 30 seconds, subject to
+the remount limit and retry delay. It checks the entry on disk and removes
+it before starting a normal remount at the same rate. On a healthy mount
+the meter checks for empty probe files left by an interrupted test and
+removes them.
+
+After recovery on the same card and log pair, Current retries the pending
+record and carries measured energy forward once. It fills up to 70 minutes
+of overdue keys, one per dispatch. Intermediate fills do not reconstruct the load profile.
+Longer gaps skip ahead to the latest boundary.
+
+After a read-only episode, the energy for the outage appears in the first
+minute after recovery. This can look like a spike in History. The energy
+total is correct, but the graph cannot show when you used it during the outage.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
