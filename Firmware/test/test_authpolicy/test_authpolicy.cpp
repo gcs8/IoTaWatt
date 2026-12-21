@@ -306,6 +306,23 @@ static void test_unreadable_record_disappears(){
     TEST_ASSERT_EQUAL_UINT(0, dispatchRetry());
     TEST_ASSERT_EQUAL_STRING("locked", outcome().c_str());
   }
+  // An opened legacy file is evidence even if its next lookup alone
+  // fails. Both slots must still be provably absent (Choice::Migrate).
+  fresh(); legacyFile();
+  SD.data(IOTA_AUTH_PATH)->shortRead = true;
+  TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
+  SD.failLookup = IOTA_AUTH_PATH;
+  Settings::Slots absent(Settings::Auth);
+  TEST_ASSERT_FALSE(absent.ioError);
+  TEST_ASSERT_FALSE(SD.open(IOTA_AUTH_PATH));
+  TEST_ASSERT_FALSE(noLegacyPassword());
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(1000,dispatchRetry());
+  SD.failLookup.clear(); SD.remove(IOTA_AUTH_PATH);
+  hostMillis += 30000;
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("locked",outcome().c_str());
+
   fresh(); legacyFile();
   SD.data(IOTA_AUTH_PATH)->shortRead = true;
   TEST_ASSERT_EQUAL_STRING("locked", boot().c_str());
@@ -748,6 +765,108 @@ static void interruptedSave(int previous, bool keepStale){
   TEST_ASSERT_TRUE(failed);
   if(keepStale) memcpy(hostMirror[0], &AuthMirror::Magic, 4);
 }
+// The retry service must stay observable without logging every poll. Start
+// near wrap, keep using the current mirror, then recover through a new mount.
+static void test_fallback_notices(){
+  setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+  hostMillis = UINT32_MAX - 10000;
+  SD.data(A)->shortRead = true;
+  TEST_ASSERT_EQUAL_STRING("P1",boot().c_str());
+  hostLog.clear();
+  unsigned early = 0, first = 0;
+  for(unsigned i = 0; i < 26; ++i){
+    hostMillis += i == 0 ? 5000 : i == 1 ? 30000 : 300000;
+    TEST_ASSERT_EQUAL_UINT(1000,dispatchRetry());
+    TEST_ASSERT_EQUAL_STRING("P1",outcome().c_str());
+    if(i == 12) early = hostLog.size();
+    if(i == 13) first = hostLog.size();
+  }
+  SD.data(A)->shortRead = false;
+  authRetryAfterMount(true);
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_UINT(0,early);
+  TEST_ASSERT_EQUAL_UINT(1,first);
+  TEST_ASSERT_EQUAL_UINT(2,hostLog.size());
+}
+
+static void test_cardless_stage_recovery(){
+  interruptedSave(0,true);
+  hasSD = false;
+  TEST_ASSERT_EQUAL_STRING("locked",boot().c_str());
+  hostMillis += 5000;
+  TEST_ASSERT_EQUAL_UINT(1000,dispatchRetry());
+  hasSD = true;
+  authChallenge();
+  SdMedia::stage = SdMedia::Credentials;
+  authRetryAfterMount(true);
+  SdMedia::stage = SdMedia::Idle;
+  TEST_ASSERT_NULL(authSessions);
+  TEST_ASSERT_EQUAL_UINT(0,dispatchRetry());
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  TEST_ASSERT_EQUAL(AuthSource::SDCard,authSource);
+  TEST_ASSERT_EQUAL_UINT(3,AuthMirror::Pair().generation());
+  TEST_ASSERT_EQUAL_UINT(1,std::count_if(hostLog.begin(),hostLog.end(),[](const std::string& line){
+    return line.find("original card") != std::string::npos && line.find("USB auth clear") != std::string::npos;
+  }));
+}
+
+static void test_mirror_sync_notice(){
+  putSlot(A,7); putSlot(B,8);
+  hostFlashFailWrite = AuthMirror::B;
+  TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+  hostFlashFailWrite = 0;
+  const std::string notice = "Auth: flash copy synced (gen 2).";
+  TEST_ASSERT_EQUAL_UINT(0,std::count(hostLog.begin(),hostLog.end(),notice));
+  authLoadPwds();
+  TEST_ASSERT_EQUAL_UINT(1,std::count(hostLog.begin(),hostLog.end(),notice));
+  unsigned writes = hostFlashWrites, erases = hostFlashErases;
+  for(int i=0; i<5; ++i){
+    TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+    TEST_ASSERT_TRUE(hostLog.empty());
+  }
+  TEST_ASSERT_EQUAL_UINT(writes,hostFlashWrites);
+  TEST_ASSERT_EQUAL_UINT(erases,hostFlashErases);
+}
+
+// A torn magic can be completed without erasing the verified body. A
+// different or damaged stage must be replaced, even with the same generation.
+static void test_repair_identical_stage(){
+  for(int mode : {0,1,2,3}){
+    fresh(); interruptedSave(0,true);
+    if(mode == 1) hostMirror[1][0] &= uint8_t(AuthMirror::Magic);
+    if(mode == 2) hostMirror[1][20] ^= 1;
+    if(mode == 3){
+      auto other = record(3,payload(2),UINT32_MAX);
+      memcpy(hostMirror[1],other.data(),other.size());
+    }
+    unsigned erases = hostFlashErases;
+    TEST_ASSERT_EQUAL_STRING("P2",boot().c_str());
+    TEST_ASSERT_EQUAL_UINT(mode < 2 ? 1 : 2,hostFlashErases - erases);
+    auto want = record(3,payload(1),AuthMirror::Magic);
+    for(auto& slot : hostMirror) TEST_ASSERT_EQUAL_MEMORY(want.data(),slot,16+payload(1).size());
+    authNoCard();
+    TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
+  }
+  // Change the last chunk *after* inspection. The header still matches,
+  // but committing magic alone would leave a damaged slot. A failed read
+  // of the same chunk must instead leave the stage intact for later.
+  for(bool unreadable : {false,true}){
+    fresh(); setPw(0); TEST_ASSERT_TRUE(authSavePwds());
+    String next((payload(1) + h1(2).c_str()).c_str());
+    TEST_ASSERT_TRUE(AuthMirror::Pair().prepare(next,3));
+    AuthMirror::Pair repair;
+    unsigned erases = hostFlashErases;
+    if(unreadable) hostFlashFailRead = AuthMirror::B + 16 + 64;
+    else hostMirror[1][16+64] ^= 1;
+    bool ok = repair.sync(next,3);
+    hostFlashFailRead = 0;
+    TEST_ASSERT_EQUAL(!unreadable,ok);
+    TEST_ASSERT_EQUAL_UINT(unreadable ? 0 : 2,hostFlashErases - erases);
+    if(unreadable) TEST_ASSERT_TRUE(AuthMirror::Pair().pending());
+  }
+}
+
 static void lateFailure(int previous, bool keepStale){
   interruptedSave(previous,keepStale);
   hostReadFail = true;
@@ -1024,21 +1143,29 @@ static void test_partial_mirror_read_keeps_floor(){
 // Only a completed physical recovery forgets earlier generations.
 static void test_failed_console_clear_keeps_floor(){
   setPw(0); TEST_ASSERT_TRUE(authSavePwds()); setPw(-1);
-  uint32_t g = AuthMirror::Pair().generation();
-  hasSD = false; authSeen = g;
+  auto newer = record(10,payload(1),AuthMirror::Magic);
+  memcpy(hostMirror[0],newer.data(),newer.size()); // B still holds generation 2
+  hasSD = false; authNoCard();
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
   hostFlashFailRead = AuthMirror::A;            // clear() cannot read slot A
   Serial.input = "auth clear\n"; authConsole();
   bool marker = AuthMarker::isSet();
   uint32_t seen = authSeen;
   hostFlashFailRead = 0;
-  hostMillis += 5000;                           // cardless retry reloads the flash copy
+  memset(hostMirror[0],0,sizeof hostMirror[0]); // only the older peer is readable
+  hostMillis += 5000;
   unsigned next = dispatchRetry();
   std::string after = outcome();
+  memcpy(hostMirror[0],newer.data(),newer.size());
+  hostMillis += 30000;
+  unsigned recovered = next ? dispatchRetry() : 0;
   hasSD = true;
   TEST_ASSERT_TRUE(marker);
-  TEST_ASSERT_EQUAL_UINT(g,seen);
-  TEST_ASSERT_EQUAL_UINT(0,next);
-  TEST_ASSERT_EQUAL_STRING("P1",after.c_str());
+  TEST_ASSERT_EQUAL_UINT(10,seen);
+  TEST_ASSERT_EQUAL_UINT(1000,next);
+  TEST_ASSERT_EQUAL_STRING("locked",after.c_str());
+  TEST_ASSERT_EQUAL_UINT(0,recovered);
+  TEST_ASSERT_EQUAL_STRING("P2",outcome().c_str());
 }
 
 static void test_flash_fallback_rechecks_sd(){
@@ -1113,5 +1240,9 @@ int main(int, char**){
   RUN_TEST(test_flash_fallback_rechecks_sd);
   RUN_TEST(test_partial_mirror_read_keeps_floor);
   RUN_TEST(test_failed_console_clear_keeps_floor);
+  RUN_TEST(test_cardless_stage_recovery);
+  RUN_TEST(test_mirror_sync_notice);
+  RUN_TEST(test_repair_identical_stage);
+  RUN_TEST(test_fallback_notices);
   return UNITY_END();
 }

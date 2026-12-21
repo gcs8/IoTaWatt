@@ -272,6 +272,11 @@ class File {
 class SDClass {
  public:
   unsigned opens = 0, directoryScans = 0;
+  // In-memory volume: fail a single directory entry, not sibling lookups.
+  std::string failLookup;
+  bool lookupFails(const std::string& path) const {
+    return !failLookup.empty() && !strcasecmp(path.c_str(), failLookup.c_str());
+  }
   void (*onOpen)() = nullptr;
   File open(const char* path, int mode = FILE_READ) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
@@ -279,6 +284,7 @@ class SDClass {
     // SDFS "r" / "a+" (SDFS.h:234-253): O_RDONLY, or O_RDWR | O_CREAT | O_AT_END.
     if (hostCard) return openCard(path, mode == FILE_WRITE ? HOST_O_RDWR | HOST_O_CREAT | HOST_O_AT_END : HOST_O_RDONLY, true);
     std::string p = norm(path);
+    if (lookupFails(p)) return File();
     if (isDir(p)) return mode == FILE_WRITE ? File() : File::directory(p);
     auto it = _files.find(p);
     if (mode == FILE_WRITE && it != _files.end() && it->second->readOnly) return File();
@@ -375,7 +381,7 @@ class SDClass {
   // test helpers
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
-  void reset() { cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  void reset() { failLookup.clear(); cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
   // Directory-only slice of the ESP8266SdFat sector model: the last SFN
   // in one 512-byte sector moves to the next sector. The shared cache
   // flushes link-new before unlink-old. A cut discards the dirty cache.

@@ -26,7 +26,7 @@ inline Header header(const String& text, uint32_t generation){
 
 class Pair {
   Header slots[2]{};
-  bool error = false;
+  bool error = false, updated = false;
   uint32_t staged = 0;
 
   // Never rank a generation before verifying both the header and payload.
@@ -53,6 +53,24 @@ class Pair {
   bool matches(int i, const Header& h) const {
     return slots[i].generation == h.generation && slots[i].crc == h.crc && slots[i].length == h.length;
   }
+  // A verified stage may have erased or torn magic. Check the specific
+  // sector again against the entire SD record, not just its generation or
+  // CRC. A read error must stop repair, not authorize an erase.
+  bool reusable(int i, const String& text, const Header& h){
+    if(!staged || staged != h.generation || slots[i].generation) return false;
+    const uint32_t at = address(i);
+    Header found;
+    if(!ESP.flashRead(at, &found.magic, sizeof found)){ error = true; return false; }
+    if(found.magic == Magic || (found.magic & Magic) != Magic ||
+       found.generation != h.generation || found.length != h.length || found.crc != h.crc) return false;
+    uint32_t words[16];
+    for(size_t n, off = 0; off < h.length; off += n){
+      n = MIN(sizeof words, h.length - off);
+      if(!ESP.flashRead(at + sizeof h + off, words, (n+3)&~3u)){ error = true; return false; }
+      if(memcmp(words, text.c_str()+off, n)) return false;
+    }
+    return true;
+  }
   bool stage(int i, const String& text, const Header& h){
     const uint32_t at = address(i);
     if(error || !h.generation || !h.length || h.length > Settings::AuthMax ||
@@ -74,6 +92,7 @@ class Pair {
 public:
   Pair(){ for(int i : {0,1}) slots[i] = inspect(i); }
   bool readError() const { return error; }
+  bool changed() const { return updated; }
   bool pending() const { return staged > generation(); }
   uint32_t stagedGeneration() const { return staged; }
   int newest() const { return slots[1].generation > slots[0].generation ? 1 : 0; }
@@ -90,6 +109,7 @@ public:
   // flip must not restore a revoked token, old password or open mode.
   bool prepare(const String& text, uint32_t gen){ return stage(1-newest(),text,header(text,gen)); }
   bool sync(const String& text, uint32_t gen, bool prepared = false){
+    updated = false;
     if(error) return false;
     Header h = header(text,gen);
     int keep = newest();
@@ -102,7 +122,7 @@ public:
     }
     for(int i : {1-keep,keep}){
       if(!prepared && matches(i,h)) continue;
-      if((!prepared && !stage(i,text,h)) || !commit(i,h)){
+      if((!prepared && !reusable(i,text,h) && !stage(i,text,h)) || !commit(i,h)){
         // SD is durable. Retire the stale copy even if the new magic
         // failed or refreshing the second sector stopped before erase.
         // Never erase here, or invalidate a successfully updated peer.
@@ -112,6 +132,7 @@ public:
         }
         return false;
       }
+      updated = true;
       prepared = false;
     }
     return true;

@@ -12,7 +12,7 @@
 
 static bool authUnavailable = false;
 enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable,
-                          authNoSD, authFlashUnreadable, authFlashFallback };
+                          authNoSD, authFlashUnreadable, authFlashFallback, authPending };
 static authLoad authLogged = authLoaded;
 // The newest committed generation verified since boot. A retry that can
 // no longer read that record must not install an older one instead.
@@ -21,7 +21,7 @@ static bool sdUnreadable(){
   return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
 }
 static bool authRetrying(){
-  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback;
+  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback || authLogged == authPending;
 }
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
@@ -602,6 +602,7 @@ static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t
   authMarkConfigured();
   authSeen = MAX(authSeen, gen);
   if(!mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
+  else if(mirror.changed()) log("Auth: flash copy synced (gen %u).", unsigned(gen));
 }
 
 // A periodic probe is not a boot. Keep the working flash copy while it is
@@ -684,6 +685,7 @@ static authLoad readPasswords(bool card){
       log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
     return card ? authFlashFallback : authLoaded;
   }
+  if(!card && mirror.pending()) return authPending;
   return locked(result);
 }
 
@@ -752,11 +754,23 @@ static void loadPasswords(bool card){
     authRealm = nullptr;
     if(retry) wifiRefreshName();
   }
-  if(result == authLogged) return;
+  // Report persistent failures without logging the short retries or
+  // every five-minute poll. Use unsigned elapsed time across millis wrap.
+  static uint32_t lastNotice;
+  if(result == authLogged){
+    if(retry && uint32_t(millis() - lastNotice) >= 3600000u){
+      lastNotice = millis();
+      if(authUnavailable) log("Auth: credential recheck failed, still locked. Retrying.");
+      else log("Auth: SD recheck failed, still using flash. Retrying.");
+    }
+    return;
+  }
   authLogged = result;
   if(authRetrying()){
+    if(!retry) lastNotice = millis();
     scheduleAuthRetry();
-    if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
+    if(result == authPending) log("Auth: pending save, access locked. Reinsert original card or use USB auth clear to reset.");
+    else if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
     else if(authUnavailable && !retry) log("Auth: credentials unreadable, access locked. Retrying.");
   }
   if(result == authNoSD) log("Auth: no SD card and no readable flash credentials, access locked.");
