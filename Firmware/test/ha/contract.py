@@ -3,7 +3,7 @@
 from base64 import urlsafe_b64encode
 from collections import defaultdict, deque
 from datetime import UTC, datetime
-from hashlib import sha256
+from hashlib import md5, sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
@@ -20,11 +20,32 @@ from iotawattpy import Connection, Iotawatt
 
 class CaptureServer(HTTPServer):
     def __init__(self, path):
+        self.pending = {}
         self.rows = defaultdict(deque)
         for line in path.read_text().splitlines():
             row = json.loads(line)
             self.rows[row["url"]].append(row)
         super().__init__(("127.0.0.1", 0), Replay)
+
+
+def valid_retry(header, path, challenge):
+    # HTTPX signs the wire URI, not the decoded fixture lookup key.
+    scheme, _, fields = header.partition(" ")
+    auth = parse_keqv_list(parse_http_list(fields))
+    params = parse_keqv_list(parse_http_list(challenge.removeprefix("Digest ")))
+    if (scheme != "Digest" or auth.get("uri") != path or auth.get("username") != "admin"
+            or auth.get("nc") != "00000001" or not auth.get("cnonce")
+            or params.get("qop") != "auth" or not params.get("nonce")
+            or any(auth.get(k) != params[k] for k in ("nonce", "realm", "qop"))):
+        return False
+
+    def digest(text):
+        return md5(text.encode()).hexdigest()
+
+    ha1 = digest(f"admin:{params['realm']}:fixture")
+    ha2 = digest(f"GET:{path}")
+    expected = digest(f"{ha1}:{params['nonce']}:{auth['nc']}:{auth['cnonce']}:auth:{ha2}")
+    return auth.get("response") == expected
 
 
 class Replay(BaseHTTPRequestHandler):
@@ -37,19 +58,16 @@ class Replay(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         row = rows[0]
-        if row["status"] == 401 and "Authorization" in self.headers:
-            # 0.3.0 starts a fresh Digest exchange per request. Verify that
-            # httpx used this route's challenge, not just any auth header.
-            scheme, _, fields = self.headers["Authorization"].partition(" ")
-            auth = parse_keqv_list(parse_http_list(fields))
-            challenge = parse_keqv_list(parse_http_list(row["challenge"].removeprefix("Digest ")))
-            if (scheme != "Digest" or auth.get("uri") != self.path or
-                    any(auth.get(k) != challenge[k] for k in ("nonce", "realm", "qop"))):
-                self.send_error(403)
-                return
-            row = rows[1]
-        elif row["status"] == 200 and len(rows) > 1:
-            rows.popleft()  # the next poll sees the next device clock
+        header = self.headers.get("Authorization", "")
+        if row["status"] == 401 and not header:
+            self.server.pending[self.path] = row["challenge"]
+        elif (row["status"] == 200 and self.path in self.server.pending
+              and valid_retry(header, self.path, self.server.pending[self.path])):
+            del self.server.pending[self.path]
+        else:
+            self.send_error(403)
+            return
+        rows.popleft()  # consume each challenge and success once, including the last poll
         self.send_response(row["status"])
         self.send_header("Content-Type", row["type"])
         if row["challenge"]:
@@ -79,6 +97,12 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.status_code for r in reply.history], [401])
         self.assertEqual(reply.json(), {"stats": {"pressure_degraded": 1}})
 
+    async def test_wrong_digest(self):
+        reply = await Connection(self.http, self.host).get(
+            f"http://{self.host}/query?show=series", "admin", "wrong-fixture")
+        self.assertEqual([r.status_code for r in reply.history], [401])
+        self.assertEqual(reply.status_code, 403)
+
     async def test_midnight(self):
         # The library exposes config only via its general Digest transport.
         config = await Connection(self.http, self.host).get(
@@ -90,6 +114,12 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         hub = Iotawatt("fixture", self.host, self.http, "admin", "fixture",
                        integratedInterval="d", includeLifetimeSensors=True)
         self.assertTrue(await hub.connect())
+        exchanges = defaultdict(list)
+
+        async def record(reply):
+            exchanges[str(reply.url)].append(reply.status_code)
+
+        self.http.event_hooks["response"].append(record)
         for now, daily, lifetime, interval, since in (
             ("2026-11-22T23:59:30", 595, 595, 5, "2026-11-22T23:59:00"),
             ("2026-11-23T00:00:30", 5, 605, 10, "2026-11-22T23:59:30"),
@@ -97,6 +127,12 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             with patch("iotawattpy.iotawatt.datetime") as clock:
                 clock.now.return_value = datetime.fromisoformat(now).replace(tzinfo=UTC)
                 await hub.update()
+            # Discovery and every query start a new Digest exchange on each poll.
+            self.assertIn(f"http://{self.host}/status?inputs=yes&outputs=yes", exchanges)
+            self.assertIn(f"http://{self.host}/query?show=series", exchanges)
+            for url, codes in exchanges.items():
+                self.assertEqual(codes, [401, 200], url)
+            exchanges.clear()
             # A constant 600 W load and a doubled output. Only the daily
             # accumulator resets; the last interval spans midnight.
             expected = {"input_0": ("Input_Volts", "Volts", 120, None, False, False)}
