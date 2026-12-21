@@ -22,7 +22,7 @@ struct Geometry { uint32_t reserved, fatSectors, clusters, sectorsPerCluster; };
 
 class Card {
  public:
-  explicit Card(Geometry g);                     // formats a blank FAT32 volume and mounts it (part 0)
+  explicit Card(Geometry g);                     // formats a blank FAT32 volume; call remount() before use
   ~Card();
   Card(const Card&) = delete;
   Card& operator=(const Card&) = delete;
@@ -45,6 +45,8 @@ class Card {
 
   // FatFile handles: open returns a slot, or -1
   int open(const char* path, int oflag);
+  int openAt(int parent, const char* path, int oflag);
+  uint8_t getError(int h);
   int sdOpen(const char* path, bool write);      // SDFSImpl::open (SDFS.cpp:42-75) for "r" / "a+"
   size_t write(int h, const void* buf, size_t n);
   int read(int h, void* buf, size_t n);
