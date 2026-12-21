@@ -209,8 +209,31 @@ on a successful late mount and false if the meter stops using the card.
 Only in that stopped state does status include <code class="docutils literal notranslate"><span class="pre">stats.sd_quiesced:</span> <span class="pre">true</span></code>.
 A different card ID stops access immediately. An unanswered ID command
 (CMD10) fails the I/O but preserves pending writes. Failed checks spanning
-30 seconds without a successful check stop access until restart.
-The meter aborts an unfinished metrics stream after 15 seconds.</p>
+30 seconds without a successful check stop access and trigger a remount.
+A gap of 30 seconds or more between failures starts a new streak. Three
+consecutive failures of one log operation in separate retry intervals
+also trigger recovery, except for reads and seeks. A stalled pending write
+has its own 30-second watch. If a remount produces no durable Current record,
+the next writer-triggered recovery waits at least 30 seconds, then 2, 8 and
+30 minutes. The mounted card remains available during this delay. Recovery
+admits at most six mounted candidates per rolling hour of uptime, including
+those later rejected. <code class="docutils literal notranslate"><span class="pre">sd_remounts_total</span></code> counts only published runtime
+remounts since boot. The five-minute DataStall restart and cap still
+apply if recovery cannot restore logging. Some stuck cards may need a
+physical power cycle.</p>
+<p><code class="docutils literal notranslate"><span class="pre">stats.sd_mhz</span></code> and <code class="docutils literal notranslate"><span class="pre">steadfast_sd_mhz</span></code> report the requested SPI setting
+(25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
+remembers the reduced rate. Mount failures and sustained CID timeouts can
+lower the rate; ordinary log errors cannot. Only a cold boot starts over at
+25 MHz. <code class="docutils literal notranslate"><span class="pre">sd_cid_failures_total</span></code> counts unanswered CID
+checks since boot, including mount failures. <code class="docutils literal notranslate"><span class="pre">sd_recovery</span></code> is 0 ready,
+1 resetting, 2 checking the transfer selector, 3 inspecting the card,
+4 refreshing credentials, 5 loading configuration, 6 publishing, 7 waiting
+to retry, 8 absent or 9 suspect. These fields have the <code class="docutils literal notranslate"><span class="pre">stats.</span></code> JSON and
+<code class="docutils literal notranslate"><span class="pre">steadfast_</span></code> metric prefixes. A remount publishes only after checking
+credentials. Only the same CID and selected log pair may resume a pending
+snapshot. A new card uses the normal startup configuration and log baselines.</p>
+<p>The meter aborts an unfinished metrics stream after 15 seconds.</p>
 <p>All families start with <code class="docutils literal notranslate"><span class="pre">steadfast_</span></code>. HELP and TYPE describe each reading.
 <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> matches <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code>: 0 means neither
 restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
