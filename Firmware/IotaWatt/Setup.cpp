@@ -171,10 +171,11 @@ declare_uploaders();
  //*************************************** Start the web server ****************************
 
   server.onNotFound(handleRequest);
+  // Core 3.1.2 already collects Authorization and If-None-Match (ETAG_HEADER).
   server.collectHeaders(
     F("X-configSHA256"),
     F("Origin"),                        // setup form must originate on the hotspot
-    F("Accept-Encoding"),               // embedded web UI: gzip or not (webServer.cpp)
+    F("Accept-Encoding"),               // embedded and SD assets (webServer.cpp)
     F("X-IotaWatt-Request"),            // a page confirms a change (S28, webServer.cpp)
     F("Sec-Fetch-Site"),                // where a browser request comes from (S28)
     F("X-IotaWatt-Update")              // local updates (webServer.cpp)

@@ -1809,6 +1809,103 @@ static const HostResponse& getPath(const char* uri, std::initializer_list<std::p
   TEST_ASSERT_FALSE(server.responses.empty()); return server.responses.back();
 }
 
+static int staticGet(const char* uri, const char* encoding = "", const std::string& match = ""){
+  request({}); server._uri = uri; webGuard = WebGuard();
+  if(*encoding) server.reqHeaders["Accept-Encoding"] = encoding;
+  if(!match.empty()) server.reqHeaders["If-None-Match"] = match;
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  return server.responses.front().code;
+}
+
+static void test_theme_read_boundary(){
+  SD.reset(); SD.create("/themes/x/index.htm")->size = 1;
+  hostAdminResult = false;
+  int folder = staticGet("/themes/x"), mixed = staticGet("/THEMES/x/");
+  int traversal = staticGet("/themes/x/../iotawatt/auth.txt");
+  int backup = staticGet("/backup/config.txt"), other = staticGet("/themes-old/x/index.htm");
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(200, folder);
+  TEST_ASSERT_EQUAL_INT(200, mixed);
+  TEST_ASSERT_EQUAL_INT(400, traversal);
+  TEST_ASSERT_EQUAL_INT(401, backup);
+  TEST_ASSERT_EQUAL_INT(401, other);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/edit", HTTP_POST));
+}
+
+static void test_theme_representation(){
+  SD.reset();
+  const char* url = "/themes/x/app-3f9a1c2e.mjs";
+  auto gz = SD.create("/themes/x/app-3f9a1c2e.mjs.gz");
+  gz->writeAt(0, (const uint8_t*)"stored", 6); gz->size = 6;
+  for(auto encoding : {"", "notgzip", "br, gzip;q=0.00, deflate"}){
+    TEST_ASSERT_EQUAL_INT(406, staticGet(url, encoding));
+    TEST_ASSERT_EQUAL_STRING("gzip required", server.responses.back().body.c_str());
+    TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  }
+  SD.create(url)->size = 3;
+  TEST_ASSERT_EQUAL_INT(200, staticGet(url, "br, GZip;q=0.5"));
+  TEST_ASSERT_EQUAL_STRING("text/javascript", server.responses.back().type.c_str());
+  TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
+  TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
+  TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  TEST_ASSERT_EQUAL_STRING("public, max-age=31536000, immutable", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy"));
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_FALSE(tag.empty());
+  TEST_ASSERT_EQUAL_INT(200, staticGet(url, "gzip;q=0", tag));
+  TEST_ASSERT_EQUAL_UINT(3, server.content.size());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding"));
+  TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/app-3f9a1c2e.mjs.gz", "gzip"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding")); // installer verifies stored bytes
+  TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
+}
+
+static void test_theme_document_revalidation(){
+  SD.reset(); auto f = SD.create("/themes/x/index.htm.gz"); f->size = 9;
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip"));
+  TEST_ASSERT_EQUAL_STRING("text/html", server.responses.back().type.c_str());
+  TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  auto csp = server.sentHeaders["Content-Security-Policy"];
+  TEST_ASSERT_EQUAL_STRING("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+      "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; frame-ancestors 'none'; "
+      "base-uri 'self'; form-action 'self'", csp.c_str());
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_TRUE(tag.rfind("W/\"9-", 0) == 0);
+  unsigned reads = f->reads;
+  TEST_ASSERT_EQUAL_INT(304, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.back().body.empty());
+  TEST_ASSERT_EQUAL_UINT(reads, f->reads);
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] == tag && server.sentHeaders["Content-Security-Policy"] == csp);
+  ++f->modified;
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
+  SD.create("/themes/x/index.htm.gz")->size = 9; // same size and time as initial file, new cluster
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
+}
+
+static void test_theme_types_and_flash_validator(){
+  SD.reset();
+  for(auto pair : {std::pair{"theme.json", "application/json"}, {"icon.svg", "image/svg+xml"},
+                   {"a.woff2", "font/woff2"}, {"a.webp", "image/webp"}, {"a.txt", "text/plain; charset=utf-8"},
+                   {"app.webmanifest", "application/manifest+json"}, {"app-deadbee.js", "application/javascript"}}){
+    auto path = std::string("/themes/x/") + pair.first;
+    SD.create(path.c_str())->size = 1;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path.c_str(), "gzip"));
+    TEST_ASSERT_EQUAL_STRING(pair.second, server.responses.back().type.c_str());
+    TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  }
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/", "gzip"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy")); // classic still uses inline scripts
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_EQUAL_STRING("\"" WEBUI_ID "-0\"", tag.c_str());
+  TEST_ASSERT_EQUAL_INT(304, staticGet("/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.responses.back().body.empty());
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/edit", "gzip", tag));
+}
+
 // Default: the embedded copy is served (gzip), whether or not the SD card has one.
 static void test_webui_served_embedded(void){
   SD.reset(); webuiFromSD = false;
@@ -3058,6 +3155,10 @@ int main(int, char**){
   RUN_TEST(test_guard_in_handleRequest);
   RUN_TEST(test_webui_embedded_matches_sources);
   RUN_TEST(test_webui_find);
+  RUN_TEST(test_theme_read_boundary);
+  RUN_TEST(test_theme_representation);
+  RUN_TEST(test_theme_document_revalidation);
+  RUN_TEST(test_theme_types_and_flash_validator);
   RUN_TEST(test_webui_served_embedded);
   RUN_TEST(test_webui_without_gzip);
   RUN_TEST(test_webui_sd_override);

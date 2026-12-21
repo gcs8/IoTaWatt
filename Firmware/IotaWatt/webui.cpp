@@ -31,7 +31,11 @@ bool webuiServe(const char* path, const char* dataType){
   webuiFile entry;
   memcpy_P(&entry, file, sizeof entry);
   server.sendHeader(F("Content-Encoding"), F("gzip"));
+  server.sendHeader(F("Vary"), F("Accept-Encoding"));
   server.sendHeader(F("Cache-Control"), F("no-cache"));
+  char tag[sizeof(WEBUI_ID) + 8];
+  snprintf_P(tag, sizeof tag, PSTR("\"" WEBUI_ID "-%u\""), unsigned(file - webuiFiles));
+  if(webNotModified(tag, dataType, entry.gzLen)) return true;
   server.send_P(200, dataType, (PGM_P)entry.gz, entry.gzLen);
   return true;
 }
