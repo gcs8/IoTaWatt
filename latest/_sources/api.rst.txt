@@ -117,6 +117,13 @@ unused continuation stack. Check ``steadfast_log_failed``,
 ``steadfast_log_pending`` and ``steadfast_log_age_seconds`` for faults after
 mount. Age is NaN before the first write. The JSON key on ``/status`` remains
 ``log_age_s``.
+
+``steadfast_sd_io_errors_total{operation="sync"}`` counts failed log syncs.
+The meter exports a counter for each operation listed under ``stats`` below,
+including zeroes. ``steadfast_sd_last_failed_op`` is a gauge with one sample
+of value 1. Its ``operation`` label names the last failure or ``none``.
+Neither a successful operation nor a scrape clears these diagnostics.
+
 ``datalog_*`` distinguishes Current and History. ``input_power_watts`` and
 ``input_voltage_volts`` use the latest status window, by channel and name.
 Each non-ASCII byte in an input name becomes ``?`` on this endpoint only.
@@ -166,6 +173,17 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   milliseconds since boot. ``sampling_duty``
   is the fraction of uptime spent sampling, including unsuccessful attempts.
   Scraping ``/metrics`` does not reset either status value.
+
+  ``sd_io_errors`` is an object of integer counters for ``open`` (including
+  directory creation and cluster size checks), ``seek``, ``read``, ``write``,
+  ``sync``, ``close`` and ``rename``. ``sd_last_failed_op`` is the most recent
+  of these names, or the string ``none`` before the first failure. Both cover
+  Current, History, integration logs and the Current format receipt, not
+  every file on the card. Counters start at zero on boot and stop at
+  4,294,967,295. Each failed attempt counts, including retries, short reads
+  and short writes. A missing optional receipt, a rejected key or an invalid
+  record alone does not count. ``log_write_errors`` still counts failed
+  Current write requests, which can fail during a seek, read or sync too.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes

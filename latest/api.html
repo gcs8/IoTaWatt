@@ -214,8 +214,13 @@ current source. <code class="docutils literal notranslate"><span class="pre">min
 unused continuation stack. Check <code class="docutils literal notranslate"><span class="pre">steadfast_log_failed</span></code>,
 <code class="docutils literal notranslate"><span class="pre">steadfast_log_pending</span></code> and <code class="docutils literal notranslate"><span class="pre">steadfast_log_age_seconds</span></code> for faults after
 mount. Age is NaN before the first write. The JSON key on <code class="docutils literal notranslate"><span class="pre">/status</span></code> remains
-<code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>.
-<code class="docutils literal notranslate"><span class="pre">datalog_*</span></code> distinguishes Current and History. <code class="docutils literal notranslate"><span class="pre">input_power_watts</span></code> and
+<code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">steadfast_sd_io_errors_total{operation=&quot;sync&quot;}</span></code> counts failed log syncs.
+The meter exports a counter for each operation listed under <code class="docutils literal notranslate"><span class="pre">stats</span></code> below,
+including zeroes. <code class="docutils literal notranslate"><span class="pre">steadfast_sd_last_failed_op</span></code> is a gauge with one sample
+of value 1. Its <code class="docutils literal notranslate"><span class="pre">operation</span></code> label names the last failure or <code class="docutils literal notranslate"><span class="pre">none</span></code>.
+Neither a successful operation nor a scrape clears these diagnostics.</p>
+<p><code class="docutils literal notranslate"><span class="pre">datalog_*</span></code> distinguishes Current and History. <code class="docutils literal notranslate"><span class="pre">input_power_watts</span></code> and
 <code class="docutils literal notranslate"><span class="pre">input_voltage_volts</span></code> use the latest status window, by channel and name.
 Each non-ASCII byte in an input name becomes <code class="docutils literal notranslate"><span class="pre">?</span></code> on this endpoint only.
 Scripted outputs require evaluation and are not scraped. <code class="docutils literal notranslate"><span class="pre">sample_rate_hertz</span></code>
@@ -239,7 +244,7 @@ over the last five minutes, use:</p>
 <p>Streamed in 256-byte chunks. Include one or more query parameters to request
 sections (for example <code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code> or
 <code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code>):</p>
-<ul class="simple">
+<ul>
 <li><p><code class="docutils literal notranslate"><span class="pre">stats</span></code>. Firmware <code class="docutils literal notranslate"><span class="pre">version</span></code> (<code class="docutils literal notranslate"><span class="pre">26_12_00</span></code> for the first release), <code class="docutils literal notranslate"><span class="pre">build</span></code> (git
 commit hash), <code class="docutils literal notranslate"><span class="pre">product</span></code> (<code class="docutils literal notranslate"><span class="pre">Steadfast</span></code>),
 <code class="docutils literal notranslate"><span class="pre">starttime</span></code>, <code class="docutils literal notranslate"><span class="pre">currenttime</span></code>, <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap bytes),
@@ -258,7 +263,18 @@ trust fields (<code class="docutils literal notranslate"><span class="pre">updat
 <code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code> is the longest interval between loop entries in
 milliseconds since boot. <code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>
 is the fraction of uptime spent sampling, including unsuccessful attempts.
-Scraping <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> does not reset either status value.</p></li>
+Scraping <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> does not reset either status value.</p>
+<p><code class="docutils literal notranslate"><span class="pre">sd_io_errors</span></code> is an object of integer counters for <code class="docutils literal notranslate"><span class="pre">open</span></code> (including
+directory creation and cluster size checks), <code class="docutils literal notranslate"><span class="pre">seek</span></code>, <code class="docutils literal notranslate"><span class="pre">read</span></code>, <code class="docutils literal notranslate"><span class="pre">write</span></code>,
+<code class="docutils literal notranslate"><span class="pre">sync</span></code>, <code class="docutils literal notranslate"><span class="pre">close</span></code> and <code class="docutils literal notranslate"><span class="pre">rename</span></code>. <code class="docutils literal notranslate"><span class="pre">sd_last_failed_op</span></code> is the most recent
+of these names, or the string <code class="docutils literal notranslate"><span class="pre">none</span></code> before the first failure. Both cover
+Current, History, integration logs and the Current format receipt, not
+every file on the card. Counters start at zero on boot and stop at
+4,294,967,295. Each failed attempt counts, including retries, short reads
+and short writes. A missing optional receipt, a rejected key or an invalid
+record alone does not count. <code class="docutils literal notranslate"><span class="pre">log_write_errors</span></code> still counts failed
+Current write requests, which can fail during a seek, read or sync too.</p>
+</li>
 <li><p><code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Array of active inputs in channel order. Includes <code class="docutils literal notranslate"><span class="pre">channel</span></code>
 plus voltage fields (<code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>) or power fields (<code class="docutils literal notranslate"><span class="pre">Watts</span></code>
 string, <code class="docutils literal notranslate"><span class="pre">Pf</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>, <code class="docutils literal notranslate"><span class="pre">lastphase</span></code>, optional <code class="docutils literal notranslate"><span class="pre">reversed</span></code>). Includes
