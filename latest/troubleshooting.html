@@ -211,9 +211,19 @@ bytes or a largest free block below 2,048 bytes must persist for 30 seconds
 (restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
 the unit can instead restart after a data log write to restore update headroom
 (tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
-wait for a failed sync, for up to 60 seconds while pressure persists. Other
-planned restarts proceed even if the last record cannot be saved. Watchdog
-and supervisor resets never access the card.</p>
+wait after a failed sync. While pressure persists, they retry no sooner
+than five seconds after the previous failure. The first failure starts a
+60-second grace period. At expiry the next check restarts without another
+card wait. A pending update-headroom restart needs no further log write.
+The last unsynced record can be lost. Other planned restarts proceed after
+one attempt. Watchdog and supervisor resets never access the card.</p>
+<p>One good observation for that cause or a sampling gap over ten seconds
+cancels both the pressure interval and the pending restart. For example,
+85 seconds of low heap followed by one good sample will not restart a unit
+whose card keeps failing. A fresh episode must qualify again, even if the
+web server is still refusing requests. The sync deferral warning goes to
+serial and configured remote logging at most once per ten minutes, not to
+the failing card.</p>
 <p>After a restart, the same policy requires ten minutes of healthy dispatch and
 logging plus continuous recovery above its floor (ten minutes for heap,
 30 minutes for update headroom). Three restarts for either cause disable that
@@ -304,10 +314,16 @@ or returning corrupted data:</p>
 <code class="docutils literal notranslate"><span class="pre">/status</span></code> (without <code class="docutils literal notranslate"><span class="pre">stats</span></code>) and <code class="docutils literal notranslate"><span class="pre">/query</span></code> require at least a 2,048 B
 largest free block. Heavy routes (<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>, directory
 listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-block. Admission reopens after 3 seconds above those thresholds. If either
-restart cap is reached, bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> and <code class="docutils literal notranslate"><span class="pre">/status?stats=yes</span></code> still
-return just <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code> during memory refusal. Login and
-rate limits still apply.</p></li>
+block. Admission reopens after 3 seconds above those thresholds.</p></li>
+<li><p><strong>Pressure diagnostics.</strong> During memory refusal, station GETs of bare
+<code class="docutils literal notranslate"><span class="pre">/status</span></code> or <code class="docutils literal notranslate"><span class="pre">/status?stats=yes</span></code> need at least 4,096 B free heap and
+a 1,024 B contiguous block for the login challenge and headers. Below
+either floor they get 503 instead of a challenge. With enough room, the
+normal login applies regardless of restart counts. An authorized caller
+gets 503 unless a restart cap has been reached. In that case the reply
+contains only <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code> and the rate limit still
+applies. Normal admission always returns full status for the sections
+requested, even on a capped unit.</p></li>
 <li><p><strong>Per-client rate limit.</strong> Each caller IP gets a burst of 10 heavy requests,
 refilling 1 per 400 ms (401 Digest challenges do not consume tokens).</p></li>
 <li><p><strong>Safe mode or unreadable log bounds.</strong> <code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code> return 503
