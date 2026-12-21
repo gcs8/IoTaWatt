@@ -175,6 +175,7 @@ declare_uploaders();
   server.collectHeaders(
     F("X-configSHA256"),
     F("Origin"),                        // setup form must originate on the hotspot
+    F("Cookie"),                        // sf_theme is a preference, never a credential
     F("Accept-Encoding"),               // embedded and SD assets (webServer.cpp)
     F("X-IotaWatt-Request"),            // a page confirms a change (S28, webServer.cpp)
     F("Sec-Fetch-Site"),                // where a browser request comes from (S28)

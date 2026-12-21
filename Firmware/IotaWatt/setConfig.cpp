@@ -5,6 +5,7 @@
 #include "uploaders/Uploader_Registry.h"
 #endif
 #include "configFile.h"
+#include "theme.h"
 
 bool configDevice(const char*);
 bool configDST(const char* JsonStr);
@@ -375,6 +376,12 @@ bool configDevice(const char* JsonStr){
     timeSynchInterval = interval ? constrain(interval, 300, 86400) : 3600;
   }
   webuiFromSD = jBool(device[F("sdwebui")]);                                 // web UI files from SD instead of embedded (webui.h)
+  Theme::device[0] = 0; // config reload or removal must not retain the old theme
+  if(device[F("theme")].is<JsonVariant>()){
+    JsonString id = device[F("theme")].as<JsonString>();
+    if(Theme::valid(id.c_str(), id.size())) memcpy(Theme::device, id.c_str(), id.size() + 1);
+    else log("device: invalid theme ignored");
+  }
   wifiRoam = jBool(device[F("roam")]);                     // opt-in (wifiRoam.h)
 
         // Time servers: blank or missing = automatic (DHCP option 42, then the defaults).

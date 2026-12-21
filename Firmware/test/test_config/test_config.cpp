@@ -258,6 +258,21 @@ static void test_sdwebui_setting(void){
   }
 }
 
+static void test_device_theme_reload(){
+  for(auto value : {R"("a-123456789012345678901")", R"("a-1234567890123456789012")",
+                    R"("board\u0000x")", R"("../a")", R"("recovery")", "false", "null", ""}){
+    setUp(); strcpy(Theme::device, "old");
+    std::string key = *value ? std::string("\"theme\":") + value : "";
+    putFile("/config.txt", ("{\"device\":{" + key + "}}").c_str());
+    TEST_ASSERT_TRUE(activate(Legacy, false, false));
+    bool valid = !strcmp(value, R"("a-123456789012345678901")");
+    TEST_ASSERT_EQUAL_STRING(valid ? "a-123456789012345678901" : "", Theme::device);
+    int warnings = 0;
+    for(auto& l : hostLog) if(l.find("invalid theme") != std::string::npos) ++warnings;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(!valid && *value, warnings, value);
+  }
+}
+
 // Roaming is opt-in, including after a config reload.
 static void test_roam_setting(void){
   struct { const char* device; bool expect; } cases[] = {
@@ -885,6 +900,7 @@ int main(int, char**){
   RUN_TEST(test_ntp_setting);
   RUN_TEST(test_ntpinterval_setting);
   RUN_TEST(test_sdwebui_setting);
+  RUN_TEST(test_device_theme_reload);
   RUN_TEST(test_roam_setting);
   RUN_TEST(test_minimal_and_wrong_types);
   RUN_TEST(test_tables_array_longer_than_100_chars);
