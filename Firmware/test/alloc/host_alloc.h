@@ -5,9 +5,10 @@
 
 // Single-threaded, like the dispatcher. One Counter per service or request.
 namespace Alloc {
-struct Panic : std::bad_alloc {
-  const char* what() const noexcept override { return "OOM"; }
+struct Panic {
+  const char* what() const noexcept { return "OOM"; }
 };
+size_t panicCount(); // includes failures outside a counting scope
 
 struct Counter {
   size_t total = 0, last = 0, failures = 0, panics = 0;
@@ -33,12 +34,15 @@ template<class Block> auto Counter::dispatch(Block& service){
 #ifdef IOTA_TEST_UMM
 constexpr size_t arenaBytes = 30 * 1024;
 struct Arena {
-  Arena();
+  enum Profile { Empty, Occupied };
+  explicit Arena(Profile profile = Empty);
   Arena(const Arena&) = delete;
   ~Arena();
   size_t freeBytes() const;
   size_t maxBlock() const;
   int fragmentation() const;
+private:
+  void* held[2] = {};
 };
 #endif
 }
