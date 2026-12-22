@@ -36,8 +36,10 @@ class Card {
   int image = -1;
   bool (*gate)(bool write) = nullptr;
   void (*rejected)() = nullptr;
+  bool (*canDirty)(bool fat) = nullptr;          // the firmware's FsCache::prepare gate
   bool probeRead();
   void discardCache();
+  bool flushed();
   bool isDir(int h);
   int failWriteAfter = -1;                       // the write after N more successes fails, once
   std::shared_ptr<Media> media;

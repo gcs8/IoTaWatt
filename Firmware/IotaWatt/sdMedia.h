@@ -36,6 +36,7 @@ using Identity = uint32_t;
 inline Phase phase = Ready;
 inline void dropCache(){ if(hostCard) hostCard->discardCache(); }
 inline void discard(){ hasSD = false; dropCache(); }
+inline bool flushed(){ return hostCard && hostCard->flushed(); }
 #else
 using Device = DedicatedSpiCard;
 using Identity = cid_t;
@@ -50,6 +51,8 @@ inline bool probeRead(){
   cache->invalidate();
   return cache->prepare(0,FsCache::CACHE_FOR_READ) != nullptr;
 }
+// True if a dirty line had to be written: the card is now programming.
+inline bool flushed(){ return cache && cache->isDirty() && (cache->sync(), true); }
 #endif
 inline Device* card;
 inline Identity identity;
@@ -80,6 +83,10 @@ inline void rejected(){
   probing = false;
   dropCache();
 }
+// Every FsCache::prepare for write. A probe's create and unlink touch one
+// directory sector and never a FAT. Growing the directory does, and its
+// budget can end after the new cluster is linked but before it is zeroed.
+inline bool canDirty(bool fat){ return !blocked || (probing && !fat); }
 inline uint8_t mhz, rateHint;
 inline Identity published;
 inline bool attached, cleanupPending;
@@ -424,6 +431,13 @@ template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path)
 inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
 // A healthy mount may have hundreds of entries from older firmware.
 inline void cleanupProbes(){
+  // The logger's last sector would cost the whole budget. Stay pending
+  // while it programs, looking every 3 s. Write a half-filled one now, as
+  // the first directory read would, and sweep on the next visit instead.
+  static uint32_t busyAt;
+  if(uint32_t(millis() - busyAt) < 3000) return;
+  if(card && card->isBusy()){ busyAt = millis(); return; }
+  if(flushed()) return;
   SdSlice::Budget budget(16000);
   const uint32_t start = cleanupPos;
   cleanupPending = sweepProbe(cleanupPos,true) || (SdSlice::over() && cleanupPos != start);

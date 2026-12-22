@@ -36,9 +36,13 @@ extern Print& Serial;
 typedef BlockDeviceInterface BlockDevice;
 #define BlockDevice_h                            // skip SdCard/SdCard.h (the SPI driver)
 
-// The device captures the single cache at FsCache::prepare via ld --wrap.
-// This unity build inlines the call; expose only its partition for the test.
+// The device wraps FsCache::prepare with ld --wrap. A unity build has no
+// undefined reference to wrap: declare a second name for the library's body
+// and define prepare() below. Also expose the partition for the test.
 #define private public
+#define prepare(sector, option) prepare(sector, option); uint8_t* realPrepare(sector, option)
+#include "common/FsCache.h"
+#undef prepare
 #include "FatLib/FatPartition.h"
 #undef private
 #include "FatLib/FatLib.h"
@@ -53,7 +57,9 @@ typedef BlockDeviceInterface BlockDevice;
 #undef DBG_FILE
 #include "FatLib/FatVolume.cpp"
 #undef DBG_FILE
+#define prepare realPrepare
 #include "common/FsCache.cpp"
+#undef prepare
 #undef DBG_FILE
 #include "common/FsDateTime.cpp"
 #undef DBG_FILE
@@ -109,6 +115,13 @@ struct Device : BlockDeviceInterface {
 };
 void stamp(uint16_t* date, uint16_t* time, uint8_t* ms10) { *date = FS_DATE(2026, 11, 24); *time = FS_TIME(12, 0, 0); *ms10 = 0; }
 }  // namespace
+}  // namespace RealSd
+uint8_t* FsCache::prepare(uint32_t sector, uint8_t option) {
+  auto allowed = static_cast<RealSd::Device*>(m_blockDev)->card->canDirty;
+  if (allowed && (option & CACHE_FOR_WRITE) && !allowed(option & CACHE_STATUS_MIRROR_FAT)) return nullptr;
+  return realPrepare(sector, option);
+}
+namespace RealSd {
 
 struct Card::Impl {
   Geometry g;
@@ -154,6 +167,7 @@ std::shared_ptr<Media> Card::blank() const {
   return m;
 }
 void Card::discardCache() { _i->vol.m_cache.invalidate(); }
+bool Card::flushed() { auto& c = _i->vol.m_cache; return c.isDirty() && (c.sync(), true); }
 bool Card::probeRead() { uint8_t data[512]; return _i->dev.readSector(0,data); }
 bool Card::remount() { return _i->vol.begin(&_i->dev, true, 0); }
 void Card::clock(bool on) { if (on) FsDateTime::setCallback(stamp); else FsDateTime::clearCallback(); }

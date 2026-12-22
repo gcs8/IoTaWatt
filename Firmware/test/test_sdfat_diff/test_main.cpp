@@ -511,6 +511,10 @@ int main(int, char**){
   RUN_TEST(test_probe_stepup_to_failed_rate);
   RUN_TEST(test_slow_probe);
   RUN_TEST(test_legacy_probes);
+  RUN_TEST(test_programming_timeout);
+  RUN_TEST(test_probe_full_directory);
+  RUN_TEST(test_cleanup_busy_card);
+  RUN_TEST(test_padding_limit);
   RUN_TEST(test_probe_readonly_thrash);
   RUN_TEST(test_landed_snapshot);
   RUN_TEST(test_first_snapshot);

@@ -63,6 +63,7 @@ struct Reader : HostCardHooks {
   Reader(){
     hostCard = this;
     fat.rejected = SdMedia::rejected;
+    fat.canDirty = SdMedia::canDirty;
     fat.gate = [](bool write){
       auto& r = *static_cast<Reader*>(hostCard);
       if(r.latency) advance(r.latency);
@@ -83,6 +84,7 @@ struct Reader : HostCardHooks {
   unsigned cidCost = 0;
   bool readCID(uint32_t* cid) override { advance(cidCost); *cid = fat.image; return !absent; }
   void discardCache() override { fat.discardCache(); }
+  bool flushed() override { return fat.flushed(); }
   bool readFailed = false;
   bool probeRead() override { return !readFailed && fat.probeRead(); }
   bool open(HostHandle& h,const std::string& p,int flags,bool& made,HostHandle* parent) override {
@@ -309,6 +311,8 @@ static void test_probe_stepup_to_failed_rate(){
 
 bool scriptedBegin(uint32_t, bool, int);
 bool scriptedReady(uint64_t);
+bool scriptedBusy(uint64_t);
+void scriptedProgramming();
 // CHECK_FLASH_PROGRAMMING=0: acceptance is immediate. The next command
 // waits for programming (driver timeout or dispatch deadline, whichever first).
 namespace Image {
@@ -316,11 +320,14 @@ struct Slow : Reader {
   unsigned program = 0;
   uint64_t last = 0;
   size_t seen = 0;
-  bool settle(){
+  uint64_t written(){
     bool wrote = fat.trace.size() != seen && fat.trace.back().kind == 'W';
     seen = fat.trace.size();
-    return scriptedReady(wrote ? last + program : 0) && !SdSlice::over();
+    return wrote ? last + program : 0;
   }
+  bool settle(){ return scriptedReady(written()) && !SdSlice::over(); }
+  unsigned polls = 0;
+  bool isBusy() override { ++polls; return scriptedBusy(written()); }
   Slow(){
     TEST_ASSERT_TRUE(scriptedBegin(25000000,false,3));
     fat.gate = [](bool write){
@@ -335,6 +342,20 @@ struct Slow : Reader {
   }
   bool readCID(uint32_t* cid) override { return settle() && Reader::readCID(cid); }
 };
+// Occupy every remaining slot of /iotawatt's one 32 KiB cluster.
+static void fillDirectory(){
+  unsigned used = 0;
+  SdMedia::Fat dir, e;
+  TEST_ASSERT_TRUE(dir.open("/iotawatt",O_RDONLY));
+  while(e.openNext(&dir)){ used = dir.curPosition()/32; TEST_ASSERT_TRUE(e.close()); }
+  TEST_ASSERT_TRUE(dir.close());
+  for(;used < 1024;++used){
+    char path[32];
+    snprintf(path,sizeof path,"/iotawatt/F%07u.DAT",used);
+    TEST_ASSERT_TRUE(e.open(path,O_RDWR|O_CREAT|O_EXCL) && e.close());
+  }
+}
+
 static void slowProbe(unsigned ms, unsigned legacy = 0){
   Disk disk;
   static Slow r;
@@ -419,6 +440,131 @@ static void test_slow_probe(){
   }
 }
 static void test_legacy_probes(){ Warp::isolated([]{ Image::slowProbe(0,719); }); }
+static void test_programming_timeout(){ Warp::isolated(scriptedProgramming); }
+
+// O_CREAT in a full directory links a cluster, then zeroes it. The budget
+// can end in between. Refuse before the first FAT update, as inconclusive.
+static void test_probe_full_directory(){
+  static unsigned ms;
+  for(unsigned delay : {0,60}){
+    ms = delay;
+    Warp::isolated([]{
+      using namespace Image;
+      Disk a;
+      static Slow r;
+      seed(r,a,1000);
+      fillDirectory();
+      step(epoch);
+      integrations = new ScriptSet;
+      NewService(dataLog,T_datalog);
+      SdMedia::rejected();
+      NewService(SdRecovery::dispatch);
+      r.program = ms;
+      // Both FATs, the root, /iotawatt and the clusters it could grow into.
+      const auto before = a.bytes();
+      const size_t fat = geometry.reserved*512, size = geometry.fatSectors*512;
+      TEST_ASSERT_EQUAL_MEMORY(&before[fat],&before[fat+size],size);
+      r.fat.trace.clear();
+      r.seen = 0;
+      TEST_ASSERT_FALSE(SdMedia::probeWrite());
+      TEST_ASSERT_TRUE(before == a.bytes());
+      Boot::progress.logExpected = true;
+      Boot::progress.watch(monotonicMillis());
+      const auto start = hostMillis;
+      for(int i=0;i<6000 && !ESP.restarts;++i){ advance(100); loop(); if(i%100==99) Boot::supervise(); }
+      TEST_ASSERT_TRUE(SdMedia::probeStalled && SdMedia::servingReadOnly());
+      TEST_ASSERT_TRUE(before == a.bytes());
+      for(auto op : r.fat.trace) TEST_ASSERT_EQUAL('R',op.kind);
+      TEST_ASSERT_EQUAL(1,ESP.restarts);
+      TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
+      TEST_ASSERT_LESS_THAN(420000,hostMillis - start);
+    });
+  }
+}
+
+// The logger's last sector can still be programming when the sweep runs,
+// or be half full in the cache until the sweep's first read evicts it.
+static void test_cleanup_busy_card(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk a;
+    static Slow r;
+    seed(r,a,1000);
+    for(int i=0;i<3;++i){
+      char path[32];
+      snprintf(path,sizeof path,"/iotawatt/IW%06X.TMP",i);
+      SdMedia::Fat f;
+      TEST_ASSERT_TRUE(f.open(path,O_RDWR|O_CREAT|O_EXCL) && f.close());
+    }
+    SdMedia::Fat busy;
+    TEST_ASSERT_TRUE(busy.open("/busy.dat",O_RDWR|O_CREAT|O_EXCL));
+    uint8_t data[512]{};
+    TEST_ASSERT_EQUAL(512,busy.write(data,sizeof data)); // allocate first
+    TEST_ASSERT_TRUE(busy.sync() && busy.seekSet(0) && SdMedia::check(&r));
+    r.program = 20000;
+    TEST_ASSERT_EQUAL(512,busy.write(data,sizeof data));
+    const auto failures = SdMedia::cidFailures;
+    for(int i=0;i<18;++i){
+      SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_TRUE(SdMedia::cleanupPending);
+      advance(1000);
+    }
+    TEST_ASSERT_TRUE(r.polls >= 5 && r.polls <= 7); // neither every visit nor never
+    r.program = 250;
+    advance(5000);
+    for(int i=0;i<30;++i){
+      if(i%5 == 0) TEST_ASSERT_EQUAL(256,busy.write(data,256));
+      advance(1000);
+      const auto start = hostMillis;
+      SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_LESS_OR_EQUAL(17,hostMillis - start);
+    }
+    TEST_ASSERT_FALSE(SdMedia::cleanupPending);
+    TEST_ASSERT_EQUAL(failures,SdMedia::cidFailures); // the card always answered
+    advance(1000);
+    for(int i=0;i<3;++i){
+      char path[32];
+      snprintf(path,sizeof path,"/iotawatt/IW%06X.TMP",i);
+      TEST_ASSERT_FALSE(SdMedia::exists(path));
+    }
+  });
+}
+
+// Padding is optional: a dozen chained programming waits are not. A card
+// that keeps up still gets all of it.
+static void test_padding_limit(){
+  static unsigned ms;
+  for(unsigned delay : {0,250}){
+    ms = delay;
+    Warp::isolated([]{
+      using namespace Image;
+      Disk a;
+      static Slow r;
+      seed(r,a,1000);
+      auto extent = []{
+        SdMedia::Fat f;
+        TEST_ASSERT_TRUE(f.open(IOTA_CURRENT_LOG_PATH,O_RDONLY));
+        return f.fileSize();
+      };
+      IotaLog log;
+      TEST_ASSERT_EQUAL(0,log.begin(IOTA_CURRENT_LOG_PATH));
+      IotaLogRecord row;
+      row.UNIXtime = epoch;
+      auto write = [&]{ row.UNIXtime += 5; TEST_ASSERT_EQUAL(0,log.write(&row)); };
+      const auto size = extent();
+      TEST_ASSERT_EQUAL(25*256,size);
+      while(uint32_t(log.lastSerial()+1)*256 < size) write();
+      TEST_ASSERT_EQUAL(size,extent());
+      r.program = ms;
+      const auto start = hostMillis;
+      write();
+      const auto took = hostMillis - start;
+      TEST_ASSERT_EQUAL(0,extent() % 512); // half a sector would be written twice
+      if(ms) TEST_ASSERT_LESS_THAN(3*ms+65,took);
+      else TEST_ASSERT_EQUAL(2*size,extent());
+    });
+  }
+}
 
 static void test_probe_readonly_thrash(){
   Warp::isolated([]{
@@ -779,14 +925,16 @@ static void test_cached_pair(){
     for(int i=0;i<100;++i){ advance(100); loop(); }
     TEST_ASSERT_EQUAL(epoch+10,Current_log.lastKey());
     r.fat.readOnly = true;
-    for(int i=0;i<3200;++i){ advance(100); loop(); if(i%10==9) Boot::supervise(); }
+    // Two DataStall windows: an explicit refusal must never use a restart.
+    for(int i=0;i<7200;++i){ advance(100); loop(); if(i%10==9) Boot::supervise(); }
     TEST_ASSERT_EQUAL(0,ESP.restarts);
+    TEST_ASSERT_FALSE(SdMedia::probeStalled);
     TEST_ASSERT_EQUAL(epoch+5,Current_log.durableKey());
     TEST_ASSERT_TRUE(Boot::progress.logPending && SdMedia::servingReadOnly());
     r.fat.readOnly = false;
     for(int i=0;i<500;++i){ advance(100); loop(); }
     TEST_ASSERT_TRUE(IotaLog::syncAll());
-    for(int j : {2,3,76}){
+    for(int j : {2,3,156}){
       IotaLogRecord rec;
       TEST_ASSERT_EQUAL(0,Current_log.readSerial(&rec,j));
       TEST_ASSERT_EQUAL(epoch+5*j,rec.UNIXtime);

@@ -73,13 +73,47 @@ bool scriptedBegin(uint32_t hz, bool stuck, int readyAt){
 int scriptedPolls(){ return bus.poll; }
 // Replay the last accepted image write and its busy interval through the
 // actual CMD24 -> CMD10 path, including the generated driver's deadlines.
+static void scriptedWrite(uint64_t until){
+  uint8_t sector[512]{};
+  TEST_ASSERT_TRUE(card.writeSector(1,sector));
+  bus.busyUntil = until;
+}
 bool scriptedReady(uint64_t until){
-  if(until){
-    uint8_t sector[512]{};
-    TEST_ASSERT_TRUE(card.writeSector(1,sector));
-    bus.busyUntil = until;
-  }
+  if(until) scriptedWrite(until);
   cid_t cid;
   return card.readCID(&cid);
+}
+bool scriptedBusy(uint64_t until){
+  if(until) scriptedWrite(until);
+  return card.isBusy();
+}
+// A slice that ends the wait early must not cost the card the rest of its
+// write timeout. A real timeout, a success or a new card must.
+void scriptedProgramming(){
+  TEST_ASSERT_TRUE(scriptedBegin(25000000,false,3));
+  auto cut = [](unsigned ms){
+    scriptedWrite(hostMillis + ms);
+    SdSlice::Budget budget(16000);
+    TEST_ASSERT_FALSE(scriptedReady(0));
+    TEST_ASSERT_TRUE(SdSlice::over());
+  };
+  auto waits = [](unsigned ms){
+    const auto start = hostMillis;
+    TEST_ASSERT_FALSE(scriptedReady(0));
+    TEST_ASSERT_UINT32_WITHIN(3,ms,uint32_t(hostMillis - start));
+  };
+  cut(500);
+  TEST_ASSERT_TRUE(scriptedReady(0));
+  bus.busyUntil = hostMillis + 2000; // not a write
+  waits(SD_CMD_TIMEOUT);
+  bus.busyUntil = 0;
+  cut(5000);
+  waits(SD_WRITE_TIMEOUT);
+  waits(SD_CMD_TIMEOUT);
+  bus.busyUntil = 0;
+  cut(450);
+  const int resets = bus.attempts;
+  TEST_ASSERT_TRUE(scriptedBegin(25000000,false,3));
+  TEST_ASSERT_EQUAL(resets + 2,bus.attempts); // the first CMD0 waited 300 ms, not 450
 }
 #endif

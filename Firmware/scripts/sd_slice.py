@@ -42,11 +42,12 @@ def driver(env, src):
 
     replace('#include "SdSpiCard.h"', '#include "SdSpiCard.h"\n#include "sdSlice.h"\nuint32_t SdSlice::speed;')
     # CHECK_FLASH_PROGRAMMING is off. Charge the next command's busy wait
-    # to the preceding CMD24. The dispatch deadline still wins, if present.
+    # to the preceding CMD24. The dispatch deadline still wins, if present,
+    # but only the card or a full timeout can settle that charge.
     replace("class Timeout {", "static bool programming;\nclass Timeout {")
-    replace("    if (!waitReady(SD_CMD_TIMEOUT)", """    const auto timeout = programming ? SD_WRITE_TIMEOUT : SD_CMD_TIMEOUT;
-    programming = false;
-    if (!waitReady(timeout)""")
+    replace("    if (!waitReady(SD_CMD_TIMEOUT)", """    const bool ready = waitReady(programming ? SD_WRITE_TIMEOUT : SD_CMD_TIMEOUT);
+    if (ready || !SdSlice::over()) programming = false;
+    if (!ready""")
     replace("#if CHECK_FLASH_PROGRAMMING", "  programming = true;\n#if CHECK_FLASH_PROGRAMMING")
     replace("return (int16_t)(m_endTime", "return SdSlice::over() || (int16_t)(m_endTime")
     replace("  m_type = 0;", """  if (SdSlice::polling) {
@@ -54,6 +55,7 @@ def driver(env, src):
     spiStart();
     goto pollReady;
   }
+  programming = false;  // never charge a new card for the last one
   m_type = 0;""")
     replace("  arg = type()", "pollReady:\n  arg = type()")
     cmd0 = "    if (cardCommand(CMD0, 0) == R1_IDLE_STATE) {"

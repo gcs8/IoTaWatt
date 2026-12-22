@@ -116,6 +116,8 @@ struct HostCardHooks {
   bool (*closeGuard)() = nullptr;
   void (*rejected)() = nullptr;
   virtual bool probeRead() = 0;
+  virtual bool isBusy() { return false; }
+  virtual bool flushed() { return false; }
   virtual bool realDirectory() const { return false; }
   virtual bool next(HostHandle&, HostHandle&, int, char*, size_t){ return false; }
   virtual bool unlinkFile(HostHandle&){ return false; }
