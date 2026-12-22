@@ -14,7 +14,8 @@ GOLDEN = SCENARIOS.parent / 'native-deltas.txt'
 
 def replay(scenario, rows):
     routes = {row['path']: row['body'] for row in rows if row['status'] == 200}
-    seed = dict(inputs=routes['/status?inputs&outputs']['inputs'],
+    seed = dict(name=routes['/status?device']['device']['name'],
+                inputs=routes['/status?inputs&outputs']['inputs'],
                 restricted=scenario == 'restricted', noSD=scenario == 'no-sd',
                 fresh=scenario == 'fresh', locked=scenario == 'locked')
     for field in ('config', 'tables'):
@@ -82,7 +83,19 @@ def contains(expected, actual):
 
 def classify(scenario, row, actual):
     path = row['path']
-    if path.startswith('/api/v1/'):
+    if path == '/api/v1/info':
+        info = actual['body']
+        viewer = (scenario == 'locked' and not row.get('asAdmin')) or row.get('lockedViewer')
+        if (actual['status'] != 200 or not isinstance(info, dict)
+                or info.get('api') != 1 or info.get('api_min') != 1
+                or info.get('caps') != ['themes', 'gz', 'etag']
+                or info.get('level') != ('user' if viewer else 'admin')):
+            return None
+        if scenario == 'legacy-fw' and row['status'] == 404:
+            return 'legacy: only the old preview lacks discovery'
+        if any(info.get(k) != row['body'][k] for k in ('name', 'theme', 'tier', 'product')):
+            return None
+    elif path.startswith('/api/v1/'):
         if actual['status'] == (503 if scenario == 'no-sd' else 404):
             return 'mock-only: v1 not implemented by the native router'
         return None
@@ -135,8 +148,8 @@ def capture():
         raise SystemExit(f'C8(a): {errors.total()} unclassified differences; refusing golden update')
     if not counts['match']:
         raise ValueError('no matching fixture responses')
-    print(f"C8(a): {counts.total()} native responses, {counts['match']} exact legacy matches, "
-          f"{counts['additive']} additive, {counts['mock-only']} mock-only")
+    print(f"C8(a): {counts.total()} native responses, {counts['match']} exact matches, "
+          f"{counts['additive']} additive, {counts['mock-only']} mock-only, {counts['legacy']} legacy")
     lines = []
     for (path, detail), cases_by_scenario in sorted(groups.items()):
         cases = ' '.join(f'{name}*{n}' for name, n in cases_by_scenario.items())

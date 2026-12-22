@@ -69,9 +69,13 @@ JSON types. Header values must match too, except for dynamic challenges
 and ETags. Config SHA must match the fixture bytes. Empty strings are
 explicit. `120*[2*number]` means 120 consecutive rows of two numbers.
 
-- `match` pins a common legacy signature.
-- `mock-only` requires a native 404 for `/api/v1/*` (503 without SD),
-  even when the mock returns the same status. This is not v1 support.
+- `match` pins a shared signature. For `/api/v1/info` also check versions,
+  capabilities, level, name, product, boot tier and theme resolution. The
+  preview adds future live features except in `single` and `no-sd`, and
+  resolves against the preview theme tree rather than the native SD.
+- `legacy` records the old preview's discovery 404 beside the native 200.
+- `mock-only` requires a native 404 for unimplemented `/api/v1/` routes
+  (503 without SD), even when the mock returns the same status.
 - `additive` permits extra native keys only on `/status?stats` and
   `/status?wifi`, with all fixture fields and types intact.
 

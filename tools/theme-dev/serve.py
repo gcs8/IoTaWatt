@@ -490,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
         if path == '/recovery/login':
             return self.reply(302, headers={'Location': '/'})
-        if (dev.no_sd and path != '/status' or
+        if (dev.no_sd and path not in ('/status', '/api/v1/info') or
                 dev.restricted and path.startswith('/feed/') or
                 path == '/query' and (dev.config == b'' or
                                       dev.restricted and query.get('show') != ['series'])):
@@ -555,7 +555,16 @@ class Handler(BaseHTTPRequestHandler):
         row = rows[0]
         body: Any = row['body']
         if path == '/api/v1/info':
-            body = dict(body, level='admin' if admin else 'user', theme=selected, tier=int(dev.restricted))
+            # The preview also models future live data. Keep one mounted
+            # scenario on the current firmware's legacy polling path.
+            caps = body['caps']
+            if not dev.no_sd and args.scenario != 'single':
+                caps = [*caps, 'live', 'meta', 'phases']
+                if args.scenario == 'peers':
+                    caps.extend(('peers', 'summary'))
+            info = dict(body, level='admin' if admin else 'user', theme=selected,
+                        tier=int(dev.restricted), caps=caps)
+            return self.reply(row['status'], info, row['headers'])
         if path == '/api/v1/live':
             frames = dev.routes[path]
             if len(frames) > 3:

@@ -30,6 +30,7 @@ static void store(const char* path, const std::string& data){
 
 static void setupScenario(JsonDocument& seed){
   JsonDocument config;
+  deviceName = charstar(seed["name"].as<const char*>());
   hasSD = !seed["noSD"].as<bool>();
   validConfig = hasSD && !seed["fresh"].as<bool>();
   getNewConfig = false;

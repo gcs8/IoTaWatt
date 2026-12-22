@@ -1780,7 +1780,9 @@ static void test_guard_in_handleRequest(void){
   const HostResponse& r = get("/status");
   TEST_ASSERT_EQUAL_INT(503, r.code);
   TEST_ASSERT_EQUAL_STRING("1", server.sentHeaders["Retry-After"].c_str());
+  TEST_ASSERT_EQUAL_STRING("Busy, try again shortly\r\n", r.body.c_str()); // kit backs off all routes
   TEST_ASSERT_EQUAL_INT(503, get("/query").code);
+  TEST_ASSERT_EQUAL_INT(200, get("/api/v1/info").code);
   TEST_ASSERT_EQUAL_INT(200, get("/").code);                          // embedded web UI: light
   hostMillis += WEB_GUARD_REFILL_MS;
   TEST_ASSERT_EQUAL_INT(200, get("/status").code);
@@ -1788,6 +1790,7 @@ static void test_guard_in_handleRequest(void){
   TEST_ASSERT_EQUAL_INT(1, logged);                                    // once, not per refusal
 
   ESP.freeHeap = WEB_GUARD_MIN_HEAP - 1; hostMillis += 60000;
+  TEST_ASSERT_EQUAL_INT(503, get("/api/v1/info").code);
   TEST_ASSERT_EQUAL_INT(503, get("/").code);
   TEST_ASSERT_EQUAL_STRING("5", server.sentHeaders["Retry-After"].c_str());
   logged = 0; for(auto& l : hostLog) logged += l.find("low memory") != std::string::npos;
@@ -2022,6 +2025,35 @@ static void test_theme_fallback(){
   Theme::device[0] = 0;
 }
 
+static void test_theme_info(){
+  SD.reset(); strcpy(Theme::device, "board");
+  SD.create("/themes/board/index.htm.gz")->size = 9;
+  SD.create("/themes/board/theme.json")->size = 2;
+  char* saved = deviceName;
+  deviceName = (char*)"M\"eter\\\n\x01";
+  SdMedia::readOnly = SdMedia::blocked = true;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info", "sf_theme=gone"));
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(d["name"] == deviceName);
+  TEST_ASSERT_TRUE(server.content.find("\\u0001") != std::string::npos);
+  deviceName = saved;
+  TEST_ASSERT_TRUE(d["theme"]["default"] == "board" && d["theme"]["selected"] == "gone");
+  TEST_ASSERT_TRUE(d["theme"]["override"] == "gone" && d["theme"]["served"] == "board");
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "missing");
+  SdMedia::readOnly = SdMedia::blocked = false;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  d = lastJson();
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "ok" && d["theme"]["served"] == "board");
+  SdMedia::phase = SdMedia::Mounting;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  SdMedia::phase = SdMedia::Ready;
+  TEST_ASSERT_TRUE(lastJson()["theme"]["reason"] == "no_sd");
+  Theme::device[0] = 0;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info", "sf_theme=gone"));
+  d = lastJson();
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "missing" && d["theme"]["served"] == "classic");
+}
+
 static void test_theme_install_checks(){
   SD.reset();
   auto manifest = SD.create("/themes/board/theme.json");
@@ -2080,12 +2112,13 @@ static void test_viewer_discovery(){
   int user = staticGet(info);
   int sibling = staticGet("/api/v1/other"), nested = staticGet("/api/v1/info/x");
   hostAdminResult = true;
-  TEST_ASSERT_EQUAL_INT(404, local);
+  TEST_ASSERT_EQUAL_INT(200, local);
   TEST_ASSERT_FALSE(challenged);
   TEST_ASSERT_EQUAL_INT(authUser, webLevel(info, HTTP_GET));
+  TEST_ASSERT_EQUAL_INT(authAdmin, sdLevel(info));
   TEST_ASSERT_EQUAL_INT(401, anonymous);
   TEST_ASSERT_TRUE(challenge);
-  TEST_ASSERT_EQUAL_INT(404, user);
+  TEST_ASSERT_EQUAL_INT(200, user);
   TEST_ASSERT_EQUAL_INT(401, sibling);
   TEST_ASSERT_EQUAL_INT(401, nested);
   TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/API/v1/info", HTTP_GET));
@@ -3759,6 +3792,7 @@ int main(int, char**){
   RUN_TEST(test_theme_head_does_not_set_cookie);
   RUN_TEST(test_theme_entry);
   RUN_TEST(test_theme_fallback);
+  RUN_TEST(test_theme_info);
   RUN_TEST(test_theme_install_checks);
   RUN_TEST(test_theme_legacy_root);
   RUN_TEST(test_viewer_discovery);
