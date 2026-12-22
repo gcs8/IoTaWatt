@@ -37,10 +37,7 @@ struct Client {
     int c = uint8_t(*peekBuffer()); peekConsume(1); return c;
   }
   size_t write(const char* p,size_t n){ return s->write(p,n); }
-  size_t sendSize(S2Stream& dest,size_t n,int){
-    n = std::min(n,s->received.size());
-    dest.s.concat(peekBuffer(),n); peekConsume(n); return n;
-  }
+  size_t sendSize(S2Stream&,size_t,int){ return 0; } // its timeout restarts on every byte: never use it
   void flush(){}
 };
 struct Link {
@@ -174,6 +171,21 @@ static void test_split_poll(){
   delete[] adminH1; adminH1 = nullptr;
 }
 
+// Set a password and sign one request with it.
+static std::string login(const std::string& method,const std::string& uri){
+  String h1 = calcH1("admin",deviceName,"fixture");
+  if(!adminH1) adminH1 = new uint8_t[16];
+  hex2bin(adminH1,h1.c_str(),16);
+  server.reset(); requestAuth();
+  auto challenge = server.sentHeaders["WWW-Authenticate"];
+  String nonce(challenge.substr(challenge.find("nonce=\"")+7,32));
+  auto md5 = [](String s){ MD5Builder m; m.begin(); m.add(s); m.calculate(); return m.toString(); };
+  String response = md5(h1+":"+nonce+":00000001:client:auth:"+md5(String((method+":"+uri).c_str())));
+  return "Authorization: Digest username=\"admin\", realm=\"IotaWatt\", nonce=\""+nonce.str()+"\", uri=\""+uri+
+    "\", response=\""+response.str()+"\", cnonce=\"client\", nc=00000001, qop=auth\r\n";
+}
+static void logout(){ delete[] adminH1; adminH1 = nullptr; }
+
 static void test_absolute_header_wait(){
   server.reset(); Web w;
   hostMillisOffset = UINT32_MAX-millis()-200;
@@ -205,6 +217,25 @@ static void test_head_memory(){
   w.feed("\r\n");
   TEST_ASSERT_EQUAL(2,w.routed);
   TEST_ASSERT_EQUAL(4096,w._currentArgs[0].value.length());
+  // Of all this, hold no more than what the core has yet to read.
+  server.reset();
+  std::string none;
+  Client c{&server.client(),&none};
+  server.client().received = "GET "+uri+" HTTP/1.1\r\nAuthorization: "+uri+"\r\nHost: m\r\n\r\n";
+  TEST_ASSERT_EQUAL(1,head.poll(c));
+  String text;
+  TEST_ASSERT_TRUE(head.readLine(text));
+  TEST_ASSERT_LESS_THAN(4200,head.room);
+  TEST_ASSERT_TRUE(head.readLine(text));
+  TEST_ASSERT_EQUAL_STRING(("Authorization: "+uri).c_str(),text.c_str());
+  TEST_ASSERT_EQUAL(11,head.room);
+  TEST_ASSERT_TRUE(head.readLine(text));
+  TEST_ASSERT_EQUAL_STRING("Host: m",text.c_str());
+  TEST_ASSERT_TRUE(head.readLine(text));
+  TEST_ASSERT_NULL(head.bytes);
+  server.reset(); Web longest;
+  longest.feed("GET /query?select="+std::string(4700,'a')+" HTTP/1.1\r\n\r\n");
+  TEST_ASSERT_TRUE(server.client().written.find(" 414 ")!=std::string::npos);
   server.reset(); Web gone;
   gone.feed("GET /");
   TEST_ASSERT_NOT_NULL(head.bytes);
@@ -327,11 +358,29 @@ static void test_form_framing(){
   key.feed(post("/update/mode","--b\r\nContent-Disposition: form-data; name=\"pem\"\r\n\r\none\ntwo\n\r\n--b--\r\n"));
   TEST_ASSERT_EQUAL(1,key.routed);
   TEST_ASSERT_EQUAL_STRING("one\ntwo\n",key._currentArgs[0].value.c_str());
-  server.reset(); Web cut; // the file is whole, the form around it is not
-  cut.feed(post("/update/upload","--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n{}\r\n--b"));
+  // The file is whole, the form around it is not.
+  const std::string part = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n{}\r\n--b";
+  // Without a password the answer is no, before any wait for the body.
+  TEST_ASSERT_EQUAL(403,status("POST /update/upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 800000\r\n\r\n"));
+  auto signature = login("POST","/update/upload");
+  server.reset(); Web cut;
+  cut.feed(post("/update/upload",part,signature));
   TEST_ASSERT_EQUAL_STRING("{}",cut.handler.bytes.c_str());
   TEST_ASSERT_EQUAL(UPLOAD_FILE_ABORTED,cut.handler.last);
   TEST_ASSERT_EQUAL(0,cut.routed);
+  // A bad form must not report an earlier request's upload as aborted.
+  signature = login("POST","/update/upload");
+  server.reset(); Web twice;
+  twice.feed(post("/update/upload",part+"--\r\n",signature));
+  TEST_ASSERT_EQUAL(1,twice.routed);
+  twice.feed("POST /update/upload HTTP/1.1\r\n"+login("POST","/update/upload")+
+    "Content-Type: multipart/form-data; boundary="+std::string(71,'b')+"\r\nContent-Length: 8\r\n\r\n--------");
+  TEST_ASSERT_TRUE(server.client().written.find(" 400 ")!=std::string::npos);
+  TEST_ASSERT_EQUAL(UPLOAD_FILE_END,twice.handler.last);
+  signature = login("POST","/update/upload");
+  TEST_ASSERT_EQUAL(413,status("POST /update/upload HTTP/1.1\r\n"+signature+
+    "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: "+std::to_string(OTA::MaxBytes+4097)+"\r\n\r\n"));
+  logout();
 }
 static void test_argument_budget(){
   std::string q = "a";
@@ -362,7 +411,7 @@ static void test_core_uploads(){
       "\"\r\nContent-Type: application/octet-stream\r\n\r\n{}\r\n--b--\r\n";
     bool update = name=="firmware.bin";
     auto request = post(update ? "/update/upload" : "/edit",body,"Expect: 100-continue\r\nX-IotaWatt-Request: 1\r\nX-configSHA256: "+
-      base64encode(configSHA256,32).str()+"\r\n");
+      base64encode(configSHA256,32).str()+"\r\n"+(update ? login("POST","/update/upload") : ""));
     if(update){
       w._server.deferred = body;
       request.resize(request.size()-body.size());
@@ -374,6 +423,7 @@ static void test_core_uploads(){
       TEST_ASSERT_EQUAL(UPLOAD_FILE_END,w.handler.last);
       TEST_ASSERT_EQUAL_STRING("{}",w.handler.bytes.c_str());
       TEST_ASSERT_EQUAL(1,w.routed);
+      logout();
     } else {
       TEST_ASSERT_EQUAL(1,server.responses.size());
       TEST_ASSERT_EQUAL(200,server.responses.front().code);

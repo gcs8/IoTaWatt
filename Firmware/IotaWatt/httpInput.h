@@ -5,7 +5,8 @@
 // for at most the 2 s wait plus parsing, and returned before a handler runs.
 namespace HttpInput {
 struct Head {
-  static constexpr size_t Max = 9216; // a 4096-byte select, again in Digest uri=, plus headers
+  static constexpr size_t First = 4608; // a 4096-byte select plus the rest of its request line
+  static constexpr size_t Max = 2*First; // Digest repeats the address in uri=
   char* bytes = nullptr;
   uint32_t start;
   uint16_t wire = 0, used = 0, line = 0, pos = 0, room = 0;
@@ -31,10 +32,20 @@ struct Head {
     if(!available()) return false;
     auto end = static_cast<const char*>(memchr(data(),'\r',available()));
     if(!end) return false;
+    // The core copies each line several times. Never hold what it has read:
+    // shrink after a long line, and give the last line's buffer back.
+    if(end==data()) text = String();
     text.remove(0);
     if(end!=data() && !text.concat(data(),end-data())) return false;
     pos = end-bytes+2;
     if(pos == used) reset(); // the core runs a whole upload inside its parser
+    else if(pos >= 1024){
+      used -= pos;
+      memmove(bytes,bytes+pos,used);
+      pos = 0;
+      if(auto less = static_cast<char*>(realloc(bytes,used))) bytes = less;
+      room = used;
+    }
     return true;
   }
 
@@ -56,7 +67,7 @@ struct Head {
           if(c=='\n') cookie = false;
           continue;
         }
-        if(used == Max) return line ? 400 : 414;
+        if(used == (line ? Max : First)) return line ? 400 : 414;
         if(used == room && !grow()) return 503;
         bytes[used++] = c;
         // No handler collects Cookie. Don't spend RAM on browser cookies.

@@ -116,8 +116,9 @@ def parse(text):
     text = replace(text, "              argValue += line;", """              fieldBytes += line.length() + 1;
               if (fieldBytes > 4096) return false;
               argValue += line;""")
-    text = replace(text, "_currentUpload.reset(new HTTPUpload());", """_currentUpload.reset(new (std::nothrow) HTTPUpload());
-            if (!_currentUpload) return false;""")
+    text = replace(text, "_currentUpload.reset(new HTTPUpload());", """auto next = new (std::nothrow) HTTPUpload();
+            if (!next) return false; // keep the last file's state for the abort
+            _currentUpload.reset(next);""")
     # Reuse the bounded array rather than allocating and copying a third one.
     start = text.index("    _currentArgs = new RequestArgument[_postArgsLen];")
     end = text.index("    return true;", start)

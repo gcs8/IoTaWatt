@@ -469,14 +469,6 @@ static String webHeaderValue(const char* block, size_t v, size_t vEnd){
   return value;
 }
 
-static bool webSpanContainsP(const char* data, size_t len, PGM_P needle, size_t nLen){
-  if(nLen > len) return false;
-  for(size_t i = 0; i + nLen <= len; ++i){
-    if(memcmp_P(data + i, needle, nLen) == 0) return true;
-  }
-  return false;
-}
-
 webHeaders webPeekHeaders(const char* block, size_t len){
   webHeaders h;
   if( ! block) return h;
@@ -615,7 +607,14 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   if( ! auth(level)) return webEarlyRefuse;
   webRoute route;
   bool upload = webRouteFind(path.c_str(), m, route) && ! route.fn && h.multipart;   // streamed to the SD card
-  if(upload) return webEarlyContinue;
+  if(upload){
+    // The handler refuses these too, but only after a wait for the file part.
+    if(!strcmp_P(path.c_str(), rUpdUpload)){
+      if(!adminH1) return webEarlyNoPassword;
+      if(h.contentLength > OTA::MaxBytes + 4096) return webEarlyTooLarge;
+    }
+    return webEarlyContinue;
+  }
   uint32_t limit = level == authAdmin ? WEB_MAX_POST_BODY : WEB_MAX_USER_BODY;      // a body held in memory
   if(h.chunked || h.contentLength > limit) return webEarlyTooLarge;
   return webEarlyContinue;
@@ -664,6 +663,10 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
     reply = F("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ");
     reply += authChallenge();
     reply += F("\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\nIoTaWatt-Login");
+  }
+  else if(action == webEarlyNoPassword){
+    reply = F("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 49\r\nConnection: close\r\n\r\n"
+              "Set an admin password before using local updates.");
   }
   else {
     reply = F("HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain\r\nContent-Length: 24\r\nConnection: close\r\n\r\nRequest body too large\r\n");

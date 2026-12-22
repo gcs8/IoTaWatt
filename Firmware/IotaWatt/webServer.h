@@ -31,7 +31,7 @@ struct webHeaders { bool complete = false; size_t length = 0; String authorizati
 };
 webHeaders webPeekHeaders(const char* block, size_t len);
 void webCloseRefused(WiFiClient& client);   // S37: drop what arrived, then close
-enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge, webEarlyBadForm };
+enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge, webEarlyBadForm, webEarlyNoPassword };
 webEarlyAction webEarlyCheck(const char* method, const String& path, const char* block, size_t len,
                              uint32_t remoteIP, size_t& headerLength);
 #ifdef CORE_3_0
