@@ -388,7 +388,7 @@ bool CSVquery::parseColumn(char* element, column* col){
     };
     while(element){
         char* method = strsep(&element, ".");
-        if(!*method) continue;
+        if(!method || !*method) continue;          // newlib: NULL, not "", after a trailing dot
         for(char* p = method; *p; ++p) *p = tolower((unsigned char)*p);
 
         if(col->source == 'T'){
