@@ -46,7 +46,8 @@ struct Link {
   std::string deferred;
   Client accept(){ if(offered) return {}; offered = true; return {&server.client(),&deferred}; }
   bool hasClient(){ return false; }
-  bool hasClientData(){ return false; }
+  bool waiting = false; // another connection has sent its request
+  bool hasClientData(){ return waiting; }
   bool hasMaxPendingClients(){ return false; }
 };
 namespace esp8266webserver {
@@ -185,6 +186,34 @@ static std::string login(const std::string& method,const std::string& uri){
     "\", response=\""+response.str()+"\", cnonce=\"client\", nc=00000001, qop=auth\r\n";
 }
 static void logout(){ delete[] adminH1; adminH1 = nullptr; }
+
+// A connection can be accepted well before its request arrives over Wi-Fi.
+// The core gave it 30 ms once another client had data, then closed it unanswered.
+static void test_late_request_beside_another(){
+  for(bool other : {false,true}){
+    server.reset(); Web w;
+    w._server.waiting = other;
+    w._currentClient = Client{&server.client(),nullptr};
+    std::string none; w._currentClient.deferred = &none;
+    w._currentStatus = esp8266webserver::HC_WAIT_READ;
+    w._statusChange = millis();
+    hostMillis += 500; w.feed("");
+    TEST_ASSERT_EQUAL(esp8266webserver::HC_WAIT_READ,w._currentStatus);
+    w.feed("GET /status HTTP/1.1\r\n\r\n");
+    TEST_ASSERT_EQUAL(1,w.routed);
+  }
+  // One that never sends anything makes way for the others.
+  for(bool other : {false,true}){
+    server.reset(); Web idle; std::string none;
+    idle._server.waiting = other;
+    idle._currentClient = Client{&server.client(),&none};
+    idle._currentStatus = esp8266webserver::HC_WAIT_READ;
+    idle._statusChange = millis();
+    hostMillis += 501; idle.feed("");
+    TEST_ASSERT_EQUAL(other ? esp8266webserver::HC_NONE : esp8266webserver::HC_WAIT_READ,idle._currentStatus);
+    TEST_ASSERT_EQUAL(0,idle.routed);
+  }
+}
 
 static void test_absolute_header_wait(){
   server.reset(); Web w;
