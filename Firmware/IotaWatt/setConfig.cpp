@@ -389,7 +389,7 @@ static bool configDevice(const char* JsonStr){
         // B144: the name is the Digest realm, and the stored password hashes were made with it. A new name
         // with passwords set (a restored backup, a hand edit) would lock both logins out until the SD card
         // is edited, so it is kept; Setup already refuses the change while passwords are set.
-    if( ! name.length()){                       // charstar("") is NULL, and Wi-Fi needs a name to start
+    if( ! *name.c_str()){                       // charstar() gives NULL, and Wi-Fi needs a name to start
       log("device: blank name ignored.");
     }
     else if(adminH1 && deviceName && ! name.equals(deviceName)){

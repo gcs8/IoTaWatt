@@ -664,7 +664,7 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     if(HTTPSproxy){
         request->setReqHeader(F("X-proxypass"), F("HTTPS://pvoutput.org"));
     }
-    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey ? _apiKey : "");      // blank is saved as NULL
+    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey ? _apiKey : "");      // NULL if just cleared
     request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID ? _systemID : "");
     request->setReqHeader(FPSTR(reqHeaderRate), F("1"));
     if(_POSTrequest->contentType){
@@ -857,6 +857,13 @@ bool PVoutput_uploader::config(const char* configObj){
     _apiKey = charstar(jStr(config[F("apikey")]));
     delete[] _systemID;
     _systemID = charstar(jStr(config[F("systemid")]));
+    if( ! _apiKey || ! _systemID){          // idle until the settings are corrected: a new revision
+        _stop = true;
+        _restart = false;
+        delete[] _statusMessage;
+        _statusMessage = charstar(F("API key or system ID missing"));
+        log("%s: %s", _id, _statusMessage);
+    }
     trace(T_PVoutput,203);
     delete _outputs;
     JsonVariant var = config[F("outputs")];

@@ -75,20 +75,52 @@ static void test_restricted_end_clears_global(){
   hostServices.pop_back(); delete sb;
 }
 
-// The setup page could save a blank key. PVOutput refuses it, the meter must not.
+// The setup page could save a blank key. Without a key or system ID nothing is
+// sent and one line is logged, until the settings are corrected.
 static void test_blank_credentials(void){
   const std::string cfg(CFG), key = "\"apikey\":\"0123456789abcdef0123456789abcdef01234567\",", system = "\"systemid\":\"12345\",";
-  auto swap = [&](const std::string& from, const char* to){ std::string s(cfg); s.replace(s.find(from), from.size(), to); return s; };
-  for(auto& bad : {swap(key,"\"apikey\":\"\","), swap(key,""), swap(system,"\"systemid\":\"\","), swap(system,"")}){
-    hostHttpLog.clear();
+  auto swap = [&](const std::string& from, const char* to, const char* revision){
+    std::string s(cfg); s.replace(s.find(from), from.size(), to); s.replace(s.find("\"revision\":1"), 12, revision); return s;
+  };
+  auto replies = []{
+    hostHttpReplies.clear();
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
+    for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+  };
+  auto said = []{ int n = 0; for(auto& l : hostLog) n += l.find("API key or system ID missing") != std::string::npos; return n; };
+  struct { const std::string& from; const char* to; } blanks[] = {
+    {key,"\"apikey\":\"\","}, {key,""}, {key,"\"apikey\":\"\\u0000\","}, {system,"\"systemid\":\"\","}, {system,""}};
+  for(auto& b : blanks){
+    hostHttpLog.clear(); hostLog.clear(); hostUTC = T0 + 2 * 3600; replies();
     PVoutput = new PVoutput_uploader();
-    TEST_ASSERT_TRUE(PVoutput->config(bad.c_str()));
+    TEST_ASSERT_TRUE(PVoutput->config(swap(b.from, b.to, "\"revision\":1").c_str()));
     auto* sb = hostServices.back();
-    for(int i = 0; i < 5; ++i) hostHttpReplies.push_back({401, "Unauthorized 401: Invalid API Key"});
-    runSteps(sb, 20);
-    TEST_ASSERT_FALSE(hostHttpLog.empty());
-    auto& sent = hostHttpLog.front().headers;
-    TEST_ASSERT_TRUE(sent["X-Pvoutput-Apikey"].empty() != sent["X-Pvoutput-SystemId"].empty()); // only the blank one
+    runSteps(sb, 300);
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+    TEST_ASSERT_EQUAL(1, said());
+    JsonDocument doc;
+    JsonObject status = doc.to<JsonObject>();
+    PVoutput->getStatusJson(status);
+    TEST_ASSERT_EQUAL_STRING("stopped", status["status"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("API key or system ID missing", status["message"].as<const char*>());
+    TEST_ASSERT_TRUE(PVoutput->config(swap(key, key.c_str(), "\"revision\":2").c_str())); // corrected
+    runSteps(sb, 60);
+    TEST_ASSERT_GREATER_THAN(1, hostHttpLog.size());
+    // Cleared while running, with a request about to go out and with "reload" set.
+    for(int step = 0; step < 6; ++step){
+      hostUTC = T0 + 2 * 3600; replies();
+      auto revision = [&](int n){ return "\"revision\":" + std::to_string(100+2*step+n); };
+      TEST_ASSERT_TRUE(PVoutput->config(swap(key, key.c_str(), revision(0).c_str()).c_str()));
+      runSteps(sb, 20 + step);
+      std::string cleared = swap(b.from, b.to, revision(1).c_str());
+      cleared.replace(cleared.find("\"reload\":false"), 14, "\"reload\":true");
+      TEST_ASSERT_TRUE(PVoutput->config(cleared.c_str()));
+      runSteps(sb, 20);
+      auto sent = hostHttpLog.size();
+      runSteps(sb, 200);
+      TEST_ASSERT_EQUAL(sent, hostHttpLog.size());
+    }
     PVoutput->end();
     for(int i = 0; i < 200 && PVoutput; i++) runSteps(sb, 1);
     TEST_ASSERT_NULL(PVoutput);
