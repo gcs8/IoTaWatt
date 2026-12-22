@@ -3247,7 +3247,7 @@
                     complete = true;
                 }
             }
-            if (!validateInput("apiKey")) complete = false;
+            if (!validateInput("apiKey", true)) complete = false;
             if (!validateInput("systemId", true)) complete = false;
             if (!validateInput("serverBegd", false)) complete = false;
             EbyId("serverSave").style.display = complete ? "inline" : "none";
