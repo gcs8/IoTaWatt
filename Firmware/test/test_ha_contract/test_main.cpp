@@ -225,6 +225,7 @@ int main(){
   if(capture.is_open()) capture.close();
 #ifdef IOTA_CORE_TEST
   RUN_TEST(test_split_poll);
+  RUN_TEST(test_late_request_beside_another);
   RUN_TEST(test_absolute_header_wait);
   RUN_TEST(test_head_memory);
   RUN_TEST(test_body_deadline);

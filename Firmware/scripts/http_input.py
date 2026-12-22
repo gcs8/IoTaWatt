@@ -20,6 +20,9 @@ def replace(text, old, new, count=1):
 
 def service(text):
     text = replace(text, "_currentClient = client;", "HttpInput::head.reset();\n    _currentClient = client;")
+    # With another request waiting, the core drops a connection that has sent
+    # nothing for 30 ms. Wi-Fi can be slower: allow for one lost packet.
+    text = replace(text, "timeSinceChange > HTTP_MAX_DATA_AVAILABLE_WAIT", "timeSinceChange > 500")
     # A peer can vanish halfway through its head. Return the buffer then too.
     text = replace(text, "    _currentClient = ClientType();\n", "    _currentClient = ClientType();\n    HttpInput::head.reset();\n")
     return replace(text, """if (_currentClient.available()) {
