@@ -72,6 +72,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-and-control-plane">Data plane and control plane</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#read-mode-and-metrics-token">Read mode and metrics token</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-endpoints">Data plane endpoints</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#api-v1-info"><code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#metrics"><code class="docutils literal notranslate"><span class="pre">/metrics</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#status"><code class="docutils literal notranslate"><span class="pre">/status</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#query"><code class="docutils literal notranslate"><span class="pre">/query</span></code></a></li>
@@ -122,8 +123,9 @@ Node-RED, Telegraf, and custom scripts.</p>
 <p>The HTTP server separates two endpoint groups:</p>
 <ul class="simple">
 <li><p><strong>Data plane.</strong> Read-only endpoints for measurements and device status
-(<code class="docutils literal notranslate"><span class="pre">/status</span></code>, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>, <code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code>). These
-never return configuration secrets, passwords, API keys, or arbitrary files.</p></li>
+(<code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code>, <code class="docutils literal notranslate"><span class="pre">/status</span></code>, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>, <code class="docutils literal notranslate"><span class="pre">/query</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code>). These never return configuration secrets, passwords,
+API keys, or arbitrary files.</p></li>
 <li><p><strong>Control plane.</strong> Configuration, file manager, passwords, commands, and
 firmware update endpoints used by the web UI. Control-plane routes are not a
 stable integration API and reject cross-site browser requests via
@@ -173,6 +175,33 @@ the unit locks and retries instead of using the previous settings.</p>
 <section id="data-plane-endpoints">
 <h2>Data plane endpoints<a class="headerlink" href="#data-plane-endpoints" title="Link to this heading"></a></h2>
 <p>All data-plane endpoints accept <code class="docutils literal notranslate"><span class="pre">GET</span></code> requests and return JSON unless noted.</p>
+<section id="api-v1-info">
+<h3><code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code><a class="headerlink" href="#api-v1-info" title="Link to this heading"></a></h3>
+<p>Ask once when a theme starts. This uses the same read permission as
+<code class="docutils literal notranslate"><span class="pre">/status</span></code>. It does not ask a viewer to log in as an admin.</p>
+<p><code class="docutils literal notranslate"><span class="pre">api_min</span></code> and <code class="docutils literal notranslate"><span class="pre">api</span></code> are the lowest and highest supported API versions.
+Both are 1. Check <code class="docutils literal notranslate"><span class="pre">caps</span></code> before using an optional feature. This firmware
+supports theme selection (<code class="docutils literal notranslate"><span class="pre">themes</span></code>), gzip files (<code class="docutils literal notranslate"><span class="pre">gz</span></code>) and cache
+validators (<code class="docutils literal notranslate"><span class="pre">etag</span></code>). It does not offer <code class="docutils literal notranslate"><span class="pre">live</span></code> or <code class="docutils literal notranslate"><span class="pre">meta</span></code>. Keep using
+<code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code> and <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> for readings and names.
+On older firmware a 404 means use the old routes. On 503 wait for
+<code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> and try again.</p>
+<p><code class="docutils literal notranslate"><span class="pre">name</span></code> is the device name. <code class="docutils literal notranslate"><span class="pre">product</span></code>, <code class="docutils literal notranslate"><span class="pre">fw</span></code>, <code class="docutils literal notranslate"><span class="pre">build</span></code> and <code class="docutils literal notranslate"><span class="pre">tier</span></code>
+identify the firmware and boot tier. <code class="docutils literal notranslate"><span class="pre">deprecated</span></code> is an empty list.
+<code class="docutils literal notranslate"><span class="pre">level</span></code> describes this request: <code class="docutils literal notranslate"><span class="pre">admin</span></code> for an admin login or a device
+without an admin password, <code class="docutils literal notranslate"><span class="pre">local</span></code> for a viewer admitted by the LAN rule,
+and <code class="docutils literal notranslate"><span class="pre">user</span></code> for a user login or public read access.</p>
+<p><code class="docutils literal notranslate"><span class="pre">theme</span></code> describes what opening <code class="docutils literal notranslate"><span class="pre">/</span></code> would show this browser now:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">default</span></code> is the device setting, or <code class="docutils literal notranslate"><span class="pre">classic</span></code> if unset. <code class="docutils literal notranslate"><span class="pre">override</span></code>
+is the browser’s valid theme cookie, or <code class="docutils literal notranslate"><span class="pre">null</span></code>. <code class="docutils literal notranslate"><span class="pre">selected</span></code> is the
+override if present, otherwise the default.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">served</span></code> is the theme the device would use. <code class="docutils literal notranslate"><span class="pre">reason</span></code> is <code class="docutils literal notranslate"><span class="pre">ok</span></code> for
+the selected theme, <code class="docutils literal notranslate"><span class="pre">missing</span></code> for a missing or incomplete installation,
+<code class="docutils literal notranslate"><span class="pre">no_sd</span></code> while the card is absent or mounting, or <code class="docutils literal notranslate"><span class="pre">boot_tier</span></code> when
+recovery rules take priority. A read-only card can still serve themes.</p></li>
+</ul>
+</section>
 <section id="metrics">
 <h3><code class="docutils literal notranslate"><span class="pre">/metrics</span></code><a class="headerlink" href="#metrics" title="Link to this heading"></a></h3>
 <p>Disabled by default. Add <code class="docutils literal notranslate"><span class="pre">&quot;metrics&quot;:</span> <span class="pre">true</span></code> at the top level of <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>

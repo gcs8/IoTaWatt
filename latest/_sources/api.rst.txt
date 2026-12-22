@@ -11,8 +11,9 @@ Data plane and control plane
 The HTTP server separates two endpoint groups:
 
 * **Data plane.** Read-only endpoints for measurements and device status
-  (``/status``, ``/metrics``, ``/query``, ``/feed/list.json``, ``/feed/data.json``). These
-  never return configuration secrets, passwords, API keys, or arbitrary files.
+  (``/api/v1/info``, ``/status``, ``/metrics``, ``/query``, ``/feed/list.json``,
+  ``/feed/data.json``). These never return configuration secrets, passwords,
+  API keys, or arbitrary files.
 * **Control plane.** Configuration, file manager, passwords, commands, and
   firmware update endpoints used by the web UI. Control-plane routes are not a
   stable integration API and reject cross-site browser requests via
@@ -67,6 +68,36 @@ Data plane endpoints
 --------------------
 
 All data-plane endpoints accept ``GET`` requests and return JSON unless noted.
+
+``/api/v1/info``
+^^^^^^^^^^^^^^^^
+
+Ask once when a theme starts. This uses the same read permission as
+``/status``. It does not ask a viewer to log in as an admin.
+
+``api_min`` and ``api`` are the lowest and highest supported API versions.
+Both are 1. Check ``caps`` before using an optional feature. This firmware
+supports theme selection (``themes``), gzip files (``gz``) and cache
+validators (``etag``). It does not offer ``live`` or ``meta``. Keep using
+``/status?inputs&outputs`` and ``/query?show=series`` for readings and names.
+On older firmware a 404 means use the old routes. On 503 wait for
+``Retry-After`` and try again.
+
+``name`` is the device name. ``product``, ``fw``, ``build`` and ``tier``
+identify the firmware and boot tier. ``deprecated`` is an empty list.
+``level`` describes this request: ``admin`` for an admin login or a device
+without an admin password, ``local`` for a viewer admitted by the LAN rule,
+and ``user`` for a user login or public read access.
+
+``theme`` describes what opening ``/`` would show this browser now:
+
+* ``default`` is the device setting, or ``classic`` if unset. ``override``
+  is the browser's valid theme cookie, or ``null``. ``selected`` is the
+  override if present, otherwise the default.
+* ``served`` is the theme the device would use. ``reason`` is ``ok`` for
+  the selected theme, ``missing`` for a missing or incomplete installation,
+  ``no_sd`` while the card is absent or mounting, or ``boot_tier`` when
+  recovery rules take priority. A read-only card can still serve themes.
 
 ``/metrics``
 ^^^^^^^^^^^^
