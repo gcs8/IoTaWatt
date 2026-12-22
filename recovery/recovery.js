@@ -91,9 +91,21 @@ async function health() {
   if (s.sd_ok) try { radio = (await get('/status?wifi')).wifi; } catch { /* optional */ }
   show(s, radio);
   if (typeof s.sd_ok === 'boolean') repairs(s.sd_ok);
-  if ($('repairs').hidden) todo.length = 1; // the other steps are for repairs
 }
-const repairs = card => { $('repairs').hidden = device.level !== 'admin' || !card; };
+// The reads behind the repairs would prompt a viewer and fail without a card.
+// Queue them, after Health, only when the repairs appear.
+function repairs(card) {
+  const {hidden} = $('repairs');
+  $('repairs').hidden = device.level !== 'admin' || !card;
+  if ($('repairs').hidden) todo.length = 1;
+  else if (hidden) todo.push(['Themes', async () => {
+    await themes();
+    if (location.hash === '#themes') $('themes').scrollIntoView();
+  }], ['Login state', access], ['Message log', async () => {
+    $('log').textContent = (await send('/iotawatt/iotamsgs.txt?textpos=-2048')).text;
+    $('messages').hidden = false;
+  }]);
+}
 function show(s, radio) {
   const kib = n => `${(n / 1024).toFixed(1)} KiB`;
   // Short of memory, the device sends no other reading than that.
@@ -129,14 +141,8 @@ async function start() {
   $('why').textContent = Object.hasOwn(reasons, why ?? '') ? reasons[why] : '';
   $('why').hidden = !$('why').textContent;
   $('viewer').hidden = device.level === 'admin';
+  todo.push(['Health', health]);
   repairs(reason !== 'no_sd');
-  todo.push(['Health', health], ['Themes', async () => {
-    await themes();
-    if (location.hash === '#themes') $('themes').scrollIntoView();
-  }], ['Login state', access], ['Message log', async () => {
-    $('log').textContent = (await send('/iotawatt/iotamsgs.txt?textpos=-2048')).text;
-    $('messages').hidden = false;
-  }]);
 }
 
 // Only an admin may ask this alone. It would challenge a viewer.
@@ -144,8 +150,9 @@ async function access() {
   const locked = (await get('/status?passwords')).passwords?.admin;
   $('firmware').hidden = locked === false;
   if (locked === false) $('policy').textContent = 'Set an admin password in the built-in UI before updating firmware or leaving safe mode here.';
-  else if (!$('policy').textContent) $('policy').textContent = `Active signature check: ${mode ?? 'unknown'}`; // not changed meanwhile
+  else if (!$('policy').textContent) policy(mode ?? 'unknown'); // not changed meanwhile
 }
+const policy = mode => { $('policy').textContent = `Active signature check: ${mode}`; };
 
 // Wait until the device runs for less time than has passed since then. Poll
 // without credentials: a 401 can't show that, but it never prompts either.
@@ -326,8 +333,8 @@ async function install() {
   const keep = order.map(f => f.path), base = folder(m.id), stale = [];
   const inside = name => keep.some(path => path.startsWith(name.toLowerCase() + '/'));
   for (const {name, type} of await listThemes('/themes/' + m.id)) {
-    const names = type === 'dir' && inside(name) ? (await list(base + name)).map(f => `${name}/${f.name}`) : [name];
-    stale.push(...names.filter(path => (type === 'dir' && path === name) || !keep.includes(path.toLowerCase())));
+    const found = type === 'dir' && inside(name) ? (await list(base + name)).map(f => ({...f, name: `${name}/${f.name}`})) : [{name, type}];
+    stale.push(...found.filter(f => f.type === 'dir' || !keep.includes(f.name.toLowerCase())).map(f => f.name));
   }
   let at;
   const drop = async which => {
@@ -456,7 +463,7 @@ async function browse(path) {
     const kill = button('Delete', full, async () => {
       if (!confirm(`Delete ${full}${type === 'dir' ? ' and everything in it' : ''}?`)) return;
       await remove(full, {unsafe: true});
-      await browse(dir);
+      await refresh('File list', () => browse(dir));
       $('dir').focus();
       say(`Deleted ${full}.`);
     });
@@ -481,7 +488,7 @@ on('put', async () => {
   say(`Uploading ${path}…`);
   await upload(path, file, {unsafe: true});
   $('file').value = '';
-  await browse(dir);
+  await refresh('File list', () => browse(dir));
   say(`Uploaded ${path}.`);
 });
 
@@ -512,7 +519,8 @@ on('apply', async () => {
   const mode = $('mode').value;
   if (mode === 'unsigned' && !confirm('Accept firmware without a valid signature for 15 minutes?')) return;
   await send('/update/mode', {...update, body: new URLSearchParams({mode})});
-  $('policy').textContent = `Active signature check: ${(await get('/status?update')).update_mode}`;
+  policy(mode); // accepted, even if it can't be read back
+  await refresh('Signature check', async () => policy((await get('/status?update')).update_mode));
   say('Signature check changed.');
 });
 // fetch can't tell when the whole body is out. After that a lost connection is

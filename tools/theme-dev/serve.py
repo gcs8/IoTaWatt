@@ -184,7 +184,8 @@ class Device:
             self.files.update({'/' + name: b'throw new Error("SD asset")' for name in (
                 'index.htm', 'iotanav.js', 'cnfstyle.css', 'bootstrap.min.css', 'bootstrap.min.js',
                 'recovery', 'recovery.js', 'recovery.css', 'steadfast-api.v1.js',
-                'recovery/index.htm', 'login/index.htm')})
+                'recovery/index.htm', 'login/index.htm',
+                'recovery.gz', 'login.gz', 'steadfast-api.v1.js.gz', 'steadfast-api.v1.js/index.htm')})
         # Like FAT: a folder stays when its last file goes.
         self.dirs = {folder for path in self.files for folder in self.parents(path)}
         self.restarted = False
@@ -543,10 +544,12 @@ class Handler(BaseHTTPRequestHandler):
             page, csp = recovery_page.page()
             return self.reply(200, page, {'Content-Type': 'text/html', 'Content-Security-Policy': csp,
                                           'X-Content-Type-Options': 'nosniff'})
-        if path == '/steadfast-api.v1.js':
+        if lower == '/steadfast-api.v1.js':
             return self.reply(200, recovery_page.library(), {'Content-Type': 'application/javascript'})
-        if lower.startswith(('/recovery/', '/login/')):
-            if lower not in ('/recovery/login', '/recovery/login/', '/login/'):
+        if lower == '/login':
+            path = lower
+        elif re.fullmatch(r'/(?:recovery|login|steadfast-api\.v1\.js)(?:\.gz|\.src)*(?:/.*)?', lower):
+            if not re.fullmatch(r'/recovery/login(?:/|/index\.htm)?|/login/(?:index\.htm)?', lower):
                 return self.reply(404)
             path = '/recovery/login'
         if path.startswith('/themes/') and self.command == 'GET' and 'download' not in query:

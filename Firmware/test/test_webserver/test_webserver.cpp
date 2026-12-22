@@ -2066,32 +2066,81 @@ static void test_recovery_from_flash(){
   hasSD = true; webuiFromSD = false; Boot::ledger.tier = Boot::Normal; Theme::device[0] = 0;
 }
 
-// A card cannot add pages to the names the firmware owns, under any spelling.
+// A card can add nothing to the names the firmware owns, and flash answers only
+// under the exact ones. Try every form of each name.
 static void test_recovery_names_are_reserved(){
-  SD.reset();
-  for(auto path : {"/recovery/index.htm", "/recovery/index.htm.gz", "/recovery/x.htm", "/recovery/x.js.gz", "/recovery/login/index.htm",
-                   "/recovery/login/x.htm", "/login/index.htm", "/login/x.htm", "/login/index.htm.gz", "/recoverykit.htm", "/logins/index.htm"}){
-    auto f = SD.create(path); f->writeAt(0, (const uint8_t*)"hostile", 7); f->size = 7;
-  }
+  static const char* const names[] = {"/recovery", "/login", "/steadfast-api.v1.js"};
+  static const char* const forms[] = {"", ".gz", ".src", ".gz.src", ".src.gz", ".src.src", "/", "/index.htm", "/index.htm.gz", "/index.htm.src",
+                                      "/x.htm", "/x.js.gz", "/a/b.htm", "/.src", "/login", "/login/", "/login/index.htm", "/login.gz", "/login.src",
+                                      "/login/x.htm", ".gz/", ".gz/x.htm", ".src/", ".src/x.htm"};
+  static const char* const args[][2] = {{"a", "1"}, {"download", "true"}, {"download", "yes"}, {"textpos", "0"}, {"ui", "embedded"}};
   adminH1 = new uint8_t[16]{};
-  for(bool sdPages : {false, true}) for(auto uri : {"/recovery/x.htm", "/Recovery/X.htm", "/recovery/x.js", "/recovery/login/x.htm", "/login/x.htm",
-      "/recovery/index.htm.src", "/recovery/index.htm.gz", "/recovery.src", "/login.src", "/login/index.htm.src", "/recovery/login.src",
-      "//recovery/x.htm", "/./recovery/x.htm", "/recovery./x.htm", "/recovery//x.htm", "/user/../recovery/x.htm"}){
-    webuiFromSD = sdPages;
-    for(auto arg : {"plain", "download", "textpos"}){
-      int code = entry(uri, "", {{arg, *arg == 'd' ? "true" : "0"}});
-      TEST_ASSERT_TRUE_MESSAGE(code == 404 || code == 400, uri);
-      TEST_ASSERT_TRUE_MESSAGE(server.content.find("hostile") == std::string::npos, uri);
+  std::string wrong;
+  unsigned served = 0;
+  // A name is a file or a folder on a card, so seed one kind at a time.
+  for(bool folders : {false, true}){
+    SD.reset();
+    for(auto name : names) for(auto form : forms){
+      std::string path = std::string(name) + form;
+      if((strchr(form, '/') != nullptr) != folders || path.back() == '/') continue;
+      if(folders && (!strcmp(form, "/login") || !strcmp(form, "/.src"))) continue;
+      auto f = SD.create(path.c_str()); f->writeAt(0, (const uint8_t*)"hostile", 7); f->size = 7;
+    }
+    const unsigned opens = SD.opens;
+    for(auto name : names) for(auto form : forms) for(int spelling = 0; spelling < 3; ++spelling){
+      std::string uri = std::string(name) + form;
+      for(size_t i = 0; i < uri.size(); ++i) if(spelling == 1 || (spelling == 2 && i % 2)) uri[i] = toupper(uri[i]);
+      const std::string rest = form;
+      const bool plain = rest.empty() || rest == "/" || rest == "/index.htm";
+      const bool page = name == names[0] && plain, client = name == names[2] && rest.empty();
+      const bool login = (name == names[1] && plain) || (name == names[0] && (rest == "/login" || rest == "/login/" || rest == "/login/index.htm"));
+      for(auto method : {HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_DELETE}) for(auto& arg : args)
+      for(unsigned bits = 0; bits < 16; ++bits){
+        hasSD = bits & 1; webuiFromSD = bits & 2; hostAdminResult = bits & 4;
+        request({{arg[0], arg[1]}}); server._uri = uri.c_str(); server._method = method; webGuard = WebGuard();
+        if(bits & 8) server.reqHeaders["Accept-Encoding"] = "gzip";
+        handleRequest();
+        const int code = server.responses.size() == 1 ? server.responses[0].code : -1;
+        const int expected = page || client ? 200 : !hostAdminResult ? 401 : login ? 302 : hasSD ? 404 : 503;
+        const bool policy = server.sentHeaders.count("Content-Security-Policy");
+        std::string all = server.content;
+        for(auto& r : server.responses) all += r.body;
+        const bool flash = server.sentHeaders.count("Content-Encoding");
+        served += flash;
+        if(wrong.empty() && (code != expected || policy != page || flash != (page || client) || SD.opens != opens ||
+                             all.find("hostile") != std::string::npos))
+          wrong = uri + " method " + std::to_string(method) + " " + arg[0] + " bits " + std::to_string(bits) + ": " + std::to_string(code) +
+                  ", expected " + std::to_string(expected);
+      }
+    }
+    // Spellings the exact match can't see are refused, not normalized.
+    for(auto uri : {"//recovery/x.htm", "/./recovery/x.htm", "/recovery./x.htm", "/recovery//x.htm", "/user/../recovery/x.htm", "//recovery.gz",
+                    "/recovery.gz.", "/recovery.gz ", "/login.", "/steadfast-api.v1.js.", "//steadfast-api.v1.js", "recovery.gz", "recovery", "login.src",
+                    "steadfast-api.v1.js.src", "steadfast-api.v1.js"}) for(bool card : {false, true}){
+      hasSD = card; hostAdminResult = true;
+      int code = entry(uri);
+      if(wrong.empty() && ((code != 400 && code != 404 && code != 503) || server.content.find("hostile") != std::string::npos)) wrong = uri;
     }
   }
-  webuiFromSD = false;
-  // Neighbours keep working.
-  TEST_ASSERT_EQUAL_INT(200, entry("/recoverykit.htm"));
+  hasSD = hostAdminResult = true; webuiFromSD = false;
+  TEST_ASSERT_EQUAL_STRING("", wrong.c_str());
+  TEST_ASSERT_EQUAL_UINT(2 * 4 * 3 * 5 * 5 * 16, served);
+
+  // A user's own files with similar names keep working, at their usual level.
+  for(auto path : {"/recovery-notes.txt", "/recovery.txt", "/recovery.htm", "/recovery.gzip", "/recovery.gz.txt", "/recovery.srcs", "/recoverykit.htm",
+                   "/loginfo.txt", "/login.htm", "/logins.gz", "/steadfast-api.v1.json", "/steadfast-api.v2.js", "/steadfast-api.v1.js.map"}){
+    auto f = SD.create(path); f->writeAt(0, (const uint8_t*)"own", 3); f->size = 3;
+    for(bool admin : {true, false}){
+      hostAdminResult = admin;
+      int code = entry(path);
+      hostAdminResult = true;
+      TEST_ASSERT_EQUAL_INT_MESSAGE(200, code, path);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("own", server.content.c_str(), path);
+    }
+  }
+  auto f = SD.create("/logins/index.htm"); f->writeAt(0, (const uint8_t*)"own", 3); f->size = 3;
   TEST_ASSERT_EQUAL_INT(200, entry("/logins/"));
-  // The page needs what /status needs. Everything else there needs the admin.
-  for(auto uri : {"/recovery", "/recovery/", "/Recovery/Index.htm"}) TEST_ASSERT_EQUAL_INT_MESSAGE(authUser, webLevel(uri, HTTP_GET), uri);
-  for(auto uri : {"/recovery/login", "/recovery/login/", "/login", "/login/", "/Login/index.htm", "/recovery/x.htm"})
-    TEST_ASSERT_EQUAL_INT_MESSAGE(authAdmin, webLevel(uri, HTTP_GET), uri);
+  TEST_ASSERT_EQUAL_INT(200, entry("/loginfo.txt.src"));
 }
 
 // Follow /recovery/login to /login and on, decoding the query as the core does.

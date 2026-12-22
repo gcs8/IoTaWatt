@@ -113,6 +113,9 @@ async function states(browser, preview, theme, shots) {
         assert.match(folder.headers()['content-security-policy'], /^default-src 'none'/);
         assert.match(await folder.text(), /<title>Recovery<\/title>/);
       }
+      for (const path of ['/recovery.gz', '/Login.gz', '/steadfast-api.v1.js.gz', '/steadfast-api.v1.js.src', '/steadfast-api.v1.js/', '/recovery.src']) {
+        assert.equal((await page.request.get(new URL(path, page.url()).href)).status(), 404, path);
+      }
       assert.equal(await (await page.request.get(new URL('/iotanav.js', page.url()).href)).text(), 'throw new Error("SD asset")');
     }],
     ['restricted', null, async page => {
@@ -142,7 +145,7 @@ async function states(browser, preview, theme, shots) {
 async function access(browser, preview, theme, password) {
   await preview(theme, 'mains-72', null, async origin => {
     const denied = [];
-    await open(browser, origin, async page => {
+    await open(browser, origin, async (page, {requests}) => {
       page.on('response', r => { if (r.status() === 401) denied.push(r.url()); });
       assert.ok(await page.isVisible('#viewer') && await page.isHidden('#repairs'));
       assert.equal(await page.locator('input[type=password]').count(), 0);
@@ -150,6 +153,16 @@ async function access(browser, preview, theme, password) {
       await page.locator('#health dt').first().waitFor();
       await page.waitForLoadState('networkidle');
       assert.deepEqual(denied, [], 'a viewer must not be challenged');
+      // Health fails: still no request that only an admin may make.
+      await page.route('**/status?stats', route => route.fulfill({status: 503, body: 'Unavailable'}));
+      const before = requests.length;
+      await page.reload();
+      await note(page, 'Health unavailable: Unavailable.');
+      await page.waitForLoadState('networkidle');
+      assert.deepEqual(requests.slice(before), ['GET /recovery', 'GET /api/v1/info', 'GET /status?stats']);
+      assert.equal(await page.innerText('#note'), 'Health unavailable: Unavailable.');
+      assert.deepEqual(denied, []);
+      await page.unroute('**/status?stats');
       await page.click('text=Log in as admin');
       await page.locator('#repairs').waitFor();
       assert.equal(page.url(), origin + '/recovery');
@@ -158,6 +171,13 @@ async function access(browser, preview, theme, password) {
       await page.click('#apply');
       await note(page, 'Signature check changed');
       assert.match(await page.innerText('#policy'), /unsigned/);
+      // The change is made. That it can't be read back is no failure.
+      await page.route('**/status?update', route => route.fulfill({status: 503, body: 'Unavailable'}));
+      await page.selectOption('#mode', 'signed');
+      await page.click('#apply');
+      await note(page, /^Signature check changed\. Signature check unavailable: Unavailable\.$/);
+      assert.equal(await page.innerText('#policy'), 'Active signature check: signed');
+      await page.unroute('**/status?update');
       await page.setInputFiles('#image', {name: 'x.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('x')});
       await page.click('#flash');
       await note(page, 'Failed: Image rejected');
@@ -357,7 +377,7 @@ async function packages(browser, preview, theme, themes) {
       const plain = {'index.htm': Buffer.from('<h1>Version 2'), 'sub': Buffer.from('a file now'), 'kit/new.js': Buffer.from('new')};
       const second = () => pack(Object.entries({'theme.json': Buffer.from(JSON.stringify({...JSON.parse(readFileSync(join(dist, 'theme.json'))), id: 'bench',
         files: Object.entries(plain).map(([path, data]) => ({path, gz: false, size: data.length, sha256: sha256(data)}))})), ...plain}));
-      for (const [name, text] of [['0-first.txt', 'stale'], ['sub/old.js', 'stale'], ['kit/old.js', 'stale'], ['empty/x', 'stale']]) {
+      for (const [name, text] of [['0-first.txt', 'stale'], ['sub/old.js', 'stale'], ['kit/old.js', 'stale'], ['kit/new.js/x', 'stale'], ['empty/x', 'stale']]) {
         assert.ok((await put(origin, page, '/themes/bench/' + name, text)).ok());
       }
       await page.request.delete(origin + '/edit?path=/themes/bench/empty/x', {headers: {'X-IotaWatt-Request': '1'}});
@@ -374,6 +394,13 @@ async function packages(browser, preview, theme, themes) {
       await note(page, 'Installed bench');
       assert.deepEqual((await listed('/themes/bench')).map(f => `${f.type} ${f.name}`).sort(), ['dir kit', 'file index.htm', 'file sub', 'file theme.json']);
       assert.deepEqual(await listed('/themes/bench/kit'), [{type: 'file', name: 'new.js'}]);
+      // The same package again: nothing it ships is deleted on the way.
+      const removed = requests.filter(r => r.startsWith('DELETE')).length;
+      await give(page, second());
+      await page.click('#install');
+      await page.locator('#note').filter({hasText: 'Installing'}).waitFor();
+      await note(page, 'Installed bench');
+      assert.equal(requests.filter(r => r.startsWith('DELETE')).length, removed);
       // Back again: a folder where a file is.
       plain['sub/deep.js'] = plain.sub;
       delete plain.sub;
@@ -409,6 +436,32 @@ async function packages(browser, preview, theme, themes) {
       await note(page, 'Deleted /themes/note.txt');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'dir');
       await semantics(page);
+
+      // The write worked and the new list didn't come: that is no failure. The
+      // list is read again by itself, here with success the second time.
+      const refuse = times => page.route('**/list?dir=%2Fthemes', route => route.fulfill({status: 503, body: 'Unavailable'}), {times});
+      const upload = async () => {
+        await page.setInputFiles('#file', {name: 'late.txt', mimeType: 'text/plain', buffer: Buffer.from('late')});
+        await page.click('#put');
+      };
+      const row = page.getByRole('button', {name: 'Delete: /themes/late.txt'});
+      await refuse(1);
+      await upload();
+      await row.waitFor();
+      assert.equal(await page.innerText('#note'), 'Uploaded /themes/late.txt.');
+      await refuse(1);
+      await row.click();
+      await row.waitFor({state: 'detached'});
+      assert.equal(await page.innerText('#note'), 'Deleted /themes/late.txt.');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'dir');
+      await refuse(2);
+      await upload();
+      await note(page, /^Uploaded \/themes\/late\.txt\. File list unavailable: Unavailable\.$/);
+      await page.click('#browse');
+      await row.waitFor();
+      await refuse(2);
+      await row.click();
+      await note(page, /^Deleted \/themes\/late\.txt\. File list unavailable: Unavailable\.$/);
     }, {viewport: {width: 1000, height: 800}});
   });
   console.log('C9 recovery: package checks, ordered install, read-back, prune, verify, delete, files');
@@ -790,8 +843,37 @@ async function refused(browser, preview, theme) {
         assert.ok(await page.isHidden('#repairs'));
       }, {settle: page => page.route('**/api/v1/info', route => reply ? route.fulfill(reply) : route.abort())});
     }
+    // The card is there from the start, or ready between the first two answers.
+    // The repairs come with everything behind them, once.
+    for (const late of [false, true]) await open(browser, origin, async (page, {requests}) => {
+      await page.locator('#messages').waitFor();
+      assert.ok(await page.isVisible('#repairs') && await page.locator('#installed li').count() > 1);
+      await page.waitForLoadState('networkidle');
+      for (const path of ['/list?dir=%2Fthemes', '/status?passwords']) assert.equal(requests.filter(r => r === 'GET ' + path).length, 1, path);
+    }, {settle: page => late && page.route('**/api/v1/info', async route => {
+      const reply = await route.fetch(), info = await reply.json();
+      return route.fulfill({response: reply, json: {...info, theme: {...info.theme, reason: 'no_sd'}}});
+    })});
+    // And the other way round: the card is gone.
+    await open(browser, origin, async (page, {requests}) => {
+      await page.locator('#health').filter({hasText: 'Missing or not ready'}).waitFor();
+      await page.waitForLoadState('networkidle');
+      assert.ok(await page.isHidden('#repairs'));
+      assert.deepEqual(requests, ['GET /recovery', 'GET /api/v1/info', 'GET /status?stats']);
+    }, {settle: page => page.route('**/status?stats', async route => {
+      const reply = await route.fetch(), status = await reply.json();
+      return route.fulfill({response: reply, json: {...status, stats: {...status.stats, sd_ok: false}}});
+    })});
   });
-  console.log('C9 recovery: cancelled login and no connection');
+  await preview(theme, 'no-sd', null, async origin => {
+    await open(browser, origin, async (page, {requests}) => {
+      await note(page, 'Health unavailable: Unavailable.');
+      await page.waitForLoadState('networkidle');
+      assert.ok(await page.isHidden('#repairs'));
+      assert.deepEqual(requests, ['GET /recovery', 'GET /api/v1/info', 'GET /status?stats']);
+    }, {settle: page => page.route('**/status?stats', route => route.fulfill({status: 503, body: 'Unavailable'}))});
+  });
+  console.log('C9 recovery: cancelled login, no connection, card that comes or goes');
 }
 
 export async function recovery(browser, preview, themes, shots, only) {

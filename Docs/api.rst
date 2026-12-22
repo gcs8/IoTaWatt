@@ -108,8 +108,10 @@ replaces or redirects the first two.
 * ``/recovery`` is one self-contained page for repairs: health, themes, the
   configuration file, SD card files, restart and firmware. It needs the same
   read permission as ``/status``. Each repair needs the admin login. Without
-  a card it shows health only. ``/recovery/`` is the same page. Files on the
-  card under ``/recovery/`` or ``/login/`` are never served.
+  a card it shows health only. ``/recovery/`` is the same page.
+* ``/recovery``, ``/login`` and ``/steadfast-api.v1.js`` are reserved. Files on
+  the card with these names, with ``.gz`` or ``.src`` added, or in folders with
+  these names are never served. A name such as ``/recovery-notes.txt`` is yours.
 * ``/steadfast-api.v1.js`` is the optional client module for themes. See
   :doc:`themes`.
 * ``/recovery/login?to=/themes/board/`` asks for the admin login and returns
