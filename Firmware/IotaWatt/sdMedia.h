@@ -18,7 +18,14 @@ inline void invalidate(){ checkedSector = 0; }
 namespace SdMedia {
 enum Phase : uint8_t { Offline, Mounting, Ready, Stopped, Private };
 inline uint32_t generation = 1;
+enum Probe : uint8_t { Create, Clear, Verify, Confirm };
+inline Probe probe;
+inline bool probeStalled;
+inline uint32_t cleanupPos;
 inline void advanceGeneration(){
+  probe = Create;
+  probeStalled = false;
+  cleanupPos = 0;
   RecentLog::reset();
   if(!++generation) ++generation; // zero is SPIFFS only
 }
@@ -221,29 +228,86 @@ inline void rejectProbe(){
 #define PROBE_DIR "/iotawatt"
 #endif
 
-// The only write allowed on a blocked mount. Exclusive creation of a
-// zero-length short name needs no data cluster. Never modify a pre-existing
-// file, retry old bytes or write raw sectors. A power cut can leave an empty
-// entry; use a different name next time. No other service runs in this call.
-inline bool probeWrite(){
-  if(!blocked || !ready() || stage != Idle || !check(card)) return false;
-  char path[sizeof(PROBE_DIR) + 13];
-  snprintf_P(path, sizeof path, PSTR(PROBE_DIR "/IW%06X.TMP"), unsigned(millis() & 0xffffff));
-  FatFile file;
-  probing = true;
-  bool ok = file.open(path, O_RDWR | O_CREAT | O_EXCL) && file.close();
-  if(ok && probing && ready()){
-    // A dying card can also acknowledge but ignore writes. Verify the
-    // exclusive entry from media before removing our own empty file.
-    dropCache();
-    ok = file.open(path,O_RDONLY) && !file.isDir() && !file.fileSize() &&
-         !file.firstSector() && file.close() && SD.remove(path);
-  }
-  ok = ok && probing && ready();
-  probing = false;
-  if(!ok) dropCache(); // a failed probe must not wedge the next read either
-  return ok;
+// Both generations reserve only empty, clusterless, writable short names
+// in this directory. Check the actual spelling, not a case-insensitive lookup.
+#define PROBE_NAME "IWPROBE.TMP"
+inline bool probeFile(FatFile& file, bool legacy){
+  char name[14];
+  if(file.isDir() || file.isReadOnly() || file.isHidden() || file.isSystem() ||
+     file.fileSize() || file.firstSector() || file.isLFN()) return false;
+  const size_t n = file.getName(name,sizeof name);
+  if(n == sizeof(PROBE_NAME)-1 && !strcmp_P(name,PSTR(PROBE_NAME))) return true;
+  if(!legacy || n != 12 || name[0] != 'I' || name[1] != 'W' || strcmp_P(name+8,PSTR(".TMP"))) return false;
+  for(int i=2; i<8; ++i)
+    if(!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'A' && name[i] <= 'F'))) return false;
+  return true;
 }
+
+// Walk actual directory entries: a path lookup alone can match a long
+// name's short alias. FAT deletion doesn't move subsequent entries. Save
+// only the offset; reopen and validate each candidate in the same visit.
+inline bool sweepProbe(uint32_t& pos, bool legacy){
+  FatFile dir, entry;
+  char path[sizeof(PROBE_DIR)];
+  strcpy_P(path,PSTR(PROBE_DIR));
+  if(!dir.open(path,O_RDONLY) || !dir.seekSet(pos)) return false;
+  while((canWrite() || probing) && ready() && !SdSlice::over() && entry.openNext(&dir)){
+    const bool ours = probeFile(entry,legacy);
+    if(!entry.close()) return false;
+    const uint32_t next = dir.curPosition();
+    if(ours){
+      if(SdSlice::over() || !dir.seekSet(next-32) || !entry.openNext(&dir,O_RDWR) ||
+         !probeFile(entry,legacy) || !entry.remove()) return false;
+      pos = next;
+      return true; // at most one unlink per visit
+    }
+    pos = next;
+  }
+  return false;
+}
+
+// CHECK_FLASH_PROGRAMMING=0: the *next* command pays for a write. Issue
+// at most one directory update per visit. Hold no handle or permission
+// between visits. Only an exclusive create can lead to a successful probe.
+inline bool probeWrite(){
+  SdSlice::Budget budget(64000);
+  if(!blocked || !ready() || stage != Idle) return false;
+  const Probe step = probe;
+  probe = Create;
+  if(!check(card)){ probeStalled = ready(); return false; }
+  dropCache(); // verify from disk even if another reader visited in between
+  char path[sizeof(PROBE_DIR "/" PROBE_NAME)];
+  strcpy_P(path,PSTR(PROBE_DIR "/" PROBE_NAME));
+  FatFile file;
+  bool passed = false;
+  probing = true;
+  if(step == Create){
+    if(!file.open(path,O_RDWR | O_CREAT | O_EXCL)) probe = Clear;
+    else if(file.close()) probe = Verify;
+  } else if(step == Clear){
+    // A power-cut orphan earns no credit. Even if the card ignores the
+    // unlink, only a subsequent exclusive create can reach Verify.
+    uint32_t start = 0;
+    sweepProbe(start,false);
+  } else if(step == Confirm){
+    // An ignored unlink isn't success. Distinguish EOF from a failed walk.
+    FatFile dir;
+    path[sizeof(PROBE_DIR)-1] = 0;
+    passed = dir.open(path,O_RDONLY) && !file.open(&dir,path+sizeof(PROBE_DIR),O_RDONLY) &&
+             !dir.getError() && dir.close();
+  } else if(file.open(path,O_RDWR) && probeFile(file,false) && file.remove()){
+    probe = Confirm;
+  }
+  const bool ok = probing && ready() && !SdSlice::over();
+  // An explicit refusal is the supported read-only mode. Inconclusive
+  // probes (including a busy timeout) must not feed DataStall forever.
+  if(!ok) probe = Create;
+  if(probe == Create) probeStalled = probing && ready() && !passed;
+  probing = false;
+  dropCache(); // never leave a refused directory sector in the read path
+  return ok && passed;
+}
+#undef PROBE_NAME
 
 // No implicit conversion to an unguarded handle. SdFat's destructor does
 // not sync in the pinned build. Abandon stale handles rather than closing.
@@ -358,26 +422,11 @@ template<class P> Stream open(const P& path, uint8_t mode){
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
 template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path); }
 inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
-// A power cut can strand a probe. Sweep once after publication, never
-// during a private mount. Only the exact, clusterless 8.3 names are ours.
+// A healthy mount may have hundreds of entries from older firmware.
 inline void cleanupProbes(){
-  cleanupPending = false;
   SdSlice::Budget budget(16000);
-  Fat dir, entry;
-  char path[sizeof(PROBE_DIR) + 14];
-  strcpy_P(path,PSTR(PROBE_DIR));
-  if(!dir.open(path,O_RDONLY)) return;
-  path[sizeof(PROBE_DIR)-1] = '/';
-  char* name = path + sizeof(PROBE_DIR);
-  while(canWrite() && !SdSlice::over() && entry.openNext(&dir)){
-    bool probe = !entry.isDir() && !entry.isReadOnly() && !entry.fileSize() && !entry.firstSector() &&
-                 entry.getName(name,14) == 12 && name[0] == 'I' && name[1] == 'W' &&
-                 name[8] == '.' && name[9] == 'T' && name[10] == 'M' && name[11] == 'P';
-    for(int i=2; probe && i<8; ++i)
-      probe = (name[i] >= '0' && name[i] <= '9') || (name[i] >= 'A' && name[i] <= 'F');
-    if(!entry.close() || (probe && (SdSlice::over() || !remove(path)))) break;
-  }
-  dir.close();
+  const uint32_t start = cleanupPos;
+  cleanupPending = sweepProbe(cleanupPos,true) || (SdSlice::over() && cleanupPos != start);
 }
 #undef PROBE_DIR
 inline bool rmdir(const char* path){ return canWrite() && SD.rmdir(path); }

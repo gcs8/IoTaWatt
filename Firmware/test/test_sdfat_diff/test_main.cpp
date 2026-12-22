@@ -509,12 +509,15 @@ int main(int, char**){
   UNITY_BEGIN();
 #ifdef IOTA_TEST_SDFAT
   RUN_TEST(test_probe_stepup_to_failed_rate);
+  RUN_TEST(test_slow_probe);
+  RUN_TEST(test_legacy_probes);
   RUN_TEST(test_probe_readonly_thrash);
   RUN_TEST(test_landed_snapshot);
   RUN_TEST(test_first_snapshot);
   RUN_TEST(test_cached_pair);
   RUN_TEST(test_partial_reject);
   RUN_TEST(test_probe_rolling_limit);
+  RUN_TEST(test_probe_power_cut);
   RUN_TEST(test_probe_cleanup);
   RUN_TEST(test_probe_card_swap);
   RUN_TEST(test_probe_ignored_write);

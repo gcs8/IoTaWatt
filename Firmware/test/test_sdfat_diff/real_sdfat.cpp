@@ -171,6 +171,16 @@ int Card::openAt(int parent, const char* path, int oflag) {
   if (!f.open(_i->at(parent), path, (oflag_t)oflag)) return -1;
   return _i->add(std::move(f));
 }
+int Card::next(int parent, int flags, char* name, size_t size) {
+  File32 f;
+  if(!f.openNext(_i->at(parent),flags) || !f.getName(name,size)) return -1;
+  return _i->add(std::move(f));
+}
+bool Card::unlinkFile(int h) { return _i->at(h)->remove(); }
+bool Card::isLFN(int h) { return _i->at(h)->isLFN(); }
+bool Card::isHidden(int h) { return _i->at(h)->isHidden(); }
+bool Card::isSystem(int h) { return _i->at(h)->isSystem(); }
+bool Card::isReadOnly(int h) { return _i->at(h)->isReadOnly(); }
 uint8_t Card::getError(int h) { return _i->at(h)->getError(); }
 int Card::sdOpen(const char* path, bool write) {
   if (write) {                                   // "a+": OM_CREATE | OM_APPEND, AM_READ | AM_WRITE
