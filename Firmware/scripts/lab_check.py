@@ -1,17 +1,17 @@
 """Check linked firmware, with the lab build as a required positive control."""
+from bisect import bisect_right
 import os
 from pathlib import Path
-import re
-import struct
 import subprocess
 import sys
 
+from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
+from elftools.elf.relocation import RelocationSection
 
 
 home = Path(os.environ.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio"))
 nm = home / "packages/toolchain-xtensa/bin/xtensa-lx106-elf-nm"
-objdump = nm.with_name("xtensa-lx106-elf-objdump")
 markers = (b"lab\0", b"sdro\0", b"rtcset\0", b"rtcrestore\0", b"/iotawatt/lab/", b"lab_scratch\0", b"lab_sdro\0",
            b"lab_cmd10_last\0", b"lab_cmd10_max\0", b"lab_visit_max_us\0",
            b"lab_rtc_injected\0", b"lab_uploaders_suppressed\0", b"dnsset\0", b"dnsrestore\0",
@@ -35,144 +35,95 @@ def check_headers():
             raise SystemExit(f"{header}: missing non-lab compile interlock: {result.stderr}")
 
 
-def inline_jump_table(pc, properties, loads):
-    # Xtensa .xt.prop triples give address, size and flags (bit 1: insns).
-    # objdump -d can decode a switch table as a reference to the SD driver.
-    # Require a gap between this symbol's instruction ranges, filled with
-    # aligned pointers to instruction starts in this same function. Keep
-    # unmatched references, including those with missing metadata, in scope.
-    code = sorted((a, a + n) for a, n, flags in struct.iter_unpack("<III", properties) if flags & 2 and n)
-    for (_, end), (start, _) in zip(code, code[1:]):
-        table = (end + 3) & ~3
-        if table <= pc and pc + 3 <= start and start % 4 == 0 and start - table >= 12:
-            for base, data in loads:
-                if base <= table and start <= base + len(data):
-                    entries = struct.iter_unpack("<I", data[table - base:start - base])
-                    destinations = {a for a, _ in code}
-                    return all(addr in destinations for addr, in entries)
-    return False
+# The linker wraps undefined references, not calls within the same object.
+# Each row: raw function, same-object callers, required external wrapper callers.
+WRITE = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
+READ = "_ZN16DedicatedSpiCard10readSectorEjPh"
+PREPARE = "_ZN7FsCache7prepareEjh"
+CLOSE = "_ZN7FatFile5closeEv"
+ROUTES = (
+    (WRITE, set(), {"_ZN7FatFile5writeEPKvj", "_ZN7FsCache4syncEv"}),
+    ("_ZN16DedicatedSpiCard12writeSectorsEjPKhj", {WRITE}, {"_ZN7FatFile5writeEPKvj"}),
+    (READ, set(), {PREPARE, "_ZN7FatFile4readEPvj"}),
+    ("_ZN16DedicatedSpiCard11readSectorsEjPhj", {READ}, {"_ZN7FatFile4readEPvj"}),
+    (PREPARE, set(), {"_ZN12FatPartition4initEP16DedicatedSpiCardh"}),
+    (CLOSE, {"_ZN7FatFile4openEPS_PKch", "_ZN7FatFile5mkdirEPS_PKcb"}, {"_ZN4sdfs12SDFSFileImpl5closeEv"}),
+    ("_ZN7FatFile4syncEv", {CLOSE, "_ZN7FatFile5mkdirEPS_P8FatLfn_t", "_ZN7FatFile6renameEPS_PKc",
+                            "_ZN7FatFile8dirEntryEP8DirFat_t", "_ZN7FatFile8truncateEv"},
+     {"_ZN4sdfs12SDFSFileImpl5flushEv"}),
+)
 
 
-def misaligned_reference(elf, start, pc):
-    # A jump can be followed by zero padding, then another basic block.
-    # Starting at the padding, objdump can decode even legal opcodes
-    # out of sync. Only discard a reference if decoding from a known
-    # branch destination proves it starts inside an instruction.
-    dis = subprocess.check_output(
-        [objdump, "-d", f"--start-address={start}", f"--stop-address={pc + 3}", elf], text=True)
-    cursor = start
-    for line in dis.splitlines():
-        insn = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S+)", line)
-        if not insn:
+def sector_callers(image):
+    # Named relocations can't see inlined raw bodies, LTO transformations
+    # or hand-computed addresses. Reject named compiler clones rather than
+    # silently losing their callers.
+    table = image.get_section_by_name(".symtab")
+    if table is None:
+        raise SystemExit(f"{image.stream.name}: missing symbol table")
+    syms = list(table.iter_symbols())
+    funcs = sorted((s["st_value"], s["st_size"], s.name) for s in syms
+                   if s["st_info"]["type"] == "STT_FUNC" and s["st_size"] and s["st_shndx"] != "SHN_UNDEF")
+    starts = [a for a, _, _ in funcs]
+    callers = {name: set() for raw, _, _ in ROUTES for name in (raw, "__wrap_" + raw)}
+    missing = callers.keys() - {name for _, _, name in funcs}
+    if missing:
+        raise SystemExit(f"{image.stream.name}: missing storage functions {sorted(missing)}")
+    for sym in syms:
+        if "." in sym.name and sym.name.partition(".")[0] in callers:
+            raise SystemExit(f"{image.stream.name}: unexpected storage clone {sym.name}")
+
+    def owner(pc):
+        i = bisect_right(starts, pc) - 1
+        return funcs[i][2] if i >= 0 and pc < starts[i] + funcs[i][1] else hex(pc)
+
+    words, loads = {}, {}
+    for section in image.iter_sections():
+        if not isinstance(section, RelocationSection):
             continue
-        if int(insn[1], 16) != cursor or len(insn[2]) not in (4, 6):
-            return False
-        if insn[3] in ("excw", ".byte", "j", "jx", "ret", "ret.n"):
-            return False
-        cursor += len(insn[2]) // 2
-        if cursor >= pc:
-            return cursor > pc
-    return False
-
-
-def sector_callers(elf, dis, loads, properties):
-    labels = re.findall(r"^([0-9a-f]+) <(\w+)>:", dis, re.M)
-    targets = {int(addr, 16): name for addr, name in labels
-               if ("DedicatedSpiCard1" in name and "Sector" in name) or "FsCache7prepare" in name
-               or "FatFile5closeEv" in name or "FatFile4syncEv" in name}
-    callers = {name: set() for name in targets.values()}
-    owner = None
-    start = None
-    # Only a prior branch in this function can seed recovery. Even a later
-    # branch can contradict it, so collect vetoes across the full image.
-    branch_re = re.compile(r"\t(?:b[\w.]+|j)\t.*?\b([0-9a-f]+) <")
-    destinations = {int(a, 16) for a in branch_re.findall(dis)}
-    branches = set()
-    lines = dis.splitlines()
-    for index, line in enumerate(lines):
-        if line.endswith(">:"):
-            owner = line.split("<", 1)[1][:-2]
-            branches.clear()
-            start = None
+        target = image.get_section(section["sh_info"])
+        if not target["sh_flags"] & SH_FLAGS.SHF_ALLOC:
             continue
-        branch = branch_re.search(line)
-        if branch:
-            branches.add(int(branch[1], 16))
-        if index and "\tj\t" in lines[index - 1]:
-            start = None
-            # One or two zero bytes after j can combine with the next
-            # block to decode as a legal instruction (e.g. orbc), not
-            # just excw. Require an unambiguous target inside that word.
-            pad = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]{6})\s+", line)
-            if pad:
-                pc = int(pad[1], 16)
-                entries = destinations.intersection((pc, pc + 1, pc + 2))
-                jump = int(lines[index - 1].split(":", 1)[0], 16)
-                if jump + 3 == pc and len(entries) == 1 and pc not in entries:
-                    dest = entries.pop()
-                    if dest in branches and pad[2].endswith("00" * (dest - pc)):
-                        start = dest
-        ref = re.search(r"\t(call0|j|l32r)\t(?:a\d+, )?([0-9a-f]+)\b", line)
-        if not ref:
-            continue
-        addr = int(ref[2], 16)
-        if ref[1] == "l32r":
-            # objdump also decodes inline jump tables as instructions. An
-            # apparent literal load falling straight into an illegal opcode
-            # cannot be a call. Keep even non-adjacent valid loads in scope.
-            if index + 1 < len(lines) and re.search(r"\bexcw\b", lines[index + 1]):
-                continue
-            addr = next((int.from_bytes(data[addr-base:addr-base+4], "little") for base, data in loads
-                         if base <= addr <= base + len(data) - 4), None)
-        if addr in targets:
-            pc = int(line.split(":", 1)[0], 16)
-            if inline_jump_table(pc, properties.get(owner, b""), loads):
-                continue
-            if (start is not None and start < pc and pc not in destinations
-                    and misaligned_reference(elf, start, pc)):
-                continue
-            callers[targets[addr]].add(owner)
+        data = target.data()
+        for reloc in section.iter_relocations():
+            kind, pc = reloc["r_info_type"], reloc["r_offset"]
+            name = syms[reloc["r_info_sym"]].name
+            if kind == 20:  # R_XTENSA_SLOT0_OP marks a true instruction start, even after padding.
+                if name in callers:  # direct call0 or j
+                    callers[name].add(owner(pc))
+                # ld 2.32 can leave stale section addends. Read just this
+                # l32r's linked operand: aligned PC plus a negative word offset.
+                i = pc - target["sh_addr"]
+                if data[i] & 15 == 1:
+                    offset = int.from_bytes(data[i+1:i+3], "little") - 0x10000
+                    literal = ((pc + 3) & ~3) + 4 * offset
+                    loads.setdefault(literal, []).append(pc)
+            elif name in callers:
+                if kind != 1:  # R_XTENSA_32
+                    raise SystemExit(f"{image.stream.name}: unknown relocation {kind} for {name} at {pc:#x}")
+                words[pc] = name
+    if not words and not any(callers.values()):
+        raise SystemExit(f"{image.stream.name}: missing storage relocations (link with -Wl,-q)")
+    for addr, name in words.items():
+        if addr not in loads:  # function pointer in a table, not a literal pool load
+            callers[name].add(f"data word {addr:#x}")
+        for pc in loads.get(addr, ()):
+            callers[name].add(owner(pc))
     return callers
 
 
 def check_wrapping(elf):
-    # Xtensa can use direct calls or l32r + callx/jx. Resolve the literal
-    # from the ELF, not objdump's nearest symbol for the pool address.
-    dis = subprocess.check_output([objdump, "-d", elf], text=True)
     with elf.open("rb") as f:
-        image = ELFFile(f)
-        loads = [(s["p_vaddr"], s.data()) for s in image.iter_segments(type="PT_LOAD")]
-        properties = {s.name.removeprefix(".xt.prop."): s.data() for s in image.iter_sections()
-                      if s.name.startswith(".xt.prop.")}
-    callers = sector_callers(elf, dis, loads, properties)
-    single = "_ZN16DedicatedSpiCard11writeSectorEjPKh"
-    multi = "_ZN16DedicatedSpiCard12writeSectorsEjPKhj"
-    read = "_ZN16DedicatedSpiCard10readSectorEjPh"
-    reads = "_ZN16DedicatedSpiCard11readSectorsEjPhj"
-    prepare = "_ZN7FsCache7prepareEjh"
-    # SdSpiCard.cpp delegates internally from single to multiple sectors.
-    # That call has already passed the single-sector wrapper. Require the
-    # boot cache and dirty eviction paths, not just direct file transfers.
-    routes = ((single, set(), {"_ZN7FatFile5writeEPKvj", "_ZN7FsCache4syncEv"}),
-              (multi, {single}, {"_ZN7FatFile5writeEPKvj"}),
-              (read, set(), {prepare}), (reads, {read}, {"_ZN7FatFile4readEPvj"}),
-              (prepare, set(), {"_ZN12FatPartition4initEP16DedicatedSpiCardh"}))
-    for real, internal, required in routes:
+        callers = sector_callers(ELFFile(f))
+    for real, internal, required in ROUTES:
         wrapper = "__wrap_" + real
         expected = {wrapper} | internal
-        actual = callers.get(real, set())
-        missing = required - callers.get(wrapper, set())
+        actual = callers[real]
+        missing = required - callers[wrapper]
         if actual != expected or missing:
             raise SystemExit(f"{elf}: sector routing failed: {real}: unexpected raw callers "
                              f"{sorted(actual - expected)}, missing raw callers {sorted(expected - actual)}, "
                              f"missing wrapper callers {sorted(missing)}")
-    # FatFile also has internal same-object calls. The SDFS destructor must
-    # cross both external fences, even after a replacement mount is ready.
-    for method, callee in (("flush", "4sync"), ("close", "5close")):
-        owner = f"_ZN4sdfs12SDFSFileImpl5{method}Ev"
-        real = f"_ZN7FatFile{callee}Ev"
-        if owner not in callers.get("__wrap_" + real, set()) or owner in callers.get(real, set()):
-            raise SystemExit(f"{elf}: SDFS {method} bypasses generation fence: {callers}")
     print(f"{elf}: SDFS release, cache and external sector I/O go through the wrappers")
 
 
