@@ -210,9 +210,11 @@ visible and at most once every 30 seconds. Use <code class="docutils literal not
 <li><p>Keep history queries to 300 rows and eight columns. Serialize requests
 per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
 back off on other failures. Never retry an uncertain write automatically.</p></li>
-<li><p>Send <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> on same-origin requests. Only the planned
-peer <code class="docutils literal notranslate"><span class="pre">/api/v1/summary</span></code> may be read across origins, without credentials
-or custom headers. Discover peers through <code class="docutils literal notranslate"><span class="pre">/api/v1/peers</span></code> if advertised.</p></li>
+<li><p>Send <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> on same-origin requests. Theme HTML uses
+<code class="docutils literal notranslate"><span class="pre">connect-src</span> <span class="pre">'self'</span></code>. Planned cross-origin peer fetches (F6/F7) need
+their own policy. Only <code class="docutils literal notranslate"><span class="pre">/api/v1/summary</span></code> is planned for peer reads,
+without credentials or custom headers. Discover peers through
+<code class="docutils literal notranslate"><span class="pre">/api/v1/peers</span></code> if advertised.</p></li>
 <li><p>Admin routes include <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">/edit</span></code>, <code class="docutils literal notranslate"><span class="pre">/list</span></code>, <code class="docutils literal notranslate"><span class="pre">/command</span></code>,
 <code class="docutils literal notranslate"><span class="pre">/vcal</span></code>, <code class="docutils literal notranslate"><span class="pre">/auth</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi/scan</span></code> and the three update
 routes <code class="docutils literal notranslate"><span class="pre">/update/upload</span></code>, <code class="docutils literal notranslate"><span class="pre">/update/mode</span></code> and <code class="docutils literal notranslate"><span class="pre">/update/sd</span></code>. Limit

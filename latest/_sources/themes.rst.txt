@@ -110,9 +110,11 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
 * Keep history queries to 300 rows and eight columns. Serialize requests
   per origin. Stop polling hidden pages. Honor ``Retry-After`` on 503 and
   back off on other failures. Never retry an uncertain write automatically.
-* Send ``X-IotaWatt-Request: 1`` on same-origin requests. Only the planned
-  peer ``/api/v1/summary`` may be read across origins, without credentials
-  or custom headers. Discover peers through ``/api/v1/peers`` if advertised.
+* Send ``X-IotaWatt-Request: 1`` on same-origin requests. Theme HTML uses
+  ``connect-src 'self'``. Planned cross-origin peer fetches (F6/F7) need
+  their own policy. Only ``/api/v1/summary`` is planned for peer reads,
+  without credentials or custom headers. Discover peers through
+  ``/api/v1/peers`` if advertised.
 * Admin routes include ``/config.txt``, ``/edit``, ``/list``, ``/command``,
   ``/vcal``, ``/auth``, ``/wifi``, ``/wifi/scan`` and the three update
   routes ``/update/upload``, ``/update/mode`` and ``/update/sd``. Limit
