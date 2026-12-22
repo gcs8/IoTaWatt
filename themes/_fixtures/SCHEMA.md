@@ -3,7 +3,8 @@
 `scenarios/<name>/routes.jsonl` holds one JSON object per response:
 `method`, `path` (including query), `status`, `headers`, `body`. Optional
 `asAdmin: true` seeds the native hook's verified admin decision for that
-request only. All other requests use the normal anonymous path. Objects
+request only. `lockedViewer: true` replays an anonymous request with an
+admin password set and open reads, as in a `--digest` preview. Objects
 and arrays serialize as compact JSON. Strings are literal text. A config
 response carries the padded URL-safe base64 SHA-256 of its exact bytes.
 `config-sentinels.json` is a sparse overlay for round-trip tests: merge by
@@ -24,15 +25,17 @@ hold their snapshot values. VA is estimated from the captured power factor.
 There was no one-second trace in the source. Do not use replay to validate
 accuracy or firmware compatibility. The native contract test owns response shapes. No device is needed to run these scenarios.
 
-- `legacy-fw`: v1 returns 404. The historical 02_08_03 password response is
+- `legacy-fw`: discovery returns 404 for viewers with or without an admin
+  password set. Other missing v1 paths require admin before returning 404.
+  The historical 02_08_03 password response is
   in `scenarios/legacy-fw/stock-passwords.json` for reference only. Current
   replay rows use `handleStatus`: without an admin, only `admin: false`
   appears. The two captured tables use the current `serveStaticSd` cache
   headers and a synthetic weak validator, not the stock file's metadata.
 - `locked`: open viewer reads, synthetic admin on SD. Dedicated password
-  and config reads cover both 401 and signed-in responses. The native v1
-  probes use admin because unknown SD subdirectories require it even to
-  establish absence. The preview still models a v1 viewer.
+  and config reads cover both 401 and signed-in responses. Both viewers
+  and admins probe `/api/v1/info`. Other nested v1 paths need admin on
+  firmware without those routes.
 - `busy`: every third poll gets 503. `restricted` models a script crash:
   `Ledger::suppressOutputs()` needs both Restricted and ScriptFault to
   produce nulls. `handleQuery` allows series discovery, but history and

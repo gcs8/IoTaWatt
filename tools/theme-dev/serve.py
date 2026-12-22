@@ -477,7 +477,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.proxy(path, writing or command)
         admin = dev.admin(self)
         password_request = path == '/status' and query.keys() == {'passwords'}
-        if (writing or command or password_request or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+        # Legacy firmware checks webLevel before looking up a missing SD file.
+        lower = path.lower()
+        legacy_admin = (args.scenario == 'legacy-fw' and
+                        (path in ('/DSTtest', '/wifi/scan') or lower.startswith('/config') or
+                         ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
+                          path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
+        if (writing or command or password_request or legacy_admin
+                or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
                 or path.startswith('/backup/')) and not admin:
             return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
@@ -489,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
                                       dev.restricted and query.get('show') != ['series'])):
             return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
-            return self.reply(503, 'Busy', {'Retry-After': '1'})
+            return self.reply(503, 'Busy, try again shortly', {'Retry-After': '1'})
         if not args.fast:
             delay = 1.3 if path == '/query' and 'select' in query else .09
             if delay >= self.remaining():
@@ -515,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/v1/live' or (path == '/status' and 'inputs' in query):
             dev.polls += 1
             if (args.scenario == 'busy' or args.fault == 'busy') and dev.polls % 3 == 0:
-                return self.reply(503, 'Busy', {'Retry-After': '2'})
+                return self.reply(503, 'Busy, try again shortly', {'Retry-After': '2'})
         if path == '/status':
             merged: dict[str, Any] = {}
             if dev.no_sd:

@@ -2061,6 +2061,36 @@ static void test_theme_legacy_root(){
   webuiFromSD = false;
 }
 
+// auth() is stubbed here: allow user reads but never grant admin.
+static void test_viewer_discovery(){
+  SD.reset();
+  const char* info = "/api/v1/info";
+  hostAdminResult = false;
+  adminH1 = new uint8_t[16]{};
+  authOptions.mode = ReadMode::Lan;
+  hostAuthResult = true; // local reads allowed
+  int local = staticGet(info);
+  bool challenged = server.sentHeaders.count("WWW-Authenticate");
+  userH1 = new uint8_t[16]{};
+  authOptions.mode = ReadMode::Login;
+  hostAuthResult = false; // user password required
+  int anonymous = staticGet(info);
+  bool challenge = server.sentHeaders.count("WWW-Authenticate");
+  hostAuthResult = true; // logged in as user
+  int user = staticGet(info);
+  int sibling = staticGet("/api/v1/other"), nested = staticGet("/api/v1/info/x");
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(404, local);
+  TEST_ASSERT_FALSE(challenged);
+  TEST_ASSERT_EQUAL_INT(authUser, webLevel(info, HTTP_GET));
+  TEST_ASSERT_EQUAL_INT(401, anonymous);
+  TEST_ASSERT_TRUE(challenge);
+  TEST_ASSERT_EQUAL_INT(404, user);
+  TEST_ASSERT_EQUAL_INT(401, sibling);
+  TEST_ASSERT_EQUAL_INT(401, nested);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/API/v1/info", HTTP_GET));
+}
+
 static void test_theme_read_boundary(){
   SD.reset(); SD.create("/themes/x/index.htm")->size = 1;
   hostAdminResult = false;
@@ -3731,6 +3761,7 @@ int main(int, char**){
   RUN_TEST(test_theme_fallback);
   RUN_TEST(test_theme_install_checks);
   RUN_TEST(test_theme_legacy_root);
+  RUN_TEST(test_viewer_discovery);
   RUN_TEST(test_theme_read_boundary);
   RUN_TEST(test_theme_representation);
   RUN_TEST(test_theme_document_revalidation);

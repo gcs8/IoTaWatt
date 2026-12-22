@@ -26,9 +26,20 @@ def replay(scenario, rows):
             seed['channel'] = next(i for i, item in enumerate(routes['/config.txt']['inputs'])
                                    if item and item['name'] == name)
             seed['samples'] = body['data']
+    # A locked preview runs with a separate meter state, not an admin login.
+    for locked_viewer in (False, True):
+        batch = [row for row in rows if bool(row.get('lockedViewer')) == locked_viewer]
+        if batch:
+            state = dict(seed, locked=True) if locked_viewer else seed
+            yield from zip(batch, requests_for(state, batch), strict=True)
+
+
+def requests_for(seed, rows):
     requests = [seed]
     for row in rows:
         url = urlsplit(row['path'])
+        if row.get('lockedViewer') and row.get('asAdmin'):
+            raise ValueError('a viewer cannot also be admin')
         if row['method'] != 'GET':
             raise ValueError('unsupported fixture method')
         requests.append(dict(path=url.path, args=dict(parse_qsl(url.query, keep_blank_values=True)),
@@ -105,7 +116,7 @@ def capture():
     errors = Counter()
     for folder in sorted(SCENARIOS.iterdir()):
         rows = [json.loads(line) for line in (folder / 'routes.jsonl').read_text().splitlines()]
-        for row, actual in zip(rows, replay(folder.name, rows), strict=True):
+        for row, actual in replay(folder.name, rows):
             if actual['body'].lstrip().startswith(('{', '[')):
                 actual['body'] = json.loads(actual['body'])
             reason = classify(folder.name, row, actual)
@@ -116,7 +127,7 @@ def capture():
             expected, got = describe(signature(row)), describe(signature(actual))
             detail = (f'match {expected}' if reason == 'match' else
                       f'{reason}\n  fixture {expected}\n  native {got}')
-            role = ' (admin)' if row.get('asAdmin') else ''
+            role = ' (admin)' if row.get('asAdmin') else ' (locked viewer)' if row.get('lockedViewer') else ''
             groups[row['path'] + role, detail][folder.name] += 1
     if errors:
         for (scenario, path), n in errors.items():

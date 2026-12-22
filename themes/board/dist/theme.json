@@ -1,0 +1,59 @@
+{
+  "api": {
+    "max": 1,
+    "min": 0
+  },
+  "author": "IoTaWatt contributors",
+  "complete": false,
+  "description": "Live inputs, phase balance, virtual outputs and device health on a circuit board.",
+  "entry": "index.htm",
+  "features": [
+    "dashboard",
+    "status"
+  ],
+  "files": [
+    {
+      "gz": true,
+      "path": "app.js",
+      "sha256": "3419da0b9f29eb44a6043968d2bc0b8d7a39925f01bd5ca5740af0194897afc4",
+      "size": 10169
+    },
+    {
+      "gz": true,
+      "path": "index.htm",
+      "sha256": "e4768b28ba0ab573aa724ef9bb55b1b8369033935746514037e9c7fed1a425ac",
+      "size": 1371
+    },
+    {
+      "gz": true,
+      "path": "style.css",
+      "sha256": "500c45007562b98bfaffcb42592ee479142f0fd7c6839c1d1c2e67004cf69b45",
+      "size": 4055
+    }
+  ],
+  "id": "board",
+  "licence": "GPL-3.0-or-later",
+  "min_browsers": "es2020",
+  "name": "Board",
+  "optional_caps": [
+    "live",
+    "meta",
+    "phases"
+  ],
+  "requires_caps": [],
+  "routes": [
+    "#/",
+    "#/status",
+    "#/outputs",
+    "#/graphs",
+    "#/setup",
+    "#/tools"
+  ],
+  "schema": 1,
+  "screenshots": [],
+  "size": {
+    "gz": 15595,
+    "raw": 39813
+  },
+  "version": "0.1.0"
+}

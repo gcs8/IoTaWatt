@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {suggestion} from '../../themes/_template/phases.js';
+import {readings, wiring} from '../../themes/_kit/power.js';
+
+test('legacy grid roles need matching series names before the CT sum is classified', () => {
+  const config = wiring({device: {service: 'split'}, inputs: [null,
+    {name: 'Main A', role: 'grid'}, {name: 'Main B', role: 'grid'}, {name: 'Branch'}]});
+  const data = {legacy: true, in: [[1, 3250], [2, 3011], [3, 3382]],
+    meta: {in: [1, 2, 3].map(ch => ({ch, n: `Input ${ch}`})), out: []}};
+  const pending = readings(data, config);
+  assert.equal(pending.total, 9643);
+  assert.equal(pending.scope, 'CT sum · roles unknown');
+  for (const row of data.meta.in) row.n = config.inputs[row.ch].name;
+  const resolved = readings(data, config);
+  assert.equal(resolved.scope, 'Grid mains');
+  assert.equal(resolved.total, 6261);
+});
 
 const vt = {type: 'VT', phase_tag: 'A'};
 const pair = {phase: 0.1, double: true};

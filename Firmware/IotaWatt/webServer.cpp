@@ -241,6 +241,8 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
 authLevel sdLevel(const String& path){
+  // API 0 discovery must reach the missing route's 404 without an admin challenge.
+  if(path == F("/api/v1/info")) return authUser;
   String lower = path;
   lower.toLowerCase();
   if( ! lower.startsWith("/")) lower = '/' + lower;

@@ -259,7 +259,10 @@ inline void dataLogWDTFeed(){ hostWDTFeeds.push_back(hostMillis); }   // one is 
 #ifndef IOTAWATT_HOST_AUTH                         // these come from the real auth.cpp in its own tests
 inline int hostSavedPwds = 0;
 inline bool authSavePwds(bool*) { hostSavedPwds++; return !SD.failCreate; }
-inline void requestAuth() { server.send(401, "text/plain", "auth"); }
+inline void requestAuth() {
+  server.sendHeader("WWW-Authenticate", "challenge");
+  server.send(401, "text/plain", "auth");
+}
 inline std::string hostDecidedAuthorization;        // S37: what the request hook passed to authDecide()
 inline int hostDecides = 0;
 inline void authDecide(const char*, const String&, const String& a, uint32_t) { hostDecides++; hostDecidedAuthorization = a.str(); }
