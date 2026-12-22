@@ -1855,8 +1855,9 @@ static auto timeSourceName(TimePolicy::Source source){
   }
 }
 
-// Direct JSON over WebStream. Match ArduinoJson's float and short escape
-// formatting, and escape the remaining C0 controls as Unicode.
+// Zero-alloc direct JSON emitter over WebStream. Matches ArduinoJson 7.4.3's
+// escaping (EscapeSequence::escapeChar) and float formatting (TextFormatter::writeFloat)
+// byte-for-byte without constructing per-field JsonDocuments or StringNodes.
 class StatusStream : public WebStream {
   uint32_t started = millis();
   bool first = true;
@@ -1879,7 +1880,7 @@ class StatusStream : public WebStream {
     for(size_t i = 0; i < n && !failed; ++i){
       char c = s[i];
       char esc = jsonEscape(c);
-      if(esc || uint8_t(c) < 0x20){
+      if(esc || c == '\0' || (strictJson && uint8_t(c) < 0x20)){
         if(i > runStart) write(s + runStart, i - runStart);
         if(esc){
           char seq[2] = {'\\', esc};
@@ -1937,6 +1938,9 @@ class StatusStream : public WebStream {
 
 public:
   using WebStream::write;
+  // V1 also escapes C0 controls that ArduinoJson copies literally. Keep
+  // the legacy status serializer byte-compatible for existing clients.
+  bool strictJson = false;
   void separator(){ if(!first) write(','); first = false; }
 
   void scalar(std::nullptr_t){ write("null", 4); }
@@ -2028,6 +2032,7 @@ static void handleInfo(){
   const char* selected = overrideId ? overrideId : configured;
   server.sendHeader(F("Cache-Control"), F("no-store"));
   StatusStream out;
+  out.strictJson = true;
   if(!out.begin(appJson_P, false)) return;
   out.write('{');
   out.field(F("api"), 1);
