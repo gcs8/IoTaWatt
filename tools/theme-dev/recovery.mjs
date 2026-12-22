@@ -164,7 +164,9 @@ async function access(browser, preview, theme, password) {
       assert.deepEqual(denied, []);
       await page.unroute('**/status?stats');
       await page.click('text=Log in as admin');
-      await page.locator('#repairs').waitFor();
+      // The message log is read last. An action before that cancels a read, and
+      // the preview server refuses a request that overlaps the cancelled one.
+      await page.locator('#messages').waitFor();
       assert.equal(page.url(), origin + '/recovery');
       assert.ok(await page.isHidden('#viewer') && await page.isVisible('#firmware'));
       await page.selectOption('#mode', 'unsigned');
@@ -182,11 +184,11 @@ async function access(browser, preview, theme, password) {
       await page.click('#flash');
       await note(page, 'Failed: Image rejected');
       for (const [to, end] of [['//evil.example/', '/recovery'], ['/command?restart', '/recovery'], ['/themes/template/', '/themes/template/']]) {
+        await page.locator('#messages').waitFor(); // as above
         const landed = page.waitForResponse(r => r.url() === origin + end && r.ok());
         await page.goto(`${origin}/recovery/login?to=${encodeURIComponent(to)}`);
         await landed;
         assert.equal(new URL(page.url()).pathname, end);
-        if (end === '/recovery') await page.waitForLoadState('networkidle');
       }
     }, {httpCredentials: {origin, username: 'admin', password}, any: true});
   }, `admin:${password}`);
