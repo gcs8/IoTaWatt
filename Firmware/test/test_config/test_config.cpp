@@ -203,6 +203,12 @@ static void test_sampling_values_checked(void){
   TEST_ASSERT_TRUE_MESSAGE(std::isfinite(inputChannel[1]->_vphase), "vphase NaN applied");
   TEST_ASSERT_TRUE_MESSAGE(std::isfinite(inputChannel[1]->_vmult), "vmult inf applied");
   TEST_ASSERT_EQUAL_FLOAT_MESSAGE(vref, VrefVolts, "refvolts NaN applied");
+  TEST_ASSERT_TRUE(configInputs(R"([{"channel":0,"type":"VT","phase":-91,"vphase":-361},
+                                   {"channel":1,"type":"CT","phase":91,"vphase":361}])"));
+  for(int i : {0, 1}){
+    TEST_ASSERT_EQUAL_FLOAT(0, inputChannel[i]->_phase);
+    TEST_ASSERT_EQUAL_FLOAT(0, inputChannel[i]->_vphase);
+  }
 }
 
 // "ntp" device setting: trimmed text, blank/missing/wrong type = automatic (nullptr), cleared on reload.
