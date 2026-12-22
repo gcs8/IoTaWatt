@@ -59,7 +59,7 @@ uint8_t* __wrap__ZN7FsCache7prepareEjh(FsCache* cache, uint32_t sector, uint8_t 
   if(SdMedia::phase != SdMedia::Mounting && !SdMedia::ready()) return nullptr;
   // An implicit flush can retry a directory update after the data write
   // already fenced its handle. Don't let it re-dirty the shared sector.
-  if(SdMedia::blocked && !SdMedia::probing && (option & FsCache::CACHE_FOR_WRITE)) return nullptr;
+  if((option & FsCache::CACHE_FOR_WRITE) && !SdMedia::canDirty(option & FsCache::CACHE_STATUS_MIRROR_FAT)) return nullptr;
   SdMedia::cache = cache;
   return __real__ZN7FsCache7prepareEjh(cache,sector,option);
 }

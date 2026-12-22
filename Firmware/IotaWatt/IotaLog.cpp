@@ -994,8 +994,12 @@ int IotaLog::write(IotaLogRecord* callerRecord){
 		remember();
 		_partial = false;
 		if(!capacity && pos == _physicalSize && _preformat){
+			// Padding is optional. Don't chain 12 programming waits on a slow card,
+			// but finish the sector: growing by half of one writes it twice.
+			const uint32_t start = millis();
 			rec = IotaLogRecord();
 			for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
+				if(IotaFile.curPosition() % 512 == 0 && uint32_t(millis()-start) >= 64) break;
 				pos += _recordSize;
 				// The preceding write acknowledged all bytes but left a stale cursor.
 				if(!LogIO::check(LogIO::Write, IotaFile.curPosition() == pos)) return ioError();

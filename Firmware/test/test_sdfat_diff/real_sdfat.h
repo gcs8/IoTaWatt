@@ -36,8 +36,10 @@ class Card {
   int image = -1;
   bool (*gate)(bool write) = nullptr;
   void (*rejected)() = nullptr;
+  bool (*canDirty)(bool fat) = nullptr;          // the firmware's FsCache::prepare gate
   bool probeRead();
   void discardCache();
+  bool flushed();
   bool isDir(int h);
   int failWriteAfter = -1;                       // the write after N more successes fails, once
   std::shared_ptr<Media> media;
@@ -55,6 +57,12 @@ class Card {
   // FatFile handles: open returns a slot, or -1
   int open(const char* path, int oflag);
   int openAt(int parent, const char* path, int oflag);
+  int next(int parent, int flags, char* name, size_t size);
+  bool unlinkFile(int h);
+  bool isLFN(int h);
+  bool isHidden(int h);
+  bool isSystem(int h);
+  bool isReadOnly(int h);
   uint8_t getError(int h);
   int sdOpen(const char* path, bool write);      // SDFSImpl::open (SDFS.cpp:42-75) for "r" / "a+"
   size_t write(int h, const void* buf, size_t n);
