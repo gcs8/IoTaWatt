@@ -158,9 +158,11 @@ that rejected a sector write but still answers an identity check and an
 uncached read. In this state ``sd_ok`` stays true, ``sd_recovery`` is 9
 and ``storage_state`` is 3 (degraded). Replace the card. The meter pauses
 SD writers, including settings changes and transfer, but keeps serving
-the existing logs. Successful read checks every five seconds prevent a
-DataStall restart without claiming a durable record. A read failure sends
-the card back through normal recovery.
+the existing logs. While the card explicitly refuses writes, successful
+read checks every five seconds prevent a DataStall restart without claiming
+a durable record. A read failure sends the card back through normal recovery.
+If a write probe times out or cannot be verified, reads alone no longer
+postpone the capped DataStall restart.
 
 Queries and feeds can also use eight recent five-second boundaries in RAM
 for live polling if enough memory is available. Otherwise the meter logs a
@@ -169,12 +171,14 @@ warning once and serves stored data only. Live readings do not advance
 reading. RAM samples and pending energy do not survive a reboot.
 
 While the card stays readable, the meter tries to create an empty file
-named ``/iotawatt/IWxxxxxx.TMP`` at most once every 30 seconds, subject to
-the remount limit and retry delay. It checks the entry on disk and removes
-it before starting a normal remount at the same rate. On a healthy mount
-the meter checks for empty probe files left by an interrupted test and
-removes them. The sweep has one 16 ms wait budget per mount. A large
-directory can leave harmless empty files until a later mount.
+named ``/iotawatt/IWPROBE.TMP`` at most once every 30 seconds, subject to
+the remount limit and retry delay. On later visits it reads the entry
+from disk, removes it and checks that it is gone before starting a normal
+remount at the same rate. A healthy mount also removes leftover probes
+one at a time, with a 16 ms wait budget each. If one check cannot get past a
+single entry, harmless empty files can stay until a later mount. Reserve this
+name and the old ``IWxxxxxx.TMP`` names (six uppercase hexadecimal digits) in
+that directory for the meter.
 
 After recovery on the same card and log pair, Current retries the pending
 record and carries measured energy forward once. It fills up to 70 minutes

@@ -97,6 +97,7 @@ std::vector<HostDirEntry> hostListDir(const std::string& path);
 // entry when it opened, its own position and cluster cursor, and where its entry lives.
 struct HostHandle {
   bool card = false, dir = false, writable = false, dirDirty = false, contiguous = false;
+  bool hidden = false, system = false, readOnly = false;
   uint32_t volume = 0, epoch = 0;                      // volume 0: path resolved across different cards
   static constexpr uint8_t ReadError = 2;              // FatFile::READ_ERROR
   uint8_t error = 0;                                   // sticky on the directory that failed
@@ -116,6 +117,11 @@ struct HostCardHooks {
   bool (*closeGuard)() = nullptr;
   void (*rejected)() = nullptr;
   virtual bool probeRead() = 0;
+  virtual bool isBusy() { return false; }
+  virtual bool flushed() { return false; }
+  virtual bool realDirectory() const { return false; }
+  virtual bool next(HostHandle&, HostHandle&, int, char*, size_t){ return false; }
+  virtual bool unlinkFile(HostHandle&){ return false; }
   bool (*sectorGuard)(bool write) = nullptr; // only installed by a firmware mount
   // FatFile::open(vol, path, oflag): the path walk, then open or create the entry (FatFileLFN.cpp:287).
   virtual bool open(HostHandle& h, const std::string& path, int oflag, bool& created, HostHandle* parent) = 0;

@@ -291,6 +291,8 @@ static void test_sector_rejection(){
   }
   TEST_ASSERT_EQUAL(200,command("sdro","on","0"));
   TEST_ASSERT_FALSE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));
+  TEST_ASSERT_FALSE(SdMedia::probeWrite());
+  TEST_ASSERT_FALSE(SdMedia::probeWrite());
   TEST_ASSERT_TRUE(SdMedia::probeWrite());
   SdMedia::mounted(0,25);
   TEST_ASSERT_TRUE(__wrap__ZN16DedicatedSpiCard11writeSectorEjPKh(&card,1,nullptr));

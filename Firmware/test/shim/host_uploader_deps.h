@@ -105,8 +105,13 @@ struct HostHttpReply { int code; std::string text; std::map<std::string, std::st
 inline std::vector<HostHttpRequest> hostHttpLog;
 inline std::deque<HostHttpReply> hostHttpReplies;    // code 0: the request is never answered
 inline int hostHttpAborts = 0;
+inline int hostHttpLive = 0;                          // requests allocated and not yet deleted
+inline bool hostSendFails = false;                    // the next send() consumes the body, then fails
+inline bool hostResponseNoRAM = false;                // the next non-empty responseText() finds no buffer
 class asyncHTTPrequest {
  public:
+  asyncHTTPrequest() { ++hostHttpLive; }
+  ~asyncHTTPrequest() { --hostHttpLive; }
   bool open(const char* method, const char* url) { _cur = HostHttpRequest(); _cur.method = method; _cur.url = url; _state = 1; return true; }
   void setReqHeader(const char* n, const char* v) { _cur.headers[n] = v ? v : ""; }
   void setTimeout(int) {}
@@ -118,11 +123,14 @@ class asyncHTTPrequest {
   bool debug() { return false; }
   bool send() { return finish(); }
   bool send(const char* body) { _cur.body = body ? body : ""; return finish(); }
-  bool send(xbuf* b, size_t n) { std::string s(n, 0); b->read((uint8_t*)&s[0], n); _cur.body = s; return finish(); }
+  bool send(xbuf* b, size_t n) { std::string s(n, 0); b->read((uint8_t*)&s[0], n); _cur.body = s; if (hostSendFails) return hostSendFails = false; return finish(); }
   int  readyState() { return _state; }
   void abort() { hostHttpAborts++; if (_state != 4) { _state = 4; _code = -11; } }   // HTTPCODE_TIMEOUT
   int  responseHTTPcode() { return _code; }
-  String responseText() { return String(_text); }
+  String responseText() { // as the library: no buffer gives "" and changes the code
+    if(hostResponseNoRAM && _text.size()){ hostResponseNoRAM = false; _code = -8; return String(); } // HTTPCODE_TOO_LESS_RAM
+    return String(_text);
+  }
   size_t available() { return _text.size() - _readPos; }
   size_t responseRead(uint8_t* b, size_t n) { n = std::min(n, available()); memcpy(b, _text.data() + _readPos, n); _readPos += n; return n; }
   typedef const __FlashStringHelper* FSH;      // the device library also takes flash strings

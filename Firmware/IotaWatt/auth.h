@@ -51,6 +51,8 @@ void  getNonce(uint8_t* nonce);
 String calcH1(const char* username, const char* realm, const char* password);
 bool authSavePwds(bool* mirrorFailed = nullptr);
 void authLoadPwds();
+bool authNeedsRealm();              // the password record has no Digest realm, or couldn't be read yet
+void authNameLoaded(char* name, bool primary); // for such a record: takes the name, saves it only if from the card's current config
 void authPublishLegacy();
 void authRetryAfterMount(bool newMount = false); // periodic retry vs. explicit mount transition
 void authNoCard();                  // boot without a mounted card

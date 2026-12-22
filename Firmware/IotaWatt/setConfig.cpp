@@ -7,7 +7,7 @@
 #include "configFile.h"
 #include "theme.h"
 
-bool configDevice(const char*);
+static bool configDevice(const char*);
 bool configDST(const char* JsonStr);
 bool configInputs(const char*);
 void configPhaseShift();
@@ -16,18 +16,21 @@ bool configOutputs(const char*);
 bool exportLogConfig(const char *configObj);
 bool configIntegrators(const char *);
 
-        // B125: a phase correction (degrees) the sampling code can use: finite and within +-90. Bigger ones
-        // shifted the sample index outside the sample buffer; NaN stayed in the data log's sums.
+// Sensor calibration is limited to a quarter turn. Derived voltage references
+// can span a full turn: phaseAccumulate wraps the start index modulo samples.
 static bool finiteValue(float x){ return x == x && (x - x) == 0; }     // not NaN (x != x) and not inf (inf - inf is NaN)
 
-static float configPhase(float phase, int channel){
-  if(finiteValue(phase) && phase >= -90 && phase <= 90) return phase;
+static float configPhase(float phase, int channel, float limit){
+  if(finiteValue(phase) && phase >= -limit && phase <= limit) return phase;
   log("Config input %d: phase correction not valid, using 0.", channel);
   return 0;
 }
 bool configSimSolar(const char *);
 
 static float factoryVref;
+// The config's name, for a password record without one. Only loadConfig()
+// hands it over, once the whole config is applied. A live save never does.
+static std::unique_ptr<char[]> configName;
 static bool applyConfig(ConfigFile& config);
 
 static bool migrateConfig(ConfigFile& config, int& source){
@@ -71,7 +74,8 @@ static bool mirrorConfig(ConfigFile& config){
 static bool activate(int source, bool migrate, bool mirror){
   ConfigFile config;
   if(!config.open(source) || !config.parse()) return false;
-  migrate = migrate && SdMedia::canWrite();
+  // A fallback copied into a slot would pass for the primary on the next boot.
+  migrate = migrate && SdMedia::canWrite() && (source == Legacy || !authNeedsRealm());
   if(migrate && config.size() > Settings::ConfigMax)
     log("Config exceeds 16 KiB; using original read-only.");
   else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
@@ -85,8 +89,8 @@ static bool activate(int source, bool migrate, bool mirror){
 // migration fails, keep the read-only source selected during Configure.
 void publishConfigFallback(bool upstream){
   int& source = configSource();
-  if(source >= 0 || !hasSD || SdMedia::stage != SdMedia::Idle) return;
   const bool legacy = source == Legacy;
+  if(source >= 0 || !hasSD || SdMedia::stage != SdMedia::Idle || (!legacy && authNeedsRealm())) return;
   ConfigFile config;
   if(!config.open(source) || config.size() > Settings::ConfigMax ||
      memcmp(config.hash,configSHA256,sizeof config.hash) || !migrateConfig(config,source)){
@@ -117,6 +121,7 @@ bool loadConfig(bool upstream){
     for(int i : {current, 1-current}){
       if(activate(i, false, false)){
         bool fallback = i != current || slots.ioError || slots.lostNewest();
+        authNameLoaded(configName.release(), !fallback);
         if(fallback) log("Config: using slot %c (fallback)", 'A'+i);
   else log("Config: using slot %c", 'A'+i);
         return true;
@@ -124,6 +129,7 @@ bool loadConfig(bool upstream){
     }
   } else if(!slots.hasRecord && !slots.ioError){
     if(activate(Legacy, true, false)){
+      authNameLoaded(configName.release(), true);
       // Only the boot that actually published the legacy SD config may
       // import Current. Read-only fallbacks and flash restores never arm it.
       if(upstream && configSource() >= 0) Current_log.upstreamUpgrade();
@@ -133,12 +139,14 @@ bool loadConfig(bool upstream){
   }
   for(int source : {Flash, FlashPrev}){
     if(activate(source, true, false)){
+      authNameLoaded(configName.release(), false);
       log("Config: using SPIFFS %s", source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
       return true;
     }
   }
   // Never revive a pending upload, or a stale legacy file after migration.
   if(!slots.hasRecord && !slots.ioError && activate(Older, true, false)){
+    authNameLoaded(configName.release(), false);
     log("Config: using config-1.txt");
     return true;
   }
@@ -174,7 +182,7 @@ static bool applyConfig(ConfigFile& config){
   if( ! deviceArray.isNull()){
     const char* deviceStr = config.take(deviceArray);
     if(!deviceStr) return false;
-    configDevice(deviceStr);
+    if(!configDevice(deviceStr)) return false;
   }
   else {
     configDevice("{}");               // no "device" section: use defaults, so the input channels exist
@@ -342,7 +350,19 @@ bool configSimSolar(const char* JsonStr){
 } 
 //************************************** configDevice() ********************************************
 
-bool configDevice(const char* JsonStr){
+// The stale Digest challenge has 49 bytes left for the quoted realm.
+// Reject unsafe bytes rather than changing the name the hashes were made with.
+static bool usableRealm(JsonString name){
+  if(!name.size() || name.size() > 49) return false;
+  for(size_t i = 0; i < name.size(); ++i){
+    unsigned char c = name.c_str()[i];
+    if(c < 32 || c == 127 || c == '"' || c == '\\') return false;
+  }
+  return true;
+}
+
+// False only if there was no memory for configName.
+static bool configDevice(const char* JsonStr){
 
   hasRTC = true;
   VrefVolts = factoryVref; // dropping a live override restores the factory value
@@ -355,7 +375,16 @@ bool configDevice(const char* JsonStr){
   if(parseError || device.isNull()){
     log("device: Json parse failed");
   }
-  if( ! device[F("name")].isNull()){
+  bool ok = true;
+  configName.reset();
+  if(authNeedsRealm()){
+    JsonString name = device[F("name")].as<JsonString>();
+    if(!parseError && usableRealm(name)){
+      configName.reset(new(std::nothrow) char[name.size()+1]);
+      ok = bool(configName);
+      if(ok) memcpy(configName.get(),name.c_str(),name.size()+1);
+    }
+  } else if( ! device[F("name")].isNull()){
     String name = jStr(device[F("name")]);
         // B144: the name is the Digest realm, and the stored password hashes were made with it. A new name
         // with passwords set (a restored backup, a hand edit) would lock both logins out until the SD card
@@ -474,7 +503,7 @@ bool configDevice(const char* JsonStr){
   if( ! device[F("httpsproxy")].isNull()){
     HTTPSproxy = charstar(jStr(device[F("httpsproxy")]));
   }
-  return true;
+  return ok;
 }
 
 //********************************** configure DST *********************************************
@@ -567,8 +596,8 @@ bool configInputs(const char* JsonStr){
       if(inputChannel[i]->_turns && inputChannel[i]->_burden){
         inputChannel[i]->_calibration = inputChannel[i]->_turns / inputChannel[i]->_burden;
       }
-      inputChannel[i]->_phase = configPhase(jFloat(input[F("phase")]), i);
-      inputChannel[i]->_vphase = configPhase(jFloat(input[F("vphase")]), i);
+      inputChannel[i]->_phase = configPhase(jFloat(input[F("phase")]), i, 90);
+      inputChannel[i]->_vphase = configPhase(jFloat(input[F("vphase")]), i, 360);
       inputChannel[i]->_vchannel = ( ! input[F("vref")].isNull()) ? jInt<int>(input[F("vref")]) : 0;
       inputChannel[i]->active(true);
       String type = jStr(input[F("type")]);
