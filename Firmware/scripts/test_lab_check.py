@@ -16,7 +16,7 @@ def function(name, body):
 
 
 class Routing(unittest.TestCase):
-    def link(self, extra="", wrap=True, relocs=True):
+    def link(self, extra="", wrap=True, relocs=True, omit=None, extra_flags=()):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         elf = Path(tmp) / "test.elf"
         # Keep wrappers in the same object as the raw functions so the
@@ -36,7 +36,7 @@ class Routing(unittest.TestCase):
                 flags.append("--wrap=" + name)
         objects = []
         for functions in (raw, clients):
-            source = "".join(function(name, "".join(f"call0 {target}\n" for target in calls))
+            source = "".join(function(name, "".join(f"call0 {target}\n" for target in calls if name != omit))
                              for name, calls in functions.items())
             if functions is clients:
                 source += extra
@@ -47,20 +47,46 @@ class Routing(unittest.TestCase):
         if relocs:
             flags.append("-q")
         subprocess.run([gate.nm.with_name("xtensa-lx106-elf-ld"), "-e", WRITE, "-o", elf,
-                        *flags, *objects], check=True)
+                        *flags, *extra_flags, *objects], check=True)
         return elf
 
     def test_routing(self):
         gate.check_wrapping(self.link())
         padded = f"beqz a2, 1f\nj 2f\n.byte 0\n1: call0 __real_{WRITE}\n2:"
         indirect = f".literal .Lptr, __real_{WRITE}\nl32r a2, .Lptr\njx a2"
+        shared = "_ZN13SharedSpiCard11writeSectorEjPKh"
         for extra, error in ((function("padded", padded), "padded"),
                              (function("indirect", indirect), "indirect"),
                              (f".data\n.word __real_{WRITE}\n", "data word"),
+                             (function(WRITE + ".part.0", ""), "storage clone"),
+                             (f".data\n.reloc ., R_XTENSA_32_PCREL, __real_{WRITE}\n.word 0\n", "unknown relocation"),
+                             (function(shared, "") + function("client", f"call0 {shared}"), "client"),
                              (function("outside", f"call0 __real_{CLOSE}"), "outside")):
             with self.subTest(error=error), self.assertRaisesRegex(SystemExit, error):
                 gate.check_wrapping(self.link(extra))
         with self.assertRaisesRegex(SystemExit, "missing wrapper callers.*FatFile5write"):
             gate.check_wrapping(self.link(wrap=False))
-        with self.assertRaisesRegex(SystemExit, "relocations"):
+        with self.assertRaisesRegex(SystemExit, "missing storage relocations"):
             gate.check_wrapping(self.link(relocs=False))
+        with self.assertRaisesRegex(SystemExit, "missing raw callers.*__wrap_"):
+            gate.check_wrapping(self.link(omit="__wrap_" + WRITE))
+        # Independent of ROUTES: dropping sync must not make the fixture pass.
+        with self.assertRaisesRegex(SystemExit, "missing wrapper callers.*SDFSFileImpl5flush"):
+            gate.check_wrapping(self.link(omit="_ZN4sdfs12SDFSFileImpl5flushEv"))
+        for prefix in ("__real_", "__wrap_"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(SystemExit, "storage alias raw_alias"):
+                gate.check_wrapping(self.link(extra_flags=[f"--defsym=raw_alias={prefix}{WRITE}"]))
+
+    def test_incomplete_elf(self):
+        for flag, error in ((f"--redefine-sym={CLOSE}=renamed", "missing storage functions"),
+                            ("--remove-section=.rela.rodata", "missing relocations.*rodata")):
+            elf = self.link(f'.section .rodata,"a"\n.word {WRITE}\n')
+            subprocess.run([gate.nm.with_name("xtensa-lx106-elf-objcopy"), flag, elf], check=True)
+            with self.subTest(flag=flag), self.assertRaisesRegex(SystemExit, error):
+                gate.check_wrapping(elf)
+        elf = self.link()
+        with elf.open("r+b") as f:
+            f.seek(18)  # ELF32 e_machine
+            f.write(b"\x28\0")  # EM_ARM
+        with self.assertRaisesRegex(SystemExit, "Xtensa"):
+            gate.check_wrapping(elf)

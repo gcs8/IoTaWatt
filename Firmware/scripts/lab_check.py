@@ -1,6 +1,7 @@
 """Check linked firmware, with the lab build as a required positive control."""
 from bisect import bisect_right
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -54,7 +55,14 @@ ROUTES = (
 )
 
 
+# Itanium C++ ABI: nested name, optional qualifiers, class, method length.
+CARD = r"_ZN[rVKRO]*(?:16DedicatedSpiCard|13SharedSpiCard)\d+"
+TRANSFER = re.compile(CARD + r"(?:read|write)(?:Sector|Data|Start|Stop)")
+
+
 def sector_callers(image):
+    if image["e_machine"] != "EM_XTENSA":
+        raise SystemExit(f"{image.stream.name}: expected Xtensa ELF")
     # Named relocations can't see inlined raw bodies, LTO transformations
     # or hand-computed addresses. Reject named compiler clones rather than
     # silently losing their callers.
@@ -69,21 +77,38 @@ def sector_callers(image):
     missing = callers.keys() - {name for _, _, name in funcs}
     if missing:
         raise SystemExit(f"{image.stream.name}: missing storage functions {sorted(missing)}")
+    # Include stream operations and new overloads, but keep the exact
+    # caller contract below for the seven wrapped entry points.
+    transfers = {s.name for s in syms if TRANSFER.match(s.name)} - callers.keys()
+    callers.update({name: set() for name in transfers})
+    addresses = {a: name for a, _, name in funcs if name in callers}
     for sym in syms:
         if "." in sym.name and sym.name.partition(".")[0] in callers:
             raise SystemExit(f"{image.stream.name}: unexpected storage clone {sym.name}")
+        # A relocation can retain the alias name even for an absolute --defsym.
+        target_name = addresses.get(sym["st_value"])
+        if target_name and sym.name and sym.name != target_name and sym["st_shndx"] != "SHN_UNDEF":
+            raise SystemExit(f"{image.stream.name}: unexpected storage alias {sym.name} for {target_name}")
 
     def owner(pc):
         i = bisect_right(starts, pc) - 1
         return funcs[i][2] if i >= 0 and pc < starts[i] + funcs[i][1] else hex(pc)
 
     words, loads = {}, {}
-    for section in image.iter_sections():
+    # The pinned linker emits relocations for every initialized code/data
+    # section. Track by section index, not by the spelling of .rela.*.
+    needed, relocated = {}, set()
+    for index, section in enumerate(image.iter_sections()):
+        if (section["sh_flags"] & SH_FLAGS.SHF_ALLOC and section["sh_type"] == "SHT_PROGBITS"
+                and section["sh_size"] and section.name != ".noinit"):
+            needed[index] = section.name
         if not isinstance(section, RelocationSection):
             continue
         target = image.get_section(section["sh_info"])
         if not target["sh_flags"] & SH_FLAGS.SHF_ALLOC:
             continue
+        if section.num_relocations():
+            relocated.add(section["sh_info"])
         data = target.data()
         for reloc in section.iter_relocations():
             kind, pc = reloc["r_info_type"], reloc["r_offset"]
@@ -104,11 +129,18 @@ def sector_callers(image):
                 words[pc] = name
     if not words and not any(callers.values()):
         raise SystemExit(f"{image.stream.name}: missing storage relocations (link with -Wl,-q)")
+    for index in needed.keys() - relocated:
+        raise SystemExit(f"{image.stream.name}: missing relocations for {needed[index]}")
     for addr, name in words.items():
         if addr not in loads:  # function pointer in a table, not a literal pool load
             callers[name].add(f"data word {addr:#x}")
         for pc in loads.get(addr, ()):
             callers[name].add(owner(pc))
+    wrappers = {"__wrap_" + raw for raw, _, _ in ROUTES}
+    for name in sorted(transfers):
+        for caller in sorted(callers[name] - wrappers):
+            if not re.match(CARD, caller):
+                raise SystemExit(f"{image.stream.name}: unexpected raw caller {caller} of {name}")
     return callers
 
 
