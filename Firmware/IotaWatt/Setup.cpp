@@ -177,7 +177,7 @@ declare_uploaders();
     F("Origin"),                        // setup form must originate on the hotspot
 #ifdef IOTAWATT_EMBED_WEBUI
     // Core 3.1.2 collects whole fields only. Its request hook runs before
-    // header parsing. Theme::cookieId scans the stored String by reference.
+    // header parsing. httpInput.h has already dropped every other cookie.
     F("Cookie"),                        // sf_theme is a preference, never a credential
 #endif
     F("Accept-Encoding"),               // embedded and SD assets (webServer.cpp)

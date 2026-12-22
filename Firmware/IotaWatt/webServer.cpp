@@ -9,6 +9,7 @@
 #include <include/ClientContext.h>
 #endif
 #include "webGuard.h"
+#include "httpInput.h"
 #include "unixSeconds.h"
 #include "liveLogs.h"
 #include "monotonic.h"
@@ -471,11 +472,10 @@ void handleRequest(){
  * memory before any handler runs, and keeps reading an upload's body after its handler refused it;
  * meanwhile the main loop doesn't sample or log, and after 300 s the datalog WDT restarts the device.
  * So the server's request hook (core 3, set in Setup.cpp) calls webEarlyCheck() right after the
- * request line, with the bytes already received: if the whole header block is there, the login is
+ * request line, with the complete buffered head. The login is
  * decided from it (authDecide: reused by every later check of the request), and a request with a body
  * that may not proceed is answered and closed at once. A request without a body is left to the router,
- * which answers it in the usual way (the connection stays open for the client's retry). If the headers
- * aren't all there yet, nothing is decided and the router decides as before.
+ * which answers it in the usual way (the connection stays open for the client's retry).
  *
  * Preserve the existing body limits for non-streamed POSTs.
  ****************************************************************************************************/
@@ -483,7 +483,7 @@ void handleRequest(){
 #define WEB_MAX_POST_BODY (3UL * 8192UL + 64UL)   // admin, including URL encoding
 #define WEB_MAX_USER_BODY 1024UL                   // user level: no page posts there at all
 
-        // The header block the hook can see: the bytes after the request line, in the first packet. A
+        // The header block the hook can see: the bytes after the request line. A
         // request with no headers starts with the blank line itself. Only the values used are copied.
 
 static void webTrimRange(const char* block, size_t& v, size_t& vEnd){
@@ -496,14 +496,6 @@ static String webHeaderValue(const char* block, size_t v, size_t vEnd){
   String value;
   value.concat(block + v, vEnd - v);                     // one copy, no per-byte growth
   return value;
-}
-
-static bool webSpanContainsP(const char* data, size_t len, PGM_P needle, size_t nLen){
-  if(nLen > len) return false;
-  for(size_t i = 0; i + nLen <= len; ++i){
-    if(memcmp_P(data + i, needle, nLen) == 0) return true;
-  }
-  return false;
 }
 
 webHeaders webPeekHeaders(const char* block, size_t len){
@@ -522,7 +514,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
   h.complete = true;
   h.length = end;
   size_t line = 0;
-  bool seenContentLength = false;
+  bool seenContentLength = false, seenType = false;
 #ifdef IOTAWATT_XFER
   bool seenConfirmation = false;
 #endif
@@ -555,6 +547,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
 #ifdef IOTAWATT_XFER
         if(seenContentLength || v == vEnd) h.ambiguous = true;
 #endif
+        if(seenContentLength || v == vEnd || parsed > INT32_MAX) h.badLength = true;
         if(seenContentLength && parsed != h.contentLength) h.contentLength = UINT32_MAX;
         else h.contentLength = parsed;
         seenContentLength = true;
@@ -562,12 +555,15 @@ webHeaders webPeekHeaders(const char* block, size_t len){
       else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.multipart = (vEnd - v) >= 10 && memcmp_P(block + v, PSTR("multipart/"), 10) == 0;
+        if(seenType) h.badLength = true; // never grant the stream exemption on an ambiguous type
+        seenType = true;
+        h.multipart |= vEnd-v >= 10 && !memcmp_P(block+v,PSTR("multipart/"),10);
+        h.encoded |= vEnd-v >= 33 && !strncasecmp_P(block+v,PSTR("application/x-www-form-urlencoded"),33);
       }
       else if(nameLen == 17 && strncasecmp_P(name, PSTR("Transfer-Encoding"), 17) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.chunked = webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
+        h.badLength = h.chunked = true; // supersedes Content-Length, and the core decodes none
 #ifdef IOTAWATT_XFER
         h.ambiguous = true;
       }
@@ -629,13 +625,25 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   const char* hashMethod = strcmp_P(method, PSTR("POST")) == 0 || strcmp_P(method, PSTR("PUT")) == 0 ||
                            strcmp_P(method, PSTR("DELETE")) == 0 ? method : getBuf;   // as the hash has always named them
   authDecide(hashMethod, path, h.authorization, remoteIP);
-  if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   HTTPMethod m = webMethod(method);
+  if((m == HTTP_POST || m == HTTP_PUT || m == HTTP_PATCH || m == HTTP_DELETE) &&
+     ((h.multipart && !h.contentLength) || ((h.multipart || h.encoded) && h.badLength))){
+    // A bodyless Digest probe still needs a challenge, never a body read.
+    return auth(webLevel(path,m)) ? webEarlyBadForm : webEarlyRefuse;
+  }
+  if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   authLevel level = webLevel(path, m);
   if( ! auth(level)) return webEarlyRefuse;
   webRoute route;
   bool upload = webRouteFind(path.c_str(), m, route) && ! route.fn && h.multipart;   // streamed to the SD card
-  if(upload) return webEarlyContinue;
+  if(upload){
+    // The handler refuses these too, but only after a wait for the file part.
+    if(!strcmp_P(path.c_str(), rUpdUpload)){
+      if(!adminH1) return webEarlyNoPassword;
+      if(h.contentLength > OTA::MaxBytes + 4096) return webEarlyTooLarge;
+    }
+    return webEarlyContinue;
+  }
   uint32_t limit = level == authAdmin ? WEB_MAX_POST_BODY : WEB_MAX_USER_BODY;      // a body held in memory
   if(h.chunked || h.contentLength > limit) return webEarlyTooLarge;
   return webEarlyContinue;
@@ -671,19 +679,27 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
     return editRequest(*client);
   }
   size_t headerLength = 0;
-  webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
+  webEarlyAction action = webEarlyCheck(method.c_str(), url, HttpInput::data(*client), HttpInput::size(*client),
                                         (uint32_t)client->remoteIP(), headerLength);
   if(action == webEarlyContinue) return ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE;
   String reply;
+  if(action == webEarlyBadForm){
+    HttpInput::refuse(*client,400);
+    return ESP8266WebServer::CLIENT_MUST_STOP;
+  }
   if(action == webEarlyRefuse){
     reply = F("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ");
     reply += authChallenge();
     reply += F("\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\nIoTaWatt-Login");
   }
+  else if(action == webEarlyNoPassword){
+    reply = F("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 49\r\nConnection: close\r\n\r\n"
+              "Set an admin password before using local updates.");
+  }
   else {
     reply = F("HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain\r\nContent-Length: 24\r\nConnection: close\r\n\r\nRequest body too large\r\n");
   }
-  client->peekConsume(headerLength);                    // the headers are read; the body never will be
+  if(!HttpInput::head.available()) client->peekConsume(headerLength);
   client->write(reply.c_str(), reply.length());
   webCloseRefused(*client);                             // drop what arrived of the body, then close
   return ESP8266WebServer::CLIENT_MUST_STOP;            // the library reads nothing more
@@ -1167,18 +1183,17 @@ static bool flashUpload(const String& filename){
 class EditRequest {
   static constexpr uint32_t maxBytes = 1024*1024;
   static constexpr size_t block = 3*512;
-  enum Phase { Headers, Boundary, Disposition, PartHeaders, Data, Publish } phase = Headers;
-  const uint32_t start = millis(), owner = SdMedia::generation, credentials = authRevision;
-  uint32_t left = 4096; // total request headers, then remaining Content-Length
-  uint32_t length = 0;
+  enum Phase { Boundary, Disposition, PartHeaders, Data, Publish } phase = Boundary;
+  // The head's own clock: its wait (httpInput.h) is part of this budget.
+  const uint32_t start = HttpInput::head.start, owner = SdMedia::generation, credentials = authRevision;
+  uint32_t length = 0, left = 0; // Content-Length, and what remains of it
+  int headCode = 0;
   bool haveLength = false, badBoundary = false, sdTarget = false;
   String text, marker;
 
-  // Both clocks start at the hook, not at the last packet. Reserve
+  // One clock from the first byte, not the last packet. Reserve
   // the last 300 ms of the whole request for response and TCP close.
-  bool expired() const {
-    return uint32_t(millis()-start) >= (phase == Headers ? 500 : 10000-300);
-  }
+  bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
 
   // 0: continue. Positive: error to send. Negative: done
   // or already answered (including a Digest challenge or path refusal).
@@ -1192,7 +1207,6 @@ class EditRequest {
       if(length > maxBytes+4096) return 413;
       if(!length || marker.length() <= 4) return 400;
       left = length;
-      phase = Boundary;
       return 0;
     }
     int colon = text.indexOf(':');
@@ -1228,7 +1242,6 @@ class EditRequest {
   }
 
   int line(){
-    if(phase == Headers) return header();
     if(length-left > 4096) return 400;
     if(phase == Boundary){
       if(text != marker.c_str()+2) return 400;
@@ -1321,9 +1334,10 @@ class EditRequest {
     do {
       if(!client.connected() || WebConnection::index(client) != STATION_IF+1 ||
          !WiFi.isConnected() || !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP()) return -1;
+      if(headCode) return headCode; // negative: answered already, whatever the clock says
       if(expired() || credentials != authRevision) return 503;
       // The destination is unknown until Content-Disposition. Keep the
-      // original generation for SD, including changes during headers.
+      // original generation for SD, including changes before that line.
       if(sdTarget && (!hasSD || !SdMedia::current(owner) || !SdMedia::canWrite())) return 503;
       if(int32_t(bingoTime-micros()) <= 1500) return 0;
       if(phase == Publish){
@@ -1345,6 +1359,13 @@ class EditRequest {
   }
 
 public:
+  // The hook runs with a complete head. Read all of it there: its buffer goes
+  // back before any of the body is read. The next visit sends any refusal.
+  void takeHead(){
+    do headCode = HttpInput::head.readLine(text) ? header() : 503;
+    while(!headCode && text.length());
+    text = String(); // a refusal can leave a 9 KB line behind
+  }
   bool poll(){
     auto& client = server.client();
     int code = step(client);
@@ -1353,8 +1374,7 @@ public:
       server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
     }
-    if(code == 503 && phase == Headers && expired()) returnFail(F("Upload header timeout"), 503);
-    else if(code == 503 && !expired()) returnFail(F("Upload unavailable"), 503);
+    if(code == 503 && !expired()) returnFail(F("Upload unavailable"), 503);
     else if(code == 503 || code == 413) transferLimit(code);
 #ifdef IOTAWATT_XFER
     else if(code == 409) returnFail(F("Transfer in progress"), 409);
@@ -1374,7 +1394,10 @@ static ESP8266WebServer::ClientFuture editRequest(WiFiClient& client){
   client.setTimeout(100);
   server.beginEdit();
   edit.reset(new(std::nothrow) EditRequest);
-  if(edit) return ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED;
+  if(edit){
+    edit->takeHead();
+    return ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED;
+  }
   unavailable();
   drainReceived(client);
   client.stop(100);

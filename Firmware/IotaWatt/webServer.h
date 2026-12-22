@@ -23,7 +23,7 @@ bool authenticate(authLevel);
 authLevel webLevel(const String& uri, HTTPMethod method);   // S37: the login level a request needs
 authLevel sdLevel(const String& path);
 struct webHeaders { bool complete = false; size_t length = 0; String authorization; uint32_t contentLength = 0;
-                    bool chunked = false; bool multipart = false;
+                    bool chunked = false, multipart = false, encoded = false, badLength = false;
 #ifdef IOTAWATT_XFER
                     bool confirmed = false, ambiguous = false;
                     String expected;
@@ -31,7 +31,7 @@ struct webHeaders { bool complete = false; size_t length = 0; String authorizati
 };
 webHeaders webPeekHeaders(const char* block, size_t len);
 void webCloseRefused(WiFiClient& client);   // S37: drop what arrived, then close
-enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge };
+enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge, webEarlyBadForm, webEarlyNoPassword };
 webEarlyAction webEarlyCheck(const char* method, const String& path, const char* block, size_t len,
                              uint32_t remoteIP, size_t& headerLength);
 #ifdef CORE_3_0

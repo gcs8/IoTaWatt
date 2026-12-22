@@ -420,9 +420,7 @@ static int take(const String& method, const String& url, WiFiClient& client){
   if(busy() || !hasSD || !SdMedia::canWrite() || !validConfig ||
      webGuardCheck(webGuard,webHeavy,ESP.getFreeHeap(),millis(),peer,false,
                    ESP.getMaxFreeBlockSize()) != webGuardOK) return 503;
-  // Lab clients must send the request line and headers together. Never wait
-  // inside the hook or park a second socket for an incomplete header block.
-  auto h = webPeekHeaders(client.peekBuffer(),min(client.peekAvailable(),size_t(1024)));
+  auto h = webPeekHeaders(HttpInput::data(client),min(HttpInput::size(client),size_t(1024)));
   int code = admit(method,url,h,peer);
   if(code) return code;
   if(ESP.getFreeHeap() < sizeof(Session)+WEB_GUARD_HEAVY_HEAP ||
@@ -435,7 +433,7 @@ static int take(const String& method, const String& url, WiFiClient& client){
   if(s->method.length() != method.length() || s->url.length() != url.length() ||
      s->tx.expected.length() != h.expected.length()) return 503;
   s->length = h.contentLength;
-  client.peekConsume(h.length);
+  if(!HttpInput::head.available()) client.peekConsume(h.length);
   s->client = client;
   session = std::move(s);
   return 0;
