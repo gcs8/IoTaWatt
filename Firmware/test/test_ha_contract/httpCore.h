@@ -1,0 +1,264 @@
+// Compile the pinned handleClient and parser against a segmented receive queue.
+// The real hook and /edit see the same unread bytes. Never use a live socket.
+#define DBGWS(...)
+#define HTTP_MAX_POST_WAIT 5000
+#define HTTP_MAX_SEND_WAIT 5000
+#define HTTP_MAX_DATA_WAIT 5000
+#define HTTP_MAX_DATA_AVAILABLE_WAIT 30
+#define HTTP_MAX_CLOSE_WAIT 2000
+#define HTTP_UPLOAD_BUFLEN 2048
+#define CONTENT_LENGTH_NOT_SET size_t(-2)
+namespace mime {
+enum type {txt};
+struct Entry { char mimeType[12]; };
+static const Entry mimeTable[] = {{"text/plain"}};
+static String getContentType(const String&){ return {}; }
+}
+struct S2Stream { String& s; explicit S2Stream(String& x):s(x){} };
+struct Client {
+  HostClient* s = nullptr;
+  std::string* deferred = nullptr;
+  operator bool() const { return s; }
+  bool connected(){ return s->connected(); }
+  int available(){
+    if(!s->available() && !deferred->empty()){
+      hostMillis += 1000; // curl waits for 100 Continue before sending anyway
+      s->received.swap(*deferred);
+    }
+    return s->available();
+  }
+  const char* peekBuffer(){ return s->peekBuffer(); }
+  size_t peekAvailable(){ return std::min(size_t(37),s->peekAvailable()); }
+  void peekConsume(size_t n){ s->peekConsume(n); }
+  void setTimeout(unsigned n){ s->setTimeout(n); }
+  void stop(){ s->stop(); }
+  int read(){
+    if(!available()) return -1;
+    int c = uint8_t(*peekBuffer()); peekConsume(1); return c;
+  }
+  size_t write(const char* p,size_t n){ return s->write(p,n); }
+  size_t sendSize(S2Stream& dest,size_t n,int){
+    n = std::min(n,s->received.size());
+    dest.s.concat(peekBuffer(),n); peekConsume(n); return n;
+  }
+  void flush(){}
+};
+struct Link {
+  using ClientType = Client;
+  bool offered = false;
+  std::string deferred;
+  Client accept(){ if(offered) return {}; offered = true; return {&server.client(),&deferred}; }
+  bool hasClient(){ return false; }
+  bool hasClientData(){ return false; }
+  bool hasMaxPendingClients(){ return false; }
+};
+namespace esp8266webserver {
+enum HTTPClientStatus { HC_NONE, HC_WAIT_READ, HC_WAIT_CLOSE };
+template<class ServerType> struct ESP8266WebServerTemplate {
+  using ClientType = Client;
+  enum ClientFuture { CLIENT_REQUEST_CAN_CONTINUE, CLIENT_REQUEST_IS_HANDLED, CLIENT_MUST_STOP, CLIENT_IS_GIVEN };
+  ServerType _server;
+  ClientType _currentClient;
+  HTTPClientStatus _currentStatus = HC_NONE;
+  uint32_t _statusChange = 0;
+  size_t _contentLength = 0;
+  unsigned routed = 0, hooks = 0;
+  struct RequestArgument { String key,value; };
+  struct RequestHandlerType {
+    bool canHandle(HTTPMethod,const String& u){ return u=="/update/upload"; }
+    bool canUpload(const String&){ return true; }
+    std::string bytes;
+    HTTPUploadStatus last = UPLOAD_FILE_START;
+    void upload(ESP8266WebServerTemplate&,const String&,HTTPUpload& u){
+      last = u.status;
+      if(last == UPLOAD_FILE_WRITE) bytes.append((char*)u.buf,u.currentSize);
+    }
+    RequestHandlerType* next(){ return nullptr; }
+  } handler, *_firstHandler=&handler, *_currentHandler=nullptr;
+  RequestArgument _currentHeaders[1] = {{"Authorization",{}}};
+  int _headerKeysCount = 1, _currentVersion = 0;
+  String _currentUri,_hostHeader;
+  bool _chunked=false, _keepAlive=false;
+  HTTPMethod _currentMethod=HTTP_GET;
+  RequestArgument *_currentArgs=nullptr, *_postArgs=nullptr;
+  int _currentArgCount=0, _currentArgsHavePlain=0, _postArgsLen=0;
+  std::unique_ptr<HTTPUpload> _currentUpload;
+  ~ESP8266WebServerTemplate(){ delete[] _currentArgs; delete[] _postArgs; }
+  std::function<ClientFuture(const String&,const String&,Client*,String(*)(const String&))> _hook =
+    [this](const String& m,const String& u,Client* c,auto){
+      ++hooks;
+      server._uri = u.str();
+      return webRequestHook(m,u,c->s,nullptr)==ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE ?
+        CLIENT_REQUEST_CAN_CONTINUE : CLIENT_MUST_STOP;
+    };
+  void _handleRequest(){ ++routed; }
+  void feed(const std::string& data){ server.client().received += data; handleClient(); }
+  bool hasArg(const String&){return false;}
+  String arg(const String&){return {};}
+  void handleClient();
+  ClientFuture _parseRequest(ClientType&);
+  bool _collectHeader(const char*,const char*);
+  void _parseArguments(const String&);
+  int _parseArgumentsPrivate(const String&,std::function<void(String&,String&,const String&,int,int,int,int)>);
+  void _uploadWriteByte(uint8_t);
+  int _uploadReadByte(ClientType&);
+  bool _parseForm(ClientType&,const String&,uint32_t);
+  static String urlDecode(const String&);
+  bool _parseFormUploadAborted();
+};
+#include "core_handle.inc"
+}
+#include "core_parse.inc"
+using Web = esp8266webserver::ESP8266WebServerTemplate<Link>;
+
+// Like #118, let the real scheduler spend the rest of each cycle on a
+// service. The request line, Cookie and final CRLF span separate visits.
+namespace MeterLoop {
+static Web server;
+static serviceBlock* serviceQueue;
+void AddService(serviceBlock*);
+static uint32_t lastCrossUs;
+static bool sampling;
+static void samplePower(int,int){ hostMicros += 22000; lastCrossUs = micros(); hostMicros += 1000; }
+static void setLedState(){}
+static void authConsole(){}
+static void wifiPortalPoll(){}
+static void wifiRefreshName(){}
+static bool updateConfig(){ return false; }
+static uint64_t millisAtUTCTime(uint32_t){ return 0; }
+#define IotaWatt_h
+#include "Loop.cpp"
+#undef IotaWatt_h
+}
+
+static void test_split_poll(){
+  server.reset(); Boot::ledger = {}; ESP.freeHeap = 40000;
+  adminH1 = new uint8_t[16];
+  String h1 = calcH1("admin",deviceName,"fixture");
+  hex2bin(adminH1,h1.c_str(),16);
+  requestAuth();
+  auto challenge = server.sentHeaders["WWW-Authenticate"];
+  String nonce(challenge.substr(challenge.find("nonce=\"")+7,32));
+  auto md5 = [](String s){ MD5Builder m; m.begin(); m.add(s); m.calculate(); return m.toString(); };
+  String response = md5(h1+":"+nonce+":00000001:client:auth:"+md5("GET:/status?wifi=yes"));
+  std::string fields = "a\r\n";
+  for(int i=0;i<24;++i) fields += "X-Hint: value\r\n";
+  fields += "Authorization: Digest username=\"admin\", realm=\"IotaWatt\", nonce=\"" + nonce.str() +
+    "\", uri=\"/status?wifi=yes\", response=\"" + response.str() + "\", cnonce=\"client\", nc=00000001, qop=auth\r\n\r";
+  server.reset();
+  auto& web = MeterLoop::server;
+  auto saved = frequency; frequency = 50; bingoTime = 0;
+  unsigned services = 0;
+  MeterLoop::NewService([&](serviceBlock*){
+    hostMicros = bingoTime;
+    return ++services<5 ? 1u : 0u;
+  },T_datalog,nullptr);
+  for(std::string packet : std::vector<std::string>{"GET /sta","tus?wifi=yes HTTP/1.1\r\nCookie: "+std::string(6000,'c'),"",fields,"\n"}){
+    TEST_ASSERT_EQUAL(0,web.hooks);
+    server.client().received += packet;
+    auto tick = micros();
+    MeterLoop::loop();
+    hostMillis += (micros()-tick)/1000;
+  }
+  frequency = saved;
+  TEST_ASSERT_EQUAL(5,services);
+  TEST_ASSERT_EQUAL(5,MeterLoop::sampleAttempts);
+  TEST_ASSERT_EQUAL(1,web.routed);
+  TEST_ASSERT_TRUE(auth(authAdmin));
+  TEST_ASSERT_EQUAL_STRING("wifi",web._currentArgs[0].key.c_str());
+  web.feed("GET /status HTTP/1.0\r\n\r\n");
+  TEST_ASSERT_EQUAL(2,web.routed);
+  TEST_ASSERT_FALSE(web._keepAlive);
+  TEST_ASSERT_FALSE(auth(authAdmin));
+  delete[] adminH1; adminH1 = nullptr;
+}
+
+static void test_absolute_header_wait(){
+  server.reset(); Web w;
+  hostMillisOffset = UINT32_MAX-millis()-200;
+  w.feed("GET /");
+  hostMillis += 499; w.feed(" HTTP/1.1\r\n");
+  TEST_ASSERT_FALSE(server.client().stopped);
+  hostMillis++; w.feed("");
+  TEST_ASSERT_TRUE(server.client().stopped);
+  TEST_ASSERT_EQUAL(0,w.hooks);
+  hostMillisOffset = 0;
+}
+
+static std::string post(const std::string& path,const std::string& body,const std::string& extra=""){
+  return "POST "+path+" HTTP/1.1\r\n"+extra+"Content-Type: multipart/form-data; boundary=b\r\nContent-Length: "+
+         std::to_string(body.size())+"\r\n\r\n"+body;
+}
+static void test_form_framing(){
+  // A split length must be present at the early login decision, not
+  // discovered by the core after an unauthenticated body read.
+  server.reset(); Web split;
+  adminH1 = new uint8_t[16]{};
+  split.feed("POST /wifi HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\n");
+  TEST_ASSERT_EQUAL(0,split.hooks);
+  split.feed("Content-Length: 8\r\n\r\n");
+  TEST_ASSERT_TRUE(server.client().written.find(" 401 ")!=std::string::npos);
+  delete[] adminH1; adminH1 = nullptr;
+  for(std::string length : {"","Content-Length: 0\r\n","Content-Length: 1x\r\n","Content-Length: 4294967296\r\n"}){
+    server.reset(); Web w;
+    w.feed("POST /wifi HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\n"+length+"\r\n");
+    TEST_ASSERT_TRUE(server.client().written.find(" 400 ")!=std::string::npos);
+    TEST_ASSERT_EQUAL(0,w.routed);
+  }
+  server.reset(); Web w;
+  server.client().gone = true;
+  auto truncated = post("/wifi","--b\r\nContent-Disposition: form-data; name=\"ssid\"\r\n\r\nname\r\n--b--\r\n");
+  w.feed(truncated.substr(0,truncated.size()-7));
+  TEST_ASSERT_TRUE(server.client().stopped);
+  TEST_ASSERT_EQUAL(0,w.routed);
+  TEST_ASSERT_NULL(w._postArgs);
+}
+static void test_argument_budget(){
+  std::string q = "a";
+  for(int i=1;i<32;++i) q += ";a";
+  server.reset(); Web w;
+  w.feed("GET /status?"+q+" HTTP/1.1\r\n\r\n");
+  TEST_ASSERT_EQUAL(32,w._currentArgCount);
+  w.feed("GET /status?"+q+"&b HTTP/1.1\r\n\r\n");
+  TEST_ASSERT_EQUAL(1,w.routed);
+  TEST_ASSERT_TRUE(server.client().written.find(" 414 ")!=std::string::npos);
+  server.reset(); Web valid;
+  valid.feed("POST /wifi HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=b&c=d");
+  TEST_ASSERT_EQUAL(2,valid._currentArgCount);
+  TEST_ASSERT_EQUAL_STRING("d",valid._currentArgs[1].value.c_str());
+  for(bool multi : {false,true}){
+    server.reset(); Web form;
+    form.feed(multi ? post("/wifi?"+q,"--b\r\nContent-Disposition: form-data; name=\"ssid\"\r\n\r\nname\r\n--b--\r\n") :
+      "POST /wifi?"+q+" HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=b");
+    TEST_ASSERT_TRUE(server.client().written.find(" 400 ")!=std::string::npos);
+    TEST_ASSERT_EQUAL(0,form.routed);
+  }
+}
+static void test_core_uploads(){
+  SD.reset(); webGuard = {}; hasSD = true;
+  for(std::string name : {"firmware.bin","/keep.txt","/config+1.txt"}){
+    server.reset(); Web w;
+    std::string body = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\""+name+
+      "\"\r\nContent-Type: application/octet-stream\r\n\r\n{}\r\n--b--\r\n";
+    bool update = name=="firmware.bin";
+    auto request = post(update ? "/update/upload" : "/edit",body,"Expect: 100-continue\r\nX-IotaWatt-Request: 1\r\nX-configSHA256: "+
+      base64encode(configSHA256,32).str()+"\r\n");
+    if(update){
+      w._server.deferred = body;
+      request.resize(request.size()-body.size());
+    }
+    auto started = millis();
+    w.feed(request);
+    if(update){
+      TEST_ASSERT_EQUAL(1000,millis()-started);
+      TEST_ASSERT_EQUAL(UPLOAD_FILE_END,w.handler.last);
+      TEST_ASSERT_EQUAL_STRING("{}",w.handler.bytes.c_str());
+      TEST_ASSERT_EQUAL(1,w.routed);
+    } else {
+      TEST_ASSERT_EQUAL(1,server.responses.size());
+      TEST_ASSERT_EQUAL(200,server.responses.front().code);
+      if(name=="/keep.txt") TEST_ASSERT_EQUAL(2,SD.data(name.c_str())->size);
+      else TEST_ASSERT_TRUE(getNewConfig);
+    }
+  }
+}

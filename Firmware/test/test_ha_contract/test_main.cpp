@@ -204,6 +204,10 @@ static void test_metrics_token(){
   ESP.randomFill = nullptr;
 }
 
+#ifdef IOTA_CORE_TEST
+#include "httpCore.h"
+#endif
+
 int main(){
   setenv("TZ", "UTC", 1);
   tzset();
@@ -214,6 +218,13 @@ int main(){
   }
   RUN_TEST(record_poll);
   if(capture.is_open()) capture.close();
+#ifdef IOTA_CORE_TEST
+  RUN_TEST(test_split_poll);
+  RUN_TEST(test_absolute_header_wait);
+  RUN_TEST(test_form_framing);
+  RUN_TEST(test_argument_budget);
+  RUN_TEST(test_core_uploads);
+#endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();
 }

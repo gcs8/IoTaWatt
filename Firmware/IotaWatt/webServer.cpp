@@ -9,6 +9,7 @@
 #include <include/ClientContext.h>
 #endif
 #include "webGuard.h"
+#include "httpInput.h"
 #include "unixSeconds.h"
 #include "liveLogs.h"
 #include "monotonic.h"
@@ -442,11 +443,10 @@ void handleRequest(){
  * memory before any handler runs, and keeps reading an upload's body after its handler refused it;
  * meanwhile the main loop doesn't sample or log, and after 300 s the datalog WDT restarts the device.
  * So the server's request hook (core 3, set in Setup.cpp) calls webEarlyCheck() right after the
- * request line, with the bytes already received: if the whole header block is there, the login is
+ * request line, with the complete buffered head. The login is
  * decided from it (authDecide: reused by every later check of the request), and a request with a body
  * that may not proceed is answered and closed at once. A request without a body is left to the router,
- * which answers it in the usual way (the connection stays open for the client's retry). If the headers
- * aren't all there yet, nothing is decided and the router decides as before.
+ * which answers it in the usual way (the connection stays open for the client's retry).
  *
  * Preserve the existing body limits for non-streamed POSTs.
  ****************************************************************************************************/
@@ -454,7 +454,7 @@ void handleRequest(){
 #define WEB_MAX_POST_BODY (3UL * 8192UL + 64UL)   // admin, including URL encoding
 #define WEB_MAX_USER_BODY 1024UL                   // user level: no page posts there at all
 
-        // The header block the hook can see: the bytes after the request line, in the first packet. A
+        // The header block the hook can see: the bytes after the request line. A
         // request with no headers starts with the blank line itself. Only the values used are copied.
 
 static void webTrimRange(const char* block, size_t& v, size_t& vEnd){
@@ -493,7 +493,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
   h.complete = true;
   h.length = end;
   size_t line = 0;
-  bool seenContentLength = false;
+  bool seenContentLength = false, seenType = false;
 #ifdef IOTAWATT_XFER
   bool seenConfirmation = false;
 #endif
@@ -526,6 +526,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
 #ifdef IOTAWATT_XFER
         if(seenContentLength || v == vEnd) h.ambiguous = true;
 #endif
+        if(seenContentLength || v == vEnd || parsed > INT32_MAX) h.badLength = true;
         if(seenContentLength && parsed != h.contentLength) h.contentLength = UINT32_MAX;
         else h.contentLength = parsed;
         seenContentLength = true;
@@ -533,12 +534,16 @@ webHeaders webPeekHeaders(const char* block, size_t len){
       else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.multipart = (vEnd - v) >= 10 && memcmp_P(block + v, PSTR("multipart/"), 10) == 0;
+        if(seenType) h.badLength = true; // never grant the stream exemption on an ambiguous type
+        seenType = true;
+        h.multipart |= vEnd-v >= 10 && !memcmp_P(block+v,PSTR("multipart/"),10);
+        h.encoded |= vEnd-v >= 33 && !strncasecmp_P(block+v,PSTR("application/x-www-form-urlencoded"),33);
       }
       else if(nameLen == 17 && strncasecmp_P(name, PSTR("Transfer-Encoding"), 17) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.chunked = webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
+        h.badLength = true; // Transfer-Encoding supersedes Content-Length
+        h.chunked |= webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
 #ifdef IOTAWATT_XFER
         h.ambiguous = true;
       }
@@ -600,8 +605,13 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   const char* hashMethod = strcmp_P(method, PSTR("POST")) == 0 || strcmp_P(method, PSTR("PUT")) == 0 ||
                            strcmp_P(method, PSTR("DELETE")) == 0 ? method : getBuf;   // as the hash has always named them
   authDecide(hashMethod, path, h.authorization, remoteIP);
-  if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   HTTPMethod m = webMethod(method);
+  if((m == HTTP_POST || m == HTTP_PUT || m == HTTP_PATCH || m == HTTP_DELETE) &&
+     (h.multipart || h.encoded) && (!h.contentLength || h.badLength)){
+    // A bodyless Digest probe still needs a challenge, never a body read.
+    return auth(webLevel(path,m)) ? webEarlyBadForm : webEarlyRefuse;
+  }
+  if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   authLevel level = webLevel(path, m);
   if( ! auth(level)) return webEarlyRefuse;
   webRoute route;
@@ -643,10 +653,14 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
     return ESP8266WebServer::CLIENT_MUST_STOP;
   }
   size_t headerLength = 0;
-  webEarlyAction action = webEarlyCheck(method.c_str(), url, client->peekBuffer(), client->peekAvailable(),
+  webEarlyAction action = webEarlyCheck(method.c_str(), url, HttpInput::data(*client), HttpInput::size(*client),
                                         (uint32_t)client->remoteIP(), headerLength);
   if(action == webEarlyContinue) return ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE;
   String reply;
+  if(action == webEarlyBadForm){
+    HttpInput::refuse(*client,400);
+    return ESP8266WebServer::CLIENT_MUST_STOP;
+  }
   if(action == webEarlyRefuse){
     reply = F("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ");
     reply += authChallenge();
@@ -655,7 +669,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   else {
     reply = F("HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain\r\nContent-Length: 24\r\nConnection: close\r\n\r\nRequest body too large\r\n");
   }
-  client->peekConsume(headerLength);                    // the headers are read; the body never will be
+  if(!HttpInput::head.available()) client->peekConsume(headerLength);
   client->write(reply.c_str(), reply.length());
   webCloseRefused(*client);                             // drop what arrived of the body, then close
   return ESP8266WebServer::CLIENT_MUST_STOP;            // the library reads nothing more
@@ -931,6 +945,7 @@ class EditRequest {
   }
 
   bool line(String& text){
+    if(HttpInput::head.available()) return HttpInput::head.readLine(text);
     text.remove(0);
     while(left){
       size_t n = ready();
