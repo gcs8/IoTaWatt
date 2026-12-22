@@ -28,6 +28,7 @@ export function readings(data, config) {
   const labels = legacy ? config?.labels : meta.ph_labels;
   const display = tag => label(tag, labels?.length === phases.length ? labels : services[svc]);
   const samples = new Map(data.in.map(row => [row[0], row]));
+  let hasRoles = false;
   const inputs = meta.in.map(({ch, n, t, ph, ph_src, role, vc, f}) => {
     const sample = samples.get(ch);
     const fault = sample?.[3];
@@ -38,6 +39,7 @@ export function readings(data, config) {
     const row = {ch, name: n, vt: t === 'V', value, phase, fault, model: extra?.model,
       phaseName: phase ? display(phase) : phases.length ? 'Unknown' : '', source: ph_src};
     if (row.vt) return {...row, hz: fault ? null : number(sample?.[2])};
+    if (extra?.role) hasRoles = true;
     const pf = number(sample?.[4]);
     let va = value === null ? null : number(sample?.[2]);
     if (legacy) va = pf && value ? Math.abs(value / pf) : null;
@@ -58,7 +60,6 @@ export function readings(data, config) {
   const total = sum(selected, 'value');
   const va = sum(selected, 'va');
   const amps = sum(selected, 'amps');
-  const hasRoles = config?.inputs.some(i => i?.role);
   const scope = grid.length ? 'Grid mains' : legacy && !hasRoles ? 'CT sum · roles unknown' : 'Circuits only';
   const balance = rollup(svc, phases, display, inputs, selected);
   return {svc, inputs, outputs, scope, selected, total, va, amps, balance, ref: inputs.find(i => i.vt && i.ch === 0)};

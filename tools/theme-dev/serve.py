@@ -477,7 +477,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.proxy(path, writing or command)
         admin = dev.admin(self)
         password_request = path == '/status' and query.keys() == {'passwords'}
-        if (writing or command or password_request or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
+        # Legacy firmware checks webLevel before looking up a missing SD file.
+        lower = path.lower()
+        legacy_admin = (args.scenario == 'legacy-fw' and
+                        (path in ('/DSTtest', '/wifi/scan') or lower.startswith('/config') or
+                         ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
+                          path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
+        if (writing or command or password_request or legacy_admin
+                or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
                 or path.startswith('/backup/')) and not admin:
             return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})

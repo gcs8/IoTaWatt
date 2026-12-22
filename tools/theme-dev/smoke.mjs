@@ -165,6 +165,27 @@ async function boardPage(browser, origin, visit, httpCredentials) {
 // Exercise the browser's Digest challenge and subsequent discovery on reload.
 async function boardLogin(browser, folder, password) {
   await preview(folder, 'legacy-fw', null, async origin => {
+    // No credentials, even on challenge. Discovery must fall back and keep polling.
+    await boardPage(browser, origin, async page => {
+      await page.clock.install();
+      await page.addInitScript(() => {
+        new MutationObserver(() => {
+          if (document.querySelector('#state')?.textContent.includes('Locked')) window.sawLocked = true;
+        }).observe(document, {subtree: true, childList: true, characterData: true});
+      });
+      const info = page.waitForResponse(origin + '/api/v1/info');
+      await page.goto(origin + '/themes/board/');
+      assert.equal((await info).status(), 404);
+      await page.locator('#state.live').waitFor();
+      assert.equal(await page.innerText('#access'), 'Viewer · read only');
+      assert.ok(await page.isVisible('#login'));
+      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(6000)]);
+      await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+      assert.equal(await page.textContent('#state'), 'Live');
+      assert.equal(await page.evaluate(() => Boolean(window.sawLocked)), false);
+      assert.ok(await page.isVisible('#dashboard'));
+      assert.equal((await page.request.get(origin + '/api/v1/other')).status(), 401);
+    });
     await boardPage(browser, origin, async page => {
       const configs = [];
       page.on('response', response => {
@@ -251,6 +272,25 @@ async function boardWiring(browser, folder) {
     });
   });
   console.log('C6 board: legacy grid wiring recovered after config cooldown');
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.clock.install();
+      let attempts = 0;
+      await page.route(origin + '/config.txt', route => ++attempts === 1
+        ? route.fulfill({status: 503, headers: {'Retry-After': '60'}, body: 'Unavailable during recovery'})
+        : route.abort('connectionreset'));
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state.live').waitFor();
+      // A premature attempt during cooldown spends a try even without a network request.
+      // Two offline reads must still reach the wire after cooldown, but never a fourth read.
+      for (const [ms, count] of [[11000, 1], [60000, 2], [31000, 3], [31000, 3]]) {
+        await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(ms)]);
+        await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+        assert.equal(attempts, count, `wiring attempts after advancing ${ms} ms`);
+      }
+    });
+  });
+  console.log('C6 board: cooldown preserves both offline retries and wiring stops at three reads');
   await preview(folder, 'legacy-fw', null, async origin => {
     await boardPage(browser, origin, async page => {
       await page.clock.install();
