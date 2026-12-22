@@ -1830,8 +1830,9 @@ static std::string readRepoFile(const char* name){
 
 // Every embedded file decompresses to exactly the SD/ source it was built from.
 static void test_webui_embedded_matches_sources(void){
-  TEST_ASSERT_EQUAL_INT(8, WEBUI_COUNT);
-  for(int i = 0; i < WEBUI_COUNT; i++){
+  TEST_ASSERT_EQUAL_INT(11, WEBUI_COUNT);
+  TEST_ASSERT_EQUAL_STRING("tables.txt", webuiFiles[WEBUI_TABLES].name);
+  for(int i = 0; i <= WEBUI_TABLES; i++){
     const webuiFile& f = webuiFiles[i];
     std::string src = readRepoFile(f.name);
     TEST_ASSERT_TRUE_MESSAGE(src.size() > 0, f.name);
@@ -1850,7 +1851,7 @@ static void test_webui_find(void){
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/iotanav.js")->type);
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/prism.min.js")->type);  // file editor
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/codearea.js")->type);
-  const char* not_embedded[] = {"/config.txt", "/tables.txt", "/favicon.ico", "/", "", "/index.htm/", "/index.html",
+  const char* not_embedded[] = {"/config.txt", "/recovery/", "/recovery/login", "/favicon.ico", "/", "", "/index.htm/", "/index.html",
                                 "/iotawatt/index.htm", "/index.htm.src", "/index", "/graph.htm", "/graph.js",
                                 "/graph2.htm", "/graph2.js", "/uplot.min.js", "/uplot.min.css", nullptr};
   for(int i = 0; not_embedded[i]; i++) TEST_ASSERT_NULL_MESSAGE(webuiFind(not_embedded[i]), not_embedded[i]);
@@ -1982,12 +1983,12 @@ static void test_theme_entry(){
   TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
   assertClassic(entry("/", "not_sf_theme=board"));
   assertClassic(entry("/", "sf_theme=board/.."));
-  assertClassic(entry("/", "sf_theme=board", {{"ui", "embedded"}}));
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board", {{"ui", "embedded"}}));
+  TEST_ASSERT_EQUAL_STRING("/recovery?fallback=forced_recovery", server.sentHeaders["Location"].c_str());
   assertClassic(entry("/", "sf_theme=board", {{"ui", "classic"}}));
   TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board", {{"theme", "recovery"}}));
   TEST_ASSERT_EQUAL_STRING("/recovery?fallback=forced_recovery", server.sentHeaders["Location"].c_str());
-  SD.create("/recovery")->size = 1;
-  assertClassic(entry("/recovery", "sf_theme=board", {{"theme", "board"}}));
+  TEST_ASSERT_EQUAL_INT(200, entry("/recovery", "sf_theme=board", {{"theme", "board"}}));
   auto headers = server.sentHeaders;
   auto length = server.responses.at(0).body.size();
   request({}); server._uri = "/recovery"; server._method = HTTP_HEAD;
@@ -2003,6 +2004,155 @@ static void test_theme_entry(){
   hasSD = false;
   assertClassic(entry("/", "sf_theme=board"));
   hasSD = true;
+}
+
+// Join the page from flash with its policy, as a browser would.
+static std::string flashPage(const char* uri){
+  const auto& r = server.responses.at(0);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(200, r.code, uri);
+  TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+  return gunzip((const uint8_t*)r.body.data(), r.body.size());
+}
+
+static bool policyAllows(const std::string& page, const char* open, const char* close){
+  auto from = page.find(open);
+  TEST_ASSERT_TRUE(from != std::string::npos);
+  from += strlen(open);
+  SHA256 sha;
+  uint8_t digest[32];
+  sha.update(page.data() + from, page.find(close, from) - from);
+  sha.finalize(digest, sizeof digest);
+  std::string source = "'sha256-" + b64(std::string((char*)digest, sizeof digest)) + "'";
+  return server.sentHeaders["Content-Security-Policy"].find(source) != std::string::npos;
+}
+
+// Nothing on the card, in the config or in the boot state may replace the
+// rescue page or its client, move it or make it touch the card.
+static void test_recovery_from_flash(){
+  SD.reset();
+  for(auto path : {"/recovery", "/recovery.gz", "/recovery.htm", "/recovery/index.htm", "/steadfast-api.v1.js", "/steadfast-api.v1.js.gz"})
+    SD.create(path)->size = 1;
+  strcpy(Theme::device, "gone");
+  const std::string library = gunzip(webuiFiles[WEBUI_RECOVERY + 1].gz, webuiFiles[WEBUI_RECOVERY + 1].gzLen);
+  for(bool card : {true, false}) for(bool sdPages : {false, true})
+  for(auto tier : {Boot::Normal, Boot::Restricted, Boot::QueryTrial, Boot::UploadTrial}){
+    hasSD = card; webuiFromSD = sdPages; Boot::ledger.tier = tier;
+    const unsigned opens = SD.opens;
+    for(auto uri : {"/recovery", "/Recovery"}){
+      entry(uri, "sf_theme=gone", {{"ui", "embedded"}, {"theme", "board"}, {"download", "true"}});
+      auto page = flashPage(uri);
+      TEST_ASSERT_TRUE(page.find("<title>Recovery</title>") != std::string::npos);
+      TEST_ASSERT_TRUE(page.find(" src=") == std::string::npos && page.find("@import") == std::string::npos);
+      TEST_ASSERT_EQUAL_STRING("text/html", server.responses.at(0).type.c_str());
+      TEST_ASSERT_TRUE(policyAllows(page, "<script type=\"module\">", "</script>"));
+      TEST_ASSERT_TRUE(policyAllows(page, "<style>", "</style>"));
+      const auto& csp = server.sentHeaders["Content-Security-Policy"];
+      TEST_ASSERT_EQUAL_UINT(0, csp.find("default-src 'none'; "));
+      TEST_ASSERT_TRUE(csp.find("unsafe") == std::string::npos && csp.find("http") == std::string::npos);
+      TEST_ASSERT_TRUE(csp.find("frame-ancestors 'none'") != std::string::npos);
+    }
+    for(auto method : {HTTP_GET, HTTP_POST}){
+      request({}); server._uri = "/steadfast-api.v1.js"; server._method = method; webGuard = WebGuard();
+      handleRequest();
+      TEST_ASSERT_TRUE(flashPage("library") == library);
+      TEST_ASSERT_EQUAL_STRING("application/javascript", server.responses.at(0).type.c_str());
+      request({}); server._uri = "/recovery"; server._method = method;
+      handleRequest();
+      TEST_ASSERT_TRUE(flashPage("page").find("<title>Recovery</title>") != std::string::npos);
+    }
+    TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
+  }
+  hasSD = true; webuiFromSD = false; Boot::ledger.tier = Boot::Normal; Theme::device[0] = 0;
+}
+
+// Follow /recovery/login to /login and on, decoding the query as the core does.
+static std::string loginTarget(const std::string& to){
+  TEST_ASSERT_EQUAL_INT(302, entry("/recovery/login", "", {{"to", to}}));
+  std::string next = server.sentHeaders["Location"], decoded;
+  TEST_ASSERT_EQUAL_UINT(0, next.find("/login?to="));
+  TEST_ASSERT_TRUE(next.find_first_of("#&+ \r\n\\", 10) == std::string::npos);
+  for(size_t i = 10; i < next.size(); ++i){
+    if(next[i] == '%'){ decoded += char(std::stoi(next.substr(i + 1, 2), nullptr, 16)); i += 2; }
+    else decoded += next[i];
+  }
+  TEST_ASSERT_EQUAL_INT(302, entry("/login", "", {{"to", decoded}}));
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  auto end = server.sentHeaders["Location"];
+  TEST_ASSERT_EQUAL_INT(302, entry("/login", "", {{"to", to}}));   // asked directly
+  TEST_ASSERT_EQUAL_STRING(end.c_str(), server.sentHeaders["Location"].c_str());
+  return end;
+}
+
+static void test_recovery_login(){
+  SD.reset();
+  SD.create("/login")->size = 1;
+  for(auto to : {"/", "/recovery", "/recovery#themes", "/themes/board/", "/themes/board/#/setup/inputs", "/themes/board/#/x%20y&z+1"})
+    TEST_ASSERT_EQUAL_STRING(to, loginTarget(to).c_str());
+  for(auto to : {"", "themes/board/", "//evil.example/", "/\\evil.example/", "http://evil.example/", "/a\r\nX: x", "/a b",
+                 "/\t/evil.example", "/command?restart", "/caf\xc3\xa9", "/a\x7f"})   // char is unsigned on the ESP8266
+    TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget(to).c_str());
+  TEST_ASSERT_EQUAL_UINT(128, loginTarget("/" + std::string(127, 'a')).size());
+  TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget("/" + std::string(128, 'a')).c_str());
+  // A viewer gets the challenge, with or without a card, in either case and
+  // for every method. The page itself stays readable.
+  hostAdminResult = false;
+  adminH1 = new uint8_t[16]{};
+  std::string failed;
+  for(bool card : {true, false}) for(auto uri : {"/recovery/login", "/Recovery/LOGIN", "/login", "/Login"})
+  for(auto method : {HTTP_GET, HTTP_HEAD, HTTP_POST}){
+    hasSD = card;
+    request({{"to", "/themes/board/"}}); server._uri = uri; server._method = method; webGuard = WebGuard();
+    handleRequest();
+    if(server.responses.size() != 1 || server.responses[0].code != 401 || server.sentHeaders.count("Location")) failed = uri;
+  }
+  if(entry("/recovery") != 200) failed = "/recovery";
+  hostAdminResult = true;
+  int cardless = entry("/recovery/login");
+  hasSD = true;
+  TEST_ASSERT_EQUAL_STRING("", failed.c_str());
+  TEST_ASSERT_EQUAL_INT(302, cardless);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/login", HTTP_GET));
+}
+
+static void test_theme_bookmark(){
+  SD.reset();
+  SD.create("/themes/x/app.js")->size = 1;
+  for(auto uri : {"/themes/gone/", "/themes/gone", "/Themes/gone/index.htm", "/themes/x/"}){
+    TEST_ASSERT_EQUAL_INT(404, entry(uri, "sf_theme=gone"));
+    const auto& r = server.responses.at(0);
+    TEST_ASSERT_EQUAL_STRING("text/html", r.type.c_str());
+    TEST_ASSERT_TRUE(r.body.find("<a href=/>") != std::string::npos && r.body.find("<a href=/recovery>") != std::string::npos);
+    TEST_ASSERT_TRUE(r.body.find("gone") == std::string::npos); // the path is untrusted
+    TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+  }
+  assertClassic(entry("/", "sf_theme=gone"));                 // where the first link leads: no loop
+  for(auto uri : {"/themes/gone/app.js", "/themes/gone/a/index.htm", "/gone", "/themesx/", "/user/gone/"}){
+    TEST_ASSERT_EQUAL_INT(404, entry(uri));
+    TEST_ASSERT_EQUAL_STRING("text/plain", server.responses.at(0).type.c_str());
+    TEST_ASSERT_TRUE(server.responses.at(0).body.find("Not found: ") == 0);
+  }
+}
+
+// setConfig() reads the phase curves from the card's copy. Offer the same models.
+static void test_tables_spare(){
+  SD.reset();
+  const auto stock = readRepoFile("tables.txt");
+  for(bool sdPages : {false, true}) for(auto tier : {Boot::Normal, Boot::Restricted}){
+    webuiFromSD = sdPages; Boot::ledger.tier = tier;
+    SD.remove("/tables.txt");
+    entry("/tables.txt");
+    TEST_ASSERT_TRUE(flashPage("tables") == stock);
+    TEST_ASSERT_EQUAL_STRING("text/plain; charset=utf-8", server.responses.at(0).type.c_str());
+    auto f = SD.create("/tables.txt"); f->writeAt(0, (const uint8_t*)"{}", 2); f->size = 2;
+    TEST_ASSERT_EQUAL_INT(200, entry("/tables.txt"));
+    TEST_ASSERT_EQUAL_STRING("{}", server.content.c_str());
+  }
+  webuiFromSD = false; Boot::ledger.tier = Boot::Normal;
+  hasSD = false;
+  entry("/tables.txt");
+  hasSD = true;
+  TEST_ASSERT_TRUE(flashPage("tables") == stock);
 }
 
 static void test_theme_fallback(){
@@ -3817,6 +3967,10 @@ int main(int, char**){
   RUN_TEST(test_theme_preference);
   RUN_TEST(test_theme_head_does_not_set_cookie);
   RUN_TEST(test_theme_entry);
+  RUN_TEST(test_recovery_from_flash);
+  RUN_TEST(test_recovery_login);
+  RUN_TEST(test_theme_bookmark);
+  RUN_TEST(test_tables_spare);
   RUN_TEST(test_theme_fallback);
   RUN_TEST(test_theme_info);
   RUN_TEST(test_theme_install_checks);

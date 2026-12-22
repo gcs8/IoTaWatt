@@ -21,7 +21,8 @@ from strings, templates and regular expressions without executing the code.
 
 [Board](board/README.md) is a read-only preview and the planned default.
 Instrument, Loadcenter, Home and Classic will also be SD themes. Classic is
-optional. A small read-only `Basic` view and Recovery will live in flash.
+optional. [Recovery](../recovery) and the optional client module live in flash.
+A small read-only `Basic` view will too.
 
 ## Reproduce theme CI
 
@@ -64,3 +65,7 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
   and verify the archive digests as in CI.
   Run `make -C tools/theme-dev contract`. See [fixture notes](_fixtures/SCHEMA.md)
   for handling API changes. This job does not depend on the firmware workflow.
+- **C9:** `recovery.mjs` opens the joined Recovery page over a missing card,
+  a corrupt theme, broken `sdwebui` files and safe mode, then drives login,
+  config, theme packages, files and the client module. Run it alone with
+  `node tools/theme-dev/smoke.mjs recovery`.

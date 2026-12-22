@@ -350,7 +350,7 @@ async function setup(epoch) {
   if (generation !== epoch) return;
   // A blank card exports a zero-byte document with its own SHA, not JSON.
   if (initial.text === '') {
-    main.append('No stored configuration. ', link('Use the built-in setup', '/?ui=embedded'));
+    main.append('No stored configuration. ', link('Use the built-in setup', '/?ui=classic'));
     return;
   }
   const raw = Object.assign(el('textarea'), {rows: 14, spellcheck: false});
@@ -409,7 +409,7 @@ function login() {
 }
 function tools() {
   main.replaceChildren(el('h1', 'Tools'), el('p', link('Recovery', '/recovery'), ' · ',
-    link('Built-in UI', '/?ui=embedded')));
+    link('Built-in UI', '/?ui=classic')));
   if (info.caps.includes('themes')) {
     main.append(el('p', link('Use this theme in this browser', '/?theme=' + location.pathname.split('/')[2]),
       ' · ', link('Clear my choice', '/?theme=')));

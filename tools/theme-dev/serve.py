@@ -19,16 +19,26 @@ import sys
 from threading import BoundedSemaphore, Lock, Timer
 from typing import Any
 import time
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import parse_http_list, parse_keqv_list
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
+sys.dont_write_bytecode = True
+import recovery_page  # the same join the firmware build embeds
+
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
 ID = re.compile('[a-z][a-z0-9-]{1,22}')
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; "
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CONFIG = '/config+1.txt'
+LOG = '/iotawatt/iotamsgs.txt'
+GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">'
+        '<title>Theme not found</title><h1>Theme not found</h1><p><a href=/>Open the current theme</a>'
+        '<p><a href=/recovery>Recovery</a></html>')
+# Fields current firmware adds to the upstream status captures.
+HEALTH = dict(sd_ok=True, sd_readonly=False, storage_state=1, log_failed=False, min_heap=14200, reset_reason=4)
 MAX = 1 << 20
 REQUEST_SECONDS = 20
 WORKERS = 8
@@ -153,7 +163,24 @@ class Device:
         for line in (SCENARIOS / args.scenario / 'routes.jsonl').read_text().splitlines():
             row = json.loads(line)
             self.routes.setdefault(row['path'], []).append(row)
-        self.files = {}
+        self.files = {LOG: b'12/22/26 07:00:00z ** Restart **\n12/22/26 07:00:04z <b>Mock</b> log\n'}
+        self.removed = set()
+        self.update_mode = 'signed'
+        if args.fault == 'corrupt-theme':
+            self.files.update({
+                '/themes/torn/theme.json': b'{"id": "torn", "name": "To',
+                '/themes/torn/index.htm': b'<h1>Torn',
+                '/themes/hostile/theme.json': encode(dict(
+                    schema=1, id='hostile', name='<img src=x onerror=alert(1)>\n"Official"', version='1',
+                    author='</script>', api=dict(min=1, max=1), requires_caps=[], complete=False, files=[
+                        dict(path='index.htm', gz=False, size=4, sha256='0' * 64)])),
+                '/themes/hostile/index.htm': b'evil',
+                '/themes/Bad"Name/x.txt': b'x'})
+        if args.fault == 'broken-sdwebui':
+            # sdwebui is on and every page file on the card throws.
+            self.files.update({'/' + name: b'throw new Error("SD asset")' for name in (
+                'index.htm', 'iotanav.js', 'cnfstyle.css', 'bootstrap.min.css', 'bootstrap.min.js',
+                'recovery', 'recovery.js', 'recovery.css', 'steadfast-api.v1.js')})
         self.polls = 0
         self.started = time.monotonic()
         self.tokens = 10
@@ -184,7 +211,7 @@ class Device:
         return valid_id(name, self.args.theme.parent / name)
 
     def folder(self, name):
-        if not self.valid_theme(name):
+        if not self.valid_theme(name) or name in self.removed:
             return None
         base = self.args.theme if name == self.theme else self.args.theme.parent / name
         if base.is_symlink() or (base / 'dist').is_symlink():
@@ -208,6 +235,21 @@ class Device:
                     break
         return dict(selected=chosen, served=served, default=configured or self.theme,
                     reason=reason, override=cookie)
+
+    def listing(self, prefix):
+        """Entries directly below prefix, from memory and the installed theme folders."""
+        paths = set(self.files)
+        for path in self.args.theme.parent.iterdir():
+            name = 'template' if path.name == '_template' else path.name
+            base = self.folder(name) if path.is_dir() and (path.name == name or name == self.theme) else None
+            if base:
+                paths.update(f'/themes/{name}/' + p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file())
+        entries = {}
+        for path in paths:
+            if path.startswith(prefix):
+                name, _, below = path[len(prefix):].partition('/')
+                entries[name] = 'dir' if below else 'file'
+        return [dict(type=kind, name=name) for name, kind in sorted(entries.items())]
 
     def throttle(self):
         now = time.monotonic()
@@ -309,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def static(self, folder, name, recovery=False):
+    def static(self, folder, name):
         plain = asset(folder, name)
         gz = asset(folder, name + '.gz') if not name.endswith('.gz') else None
         accepts = re.search(r'\bgzip\b(?!\s*;\s*q=0(?:\.0*)?(?:,|$))',
@@ -326,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
         if file == gz:
             headers['Content-Encoding'] = 'gzip'
         if name.endswith('.htm'):
-            headers['Content-Security-Policy'] = CSP.replace(' http:', '') if recovery else CSP
+            headers['Content-Security-Policy'] = CSP
         if self.headers.get('If-None-Match') == etag:
             return self.reply(304, headers=headers)
         self.reply(200, data, headers)
@@ -377,6 +419,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
         elif path == '/edit':
             target = self.query.get('path', [''])[0]
+        elif path in ('/update/mode', '/update/upload'):
+            if not dev.locked or self.headers.get('X-IotaWatt-Update') != '1':
+                return self.reply(403, 'Set an admin password before using local updates.')
+            if path == '/update/upload':
+                return self.reply(400, 'Image rejected. Check format, signature and policy.')
+            dev.update_mode = parse_qs(payload.decode())['mode'][0]
+            return self.reply(200, 'OK')
         elif path not in (CONFIG, '/auth', '/command'):
             return self.reply(404)
         headers = {}
@@ -401,7 +450,13 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
                 return self.reply(403)
             if self.command == 'DELETE':
-                dev.files.pop(target, None)
+                gone = [k for k in dev.files if k == target or k.startswith(target + '/')]
+                for key in gone:
+                    del dev.files[key]
+                if target.count('/') == 2 and target.startswith('/themes/'):
+                    dev.removed.add(target[8:])
+                elif not gone:
+                    return self.reply(400, 'BAD PATH')
             else:
                 dev.files[target] = payload
         elif path == '/command':
@@ -434,6 +489,9 @@ class Handler(BaseHTTPRequestHandler):
         selected = dev.selection(pref.value if pref and dev.valid_theme(pref.value) else None)
         if path in ('/', '/index.htm'):
             name = query.get('theme', [None])[0]
+            if query.get('ui') == ['classic']:
+                return self.reply(200, '<h1>Built-in UI</h1><p>Not part of this preview.</p>'
+                                  '<a href="/recovery">Recovery</a>', {'Content-Type': 'text/html'})
             if name == 'recovery' or query.get('ui') == ['embedded']:
                 return self.reply(302, headers={'Location': '/recovery?fallback=forced_recovery'})
             if name is not None:
@@ -448,20 +506,20 @@ class Handler(BaseHTTPRequestHandler):
             if selected['reason'] != 'ok':
                 location += '?fallback=' + selected['reason']
             return self.reply(302, headers={'Location': location})
-        if path in ('/recovery', '/steadfast-api.v1.js'):
-            name = 'index.htm' if path == '/recovery' else path[1:]
-            folder = ROOT / 'recovery'
-            if path == '/recovery' and not asset(folder, name):
-                return self.reply(200, '<h1>Recovery preview</h1><p>Recovery is not built yet.</p>'
-                                  '<a href="/themes/' + dev.theme + '/">Open starter</a>',
-                                  {'Content-Type': 'text/html', 'Content-Security-Policy': CSP.replace(' http:', '')})
-            return self.static(folder, name, True)
+        if path == '/recovery':
+            page, csp = recovery_page.page()
+            return self.reply(200, page, {'Content-Type': 'text/html', 'Content-Security-Policy': csp,
+                                          'X-Content-Type-Options': 'nosniff'})
+        if path == '/steadfast-api.v1.js':
+            return self.reply(200, recovery_page.library(), {'Content-Type': 'application/javascript'})
         if path.startswith('/themes/') and self.command == 'GET' and path not in dev.files:
             name, _, rel = path[8:].partition('/')
             folder = dev.folder(name)
-            if folder and not dev.no_sd:
+            if dev.no_sd:
+                return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
+            if folder:
                 return self.static(folder, rel or 'index.htm')
-            return self.reply(404)
+            return self.reply(404) if rel not in ('', 'index.htm') else self.reply(404, GONE, {'Content-Type': 'text/html'})
         if args.fault == 'offline':
             self.close_connection = True
             return
@@ -484,12 +542,16 @@ class Handler(BaseHTTPRequestHandler):
                          ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
                           path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
         if (writing or command or password_request or legacy_admin
-                or path in ('/config.txt', '/recovery/login', '/list', '/vcal')
-                or path.startswith('/backup/')) and not admin:
+                or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal')
+                or path.startswith(('/backup/', '/iotawatt/'))) and not admin:
             return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
-        if path == '/recovery/login':
-            return self.reply(302, headers={'Location': '/'})
+        if path in ('/recovery/login', '/login'):
+            to = query.get('to', [''])[0]
+            good = re.fullmatch(r'/(?![/\\])[!->@-\[\]-~]{0,127}', to)
+            if path == '/recovery/login':  # a root path makes the login cover every route
+                return self.reply(302, headers={'Location': '/login?to=' + quote(to if good else '')})
+            return self.reply(302, headers={'Location': to if good else '/recovery'})
         if (dev.no_sd and path not in ('/status', '/api/v1/info') or
                 dev.restricted and path.startswith('/feed/') or
                 path == '/query' and (dev.config == b'' or
@@ -513,8 +575,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dev.files[path])
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
-            return self.reply(200, [dict(name=k[len(prefix):], type='file') for k in dev.files
-                                    if k.startswith(prefix)], {'Content-Type': 'application/json'})
+            entries = dev.listing(prefix)
+            if not entries and prefix != '/':
+                return self.reply(500, 'BAD PATH')
+            return self.reply(200, entries, {'Content-Type': 'application/json'})
         if path == '/tables.txt' and path not in dev.routes:
             return self.reply(200, (ROOT / 'SD/tables.txt').read_bytes())
         if path.startswith('/api/v1/') and args.scenario == 'legacy-fw':
@@ -534,6 +598,9 @@ class Handler(BaseHTTPRequestHandler):
                         merged[flag] = (dict(admin=True, user=False, localAccess=False,
                                              readMode='open', authSource='sd') if dev.locked else dict(admin=False))
                     continue  # mixed viewer polls omit admin settings
+                if flag == 'update':
+                    merged['update_mode'] = dev.update_mode if dev.locked else 'signed'
+                    continue
                 keypath = '/status?inputs&outputs' if flag in ('inputs', 'outputs') else '/status?' + flag
                 if keypath not in dev.routes:
                     return self.reply(404)
@@ -542,6 +609,9 @@ class Handler(BaseHTTPRequestHandler):
                     merged[flag] = body[flag]
                 else:
                     merged.update(body)
+            if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
+                merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
+                merged.setdefault('update_mode', dev.update_mode)
             if 'outputs' in merged and dev.restricted:
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})
@@ -597,7 +667,9 @@ class Handler(BaseHTTPRequestHandler):
             # Measure data traffic before the serialization lock. Parallel
             # static asset downloads are expected. Hold the slot through reply.
             observe = self.dev.args.smoke and not url.path.startswith('/themes/')
-            if observe and not self.dev.in_flight.acquire(blocking=False):
+            # The client can have the whole reply before the last handler lets
+            # go. Allow for that, but less than the 25 ms a real overlap takes.
+            if observe and not self.dev.in_flight.acquire(timeout=.02):
                 print('overlapping requests', flush=True)
                 return self.reply(429)
             try:
@@ -629,7 +701,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline'])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui'])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

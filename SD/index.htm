@@ -2432,7 +2432,7 @@
             sdWebui.checked = config.device.sdwebui === true;
             sdWebui.title = "Advanced. Normally the web UI built into the firmware is used, so it always matches it.\n" +
                 "Check to serve web UI files from the SD card instead (custom or test versions).\n" +
-                "If a page from the SD card doesn't work, open http://" + location.host + "/?ui=embedded to get back here.";
+                "If a page from the SD card doesn't work, open http://" + location.host + "/recovery to turn this off.";
             sdWebui.setAttribute("onchange", "config.device.sdwebui = this.checked || undefined; checkDevice();");
 
             // Steadfast never installs official IoTaWatt releases by itself ("update" is ignored).

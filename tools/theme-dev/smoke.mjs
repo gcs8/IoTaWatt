@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {isDeepStrictEqual} from 'node:util';
+import {recovery} from './recovery.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
 const scenarios = ['mains-72', 'main-73', 'fresh', 'busy', 'restricted', 'legacy-fw', 'single', 'three-wye'];
@@ -17,10 +18,11 @@ if (shots) mkdirSync(shots, {recursive: true});
 const read = path => readFileSync(path, 'utf8');
 const load = path => JSON.parse(read(path));
 
-async function preview(folder, scenario, record, visit, digest) {
+async function preview(folder, scenario, record, visit, digest, fault) {
   const args = ['-B', join(import.meta.dirname, 'serve.py'), folder, '--port', '0',
     '--scenario', scenario, '--fast', '--smoke'];
   if (digest) args.push('--digest', digest);
+  if (fault) args.push('--fault', fault);
   if (record) args.push('--sentinels', '--record', record);
   const server = spawn('python3', args, {stdio: ['ignore', 'pipe', 'inherit']});
   const closed = once(server, 'close');
@@ -118,7 +120,7 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
         assert.equal((await freshConfig.body()).length, 0);
         const emptySHA = createHash('sha256').digest('base64').replaceAll('+', '-').replaceAll('/', '_');
         assert.equal(freshConfig.headers()['x-configsha256'], emptySHA);
-        assert.ok(await page.locator('main a[href="/?ui=embedded"]').isVisible(), 'missing blank-card setup');
+        assert.ok(await page.locator('main a[href="/?ui=classic"]').isVisible(), 'missing blank-card setup');
         assert.equal(await page.locator('main textarea').count(), 0);
       }
       if (route === '#/graphs' && ['fresh', 'restricted'].includes(scenario)) {
@@ -375,8 +377,10 @@ async function roundTrip(browser, folder, manifest) {
 
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
 try {
-  const folders = readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
-  assert.ok(folders.length);
+  await recovery(browser, preview, themes, shots);
+  // node smoke.mjs recovery: skip the slower theme matrix.
+  const folders = process.argv[2] === 'recovery' ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
+  assert.ok(folders.length || process.argv[2]);
   for (const folder of folders) {
     const manifest = load(join(folder, 'theme.json'));
     if (manifest.id === 'board') {

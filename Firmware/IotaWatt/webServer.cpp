@@ -263,6 +263,7 @@ authLevel webLevel(const String& uri, HTTPMethod method){
     if(r.fn == handleMetrics && hasSD && metricsAccess() == MetricsAccess::Open) return authOpenMetrics;
     return r.level;
   }
+  if(!strcasecmp_P(uri.c_str(), PSTR("/login"))) return authAdmin;
   return sdLevel(uri);
 }
 
@@ -376,7 +377,7 @@ static void setupPage(){
 }
 
 #ifdef IOTAWATT_EMBED_WEBUI
-namespace Theme { static bool dispatch(const String& uri); }
+namespace Theme { static bool dispatch(const String& uri); static bool gone(const char* path); }
 #endif
 
 void handleRequest(){
@@ -422,7 +423,7 @@ void handleRequest(){
   } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
 #ifdef IOTAWATT_EMBED_WEBUI
-  if((method == HTTP_GET || method == HTTP_HEAD) && Theme::dispatch(uri)) return;
+  if(Theme::dispatch(uri)) return;
 #endif
   if(!hasSD){
     // A flash login can use RAM diagnostics. SD-dependent work still
@@ -460,6 +461,9 @@ void handleRequest(){
   }
   
   trace(T_WEB,12); 
+#ifdef IOTAWATT_EMBED_WEBUI
+  if(method == HTTP_GET && Theme::gone(uri.c_str())) return;
+#endif
   String message = F("Not found: ");
   message += (server.method() == HTTP_GET) ? F("GET") : F("POST");
   message += F(", URI: ");
@@ -840,19 +844,65 @@ static bool redirect(const String& target){
 }
 
 static bool classic(){
-  // T-F4 replaces the recovery alias. Never consult the SD root for rescue.
+  // Never consult the SD root for rescue.
   char path[sizeof("/index.htm")];
   strcpy_P(path, PSTR("/index.htm"));
   return webuiServe(path, PSTR("text/html"));
 }
 
+// The router has already asked for the admin login. Only go back to a page of
+// this device: no other host, header injection or command with arguments.
+// Chromium volunteers a Digest login only below the folder that asked for it.
+// After /recovery/login alone, /api/v1/info would still see a viewer. So go on
+// to /login, where the browser answers silently, then to the page.
+static bool login(bool root){
+  const String& to = server.arg(F("to"));
+  bool ok = to.length() && to.length() <= 128 && to[0] == '/' && to[1] != '/';
+  for(unsigned i = 0; ok && i < to.length(); ++i)
+    ok = to[i] > ' ' && to[i] < 0x7f && to[i] != '\\' && to[i] != '?';
+  if(root) return redirect(ok ? to : String(F("/recovery")));
+  String next(F("/login?to="));
+  for(unsigned i = 0; ok && i < to.length(); ++i){
+    char c = to[i], hex[4];
+    if(isalnum((unsigned char)c) || c == '/' || c == '-') next += c;
+    else {
+      snprintf_P(hex, sizeof hex, PSTR("%%%02x"), unsigned(c));
+      next += hex;
+    }
+  }
+  return redirect(next);
+}
+
+// A bookmark of a deleted theme. Its missing assets keep the plain 404.
+static bool gone(const char* path){
+  if(strncasecmp_P(path, PSTR("/themes/"), 8)) return false;
+  const char* rest = strchr(path + 8, '/');
+  if(rest && rest[1] && strcasecmp_P(rest, PSTR("/index.htm"))) return false;
+  static const char page[] PROGMEM =
+    "<!doctype html><html lang=en><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<meta name=color-scheme content='light dark'><title>Theme not found</title>"
+    "<h1>Theme not found</h1><p>It was deleted or its installation is incomplete."
+    "<p><a href=/>Open the current theme</a><p><a href=/recovery>Recovery</a></html>";
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.send_P(404, PSTR("text/html"), page, sizeof(page) - 1);
+  return true;
+}
+
 static __attribute__((noinline)) bool dispatch(const String& uri){
-  if(uri == F("/recovery")) return classic();
+  // From flash for every method and spelling. A file on the card, sdwebui and
+  // the boot tier have no say. FAT ignores case, so do these.
+  const char* path = uri.c_str();
+  if(!strcasecmp_P(path, PSTR("/recovery"))) return webuiServe(path, PSTR("text/html"));
+  if(!strcasecmp_P(path, PSTR("/steadfast-api.v1.js"))) return webuiServe(path, PSTR("application/javascript"));
+  if(!strcasecmp_P(path, PSTR("/recovery/login"))) return login(false);
+  if(!strcasecmp_P(path, PSTR("/login"))) return login(true);
   if(server.method() != HTTP_GET) return false; // HEAD must not set preferences
   if(uri != F("/") && uri != F("/index.htm")) return false;
   if(server.hasArg(F("download")) || server.hasArg(F("textpos"))) return false;
   const String& ui = server.arg(F("ui"));
-  if(ui == F("embedded") || ui == F("classic")) return classic();
+  if(ui == F("classic")) return classic();
+  if(ui == F("embedded")) return redirect(F("/recovery?fallback=forced_recovery"));
   if(server.hasArg(F("theme"))){
     const String& id = server.arg(F("theme"));
     if(id == F("recovery")) return redirect(F("/recovery?fallback=forced_recovery"));
