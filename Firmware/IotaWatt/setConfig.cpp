@@ -6,7 +6,7 @@
 #endif
 #include "configFile.h"
 
-static std::unique_ptr<char[]> configDevice(const char*);
+static bool configDevice(const char*);
 bool configDST(const char* JsonStr);
 bool configInputs(const char*);
 void configPhaseShift();
@@ -27,6 +27,9 @@ static float configPhase(float phase, int channel, float limit){
 bool configSimSolar(const char *);
 
 static float factoryVref;
+// The config's name, for a password record without one. Only loadConfig()
+// hands it over, once the whole config is applied. A live save never does.
+static std::unique_ptr<char[]> configName;
 static bool applyConfig(ConfigFile& config);
 
 static bool migrateConfig(ConfigFile& config, int& source){
@@ -70,7 +73,8 @@ static bool mirrorConfig(ConfigFile& config){
 static bool activate(int source, bool migrate, bool mirror){
   ConfigFile config;
   if(!config.open(source) || !config.parse()) return false;
-  migrate = migrate && SdMedia::canWrite();
+  // A fallback copied into a slot would pass for the primary on the next boot.
+  migrate = migrate && SdMedia::canWrite() && (source == Legacy || !authNeedsRealm());
   if(migrate && config.size() > Settings::ConfigMax)
     log("Config exceeds 16 KiB; using original read-only.");
   else if(migrate && !migrateConfig(config,source)) log("Config: using fallback read-only.");
@@ -84,8 +88,8 @@ static bool activate(int source, bool migrate, bool mirror){
 // migration fails, keep the read-only source selected during Configure.
 void publishConfigFallback(bool upstream){
   int& source = configSource();
-  if(source >= 0 || !hasSD || SdMedia::stage != SdMedia::Idle) return;
   const bool legacy = source == Legacy;
+  if(source >= 0 || !hasSD || SdMedia::stage != SdMedia::Idle || (!legacy && authNeedsRealm())) return;
   ConfigFile config;
   if(!config.open(source) || config.size() > Settings::ConfigMax ||
      memcmp(config.hash,configSHA256,sizeof config.hash) || !migrateConfig(config,source)){
@@ -116,6 +120,7 @@ bool loadConfig(bool upstream){
     for(int i : {current, 1-current}){
       if(activate(i, false, false)){
         bool fallback = i != current || slots.ioError || slots.lostNewest();
+        authNameLoaded(configName.release(), !fallback);
         if(fallback) log("Config: using slot %c (fallback)", 'A'+i);
   else log("Config: using slot %c", 'A'+i);
         return true;
@@ -123,6 +128,7 @@ bool loadConfig(bool upstream){
     }
   } else if(!slots.hasRecord && !slots.ioError){
     if(activate(Legacy, true, false)){
+      authNameLoaded(configName.release(), true);
       // Only the boot that actually published the legacy SD config may
       // import Current. Read-only fallbacks and flash restores never arm it.
       if(upstream && configSource() >= 0) Current_log.upstreamUpgrade();
@@ -132,12 +138,14 @@ bool loadConfig(bool upstream){
   }
   for(int source : {Flash, FlashPrev}){
     if(activate(source, true, false)){
+      authNameLoaded(configName.release(), false);
       log("Config: using SPIFFS %s", source == Flash ? IOTA_CONFIG_PATH : IOTA_CONFIG_PATH ".prev");
       return true;
     }
   }
   // Never revive a pending upload, or a stale legacy file after migration.
   if(!slots.hasRecord && !slots.ioError && activate(Older, true, false)){
+    authNameLoaded(configName.release(), false);
     log("Config: using config-1.txt");
     return true;
   }
@@ -169,12 +177,11 @@ static bool applyConfig(ConfigFile& config){
   //************************************ Configure device ***************************
 
   trace(T_CONFIG,5);
-  std::unique_ptr<char[]> realm;
   JsonArray deviceArray = Config[F("device")];
   if( ! deviceArray.isNull()){
     const char* deviceStr = config.take(deviceArray);
     if(!deviceStr) return false;
-    realm = configDevice(deviceStr);
+    if(!configDevice(deviceStr)) return false;
   }
   else {
     configDevice("{}");               // no "device" section: use defaults, so the input channels exist
@@ -320,12 +327,6 @@ static bool applyConfig(ConfigFile& config){
   metricsAccess() = mode == MetricsAccess::Invalid ? MetricsAccess::Off : mode;
   if(RemoteLog::sender.target.port) log("Config: syslog enabled.");
   trace(T_CONFIG,70);
-  // Don't pin a name from a config that failed partway through.
-  if(realm){
-    delete[] deviceName;
-    deviceName = realm.release();
-    authBindRealm();
-  }
   return true;
 
 }  // End of setConfig
@@ -359,8 +360,8 @@ static bool usableRealm(JsonString name){
   return true;
 }
 
-// Return a candidate only when the password record lacked a realm.
-static std::unique_ptr<char[]> configDevice(const char* JsonStr){
+// False only if there was no memory for configName.
+static bool configDevice(const char* JsonStr){
 
   hasRTC = true;
   VrefVolts = factoryVref; // dropping a live override restores the factory value
@@ -373,12 +374,14 @@ static std::unique_ptr<char[]> configDevice(const char* JsonStr){
   if(parseError || device.isNull()){
     log("device: Json parse failed");
   }
-  std::unique_ptr<char[]> realm;
+  bool ok = true;
+  configName.reset();
   if(authNeedsRealm()){
     JsonString name = device[F("name")].as<JsonString>();
     if(!parseError && usableRealm(name)){
-      realm.reset(new(std::nothrow) char[name.size()+1]);
-      if(realm) memcpy(realm.get(),name.c_str(),name.size()+1);
+      configName.reset(new(std::nothrow) char[name.size()+1]);
+      ok = bool(configName);
+      if(ok) memcpy(configName.get(),name.c_str(),name.size()+1);
     }
   } else if( ! device[F("name")].isNull()){
     String name = jStr(device[F("name")]);
@@ -493,7 +496,7 @@ static std::unique_ptr<char[]> configDevice(const char* JsonStr){
   if( ! device[F("httpsproxy")].isNull()){
     HTTPSproxy = charstar(jStr(device[F("httpsproxy")]));
   }
-  return realm;
+  return ok;
 }
 
 //********************************** configure DST *********************************************

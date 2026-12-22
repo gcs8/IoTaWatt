@@ -406,11 +406,13 @@ String calcH1(const char* username, const char* realm, const char* password){
 }
 
 static char* authRealm = nullptr;
-// authRealm transfers to deviceName on load. Its pointer doesn't tell us
-// whether the installed hashes came with a realm.
-enum class Realm : uint8_t { Bound, Missing, Pending };
-static Realm realmState = Realm::Bound;
-bool authNeedsRealm(){ return realmState == Realm::Missing; }
+// Two facts, and a save is owed while both hold. realmMissing: the installed
+// hashes were stored without a realm. nameKnown: deviceName came from this
+// card's primary config, and no record has settled the name since. A failed
+// read clears the first and keeps the second, so the next good read binds.
+static bool realmMissing = false, nameKnown = false;
+static bool realmOwed(){ return realmMissing && nameKnown; }
+bool authNeedsRealm(){ return realmMissing || authUnavailable; }
 
 // The "auth configured" marker follows the first committed record, never
 // precedes it: a reset in between boots the new record and sets it then.
@@ -444,7 +446,12 @@ static bool encodePasswords(String& data){
   return data.length() == expected && expected <= Settings::AuthMax;
 }
 
-bool authSavePwds(bool* mirrorFailed){
+static authLoad installPasswords(const String& contents, bool legacy);
+static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t gen);
+
+// repair: the background save of a name, never over a record it didn't load.
+// The owner's own change is not held back.
+static bool savePasswords(bool* mirrorFailed, bool repair){
   if(!hasSD || SdMedia::blocked || authUnavailable) return false;
   String data;
   if(!encodePasswords(data)) return false;
@@ -452,14 +459,24 @@ bool authSavePwds(bool* mirrorFailed){
   AuthMirror::Pair mirror;
   if(mirror.readError()) return false;
   uint32_t sdGen = slots.newest() < 0 ? 0 : slots.slot(slots.newest()).generation;
-  // A background repair must not supersede credentials it never loaded.
-  if(realmState == Realm::Pending && (sdGen > authSeen || mirror.generation() > authSeen)) return false;
+  if(repair && (sdGen > authSeen || mirror.generation() > authSeen)){
+    // Take over the newer record once a usable pair is read whole. Until
+    // then keep the login that works now.
+    if(sdGen >= mirror.generation() &&
+       Settings::decide(slots.slot(0), slots.slot(1), false, false) != Settings::Choice::Locked &&
+       slots.read(slots.newest(),data) && installPasswords(data,false) == authLoaded){
+      authSource = AuthSource::SDCard;
+      refreshMirror(mirror,data,sdGen);
+      nameKnown = realmMissing;         // this device wrote it, so the name is the current one
+    }
+    return false;
+  }
   uint32_t previous = MAX(sdGen ? sdGen : 1u, MAX(mirror.generation(), authSeen));
   if(previous == UINT32_MAX || !slots.begin()) return false;
   if(!slots.append((const uint8_t*)data.c_str(),data.length())){ slots.abandon(); return false; }
   if(!slots.finish() || !mirror.prepare(data,previous+1) || !slots.publish(previous)) return false;
   authSeen = previous+1;
-  realmState = Realm::Bound;
+  realmMissing = nameKnown = false;
   authMarkConfigured();
   authSource = AuthSource::SDCard;
   authLogged = authLoaded; // retire any SD fallback retry
@@ -470,6 +487,7 @@ bool authSavePwds(bool* mirrorFailed){
   if(failed) log("Auth: SD saved but flash mirror failed. Keep the card installed.");
   return true;
 }
+bool authSavePwds(bool* mirrorFailed){ return savePasswords(mirrorFailed, false); }
 
 // SD.exists() conflates missing files with I/O errors. Only a clean
 // directory lookup can establish the absence of legacy credentials.
@@ -542,7 +560,7 @@ static void clearPasswords(){
   userH1 = nullptr;
   delete[] authRealm;
   authRealm = nullptr;
-  realmState = Realm::Bound;
+  realmMissing = false;
   authOptions = {};
   authSource = AuthSource::None;
 }
@@ -581,7 +599,7 @@ static authLoad installPasswords(const String& contents, bool legacy){
   hex2bin(admin.get(),bytes+start,16);
   if(user) hex2bin(user.get(),bytes+start+32,16);
   clearPasswords();
-  realmState = realm ? Realm::Bound : Realm::Missing;
+  realmMissing = !realm;
   authRealm = realm.release();
   adminH1 = admin.release();
   userH1 = user.release();
@@ -710,12 +728,23 @@ void authPublishLegacy(){
   refreshMirror(mirror,data,slots.slot(slots.newest()).generation);
 }
 
-// Pin the config name in RAM even when persistence fails. Retry only the
-// write, never reload a working login just because the card was read-only.
+// Save the record with its name once both are known. Retry only the write,
+// never reload a working login just because the card was read-only.
 static void scheduleAuthRetry();
-void authBindRealm(){
-  realmState = Realm::Pending;
-  if(authRetrying() || !SdMedia::canWrite() || !authSavePwds()) scheduleAuthRetry();
+static void saveRealm(){
+  if(!realmOwed()) return;
+  if(!authRetrying() && SdMedia::canWrite()) savePasswords(nullptr, true);
+  if(realmOwed()) scheduleAuthRetry();
+}
+// Only the card's own current config may name a record for good. An older
+// copy can hold the name from before a rename: use it for this run only.
+void authNameLoaded(char* name, bool primary){
+  if(!name) return;
+  delete[] deviceName;
+  deviceName = name;
+  nameKnown = primary;
+  if(!primary) log("Auth: device name %s is from a fallback config, not saved.", deviceName);
+  saveRealm();
 }
 
 void authRetryAfterMount(bool newMount){
@@ -729,18 +758,14 @@ void authRetryAfterMount(bool newMount){
       authSessions = old->next;
       delete old;
     }
-  } else {
-    if(SdMedia::stage != SdMedia::Idle) return;
-    if(!authRetrying()){
-      if(realmState == Realm::Pending && hasSD && SdMedia::canWrite()) authSavePwds();
-      return;
-    }
+    // A same-card remount skips Configure. A replacement must supply its own name.
+    if(!SdMedia::attached) nameKnown = false;
+  } else if(SdMedia::stage != SdMedia::Idle) return;
+  if(newMount || authRetrying()){
+    if(hasSD) authLoadPwds();
+    else if(authLogged != authFlashFallback) authNoCard();
   }
-  // A same-card remount skips Configure. A replacement must supply its own name.
-  bool rebind = realmState == Realm::Pending && (!newMount || SdMedia::attached);
-  if(hasSD) authLoadPwds();
-  else if(authLogged != authFlashFallback) authNoCard();
-  if(rebind && hasSD && authNeedsRealm()) authBindRealm();
+  saveRealm();
 }
 
 // Retry I/O errors and recheck SD while running on a flash fallback. Loop treats values >1000
@@ -750,11 +775,11 @@ static void scheduleAuthRetry(){
   if(queued) return;
   queued = true;
   NewService([last = millis(), wait = 5000u](serviceBlock*) mutable -> uint32_t {
-    if(authRetrying() || realmState == Realm::Pending){
+    if(authRetrying() || realmOwed()){
       uint32_t elapsed = millis() - last;
       if(elapsed < wait) return constrain(wait - elapsed, 2u, 1000u);
       authRetryAfterMount();
-      if(authRetrying() || realmState == Realm::Pending){
+      if(authRetrying() || realmOwed()){
         last = millis();
         wait = wait == 5000 ? 30000 : 300000;
         return 1000;
@@ -771,6 +796,7 @@ static void loadPasswords(bool card){
   authLoad result = recheck ? recheckSD() : readPasswords(card);
   bool retry = authRetrying();
   authUnavailable = result != authLoaded && result != authFlashFallback;
+  if(!authNeedsRealm()) nameKnown = false; // the record has a name, or no passwords
   // A late card mount, a retry or physical recovery can replace the
   // current realm. It is also needed before Wi-Fi starts without a card.
   if(authRealm && strcmp(authRealm,deviceName)){
