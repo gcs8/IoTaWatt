@@ -175,6 +175,11 @@ declare_uploaders();
   server.collectHeaders(
     F("X-configSHA256"),
     F("Origin"),                        // setup form must originate on the hotspot
+#ifdef IOTAWATT_EMBED_WEBUI
+    // Core 3.1.2 collects whole fields only. Its request hook runs before
+    // header parsing. Theme::cookieId scans the stored String by reference.
+    F("Cookie"),                        // sf_theme is a preference, never a credential
+#endif
     F("Accept-Encoding"),               // embedded and SD assets (webServer.cpp)
     F("X-IotaWatt-Request"),            // a page confirms a change (S28, webServer.cpp)
     F("Sec-Fetch-Site"),                // where a browser request comes from (S28)

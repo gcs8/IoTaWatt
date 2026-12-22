@@ -18,6 +18,7 @@
 #include "sdPath.h"
 #include "editStage.h"
 #include "configFile.h"
+#include "theme.h"
 #include "sdDelete.h"
 #include "updateImage.h"
 #include "webStream.h"
@@ -366,6 +367,10 @@ static void setupPage(){
   server.send_P(200, PSTR("text/html"), page, sizeof(page) - 1);
 }
 
+#ifdef IOTAWATT_EMBED_WEBUI
+namespace Theme { static bool dispatch(const String& uri); }
+#endif
+
 void handleRequest(){
         // B142: only the heap is checked before the login. A 401 challenge reaches no handler, so it
         // costs the caller nothing: Home Assistant authenticates every request, and the guard used to
@@ -408,6 +413,9 @@ void handleRequest(){
     }
   } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
+#ifdef IOTAWATT_EMBED_WEBUI
+  if((method == HTTP_GET || method == HTTP_HEAD) && Theme::dispatch(uri)) return;
+#endif
   if(!hasSD){
     // A flash login can use RAM diagnostics. SD-dependent work still
     // returns 503; in particular never accept a cardless password edit.
@@ -727,6 +735,106 @@ static bool acceptsGzip(const String& header){
   return false;
 }
 
+#ifdef IOTAWATT_EMBED_WEBUI
+namespace Theme {
+static void cookieId(const String& header, char* out){
+  const char* p = header.c_str();
+  const char* end = p + header.length();
+  while(p < end){
+    while(p < end && (*p == ' ' || *p == '\t')) ++p;
+    const char* stop = (const char*)memchr(p, ';', end - p);
+    if(!stop) stop = end;
+    if(stop - p >= 9 && !strncmp_P(p, PSTR("sf_theme="), 9)){
+      p += 9;
+      const size_t n = stop - p;
+      if(valid(p, n)){
+        memcpy(out, p, n);
+        out[n] = 0;
+      }
+      return;
+    }
+    if(stop == end) break;
+    p = stop + 1;
+  }
+}
+
+static bool installed(const char* id){
+  char path[sizeof("/themes//index.htm.gz") + sizeof device - 1];
+  const auto generation = SdMedia::generation;
+  int pos = snprintf_P(path, sizeof path, PSTR("/themes/%s/"), id);
+  strcpy_P(path + pos, PSTR("theme.json"));
+  auto file = SdMedia::open(path);
+  if(!file || file.isDirectory() || !file.size() || !file.close()) return false;
+  strcpy_P(path + pos, PSTR("index.htm"));
+  file = SdMedia::open(path);
+  if(file && file.isDirectory()) return false;
+  // Match T-F1 negotiation: a gz-only entry needs a gzip-capable client.
+  if(acceptsGzip(server.header(F("Accept-Encoding")))){
+    strcpy_P(path + pos, PSTR("index.htm.gz"));
+    auto gz = SdMedia::open(path);
+    if(gz && !gz.isDirectory()) file = gz;
+  }
+  return file && file.size() && file.close() && SdMedia::current(generation);
+}
+
+static bool redirect(const String& target){
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.sendHeader(F("Location"), target);
+  server.send(302, txtPlain_P);
+  return true;
+}
+
+static bool classic(){
+  // T-F4 replaces the recovery alias. Never consult the SD root for rescue.
+  char path[sizeof("/index.htm")];
+  strcpy_P(path, PSTR("/index.htm"));
+  return webuiServe(path, PSTR("text/html"));
+}
+
+static __attribute__((noinline)) bool dispatch(const String& uri){
+  if(uri == F("/recovery")) return classic();
+  if(server.method() != HTTP_GET) return false; // HEAD must not set preferences
+  if(uri != F("/") && uri != F("/index.htm")) return false;
+  if(server.hasArg(F("download")) || server.hasArg(F("textpos"))) return false;
+  const String& ui = server.arg(F("ui"));
+  if(ui == F("embedded") || ui == F("classic")) return classic();
+  if(server.hasArg(F("theme"))){
+    const String& id = server.arg(F("theme"));
+    if(id == F("recovery")) return redirect(F("/recovery?fallback=forced_recovery"));
+    if(id.length() && !valid(id.c_str(), id.length())){
+      server.send(400, txtPlain_P, F("Invalid theme"));
+      return true;
+    }
+    char value[sizeof("sf_theme=; Path=/; SameSite=Lax; Max-Age=31536000") + sizeof device - 1];
+    snprintf_P(value, sizeof value, PSTR("sf_theme=%s; Path=/; SameSite=Lax; Max-Age=%u"),
+               id.c_str(), id.length() ? 31536000U : 0U);
+    server.sendHeader(F("Set-Cookie"), value);
+    return redirect(F("/"));
+  }
+  if(Boot::ledger.tier != Boot::Normal || !hasSD || !SdMedia::ready()) return classic();
+  char cookie[sizeof device];
+  cookie[0] = 0;
+  cookieId(server.header(F("Cookie")), cookie);
+  if(!*cookie && !*device) return false; // existing B75 default, including sdwebui
+  bool missing = false;
+  for(const char* id : {cookie, device}){
+    if(!*id || (missing && !strcmp(id, cookie))) continue;
+    if(!strcmp_P(id, BUILTIN_DEFAULT)) break;
+    if(installed(id)){
+      char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
+      snprintf_P(target, sizeof target, missing ? PSTR("/themes/%s/?fallback=missing:%s") :
+                                                 PSTR("/themes/%s/"), id, cookie);
+      return redirect(target);
+    }
+    missing = true;
+  }
+  // An explicit classic or an exhausted preference list still honors B75.
+  // Forced recovery and restricted boots returned above, before any SD lookup.
+  return webuiFromSD ? false : classic();
+}
+}
+#endif
+
 static bool hashedAsset(const char* name){
   while((name = strchr(name, '-'))){
     ++name;
@@ -739,7 +847,8 @@ static bool hashedAsset(const char* name){
 
 bool webNotModified(const char* tag, const char* type, size_t length){
   server.sendHeader(F("ETag"), tag);
-  if(server.method() != HTTP_GET || server.header(F("If-None-Match")) != tag) return false;
+  if((server.method() != HTTP_GET && server.method() != HTTP_HEAD) ||
+     server.header(F("If-None-Match")) != tag) return false;
   // The core always sends Content-Length. A 304 advertises the 200 length but sends no body.
   server.setContentLength(length);
   server.send(304, type);
@@ -795,12 +904,28 @@ void sendMsgFile(SdMedia::Stream file, int32_t relPos){
   streamFile(file, txtPlain_P, relPos);
 }
 
+// Set policy before negotiating a .gz sibling; tail reads and non-GET
+// requests must not expose the same active document without its policy.
+static __attribute__((noinline)) void themeHeaders(const String& lower){
+  if(!lower.startsWith(F("/themes/"))) return;
+  server.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+  if(lower.endsWith(F(".htm"))){
+    server.sendHeader(F("Content-Security-Policy"),
+      F("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'"));
+  } else if(lower.endsWith(F(".svg")) || lower.endsWith(F(".xml"))){
+    server.sendHeader(F("Content-Security-Policy"),
+      F("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'"));
+  }
+}
+
 // Keep the sibling handle and tag buffer off the config export's stack frame.
 // Never negotiate a partial response, source view or explicit download.
 static __attribute__((noinline)) bool serveStaticSd(const String& path, String& lower, SdMedia::Stream& file,
                           const char* type, bool gzipOK, bool userFile){
   const bool theme = lower.startsWith(F("/themes/"));
-  const bool document = theme && lower.endsWith(F(".htm"));
   const bool stored = lower.endsWith(F(".gz"));
   bool encoded = false;
   if(!stored && (gzipOK || !file)){
@@ -810,7 +935,10 @@ static __attribute__((noinline)) bool serveStaticSd(const String& path, String& 
       if(gz && !gz.isDirectory()){
         if(!gzipOK){
           server.sendHeader(F("Vary"), F("Accept-Encoding"));
-          server.send(406, txtPlain_P, F("gzip required"));
+          if(server.method() == HTTP_HEAD){
+            server.setContentLength(sizeof("gzip required") - 1);
+            server.send(406, txtPlain_P);
+          } else server.send(406, txtPlain_P, F("gzip required"));
           return true;
         }
         file = gz;
@@ -826,17 +954,20 @@ static __attribute__((noinline)) bool serveStaticSd(const String& path, String& 
   if(encoded || (!theme && path.endsWith(F(".gz")))) server.sendHeader(F("Content-Encoding"), F("gzip"));
   server.sendHeader(F("Vary"), F("Accept-Encoding"));
   const char* name = strrchr(path.c_str(), '/') + 1;
-  server.sendHeader(F("Cache-Control"), userFile && hashedAsset(name) ?
-      F("public, max-age=31536000, immutable") : F("no-cache"));
-  if(document){
-    server.sendHeader(F("Content-Security-Policy"),
-      F("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; frame-ancestors 'none'; "
-        "base-uri 'self'; form-action 'self'"));
+  server.sendHeader(F("Cache-Control"), theme && userFile && hashedAsset(name) ?
+      F("private, max-age=31536000, immutable") : F("no-cache"));
+  // SDFS time can repeat across boots and clusters can be reused on replacement.
+  static uint32_t bootNonce;
+  if(!bootNonce) ESP.random(reinterpret_cast<uint8_t*>(&bootNonce), sizeof bootNonce);
+  char tag[46]; // three decimal uint32s and one hex uint32
+  snprintf_P(tag, sizeof tag, PSTR("W/\"%u-%u-%u-%x\""), unsigned(file.size()), unsigned(modified),
+             unsigned(cluster), unsigned(bootNonce));
+  if(!webNotModified(tag, type, file.size())){
+    if(server.method() == HTTP_HEAD){
+      server.setContentLength(file.size());
+      server.send(200, type);
+    } else streamFile(file, type);
   }
-  char tag[37]; // W/" + three 10-digit uint32s + two separators + quote + NUL
-  snprintf_P(tag, sizeof tag, PSTR("W/\"%u-%u-%u\""), unsigned(file.size()), unsigned(modified), unsigned(cluster));
-  if(!webNotModified(tag, type, file.size())) streamFile(file, type);
   file.close();
   return true;
 }
@@ -948,7 +1079,8 @@ bool loadFromSdCard(String path){
     return true;
   }
   bool tail = server.hasArg(F("textpos"));
-  if(server.method() == HTTP_GET && !source && !download && !tail)
+  themeHeaders(lowerPath);
+  if((server.method() == HTTP_GET || server.method() == HTTP_HEAD) && !source && !download && !tail)
     return serveStaticSd(path, lowerPath, dataFile, dataType, gzipOK, level == authUser);
   if(!dataFile) return false;
   if(tail) sendMsgFile(dataFile, server.arg(F("textpos")).toInt());

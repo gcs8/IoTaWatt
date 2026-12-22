@@ -1869,6 +1869,198 @@ static int staticGet(const char* uri, const char* encoding = "", const std::stri
   return server.responses.front().code;
 }
 
+static void test_theme_static_isolation(){
+  SD.reset();
+  SD.create("/iotawatt/auth.gz")->size = 12;
+  TEST_ASSERT_EQUAL_INT(404, staticGet("/iotawatt/auth", "gzip"));
+  for(auto path : {"/backup/app-deadbeef.js", "/themes/x/app-deadbeef0.js",
+                   "/user/export-20261221.csv", "/export-20261221.csv"}){
+    SD.create(path)->size = 1;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path));
+    TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  }
+}
+
+static void test_theme_passive_documents(){
+  SD.reset();
+  for(auto path : {"/themes/x/icon.SVG", "/themes/x/feed.xml"}){
+    SD.create((std::string(path)+".gz").c_str())->size = 2;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path, "gzip"));
+    TEST_ASSERT_EQUAL_STRING("nosniff", server.sentHeaders["X-Content-Type-Options"].c_str());
+    TEST_ASSERT_EQUAL_STRING("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'", server.sentHeaders["Content-Security-Policy"].c_str());
+  }
+}
+
+static void test_theme_head(){
+  SD.reset(); auto gz = SD.create("/themes/x/app.js.gz"); gz->size = 12;
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/app.js", "gzip"));
+  auto headers = server.sentHeaders;
+  unsigned reads = gz->reads;
+  for(auto encoding : {"gzip", "gzip;q=0"}){
+    request({}); server._uri = "/themes/x/app.js"; server._method = HTTP_HEAD;
+    server.reqHeaders["Accept-Encoding"] = encoding;
+    handleRequest();
+    bool accepts = !strcmp(encoding, "gzip");
+    TEST_ASSERT_EQUAL_INT(accepts ? 200 : 406, server.responses.at(0).code);
+    if(accepts){
+      TEST_ASSERT_TRUE(headers == server.sentHeaders);
+      TEST_ASSERT_EQUAL_UINT(12, server.contentLength);
+    }
+    TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+    TEST_ASSERT_EQUAL_UINT(reads, gz->reads);
+  }
+  request({}); server._uri = "/themes/x/app.js"; server._method = HTTP_HEAD;
+  server.reqHeaders["Accept-Encoding"] = "gzip";
+  server.reqHeaders["If-None-Match"] = headers.at("ETag");
+  server.contentLength = 0;
+  handleRequest();
+  TEST_ASSERT_EQUAL_INT(304, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_UINT(12, server.contentLength);
+  TEST_ASSERT_TRUE(headers == server.sentHeaders);
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+  TEST_ASSERT_EQUAL_UINT(reads, gz->reads);
+}
+
+static int entry(const char* uri, const char* cookie = "",
+                 std::initializer_list<std::pair<const char*, std::string>> args = {}){
+  request(args); server._uri = uri; webGuard = WebGuard();
+  server.reqHeaders["Accept-Encoding"] = "gzip";
+  server.reqHeaders["Cookie"] = cookie;
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  return server.responses.front().code;
+}
+
+static void test_theme_preference(){
+  SD.reset();
+  hostAdminResult = false;
+  int code = entry("/", "sf_theme=classic", {{"theme", "board"}});
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(302, code);
+  TEST_ASSERT_EQUAL_STRING("/", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_EQUAL_STRING("sf_theme=board; Path=/; SameSite=Lax; Max-Age=31536000", server.sentHeaders["Set-Cookie"].c_str());
+  TEST_ASSERT_EQUAL_INT(302, entry("/index.htm", "sf_theme=board", {{"theme", ""}}));
+  TEST_ASSERT_EQUAL_STRING("sf_theme=; Path=/; SameSite=Lax; Max-Age=0", server.sentHeaders["Set-Cookie"].c_str());
+  for(auto id : {"../a", "a/b", "a", "0a", "Board", "boArd", "api", "lib", "board\r\nX: x", "abcdefghijklmnopqrstuvwx"}){
+    TEST_ASSERT_EQUAL_INT(400, entry("/", "", {{"theme", id}}));
+    TEST_ASSERT_TRUE(server.sentHeaders.empty());
+  }
+}
+
+static void test_theme_head_does_not_set_cookie(){
+  SD.reset();
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "", {{"theme", "board"}}));
+  TEST_ASSERT_TRUE(server.sentHeaders.count("Set-Cookie"));
+
+  request({{"theme", "board"}}); server._uri = "/"; server._method = HTTP_HEAD;
+  webGuard = WebGuard();
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
+}
+
+static void assertClassic(int status){
+  TEST_ASSERT_EQUAL_INT(200, status);
+  const auto& body = server.responses.at(0).body;
+  TEST_ASSERT_TRUE(gunzip((const uint8_t*)body.data(), body.size()) == readRepoFile("index.htm"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+}
+
+static void test_theme_entry(){
+  SD.reset();
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/board/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(302, entry("/index.htm", "a=1; sf_theme=board; other=xyz"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/", "sf_theme=board", {{"theme", "classic"}}));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
+  assertClassic(entry("/", "not_sf_theme=board"));
+  assertClassic(entry("/", "sf_theme=board/.."));
+  assertClassic(entry("/", "sf_theme=board", {{"ui", "embedded"}}));
+  assertClassic(entry("/", "sf_theme=board", {{"ui", "classic"}}));
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board", {{"theme", "recovery"}}));
+  TEST_ASSERT_EQUAL_STRING("/recovery?fallback=forced_recovery", server.sentHeaders["Location"].c_str());
+  SD.create("/recovery")->size = 1;
+  assertClassic(entry("/recovery", "sf_theme=board", {{"theme", "board"}}));
+  auto headers = server.sentHeaders;
+  auto length = server.responses.at(0).body.size();
+  request({}); server._uri = "/recovery"; server._method = HTTP_HEAD;
+  server.contentLength = 0;
+  handleRequest();
+  TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(headers == server.sentHeaders);
+  TEST_ASSERT_EQUAL_UINT(length, server.contentLength);
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+  Boot::ledger.tier = Boot::Restricted;
+  assertClassic(entry("/", "sf_theme=board"));
+  Boot::ledger.tier = Boot::Normal;
+  hasSD = false;
+  assertClassic(entry("/", "sf_theme=board"));
+  hasSD = true;
+}
+
+static void test_theme_fallback(){
+  SD.reset(); strcpy(Theme::device, "board");
+  SD.create("/themes/board/index.htm.gz")->size = 9;
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/home/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=home")); // incomplete install
+  TEST_ASSERT_EQUAL_STRING("/themes/board/?fallback=missing:home", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=../bad"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+  SD.create("/themes/home/theme.json")->size = 2;
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=home"));
+  TEST_ASSERT_EQUAL_STRING("/themes/home/", server.sentHeaders["Location"].c_str());
+  assertClassic(entry("/", "sf_theme=classic"));
+  SD.remove("/themes/board/index.htm.gz");
+  assertClassic(entry("/"));
+  SD.mkdir("/themes/board/index.htm");
+  assertClassic(entry("/", "sf_theme=board"));
+  Theme::device[0] = 0;
+}
+
+static void test_theme_install_checks(){
+  SD.reset();
+  auto manifest = SD.create("/themes/board/theme.json");
+  auto index = SD.create("/themes/board/index.htm");
+  index->size = 1;
+  assertClassic(entry("/", "sf_theme=board")); // empty manifest
+  manifest->size = 2; index->size = 0;
+  assertClassic(entry("/", "sf_theme=board")); // empty index
+  SD.remove("/themes/board/index.htm");
+  SD.create("/themes/board/index.htm.gz")->size = 9;
+  request({}); server.reqHeaders["Cookie"] = "sf_theme=board";
+  handleRequest(); // no Accept-Encoding
+  assertClassic(server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board"));
+  // Change cards during the plain index open. The gzip index is valid,
+  // but belongs to a different generation than the manifest.
+  SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; };
+  assertClassic(entry("/", "sf_theme=board"));
+}
+
+static void test_theme_legacy_root(){
+  SD.reset(); webuiFromSD = true;
+  auto f = SD.create("/index.htm"); f->writeAt(0, (const uint8_t*)"custom", 6); f->size = 6;
+  for(auto cookie : {"", "sf_theme=missing", "sf_theme=classic"}){
+    TEST_ASSERT_EQUAL_INT(200, entry("/", cookie));
+    TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  }
+  strcpy(Theme::device, "classic");
+  TEST_ASSERT_EQUAL_INT(200, entry("/index.htm"));
+  TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  Theme::device[0] = 0;
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/board/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(200, entry("/", "sf_theme=board", {{"download", "true"}}));
+  TEST_ASSERT_EQUAL_STRING("application/octet-stream", server.responses.at(0).type.c_str());
+  TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  webuiFromSD = false;
+}
+
 static void test_theme_read_boundary(){
   SD.reset(); SD.create("/themes/x/index.htm")->size = 1;
   hostAdminResult = false;
@@ -1900,7 +2092,7 @@ static void test_theme_representation(){
   TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
   TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
-  TEST_ASSERT_EQUAL_STRING("public, max-age=31536000, immutable", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_EQUAL_STRING("private, max-age=31536000, immutable", server.sentHeaders["Cache-Control"].c_str());
   TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy"));
   auto tag = server.sentHeaders["ETag"];
   TEST_ASSERT_FALSE(tag.empty());
@@ -1909,6 +2101,7 @@ static void test_theme_representation(){
   TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding"));
   TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
   TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/app-3f9a1c2e.mjs.gz", "gzip"));
+  TEST_ASSERT_EQUAL_STRING("application/octet-stream", server.responses.back().type.c_str());
   TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding")); // installer verifies stored bytes
   TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
 }
@@ -1920,10 +2113,15 @@ static void test_theme_document_revalidation(){
   TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
   auto csp = server.sentHeaders["Content-Security-Policy"];
   TEST_ASSERT_EQUAL_STRING("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-      "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; frame-ancestors 'none'; "
+      "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
       "base-uri 'self'; form-action 'self'", csp.c_str());
   auto tag = server.sentHeaders["ETag"];
   TEST_ASSERT_TRUE(tag.rfind("W/\"9-", 0) == 0);
+  // The host ESP emits the same byte sequence for each random fill.
+  uint32_t nonce;
+  ESP.random(reinterpret_cast<uint8_t*>(&nonce), sizeof nonce);
+  char suffix[12]; snprintf(suffix, sizeof suffix, "-%x\"", unsigned(nonce));
+  TEST_ASSERT_EQUAL_STRING(suffix, tag.c_str() + tag.rfind('-'));
   unsigned reads = f->reads;
   TEST_ASSERT_EQUAL_INT(304, staticGet("/themes/x/", "gzip", tag));
   TEST_ASSERT_TRUE(server.content.empty() && server.responses.back().body.empty());
@@ -1993,6 +2191,7 @@ static void test_webui_sd_override(void){
   getPath("/");
   TEST_ASSERT_EQUAL_STRING("<html>custom</html>", server.content.c_str());   // streamed from SD
   TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Content-Encoding"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy"));
   const HostResponse& r = getPath("/", {{"ui", "embedded"}});
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
   TEST_ASSERT_TRUE(gunzip((const uint8_t*)r.body.data(), r.body.size()) == readRepoFile("index.htm"));
@@ -3523,6 +3722,15 @@ int main(int, char**){
   RUN_TEST(test_guard_in_handleRequest);
   RUN_TEST(test_webui_embedded_matches_sources);
   RUN_TEST(test_webui_find);
+  RUN_TEST(test_theme_static_isolation);
+  RUN_TEST(test_theme_passive_documents);
+  RUN_TEST(test_theme_head);
+  RUN_TEST(test_theme_preference);
+  RUN_TEST(test_theme_head_does_not_set_cookie);
+  RUN_TEST(test_theme_entry);
+  RUN_TEST(test_theme_fallback);
+  RUN_TEST(test_theme_install_checks);
+  RUN_TEST(test_theme_legacy_root);
   RUN_TEST(test_theme_read_boundary);
   RUN_TEST(test_theme_representation);
   RUN_TEST(test_theme_document_revalidation);

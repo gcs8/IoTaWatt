@@ -329,7 +329,9 @@ public:
   void rewindDirectory(){ if(valid()) file.rewindDirectory(); }
   Stream openNextFile(){ return valid() ? Stream(file.openNextFile(),owner) : Stream(); }
   // Read the directory entry of this exact stream, not a second path walk.
-  // Owner zero denotes SPIFFS, never an SDFSFileImpl. dirEntry can do I/O.
+  // Owner zero denotes SPIFFS, never an SDFSFileImpl. Like close(),
+  // dirEntry() calls sync() and may flush dirty volume cache to the card.
+  // A failed sync or changed generation must not produce a validator.
   bool fileStamp(uint32_t& modified, uint32_t& cluster){
     if(!owner || !*this || file.isDirectory()) return false;
 #ifdef IOTAWATT_HOST_TEST
