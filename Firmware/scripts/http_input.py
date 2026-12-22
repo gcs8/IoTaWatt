@@ -20,6 +20,8 @@ def replace(text, old, new, count=1):
 
 def service(text):
     text = replace(text, "_currentClient = client;", "HttpInput::head.reset();\n    _currentClient = client;")
+    # A peer can vanish halfway through its head. Return the buffer then too.
+    text = replace(text, "    _currentClient = ClientType();\n", "    _currentClient = ClientType();\n    HttpInput::head.reset();\n")
     return replace(text, """if (_currentClient.available()) {
         switch (_parseRequest(_currentClient))""", """if (_currentClient.available() || HttpInput::head.wire) {
         int state = HttpInput::head.poll(_currentClient);

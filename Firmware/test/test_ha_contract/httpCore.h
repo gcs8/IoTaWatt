@@ -70,6 +70,7 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     std::string bytes;
     HTTPUploadStatus last = UPLOAD_FILE_START;
     void upload(ESP8266WebServerTemplate&,const String&,HTTPUpload& u){
+      TEST_ASSERT_NULL(HttpInput::head.bytes);
       last = u.status;
       if(last == UPLOAD_FILE_WRITE) bytes.append((char*)u.buf,u.currentSize);
     }
@@ -91,7 +92,7 @@ template<class ServerType> struct ESP8266WebServerTemplate {
       return webRequestHook(m,u,c->s,nullptr)==ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE ?
         CLIENT_REQUEST_CAN_CONTINUE : CLIENT_MUST_STOP;
     };
-  void _handleRequest(){ ++routed; }
+  void _handleRequest(){ ++routed; TEST_ASSERT_NULL(HttpInput::head.bytes); } // the handler gets the heap
   void feed(const std::string& data){ server.client().received += data; handleClient(); }
   bool hasArg(const String&){return false;}
   String arg(const String&){return {};}
@@ -183,6 +184,52 @@ static void test_absolute_header_wait(){
   TEST_ASSERT_TRUE(server.client().stopped);
   TEST_ASSERT_EQUAL(0,w.hooks);
   hostMillisOffset = 0;
+}
+
+static void test_head_memory(){
+  auto& head = HttpInput::head;
+  server.reset(); Web w;
+  TEST_ASSERT_NULL(head.bytes);
+  w.feed("GET /status HTTP/1.1\r\n");
+  TEST_ASSERT_EQUAL(1024,head.room);
+  w.feed("\r\n");
+  TEST_ASSERT_EQUAL(1,w.routed);
+  w.feed("GET /query?select="+std::string(4096,'a')+" HTTP/1.1\r\nHost: m\r\n");
+  TEST_ASSERT_EQUAL(4608,head.room);
+  w.feed("\r\n");
+  TEST_ASSERT_EQUAL(2,w.routed);
+  TEST_ASSERT_EQUAL(4096,w._currentArgs[0].value.length());
+  server.reset(); Web gone;
+  gone.feed("GET /");
+  TEST_ASSERT_NOT_NULL(head.bytes);
+  server.client().gone = true;
+  gone.feed("");
+  TEST_ASSERT_NULL(head.bytes);
+  server.reset(); Web full;
+  headNoRAM = true;
+  full.feed("GET /status HTTP/1.1\r\n\r\n");
+  headNoRAM = false;
+  TEST_ASSERT_TRUE(server.client().written.find(" 503 ")!=std::string::npos);
+  TEST_ASSERT_EQUAL(0,full.routed);
+  TEST_ASSERT_NULL(head.bytes);
+}
+
+// An image over weak Wi-Fi may take minutes. A small form may not.
+static void test_form_deadline(){
+  server.reset();
+  std::string none;
+  Client c{&server.client(),&none};
+  for(uint32_t size : {819200u,1000u}){
+    HttpInput::Form<Client> form{c,size};
+    server.client().received = "ab";
+    hostMillis += 59999;
+    TEST_ASSERT_EQUAL('a',form.next());
+    hostMillis += size > 65536 ? 180000 : 1;
+    TEST_ASSERT_EQUAL(size > 65536 ? 'b' : -1,form.next());
+    hostMillis += 1;
+    server.client().received = "c";
+    TEST_ASSERT_EQUAL(-1,form.next());
+  }
 }
 
 static std::string post(const std::string& path,const std::string& body,const std::string& extra=""){

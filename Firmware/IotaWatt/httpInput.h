@@ -1,23 +1,40 @@
 #pragma once
 // One synchronous server, one pending head. Consume each lwIP span once:
 // peekBytes() on core 3.1.2 cannot see past the first pbuf. Leave the body
-// and any pipelined request in the socket. No allocation while waiting.
+// and any pipelined request in the socket. The head is borrowed from the heap
+// for at most the 500 ms wait plus parsing, and returned before a handler runs.
 namespace HttpInput {
 struct Head {
-  char bytes[4608]; // a 4096-byte select plus request framing and headers
+  static constexpr size_t Max = 4608; // a 4096-byte select plus request framing and headers
+  char* bytes = nullptr;
   uint32_t start;
-  uint16_t wire = 0, used = 0, line = 0, pos = 0;
+  uint16_t wire = 0, used = 0, line = 0, pos = 0, room = 0;
   bool cookie = false, cr = false;
 
-  void reset(){ wire = used = line = pos = 0; cookie = cr = false; }
+  void reset(){
+    free(bytes);
+    bytes = nullptr;
+    wire = used = line = pos = room = 0;
+    cookie = cr = false;
+  }
+  bool grow(){ // a poll fits the first step
+    size_t want = room ? (room*2 < Max ? room*2 : Max) : 1024;
+    auto more = static_cast<char*>(realloc(bytes,want));
+    if(!more) return false;
+    bytes = more;
+    room = want;
+    return true;
+  }
   size_t available() const { return used-pos; }
   const char* data() const { return bytes+pos; }
   bool readLine(String& text){
+    if(!available()) return false;
     auto end = static_cast<const char*>(memchr(data(),'\r',available()));
     if(!end) return false;
     text.remove(0);
     if(end!=data() && !text.concat(data(),end-data())) return false;
     pos = end-bytes+2;
+    if(pos == used) reset(); // the core runs a whole upload inside its parser
     return true;
   }
 
@@ -36,7 +53,8 @@ struct Head {
           if(c=='\n') cookie = false;
           continue;
         }
-        if(used == sizeof bytes) return line ? 400 : 414;
+        if(used == Max) return line ? 400 : 414;
+        if(used == room && !grow()) return 503;
         bytes[used++] = c;
         // No handler collects Cookie. Don't spend RAM on browser cookies.
         if(line && used-line==7 && !strncasecmp_P(bytes+line,PSTR("Cookie:"),7)){
@@ -65,6 +83,7 @@ template<class Client> size_t size(Client& c){ return head.available() ? head.av
 template<class Client> void refuse(Client& client, int code){
   if(code != 408){
     auto msg = code == 414 ? PSTR("HTTP/1.1 414 URI Too Long\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+             : code == 503 ? PSTR("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                            : PSTR("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     char response[80];
     size_t n = strlen_P(msg);
@@ -80,14 +99,17 @@ template<class Client> void refuse(Client& client, int code){
 template<class Client> struct Form {
   Client& client;
   uint32_t left;
+  // A firmware image over weak Wi-Fi can need minutes. Stay under the
+  // 300 s supervisor; nothing smaller has a reason to take that long.
+  const uint32_t limit = left > 65536 ? 240000 : 60000;
   const uint32_t start = millis();
   int next(){
-    if(!left || uint32_t(millis()-start) >= 60000) return -1;
+    if(!left || uint32_t(millis()-start) >= limit) return -1;
     --left;
     int c = client.read();
     if(c >= 0) return c;
     uint32_t idle = millis();
-    while(client.connected() && uint32_t(millis()-idle)<5000 && uint32_t(millis()-start)<60000){
+    while(client.connected() && uint32_t(millis()-idle)<5000 && uint32_t(millis()-start)<limit){
       if(client.available()) return client.read();
       yield();
     }
