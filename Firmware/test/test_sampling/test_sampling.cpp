@@ -1,7 +1,11 @@
 #include <unity.h>
 // Drive the real acquisition loop at the FIFO boundary. One V/I pair per
 // 26 us; the I conversion sits midway between consecutive voltage reads.
-#include "host_iotawatt.h"
+#include "host_config_deps.h"
+#include "jsonSplit.cpp"
+#include "IotaLog.cpp"
+#include "IotaScript.cpp"
+#include "setConfig.cpp"
 #include "messageFile.h"
 #include "iotaInputChannel.cpp"
 #define IotaWatt_h
@@ -10,9 +14,7 @@
 constexpr int ADC_BITS=12, ADC_RANGE=4096, Vadj_3=13, MAX_SAMPLES=1000;
 constexpr int SPILMISO=8, SPILMOSI=17, SPIMMISO=511, SPIMMOSI=511;
 constexpr int SPIBUSY=1<<18, MSBFIRST=1, SPI_MODE0=0, pin_CS_SDcard=15;
-constexpr int pin_CS_ADC0=0, pin_CS_ADC1=2;
-uint8_t ADC_selectPin[]={0,2};
-float VrefVolts=2.5f, samplesPerCycle;
+float samplesPerCycle;
 uint64_t spiSkips, sampleSkips;
 uint32_t sumVsq, sumIsq, lastCrossUs, SPI1W0, SPI1U1;
 int16_t cycleSamples, samples, Vsample[MAX_SAMPLES], Isample[MAX_SAMPLES];
@@ -90,8 +92,6 @@ static void wave(int hz=60, int peak=400, double lag=0, double harmonic=0){
 
 void setUp(){ hostMillis=spiSkips=sampleSkips=pendingFaults=0; hostLog.clear(); wave(); }
 void tearDown(){ TEST_ASSERT_EQUAL(0,transactions); }
-
-bool IotaLog::quarantine(const char* path, const char* backup){ return SD.rename(path, backup); }
 
 // Exercise the mount service on the same bus as the real acquisition loop.
 namespace sdRecovery {
@@ -560,6 +560,28 @@ static void refPhaseAccumulate(const int16_t* V, const int16_t* I, int n,
   sumVI = _sumVI;
 }
 
+// SD/index.htm derived references. Reduce current for line-to-line voltages
+// to keep the same 595 W unity-PF load at the ADC boundary.
+static void configured_three_phase_power(){
+  maxInputs = 2;
+  for(int hz : {50, 60}) for(bool sign : {true, false}){
+    for(int angle : {0, 120, 240, -30, 90, -150, -360, 360}){
+      bool pair = angle % 120 != 0;
+      wave(hz, pair ? 231 : 400, angle * M_PI / 180);
+      char inputs[200];
+      snprintf(inputs, sizeof inputs, R"([{"channel":0,"type":"VT","cal":10},)"
+        R"({"channel":1,"type":"CT","cal":25,"vchan":0,"signed":%s,"vphase":%d,"vmult":%s}])",
+        sign ? "true" : "false", angle, pair ? "1.732" : "1");
+      TEST_ASSERT_TRUE(configInputs(inputs));
+      samplePower(1, 0);
+      TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1, 595, ct.getPower(), inputs);
+      TEST_ASSERT_EQUAL_FLOAT(angle, ct._vphase);
+      TEST_ASSERT_EQUAL(sign, ct._signed);
+      vt.reset(); ct.reset();
+    }
+  }
+}
+
 static void phase_sweep_bit_identical(){
   // Both 36,006-pair phase sweeps (-30..+30 deg in 0.01 deg steps x 6 frequencies):
   // peak=400 (test_sampling vector family) and peak=1400 (Opus PR #21 sweep).
@@ -652,7 +674,7 @@ static void phase_accumulate_fullscale_no_overflow(){
     0.0f, -0.0f, 1.0f / 16384.0f, 1.0f / 8192.0f, 1.0f / 4096.0f,
     0.2599999905f, 0.626945496f, 0.9624999762f, std::nextafterf(1.0f, 0.0f), 1.0f
   };
-  for(int sc : {-100, -1, 0, 1, 500}){
+  for(int sc : {-n-1, -n, -100, -1, 0, 1, 500, n, n+1}){
     for(float sf : edgeFracs){
       int64_t refVsq, refVI, qVsq, qVI;
       refPhaseAccumulate(fullV, fullI, n, sc, sf, refVsq, refVI);
@@ -710,6 +732,7 @@ int main(){
   RUN_TEST(logger_does_not_renew_acquisition);
   RUN_TEST(waveform_energy);
   RUN_TEST(sample_phase_uses_channel_references);
+  RUN_TEST(configured_three_phase_power);
   RUN_TEST(phase_sweep_bit_identical);
   RUN_TEST(differential_scenarios_bit_identical);
   RUN_TEST(phase_accumulate_fullscale_no_overflow);
