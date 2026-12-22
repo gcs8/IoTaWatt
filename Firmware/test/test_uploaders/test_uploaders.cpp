@@ -383,35 +383,49 @@ static void test_influxdb_v1_canned_replies_upload(){
   }
 }
 
-// A reply that didn't fit in RAM is not an empty range.
-static void test_influx2_reply_without_ram_retries(){
+// A reply that didn't fit in RAM is not an empty range. A long query is split:
+// restarting the scan must also drop an earlier part's cursor, whether a later
+// part got an HTTP error or was never sent.
+static void test_influx2_scan_restarts_clean(){
   std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
-      std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
+      std::string(88,'A') + "\",\"postInterval\":10,\"measurement\":\"" + std::string(300,'m') + "\",\"outputs\":[";
+  for(const char* name : {"A","B","C","D"})
+    cfg += std::string(*name == 'A' ? "" : ",") + "{\"name\":\"" + name + "\",\"units\":\"Watts\",\"script\":\"@1\"}";
+  cfg += "]}";
+  std::string found = ",result,table,_time\r\n,_result,0," + std::to_string(T0 + 3600) + "\r\n";
   influxDB2_uploader u;
+  hostUTC = T0 + 7200;
   TEST_ASSERT_TRUE(u.config(cfg.c_str()));
   auto sb = hostServices.back();
+  auto lastPost = [&]{ JsonDocument d; auto o = d.to<JsonObject>(); u.getStatusJson(o); return o["lastpost"].as<uint32_t>(); };
+  int live = hostHttpLive;
   hostResponseNoRAM = true;
-  hostHttpReplies.push_back({200, ",result,table,_time\r\n,_result,0," + std::to_string(T0 + 3600) + "\r\n"});
+  hostHttpReplies.push_back({200, found});
   runUntil(sb, 2, 20);
   TEST_ASSERT_FALSE(hostResponseNoRAM);
   TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
-  TEST_ASSERT_NULL(u._request); // don't hold the reply that didn't fit through the wait
-  // A long query is split. Restarting the scan drops an earlier part's cursor,
-  // whether a later part got an HTTP error or was never sent.
-  u._lastSent = T0 + 3600;
-  hostUTC += 60;
-  hostHttpReplies.push_back({500, "busy"});
-  runUntil(sb, 3, 20);
-  TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
-  TEST_ASSERT_EQUAL_UINT32(0, u._lastSent);
-  u._lastSent = T0 + 3600;
-  hostUTC += 120;
-  for(int i = 0; i < 20 && !u._POSTrequest; ++i) sb->service(sb);
-  TEST_ASSERT_NOT_NULL(u._POSTrequest);
-  u.reqData.flush(); // a failed send() consumed the body
-  u.transportRetry();
-  TEST_ASSERT_EQUAL(Uploader::query_s, u._state);
-  TEST_ASSERT_EQUAL_UINT32(0, u._lastSent);
+  TEST_ASSERT_EQUAL(live, hostHttpLive); // don't hold the reply that didn't fit through the wait
+  for(bool sent : {true, false}){
+    hostHttpLog.clear();
+    hostUTC += 300;
+    // Two parts per window: nothing in the last hour, then only the first part has data.
+    for(auto reply : {std::string("\r\n"), std::string("\r\n"), found}) hostHttpReplies.push_back({200, reply});
+    runUntil(sb, 3, 60);
+    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+    for(int i = 0; i < 5 && !lastPost(); ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_UINT32(T0 + 3600, lastPost());
+    // Stop at the failure itself: another failed request would clear it too.
+    if(sent){
+      hostHttpReplies.push_back({500, "busy"});
+      for(int i = 0; i < 10 && u._state != Uploader::delay_s; ++i) sb->service(sb);
+      TEST_ASSERT_TRUE(hostHttpReplies.empty());
+    } else {
+      hostSendFails = true;
+      for(int i = 0; i < 10 && hostSendFails; ++i) sb->service(sb);
+      TEST_ASSERT_FALSE(hostSendFails);
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, lastPost());
+  }
 }
 
 static void test_influx2_cursor_retries(){
@@ -1587,6 +1601,6 @@ int main(int, char**){
   RUN_TEST(test_fuzz_server_replies);
   RUN_TEST(test_emoncms_unsigned_resume);
   RUN_TEST(test_influx2_cursor_retries);
-  RUN_TEST(test_influx2_reply_without_ram_retries);
+  RUN_TEST(test_influx2_scan_restarts_clean);
   return UNITY_END();
 }
