@@ -57,15 +57,16 @@ ROUTES = (
 
 # Itanium C++ ABI: nested name, optional qualifiers, class, method length.
 CARD = r"_ZN[rVKRO]*(?:16DedicatedSpiCard|13SharedSpiCard)\d+"
-TRANSFER = re.compile(CARD + r"(?:read|write)(?:Sector|Data|Start|Stop)")
+TRANSFER = re.compile(CARD + r"(?:erase|(?:read|write)(?:Sector|Data|Start|Stop))")
 
 
 def sector_callers(image):
     if image["e_machine"] != "EM_XTENSA":
         raise SystemExit(f"{image.stream.name}: expected Xtensa ELF")
     # Named relocations can't see inlined raw bodies, LTO transformations
-    # or hand-computed addresses. Reject named compiler clones rather than
-    # silently losing their callers.
+    # or hand-computed addresses. This catches accidental bypasses in normal
+    # C++ and compiler/linker output, not handwritten assembly or link-time
+    # address arithmetic designed to evade the check.
     table = image.get_section_by_name(".symtab")
     if table is None:
         raise SystemExit(f"{image.stream.name}: missing symbol table")
@@ -83,7 +84,7 @@ def sector_callers(image):
     callers.update({name: set() for name in transfers})
     addresses = {a: name for a, _, name in funcs if name in callers}
     for sym in syms:
-        if "." in sym.name and sym.name.partition(".")[0] in callers:
+        if re.search(r"[.$]", sym.name) and re.split(r"[.$]", sym.name)[0] in callers:
             raise SystemExit(f"{image.stream.name}: unexpected storage clone {sym.name}")
         # A relocation can retain the alias name even for an absolute --defsym.
         target_name = addresses.get(sym["st_value"])
@@ -113,6 +114,15 @@ def sector_callers(image):
         for reloc in section.iter_relocations():
             kind, pc = reloc["r_info_type"], reloc["r_offset"]
             name = syms[reloc["r_info_sym"]].name
+            if name not in callers:  # section symbol or .L equate: use the final linked address
+                i = pc - target["sh_addr"]
+                word = int.from_bytes(data[i:i+4], "little")
+                if kind == 1:
+                    name = addresses.get(word, name)
+                elif kind == 20 and word & 0x3f in (5, 6):  # call0 / j
+                    offset = ((word >> 6 & 0x3ffff) ^ 0x20000) - 0x20000
+                    call = word & 0x3f == 5
+                    name = addresses.get((pc & ~3 if call else pc) + 4 + offset * (4 if call else 1), name)
             if kind == 20:  # R_XTENSA_SLOT0_OP marks a true instruction start, even after padding.
                 if name in callers:  # direct call0 or j
                     callers[name].add(owner(pc))
