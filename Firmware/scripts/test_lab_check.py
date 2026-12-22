@@ -16,7 +16,7 @@ def function(name, body):
 
 
 class Routing(unittest.TestCase):
-    def link(self, extra="", wrap=True, relocs=True, omit=None, extra_flags=()):
+    def link(self, extra="", wrap=True, relocs=True, omit=None, extra_flags=(), raw_extra=""):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         elf = Path(tmp) / "test.elf"
         # Keep wrappers in the same object as the raw functions so the
@@ -40,6 +40,8 @@ class Routing(unittest.TestCase):
                              for name, calls in functions.items())
             if functions is clients:
                 source += extra
+            else:
+                source += raw_extra
             obj = Path(tmp) / f"{len(objects)}.o"
             subprocess.run([gate.nm.with_name("xtensa-lx106-elf-as"), "-o", obj],
                            input=source, text=True, check=True)
@@ -58,21 +60,27 @@ class Routing(unittest.TestCase):
         for extra, error in ((function("padded", padded), "padded"),
                              (function("indirect", indirect), "indirect"),
                              (f".data\n.word __real_{WRITE}\n", "data word"),
+                             (function(WRITE + "$part$0", ""), "storage clone"),
                              (function(WRITE + ".part.0", ""), "storage clone"),
                              (f".data\n.reloc ., R_XTENSA_32_PCREL, __real_{WRITE}\n.word 0\n", "unknown relocation"),
                              (function(shared, "") + function("client", f"call0 {shared}"), "client"),
                              (function("outside", f"call0 __real_{CLOSE}"), "outside")):
             with self.subTest(error=error), self.assertRaisesRegex(SystemExit, error):
                 gate.check_wrapping(self.link(extra))
+        equate = f'.set .Lraw, {WRITE}\n.section .text.other,"ax"\n'
+        with self.assertRaisesRegex(SystemExit, "nameless"):
+            gate.check_wrapping(self.link(raw_extra=equate + function("nameless", "call0 .Lraw")))
         with self.assertRaisesRegex(SystemExit, "missing wrapper callers.*FatFile5write"):
             gate.check_wrapping(self.link(wrap=False))
         with self.assertRaisesRegex(SystemExit, "missing storage relocations"):
             gate.check_wrapping(self.link(relocs=False))
         with self.assertRaisesRegex(SystemExit, "missing raw callers.*__wrap_"):
             gate.check_wrapping(self.link(omit="__wrap_" + WRITE))
-        # Independent of ROUTES: dropping sync must not make the fixture pass.
+        # Independent of ROUTES: dropping sync or prepare must not make the fixture pass.
         with self.assertRaisesRegex(SystemExit, "missing wrapper callers.*SDFSFileImpl5flush"):
             gate.check_wrapping(self.link(omit="_ZN4sdfs12SDFSFileImpl5flushEv"))
+        with self.assertRaisesRegex(SystemExit, "missing wrapper callers.*FatPartition4init"):
+            gate.check_wrapping(self.link(omit="_ZN12FatPartition4initEP16DedicatedSpiCardh"))
         for prefix in ("__real_", "__wrap_"):
             with self.subTest(prefix=prefix), self.assertRaisesRegex(SystemExit, "storage alias raw_alias"):
                 gate.check_wrapping(self.link(extra_flags=[f"--defsym=raw_alias={prefix}{WRITE}"]))
