@@ -839,6 +839,13 @@ bool PVoutput_uploader::config(const char* configObj){
     if(config[F("type")].as<String>() != F("pvoutput")){
         return false;
     }
+    // Without both, a request would pass NULL to strlen(). Remove the service,
+    // as if it weren't configured, and keep what a running one still uses.
+    if( ! *jStr(config[F("apikey")]).c_str() || ! *jStr(config[F("systemid")]).c_str()){
+        log("PVoutput: API key or system ID missing, not used.");
+        end();                              // may delete this
+        return false;
+    }
     _end = false;                           // configured again before a pending end() took effect
     trace(T_PVoutput,201);
     if(_revision == jInt<int32_t>(config[F("revision")]) && _integrationsGeneration == integrationsGeneration){
