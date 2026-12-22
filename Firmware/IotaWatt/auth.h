@@ -41,6 +41,7 @@ void requestAuth();                   // answer 401 with a challenge
 void authRequestReset();              // S37: a new request starts; nothing is decided yet
 void authDecide(const char* method, const String& path, const String& authorization, uint32_t remoteIP);
 bool authDecided();
+bool authLocalRead();                 // admitted by the LAN rule, not by a Digest login
 String authChallenge();               // the WWW-Authenticate value for a 401
 String extractParam(String& authReq,const String& param,const char delimit = '"');
 authSession* newAuthSession();

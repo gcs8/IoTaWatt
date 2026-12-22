@@ -258,6 +258,7 @@ inline void dataLogWDTFeed(){ hostWDTFeeds.push_back(hostMillis); }   // one is 
 #endif
 #ifndef IOTAWATT_HOST_AUTH                         // these come from the real auth.cpp in its own tests
 inline int hostSavedPwds = 0;
+inline bool authLocalRead() { return false; }
 inline bool authSavePwds(bool*) { hostSavedPwds++; return !SD.failCreate; }
 inline void requestAuth() {
   server.sendHeader("WWW-Authenticate", "challenge");

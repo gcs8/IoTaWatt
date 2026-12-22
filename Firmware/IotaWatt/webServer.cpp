@@ -182,6 +182,10 @@ bool requestConfirmed(){
 
 typedef void (*webHandler)();
 struct webRoute { const char* uri; HTTPMethod method; authLevel level; webHandler fn; };
+#ifdef IOTAWATT_EMBED_WEBUI
+static void handleInfo();
+static const char rInfo[]     PROGMEM = "/api/v1/info";
+#endif
 static void handleMetrics();
 static const char rMetrics[]  PROGMEM = "/metrics";
 static const char rStatus[]   PROGMEM = "/status";
@@ -203,6 +207,9 @@ static const char rUpdSD[]    PROGMEM = "/update/sd";
 
 static const webRoute webRoutes[] PROGMEM = {
   {rStatus,   HTTP_GET,    authUser,  handleStatus},
+#ifdef IOTAWATT_EMBED_WEBUI
+  {rInfo,     HTTP_GET,    authUser,  handleInfo},
+#endif
   {rMetrics,  HTTP_GET,    authMetrics, handleMetrics},
   {rVcal,     HTTP_GET,    authAdmin, handleVcal},
   {rCommand,  HTTP_GET,    authAdmin, handleCommand},
@@ -241,8 +248,6 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
 authLevel sdLevel(const String& path){
-  // API 0 discovery must reach the missing route's 404 without an admin challenge.
-  if(path == F("/api/v1/info")) return authUser;
   String lower = path;
   lower.toLowerCase();
   if( ! lower.startsWith("/")) lower = '/' + lower;
@@ -424,6 +429,11 @@ void handleRequest(){
     if(method == HTTP_GET && uri == F("/status")){
       if(!webGuardRefuse(uri)) handleStatus();
     }
+#ifdef IOTAWATT_EMBED_WEBUI
+    else if(method == HTTP_GET && !strcmp_P(uri.c_str(), rInfo)){
+      if(!webGuardRefuse(uri)) handleInfo();
+    }
+#endif
     else if(method == HTTP_GET && uri == F("/metrics") &&
             (authOptions.token || authOptions.mode == ReadMode::Open)){
       if(!webGuardRefuse(uri)) handleMetrics();
@@ -779,6 +789,33 @@ static bool installed(const char* id){
   return file && file.size() && file.close() && SdMedia::current(generation);
 }
 
+// Resolve an ordinary entry for this request. Never remember one browser's
+// cookie or fallback for another. sd points into cookie or device.
+struct Choice {
+  char cookie[sizeof device]{};
+  const char* sd = nullptr;
+  bool missing = false;
+  bool legacy = false;
+};
+
+static PGM_P resolve(Choice& choice){
+  cookieId(server.header(F("Cookie")), choice.cookie);
+  if(Boot::ledger.tier != Boot::Normal) return PSTR("boot_tier");
+  if(!hasSD || !SdMedia::ready()) return PSTR("no_sd");
+  for(const char* id : {choice.cookie, device}){
+    if(!*id || (choice.missing && !strcmp(id, choice.cookie))) continue;
+    if(!strcmp_P(id, BUILTIN_DEFAULT)) break;
+    if(installed(id)){
+      choice.sd = id;
+      break;
+    }
+    choice.missing = true;
+  }
+  // Preserve the B75 root handler, including sdwebui, for classic.
+  choice.legacy = webuiFromSD || (!*choice.cookie && !*device);
+  return choice.missing ? PSTR("missing") : PSTR("ok");
+}
+
 static bool redirect(const String& target){
   server.sendHeader(F("Cache-Control"), F("no-store"));
   server.sendHeader(F("Location"), target);
@@ -813,26 +850,13 @@ static __attribute__((noinline)) bool dispatch(const String& uri){
     server.sendHeader(F("Set-Cookie"), value);
     return redirect(F("/"));
   }
-  if(Boot::ledger.tier != Boot::Normal || !hasSD || !SdMedia::ready()) return classic();
-  char cookie[sizeof device];
-  cookie[0] = 0;
-  cookieId(server.header(F("Cookie")), cookie);
-  if(!*cookie && !*device) return false; // existing B75 default, including sdwebui
-  bool missing = false;
-  for(const char* id : {cookie, device}){
-    if(!*id || (missing && !strcmp(id, cookie))) continue;
-    if(!strcmp_P(id, BUILTIN_DEFAULT)) break;
-    if(installed(id)){
-      char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
-      snprintf_P(target, sizeof target, missing ? PSTR("/themes/%s/?fallback=missing:%s") :
-                                                 PSTR("/themes/%s/"), id, cookie);
-      return redirect(target);
-    }
-    missing = true;
-  }
-  // An explicit classic or an exhausted preference list still honors B75.
-  // Forced recovery and restricted boots returned above, before any SD lookup.
-  return webuiFromSD ? false : classic();
+  Choice choice;
+  resolve(choice);
+  if(!choice.sd) return choice.legacy ? false : classic();
+  char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
+  snprintf_P(target, sizeof target, choice.missing ? PSTR("/themes/%s/?fallback=missing:%s") :
+                                                    PSTR("/themes/%s/"), choice.sd, choice.cookie);
+  return redirect(target);
 }
 }
 #endif
@@ -1856,13 +1880,15 @@ class StatusStream : public WebStream {
     for(size_t i = 0; i < n && !failed; ++i){
       char c = s[i];
       char esc = jsonEscape(c);
-      if(esc || c == '\0'){
+      if(esc || c == '\0' || (strictJson && uint8_t(c) < 0x20)){
         if(i > runStart) write(s + runStart, i - runStart);
         if(esc){
           char seq[2] = {'\\', esc};
           write(seq, 2);
         } else {
-          write("\\u0000", 6);
+          char seq[7];
+          snprintf_P(seq, sizeof seq, PSTR("\\u%04x"), unsigned(c));
+          write(seq, 6);
         }
         runStart = i + 1;
       }
@@ -1912,6 +1938,9 @@ class StatusStream : public WebStream {
 
 public:
   using WebStream::write;
+  // V1 also escapes C0 controls that ArduinoJson copies literally. Keep
+  // the legacy status serializer byte-compatible for existing clients.
+  bool strictJson = false;
   void separator(){ if(!first) write(','); first = false; }
 
   void scalar(std::nullptr_t){ write("null", 4); }
@@ -1993,6 +2022,47 @@ public:
   }
   void close(char ch){ write(ch); first = false; }
 };
+
+#ifdef IOTAWATT_EMBED_WEBUI
+static void handleInfo(){
+  Theme::Choice choice;
+  PGM_P reason = Theme::resolve(choice);
+  const char* configured = *Theme::device ? Theme::device : nullptr;
+  const char* overrideId = *choice.cookie ? choice.cookie : nullptr;
+  const char* selected = overrideId ? overrideId : configured;
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  StatusStream out;
+  out.strictJson = true;
+  if(!out.begin(appJson_P, false)) return;
+  out.write('{');
+  out.field(F("api"), 1);
+  out.field(F("api_min"), 1);
+  out.array(F("caps"));
+  out.scalar(F("themes")); out.write(','); out.scalar(F("gz")); out.write(','); out.scalar(F("etag"));
+  out.close(']');
+  out.field(F("fw"), F(IOTAWATT_VERSION));
+  out.field(F("build"), Boot::ledger.build);
+  out.field(F("product"), F(IOTAWATT_PRODUCT));
+  out.field(F("name"), deviceName);
+  out.field(F("tier"), uint8_t(Boot::ledger.tier));
+  out.field(F("level"), auth(authAdmin) ? F("admin") : authLocalRead() ? F("local") : F("user"));
+  out.object(F("theme"));
+  auto themeId = [&](auto key, const char* id){
+    if(id) out.field(key, id);
+    else out.field(key, FPSTR(Theme::BUILTIN_DEFAULT));
+  };
+  themeId(F("selected"), selected);
+  themeId(F("served"), choice.sd);
+  themeId(F("default"), configured);
+  out.field(F("reason"), FPSTR(reason));
+  out.field(F("override"), overrideId);
+  out.close('}');
+  out.array(F("deprecated"));
+  out.close(']');
+  out.close('}');
+  out.finish();
+}
+#endif
 
 // Reuse the status numeric formatter and WebStream's bounded, yielding frames.
 // Keep descriptors in flash. A label may cross any number of frame boundaries.

@@ -237,6 +237,10 @@ void authDecide(const char* method, const String& path, const String& authorizat
   authRequest.who = who;
 }
 
+bool authLocalRead(){
+  return authRequest.publicRead && authOptions.mode == ReadMode::Lan && authRequest.who == authWhoNobody;
+}
+
 bool authDecided(){
   return authRequest.decided;
 }
