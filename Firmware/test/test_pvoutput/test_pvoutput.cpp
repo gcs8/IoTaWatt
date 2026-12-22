@@ -75,6 +75,59 @@ static void test_restricted_end_clears_global(){
   hostServices.pop_back(); delete sb;
 }
 
+// The setup page could save a blank key. Without a key or system ID PVOutput is
+// removed, as if it weren't configured, whatever it was doing at that moment.
+static void test_blank_credentials(void){
+  const std::string cfg(CFG), key = "\"apikey\":\"0123456789abcdef0123456789abcdef01234567\",", system = "\"systemid\":\"12345\",";
+  auto swap = [&](const std::string& from, const char* to){
+    std::string s(cfg); s.replace(s.find(from), from.size(), to); s.replace(s.find("\"revision\":1"), 12, "\"revision\":2"); return s;
+  };
+  auto start = [&]{
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 2 * 3600;
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
+    for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+    PVoutput = new PVoutput_uploader();
+    TEST_ASSERT_TRUE(PVoutput->config(CFG));
+    return hostServices.back();
+  };
+  const int live = hostHttpLive;
+  size_t most = 0;
+  bool waiting = false;
+  for(auto& blank : {swap(key,"\"apikey\":\"\","), swap(key,""), swap(key,"\"apikey\":\"\\u0000\","), swap(system,"\"systemid\":\"\","), swap(system,"")}){
+    const auto services = hostServices.size();
+    PVoutput = new PVoutput_uploader();
+    TEST_ASSERT_FALSE(PVoutput->config(blank.c_str()));
+    TEST_ASSERT_NULL(PVoutput);
+    TEST_ASSERT_EQUAL(services, hostServices.size());
+    // One step further each time, so also with a request queued and one waiting.
+    for(int step = 0; step < 40; ++step) for(bool corrected : {false,true}){
+      auto* sb = start();
+      runSteps(sb, step);
+      waiting |= hostHttpHeld > 0;
+      auto sent = hostHttpLog.size();
+      most = std::max(most, sent);
+      TEST_ASSERT_FALSE(PVoutput->config(blank.c_str()));
+      if(corrected){ // the service runs again: it carries on
+        TEST_ASSERT_TRUE(PVoutput->config(CFG));
+        runSteps(sb, 60);
+        TEST_ASSERT_NOT_NULL(PVoutput);
+        TEST_ASSERT_GREATER_THAN(2, hostHttpLog.size());
+        PVoutput->end();
+        sent = hostHttpLog.size();
+      }
+      TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+      TEST_ASSERT_NULL(PVoutput);
+      TEST_ASSERT_EQUAL(sent, hostHttpLog.size());
+      TEST_ASSERT_EQUAL(live, hostHttpLive);
+      TEST_ASSERT_EQUAL(0, hostHttpHeld);
+      hostServices.pop_back(); delete sb;
+    }
+  }
+  TEST_ASSERT_TRUE(waiting);
+  TEST_ASSERT_GREATER_THAN(2, most); // getsystem, getstatus and an upload
+}
+
 // B55: end() while the server can't be reached (bad key, no internet) must still stop the service.
 static void test_end_while_server_unreachable(void){
   PVoutput = new PVoutput_uploader();
@@ -302,6 +355,7 @@ int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_end_unstarted_clears_global);
   RUN_TEST(test_end_running_clears_global);
+  RUN_TEST(test_blank_credentials);
   RUN_TEST(test_end_while_server_unreachable);
   RUN_TEST(test_readd_before_stop_keeps_running);
   RUN_TEST(test_start_after_stopped_at_boot);

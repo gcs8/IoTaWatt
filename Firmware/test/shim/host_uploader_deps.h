@@ -105,7 +105,7 @@ class asyncHTTPrequest {
   asyncHTTPrequest() { ++hostHttpLive; }
   ~asyncHTTPrequest() { --hostHttpLive; }
   bool open(const char* method, const char* url) { _cur = HostHttpRequest(); _cur.method = method; _cur.url = url; _state = 1; return true; }
-  void setReqHeader(const char* n, const char* v) { _cur.headers[n] = v ? v : ""; }
+  void setReqHeader(const char* n, const char* v) { if(!v) ::abort(); _cur.headers[n] = v; } // the library calls strlen(v)
   void setTimeout(int) {}
   void setRxLimit(size_t = 0) {}
   // The whole reply is ready at once here, so a reader set with onData() is never called: the
