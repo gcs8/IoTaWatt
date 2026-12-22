@@ -123,11 +123,11 @@ template<class Client> struct Form {
     int c = client.read();
     if(c >= 0) return c;
     uint32_t idle = millis();
-    while(client.connected() && uint32_t(millis()-idle)<30000 && uint32_t(millis()-start)<limit){
-      if(client.available()) return client.read();
+    for(;;){
+      if(client.available()) return client.read(); // first: a closed peer can leave data behind
+      if(!client.connected() || uint32_t(millis()-idle)>=30000 || uint32_t(millis()-start)>=limit) return -1;
       yield();
     }
-    return -1;
   }
   bool readAll(String& data){
     if(!data.reserve(left)) return false;

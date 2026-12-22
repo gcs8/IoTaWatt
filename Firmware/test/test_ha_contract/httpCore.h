@@ -263,6 +263,22 @@ struct SlowPeer {
   int read(){ if(!due()) return -1; ++taken; return 'x'; }
 };
 
+// Its last byte and its close arrive together, just after a read found nothing.
+struct LeavingPeer {
+  bool arrived = false, taken = false;
+  bool connected(){ return !arrived; }
+  int available(){ return arrived && !taken; }
+  size_t peekAvailable(){ return 0; }
+  const char* peekBuffer(){ return ""; }
+  void peekConsume(size_t){}
+  int read(){
+    if(!arrived){ arrived = true; return -1; }
+    if(taken) return -1;
+    taken = true;
+    return 'x';
+  }
+};
+
 // An image over weak Wi-Fi may take minutes (268 s once). A small body may not,
 // however it is dripped, and a pause alone must not end an upload.
 static void test_body_deadline(){
@@ -296,6 +312,10 @@ static void test_body_deadline(){
   body = String();
   TEST_ASSERT_TRUE((HttpInput::Form<SlowPeer>{steady,1000}.readAll(body)));
   TEST_ASSERT_EQUAL(1000,body.length());
+  LeavingPeer leaving;
+  body = String();
+  TEST_ASSERT_TRUE((HttpInput::Form<LeavingPeer>{leaving,1}.readAll(body)));
+  TEST_ASSERT_EQUAL_STRING("x",body.c_str());
 }
 
 static int status(const std::string& request){
@@ -395,6 +415,19 @@ static void test_argument_budget(){
   valid.feed("POST /wifi HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=b&c=d");
   TEST_ASSERT_EQUAL(2,valid._currentArgCount);
   TEST_ASSERT_EQUAL_STRING("d",valid._currentArgs[1].value.c_str());
+  // A body ends at its length. What follows is the next request.
+  valid.feed("POST /wifi HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=bGET /status?z=1 HTTP/1.1\r\n\r\n");
+  TEST_ASSERT_EQUAL(2,valid.routed);
+  TEST_ASSERT_EQUAL_STRING("b",valid._currentArgs[0].value.c_str());
+  valid.feed("");
+  TEST_ASSERT_EQUAL(3,valid.routed);
+  TEST_ASSERT_EQUAL_STRING("z",valid._currentArgs[0].key.c_str());
+  // Field values share 4,096 bytes.
+  for(size_t size : {4000u,4200u}) for(bool lines : {false,true}){
+    std::string value(size,'v');
+    if(lines) for(size_t i=100;i<size;i+=100) value.replace(i,2,"\r\n");
+    TEST_ASSERT_EQUAL(size > 4096 ? 400 : 200,status(post("/wifi","--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n"+value+"\r\n--b--\r\n")));
+  }
   for(bool multi : {false,true}){
     server.reset(); Web form;
     form.feed(multi ? post("/wifi?"+q,"--b\r\nContent-Disposition: form-data; name=\"ssid\"\r\n\r\nname\r\n--b--\r\n") :
