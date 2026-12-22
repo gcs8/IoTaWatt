@@ -10,11 +10,28 @@ struct fspos_t { uint64_t position; uint32_t cluster; };
 class FatFile : public File {
  public:
   uint32_t firstSector() const { return fileSector(); }
-  bool isReadOnly() const { return fileReadOnly(); }
+  bool isReadOnly() const { return fileReadOnly() || (onCard() && handle()->readOnly); }
   bool isDir() const { return isDirectory(); }
   uint8_t getError() const { return onCard() ? handle()->error : hostReadFail; }
   size_t getName(char* out, size_t size) { return snprintf(out,size,"%s",name()); }
-  bool openNext(FatFile* parent) {
+  bool isHidden() const { return onCard() && handle()->hidden; }
+  bool isSystem() const { return onCard() && handle()->system; }
+  bool isLFN() const { return onCard() && handle()->lfn; }
+  bool remove(){
+    bool ok = onCard() && hostCard->realDirectory() ? hostCard->unlinkFile(*handle()) : SD.remove(fullPath().c_str());
+    release();
+    return ok;
+  }
+  bool openNext(FatFile* parent, int flags = O_RDONLY) {
+    if(parent->onCard() && hostCard->realDirectory()){
+      auto h = std::make_shared<HostHandle>();
+      char name[256];
+      if(!hostCard->next(*parent->handle(),*h,flags == O_RDWR ? HOST_O_RDWR : HOST_O_RDONLY,name,sizeof name)) return false;
+      parent->restorePosition(parent->handle()->pos);
+      std::string path = parent->fullPath()+"/"+name;
+      static_cast<File&>(*this) = h->dir ? File::directory(path,h) : File(std::make_shared<HostFileData>(),flags == O_RDWR,path,h);
+      return true;
+    }
     static_cast<File&>(*this) = parent->openNextFile();
     return bool(*this);
   }
@@ -51,6 +68,11 @@ class FatFile : public File {
   static inline bool staleSeek = false; // report success without moving once
   static inline bool staleRestore = false, staleAfterWrite = false;
   bool seekSet(uint32_t pos) {
+    if(isDir() && onCard() && hostCard->realDirectory()){
+      if(!hostCard->seek(*handle(),position(),pos)) return false;
+      restorePosition(pos);
+      return true;
+    }
     if(staleSeek){ staleSeek = false; return true; }
     uint32_t here = position(), from = index(here), to = index(pos);
     if (pos > size() || !seek(pos)) return false;

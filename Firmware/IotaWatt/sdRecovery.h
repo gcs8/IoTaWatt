@@ -64,6 +64,12 @@ static uint32_t serveReads(){
     detachSDUsers(false);
     NewService(dataLog,T_datalog); // observe buckets for queries, without draining them
   }
+  // Wait one full service interval after create and unlink. Never run a
+  // heartbeat or a directory walk ahead of the deferred read-back.
+  if(probe != Create){
+    if(probeWrite()) quiesce(Requested);
+    return 1000;
+  }
   if(now < nextRead) return 1000;
   nextRead = now + 5000;
   {
@@ -78,7 +84,7 @@ static uint32_t serveReads(){
   }
   // Keep the watchdog armed for loss of the card or a failed recovery.
   // A read does not count as a record or clear the persisted restart cap.
-  if(Boot::progress.logExpected) Boot::progress.watch(now);
+  if(!probeStalled && Boot::progress.logExpected) Boot::progress.watch(now);
   readOnly = true;
   // History may be the only log present. Don't wait for the normal
   // one-minute Current startup window, or attempt repairs on either file.
@@ -86,8 +92,7 @@ static uint32_t serveReads(){
   if(!History_log.isOpen()) History_log.begin(LIVE_HISTORY_F);
   if(now >= nextWrite && now >= available[slot] && now >= retryAt){
     nextWrite = now + 30000;
-    SdSlice::Budget budget(64000);
-    if(probeWrite()) quiesce(Requested); // publish only via the normal CID/selector checks
+    probeWrite(); // only Confirm can quiesce; publication still uses the normal checks
   }
   return 1000;
 }
