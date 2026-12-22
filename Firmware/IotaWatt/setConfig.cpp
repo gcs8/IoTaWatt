@@ -6,7 +6,7 @@
 #endif
 #include "configFile.h"
 
-bool configDevice(const char*);
+static std::unique_ptr<char[]> configDevice(const char*);
 bool configDST(const char* JsonStr);
 bool configInputs(const char*);
 void configPhaseShift();
@@ -169,11 +169,12 @@ static bool applyConfig(ConfigFile& config){
   //************************************ Configure device ***************************
 
   trace(T_CONFIG,5);
+  std::unique_ptr<char[]> realm;
   JsonArray deviceArray = Config[F("device")];
   if( ! deviceArray.isNull()){
     const char* deviceStr = config.take(deviceArray);
     if(!deviceStr) return false;
-    configDevice(deviceStr);
+    realm = configDevice(deviceStr);
   }
   else {
     configDevice("{}");               // no "device" section: use defaults, so the input channels exist
@@ -319,6 +320,12 @@ static bool applyConfig(ConfigFile& config){
   metricsAccess() = mode == MetricsAccess::Invalid ? MetricsAccess::Off : mode;
   if(RemoteLog::sender.target.port) log("Config: syslog enabled.");
   trace(T_CONFIG,70);
+  // Don't pin a name from a config that failed partway through.
+  if(realm){
+    delete[] deviceName;
+    deviceName = realm.release();
+    authBindRealm();
+  }
   return true;
 
 }  // End of setConfig
@@ -341,7 +348,19 @@ bool configSimSolar(const char* JsonStr){
 } 
 //************************************** configDevice() ********************************************
 
-bool configDevice(const char* JsonStr){
+// The stale Digest challenge has 49 bytes left for the quoted realm.
+// Reject unsafe bytes rather than changing the name the hashes were made with.
+static bool usableRealm(JsonString name){
+  if(!name.size() || name.size() > 49) return false;
+  for(size_t i = 0; i < name.size(); ++i){
+    unsigned char c = name.c_str()[i];
+    if(c < 32 || c == 127 || c == '"' || c == '\\') return false;
+  }
+  return true;
+}
+
+// Return a candidate only when the password record lacked a realm.
+static std::unique_ptr<char[]> configDevice(const char* JsonStr){
 
   hasRTC = true;
   VrefVolts = factoryVref; // dropping a live override restores the factory value
@@ -354,7 +373,14 @@ bool configDevice(const char* JsonStr){
   if(parseError || device.isNull()){
     log("device: Json parse failed");
   }
-  if( ! device[F("name")].isNull()){
+  std::unique_ptr<char[]> realm;
+  if(authNeedsRealm()){
+    JsonString name = device[F("name")].as<JsonString>();
+    if(!parseError && usableRealm(name)){
+      realm.reset(new(std::nothrow) char[name.size()+1]);
+      if(realm) memcpy(realm.get(),name.c_str(),name.size()+1);
+    }
+  } else if( ! device[F("name")].isNull()){
     String name = jStr(device[F("name")]);
         // B144: the name is the Digest realm, and the stored password hashes were made with it. A new name
         // with passwords set (a restored backup, a hand edit) would lock both logins out until the SD card
@@ -467,7 +493,7 @@ bool configDevice(const char* JsonStr){
   if( ! device[F("httpsproxy")].isNull()){
     HTTPSproxy = charstar(jStr(device[F("httpsproxy")]));
   }
-  return true;
+  return realm;
 }
 
 //********************************** configure DST *********************************************

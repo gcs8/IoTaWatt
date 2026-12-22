@@ -11,6 +11,12 @@
 #include "xurl.cpp"
 #include "splitstr.cpp"
 #include "auth.cpp"
+#include "jsonSplit.cpp"
+#include "IotaScript.cpp"
+#include "iotaInputChannel.cpp"
+#define IOTAWATT_LAB  // omit unrelated uploaders (the web shim already defines them)
+#include "setConfig.cpp"
+#undef IOTAWATT_LAB
 
 static String md5(const String& s){ MD5Builder m; m.begin(); m.add(s); m.calculate(); return m.toString(); }
 
@@ -715,7 +721,97 @@ static void test_modes_with_and_without_card(){
   localIP = subnetMask = 0;
 }
 
+// Boot the actual pair in Setup order. The browser uses the challenged realm,
+// not the name from the fixture, to form its Digest response.
+static void bootPasswords(bool card = true){
+  delete[] deviceName; deviceName = charstar("IotaWatt");
+  authSeen = 0; authLogged = authLoaded;
+  hasSD = card;
+  if(card) authLoadPwds(); else authNoCard();
+  hasSD = true;
+}
+
+static void signIn(Login who = Login(), authLevel level = authAdmin){
+  server.reset(); TEST_ASSERT_FALSE(auth(level));
+  String nonce = challenge();
+  const auto& h = server.sentHeaders["WWW-Authenticate"];
+  size_t start = h.find("realm=\"") + 7;
+  std::string realm = h.substr(start,h.find('"',start)-start);
+  who.realm = realm.c_str();
+  TEST_ASSERT_TRUE_MESSAGE(login(nonce,who,level),realm.c_str());
+}
+
+static void put(const char* path, const String& data){
+  auto f = SD.create(path);
+  f->writeAt(0,(const uint8_t*)data.c_str(),data.length()); f->size = data.length();
+}
+
+static void test_stock_digest_upgrade(){
+  const char* name = "House #2, West";
+  String hashes = calcH1("admin",name,"secret") + calcH1("user",name,"viewer");
+  String config = R"({"device":{"name":"House #2, West"},"inputs":[]})";
+  put(IOTA_AUTH_PATH,hashes); put(IOTA_CONFIG_PATH,config);
+  bootPasswords(); TEST_ASSERT_TRUE(loadConfig(true));
+  signIn(); signIn({"user","viewer"},authUser);
+  TEST_ASSERT_EQUAL_STRING(hashes.c_str(),SD.open(IOTA_AUTH_PATH).readString().c_str());
+  TEST_ASSERT_EQUAL_STRING(config.c_str(),SD.open(IOTA_CONFIG_PATH).readString().c_str());
+  auto gen = AuthMirror::Pair().generation();
+  bootPasswords(false); signIn(); signIn({"user","viewer"},authUser);
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(R"({"device":{"name":"restore"}})"));
+  bootPasswords(); TEST_ASSERT_TRUE(loadConfig()); signIn();
+  TEST_ASSERT_EQUAL_UINT(gen,AuthMirror::Pair().generation());
+}
+
+static void test_repair_realm_after_interruption(){
+  put(IOTA_AUTH_PATH,calcH1("admin","house","secret"));
+  put(IOTA_CONFIG_PATH,R"({"device":{"name":"house"}})");
+  bootPasswords(); // old Steadfast: both slots and flash, still without a realm
+  SD.remove(IOTA_AUTH_PATH);
+  auto gen = AuthMirror::Pair().generation();
+  TEST_ASSERT_TRUE(gen);
+  hostFlashCut = 0;
+  bool cut = false;
+  try { loadConfig(); } catch(const PowerCut&) { cut = true; }
+  hostFlashCut = -1;
+  bootPasswords();
+  SdMedia::blocked = true;
+  bool ok = loadConfig();
+  SdMedia::blocked = false;
+  TEST_ASSERT_TRUE(ok); signIn();
+  TEST_ASSERT_EQUAL_UINT(gen,AuthMirror::Pair().generation());
+  TEST_ASSERT_TRUE(cut);
+  TEST_ASSERT_FALSE(hostServices.empty());
+  auto retry = hostServices.back();
+  hostFlashFailWrite = AuthMirror::B + sizeof(Settings::Header);
+  hostMillis += 5000;
+  auto delay = retry->service(retry);
+  hostFlashFailWrite = 0;
+  TEST_ASSERT_TRUE(delay); signIn();  // failed flash stage, login still works
+  hostMillis += 30000;
+  TEST_ASSERT_EQUAL_UINT(0,retry->service(retry));
+  delete retry; hostServices.pop_back();
+  TEST_ASSERT_GREATER_THAN_UINT(gen,AuthMirror::Pair().generation());
+  bootPasswords(false); signIn();
+}
+
+static void test_missing_or_unsafe_realm_is_not_saved(){
+  put(IOTA_AUTH_PATH,calcH1("admin","house","secret"));
+  bootPasswords();
+  auto gen = AuthMirror::Pair().generation();
+  for(auto config : {"{", "{}", R"({"device":{"name":"bad\nname"}})", R"({"device":{"name":""}})",
+                      R"({"device":{"name":"bad\u0000name"}})", R"({"device":{"name":"bad\"name"}})"}){
+    put(IOTA_CONFIG_PATH,config);
+    activate(Legacy,false,false);
+    TEST_ASSERT_EQUAL_STRING("IotaWatt",deviceName);
+    TEST_ASSERT_EQUAL_UINT(gen,AuthMirror::Pair().generation());
+  }
+  put(IOTA_CONFIG_PATH,R"({"device":{"name":"house"}})");
+  TEST_ASSERT_TRUE(loadConfig()); signIn();
+}
+
 int main(int, char**){
+  deviceName = charstar("IotaWatt");
+  integrations = new ScriptSet();
   hostUTC = 1795600000;
   UNITY_BEGIN();
   RUN_TEST(test_bin2hex_hex2bin_stack);
@@ -745,5 +841,8 @@ int main(int, char**){
   RUN_TEST(test_corrupt_pair_ignores_legacy);
   RUN_TEST(test_corrupt_newest_cannot_revive_password);
   RUN_TEST(test_missing_or_corrupt_password_denies_admin);
+  RUN_TEST(test_stock_digest_upgrade);
+  RUN_TEST(test_repair_realm_after_interruption);
+  RUN_TEST(test_missing_or_unsafe_realm_is_not_saved);
   return UNITY_END();
 }

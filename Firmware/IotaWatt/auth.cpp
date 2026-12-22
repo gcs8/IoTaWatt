@@ -406,6 +406,11 @@ String calcH1(const char* username, const char* realm, const char* password){
 }
 
 static char* authRealm = nullptr;
+// authRealm transfers to deviceName on load. Its pointer doesn't tell us
+// whether the installed hashes came with a realm.
+enum class Realm : uint8_t { Bound, Missing, Pending };
+static Realm realmState = Realm::Bound;
+bool authNeedsRealm(){ return realmState == Realm::Missing; }
 
 // The "auth configured" marker follows the first committed record, never
 // precedes it: a reset in between boots the new record and sets it then.
@@ -446,12 +451,15 @@ bool authSavePwds(bool* mirrorFailed){
   Settings::Slots slots(Settings::Auth);
   AuthMirror::Pair mirror;
   if(mirror.readError()) return false;
-  uint32_t previous = slots.newest() < 0 ? 1 : slots.slot(slots.newest()).generation;
-  previous = MAX(previous, MAX(mirror.generation(), authSeen));
+  uint32_t sdGen = slots.newest() < 0 ? 0 : slots.slot(slots.newest()).generation;
+  // A background repair must not supersede credentials it never loaded.
+  if(realmState == Realm::Pending && (sdGen > authSeen || mirror.generation() > authSeen)) return false;
+  uint32_t previous = MAX(sdGen ? sdGen : 1u, MAX(mirror.generation(), authSeen));
   if(previous == UINT32_MAX || !slots.begin()) return false;
   if(!slots.append((const uint8_t*)data.c_str(),data.length())){ slots.abandon(); return false; }
   if(!slots.finish() || !mirror.prepare(data,previous+1) || !slots.publish(previous)) return false;
   authSeen = previous+1;
+  realmState = Realm::Bound;
   authMarkConfigured();
   authSource = AuthSource::SDCard;
   authLogged = authLoaded; // retire any SD fallback retry
@@ -534,6 +542,7 @@ static void clearPasswords(){
   userH1 = nullptr;
   delete[] authRealm;
   authRealm = nullptr;
+  realmState = Realm::Bound;
   authOptions = {};
   authSource = AuthSource::None;
 }
@@ -572,6 +581,7 @@ static authLoad installPasswords(const String& contents, bool legacy){
   hex2bin(admin.get(),bytes+start,16);
   if(user) hex2bin(user.get(),bytes+start+32,16);
   clearPasswords();
+  realmState = realm ? Realm::Bound : Realm::Missing;
   authRealm = realm.release();
   adminH1 = admin.release();
   userH1 = user.release();
@@ -700,6 +710,14 @@ void authPublishLegacy(){
   refreshMirror(mirror,data,slots.slot(slots.newest()).generation);
 }
 
+// Pin the config name in RAM even when persistence fails. Retry only the
+// write, never reload a working login just because the card was read-only.
+static void scheduleAuthRetry();
+void authBindRealm(){
+  realmState = Realm::Pending;
+  if(authRetrying() || !SdMedia::canWrite() || !authSavePwds()) scheduleAuthRetry();
+}
+
 void authRetryAfterMount(bool newMount){
   if(newMount){
     authRequestReset();
@@ -711,9 +729,18 @@ void authRetryAfterMount(bool newMount){
       authSessions = old->next;
       delete old;
     }
-  } else if(!authRetrying() || SdMedia::stage != SdMedia::Idle) return;
+  } else {
+    if(SdMedia::stage != SdMedia::Idle) return;
+    if(!authRetrying()){
+      if(realmState == Realm::Pending && hasSD && SdMedia::canWrite()) authSavePwds();
+      return;
+    }
+  }
+  // A same-card remount skips Configure. A replacement must supply its own name.
+  bool rebind = realmState == Realm::Pending && (!newMount || SdMedia::attached);
   if(hasSD) authLoadPwds();
   else if(authLogged != authFlashFallback) authNoCard();
+  if(rebind && hasSD && authNeedsRealm()) authBindRealm();
 }
 
 // Retry I/O errors and recheck SD while running on a flash fallback. Loop treats values >1000
@@ -723,11 +750,11 @@ static void scheduleAuthRetry(){
   if(queued) return;
   queued = true;
   NewService([last = millis(), wait = 5000u](serviceBlock*) mutable -> uint32_t {
-    if(authRetrying()){
+    if(authRetrying() || realmState == Realm::Pending){
       uint32_t elapsed = millis() - last;
       if(elapsed < wait) return constrain(wait - elapsed, 2u, 1000u);
       authRetryAfterMount();
-      if(authRetrying()){
+      if(authRetrying() || realmState == Realm::Pending){
         last = millis();
         wait = wait == 5000 ? 30000 : 300000;
         return 1000;

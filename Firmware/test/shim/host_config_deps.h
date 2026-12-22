@@ -18,34 +18,39 @@ bool loadConfig(bool upstream = false);
 #define pin_CS_ADC0 0
 #define pin_CS_ADC1 2
 
+#ifndef IOTAWATT_HOST_AUTH  // already provided by the web/utility shims in test_auth
+inline bool authNeedsRealm(){ return false; }
+inline void authBindRealm(){}
 inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     deviceName = nullptr;
 inline uint8_t*  adminH1 = nullptr;            // set: passwords are in use (B144)
+inline bool      webuiFromSD = false;
+inline char*     HTTPSproxy = nullptr;
+inline uint8_t   configSHA256[32];
+inline ScriptSet* outputs = new ScriptSet();
+inline IotaLog   Current_log;
+#endif
 inline char*     ntpServers = nullptr;
 inline uint32_t  timeSynchInterval = 3600;
-inline bool      webuiFromSD = false;
 inline bool      wifiRoam = true;
-inline char*     HTTPSproxy = nullptr;
 inline float     VrefVolts = 2.5;
 inline uint8_t   ADC_selectPin[2] = {pin_CS_ADC0, pin_CS_ADC1};
 inline bool      hasRTC = true;
-inline uint8_t   configSHA256[32];
 inline int16_t*  masterPhaseArray = nullptr;
-inline ScriptSet* outputs = new ScriptSet();
-inline IotaLog   Current_log;
 
 String JsonSummary(File file, int depth);
 char*  JsonDetail(File file, JsonArray locator);
+#ifndef IOTAWATT_HOST_AUTH
 // SPIFFS in memory
 inline std::map<std::string, std::string> hostSpiffs;
 #include "host_flash.h"
 inline bool   spiffsFileExists(const char* p) { return hostSpiffs.count(p); }
+#endif
 inline bool spiffsRename(const char* from, const char* to) {
   if(!hostSpiffs.count(from)) return false;
   hostSpiffs[to] = hostSpiffs[from]; hostSpiffs.erase(from); return true;
 }
-inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
 struct HostFlashWriter {
   std::string& file;
   explicit operator bool() const { return true; }
@@ -56,6 +61,8 @@ inline HostFlashWriter spiffsOpenWrite(const char* path){
   hostSpiffs[path].clear();
   return {hostSpiffs[path]};
 }
+#ifndef IOTAWATT_HOST_AUTH
+inline String spiffsRead(const char* p) { auto it = hostSpiffs.find(p); return it == hostSpiffs.end() ? String() : String(it->second); }
 inline size_t spiffsWrite(const char* p, String c, bool append = false) {
   if (append) hostSpiffs[p] += c.str(); else hostSpiffs[p] = c.str(); return c.length();
 }
@@ -87,3 +94,4 @@ class PVoutput_uploader {
   void end() { ended = true; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
+#endif
