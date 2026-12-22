@@ -2026,7 +2026,18 @@ static void test_theme_fallback(){
 }
 
 static void test_theme_info(){
-  SD.reset(); strcpy(Theme::device, "board");
+  SD.reset();
+  // Neither a file nor its negotiated gzip sibling may shadow discovery.
+  for(auto path : {"/api/v1/info", "/api/v1/info.gz"}){
+    auto file = SD.create(path);
+    file->writeAt(0, (const uint8_t*)"shadow", 6); file->size = 6;
+  }
+  unsigned opens = SD.opens;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
+  TEST_ASSERT_TRUE(lastJson()["api"] == 1);
+
+  strcpy(Theme::device, "board");
   SD.create("/themes/board/index.htm.gz")->size = 9;
   SD.create("/themes/board/theme.json")->size = 2;
   char* saved = deviceName;
