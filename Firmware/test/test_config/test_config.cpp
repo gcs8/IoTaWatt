@@ -349,7 +349,7 @@ static void test_name_kept_while_passwords_set(void){
 // A blank or unusable name must never leave deviceName NULL: Wi-Fi reads it on
 // every boot, so the meter couldn't start until its card was edited.
 static void test_blank_name_is_ignored(void){
-  for(const char* name : {"\"\"", "{}", "[]", "null"}){
+  for(const char* name : {"\"\"", "{}", "[]", "null", "\"\\u0000\"", "\"\\u0000x\""}){
     putFile("/config.txt", std::string("{\"device\":{\"name\":") + name + "}}");
     TEST_ASSERT_TRUE_MESSAGE(activate(Legacy, false, false), name);
     TEST_ASSERT_NOT_NULL_MESSAGE(deviceName, name);
