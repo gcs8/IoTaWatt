@@ -99,6 +99,33 @@ and ``user`` for a user login or public read access.
   ``no_sd`` while the card is absent or mounting, or ``boot_tier`` when
   recovery rules take priority. A read-only card can still serve themes.
 
+Recovery and theme files
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+These come from firmware flash. No setting, file on the SD card or boot tier
+replaces or redirects the first two.
+
+* ``/recovery`` is one self-contained page for repairs: health, themes, the
+  configuration file, SD card files, restart and firmware. It needs the same
+  read permission as ``/status``. Each repair needs the admin login. Without
+  a card it shows health only. ``/recovery/`` is the same page.
+* ``/recovery``, ``/login`` and ``/steadfast-api.v1.js`` are reserved. Files on
+  the card with these names, with ``.gz`` or ``.src`` added, or in folders with
+  these names are never served. A name such as ``/recovery-notes.txt`` is yours.
+* ``/steadfast-api.v1.js`` is the optional client module for themes. See
+  :doc:`themes`.
+* ``/recovery/login?to=/themes/board/`` asks for the admin login and returns
+  to a page of this device. It passes through ``/login`` so the browser uses
+  the login on every route. ``to`` is a path of at most 128 printable ASCII
+  characters without ``?``. Anything else leads to ``/recovery``.
+* ``/tables.txt`` lists the CT and VT models. The copy on the card is used if
+  there is one, because the firmware reads its phase corrections from that
+  copy. The embedded list answers only when the card or the file is missing.
+* ``/?ui=classic`` opens the built-in UI. ``/?ui=embedded`` now goes to
+  ``/recovery``. Before Recovery existed it opened the built-in UI.
+* ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
+  theme is missing. Other missing files keep the plain 404.
+
 ``/metrics``
 ^^^^^^^^^^^^
 

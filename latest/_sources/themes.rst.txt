@@ -17,14 +17,16 @@ From the repository root, with Python 3.12::
 
 Open the address it prints. The preview binds to loopback. Edit a file and
 reload. Try ``--scenario legacy-fw`` for current routes or ``--scenario
-three-wye`` for derived references. The preview substitutes a notice for
-Recovery until the real files exist. It serves the chosen theme as the
-built-in example, not as a change to the planned device default.
+three-wye`` for derived references. ``/recovery`` is the page the firmware
+embeds, joined from the ``recovery`` folder. The preview serves the chosen
+theme as the built-in example, not as a change to the planned device default.
 
 * ``--fault busy`` returns 503 on every third poll. ``offline`` closes the
   connection and ``restricted`` models a script fault. Outputs are null,
   series discovery works and history queries return 503. Use the direct
   theme URL to inspect a restricted boot after the dispatcher falls back.
+  ``corrupt-theme`` and ``broken-sdwebui`` add damaged files for Recovery.
+  ``low-memory`` refuses the larger replies until a restart.
 * ``--digest USER:PASS`` enables a browser Digest challenge for admin
   requests. Use throwaway values only. Command lines are visible to other
   processes. ``--bucket`` starts with ten requests and replenishes one
@@ -38,12 +40,11 @@ built-in example, not as a change to the planned device default.
   optional ``--allow-writes`` permits real changes and config reads. Do
   not use it with untrusted code. The proxy does not relay browser logins.
 
-Today's firmware has no dispatcher, gallery or shared module. A plain copy
-of the starter can run from an SD directory with its own ``index.htm``,
-JavaScript and CSS. Use a direct directory URL with a trailing slash.
-Current folder permissions still apply. The built-in UI is at
-``/?ui=embedded``. An older firmware release can require login even for
-reads. The preview is the safer place to try configuration changes.
+On firmware without a dispatcher a plain copy of the starter can run from an
+SD directory with its own ``index.htm``, JavaScript and CSS. Use a direct
+directory URL with a trailing slash. Current folder permissions still apply.
+The built-in UI is at ``/?ui=classic``. An older firmware release can require
+login even for reads. The preview is the safer place to try configuration changes.
 
 Selection, installation and trust
 ---------------------------------
@@ -51,20 +52,21 @@ Selection, installation and trust
 The plan is to ship Board as the default, with Instrument, Loadcenter,
 Home and optional Classic on SD. Classic is never the theme default. A
 small ``Basic`` view in flash will show live inputs, outputs, phases and health
-read-only. Recovery will also live in flash so a missing card or a broken
-theme cannot block repairs. The combined target is 20 to 25 KiB compressed.
+read-only. Recovery already lives in flash so a broken theme cannot block
+repairs. The combined target is 20 to 25 KiB compressed.
 
 A first-run picker will offer live previews. Any viewer may select a theme
 for this browser with ``/?theme=workshop``. An empty value clears the
 ``sf_theme`` cookie. The cookie takes priority over ``device.theme``.
-Only an admin can change the device default on a protected unit. The
-planned dispatcher redirects to ``/themes/<id>/`` or reports why it fell
-back. ``/recovery`` will work independently of the selected theme.
+Only an admin can change the device default on a protected unit. ``/``
+redirects to ``/themes/<id>/`` or reports why it fell back. ``/recovery``
+works independently of the selected theme.
 
-Recovery and theme settings will offer a GitHub Pages gallery with one-click
-installation. Recovery will also accept a zip. The browser will check file
-hashes and upload the entry last. Official themes will carry a **signed**
-badge. Unsigned themes are allowed. A signature identifies the publisher;
+Install a zip from ``package.py`` under **Recovery -> Themes**. The browser
+checks the file list and every hash, uploads the entry page last, reads each
+file back and then removes files the new version does not ship. A gallery
+with one-click installation is planned, and official themes will carry a
+**signed** badge. Unsigned themes are allowed. Today none are signed. A signature identifies the publisher;
 it does not make code safe.
 
 A theme runs with the viewer's authority. With an admin session it can
@@ -91,8 +93,9 @@ Start with ``GET /api/v1/info``. Check ``api_min``, ``api``, ``caps`` and
 mean API 0. For a viewer or an older unit, read ``/status?passwords``.
 Only an explicit false ``passwords.admin`` means no password. If the
 answer is missing, stay read-only. The starter requests the admin-only
-config after a login click. The planned Recovery login route will support
-top-level navigation. Existing firmware restrictions still apply, including
+config after a login click. If ``caps`` has ``themes``, navigate to
+``/recovery/login?to=<path>`` instead. The browser asks and then returns to
+that path. Existing firmware restrictions still apply, including
 real admin authentication for signed updates and integration resets.
 
 Use these routes. See :doc:`api` and :doc:`query` for current details.
@@ -145,7 +148,47 @@ named ``/config+1.txt`` to ``/edit`` with the original hash header. A 409
 means the config is stale or a restart is pending. Reload rather than
 forcing a write. A 413 means the config exceeds 16 KiB. Read the result
 back before reporting success. The starter implements this locally. The
-planned optional ``/steadfast-api.v1.js`` will add automatic backups.
+optional client module below also keeps backups.
+
+Client module
+-------------
+
+Import what you need from ``/steadfast-api.v1.js``. Firmware without it returns
+404, so load it with a dynamic ``import()`` if you support older units. It has
+no dependencies and changes only by addition within v1. Every request is
+same-origin, runs one at a time and carries ``X-IotaWatt-Request``. The module
+never sees a login.
+
+* ``info(fresh)`` returns ``/api/v1/info``, or ``{api: 0, caps: []}`` on older
+  firmware. ``auth()`` returns the caller's level. ``login()`` leaves the page
+  for the browser's prompt and comes back.
+* ``get(url, {signal})`` returns parsed JSON. ``send(url, init)`` returns
+  ``status``, ``headers``, ``text`` and ``data``. Errors have ``kind`` (``auth``,
+  ``forbidden``, ``busy``, ``conflict``, ``too_large``, ``offline``,
+  ``cancelled`` or ``http``), ``status`` and ``retryAfter``. A read refused as
+  busy is repeated. A write or a ``/command`` never is.
+* ``scope.signal`` applies to every request and ``sleep(ms)`` without a signal of
+  its own. Abort it to stop whatever the page is doing.
+* ``poll(source, ms, onData, onError)`` takes a URL or a function. It pauses
+  while the page is hidden, backs off up to 30 seconds and returns ``stop()``.
+  It stops by itself when access is denied.
+* ``live()`` returns ``cfg``, ``meta``, ``in`` and ``out`` from live data or
+  from the legacy routes. Legacy frames have ``legacy: true``.
+* ``loadConfig()`` returns ``text``, ``json`` and ``sha``. ``json`` is ``null`` on
+  a blank card and ``undefined`` if the text does not parse.
+* ``saveConfig(next, {prevSha})`` checks for a conflict, copies the old config
+  to ``/backup/`` on the card, saves and reads back. It keeps the five newest
+  copies and none in the browser. An object is merged: keys you leave out
+  stay, and a key set to ``undefined`` is removed. List members pair by
+  ``channel``, then ``name``, then position if the length is unchanged. Each
+  stored member is used once. A string is stored exactly.
+  A failure carries ``backup`` and ``saved`` once those steps are done.
+* ``upload(path, blob)``, ``remove(path)`` and ``list(dir)`` manage files under
+  ``/themes/``, ``/backup/`` and ``/user/``. Pass ``{unsafe: true}`` to write
+  elsewhere.
+
+Importing the module starts a watchdog. Call ``window.sf.ready()`` once the
+page works. Otherwise it shows links to Recovery after ten seconds.
 
 Services and references
 -----------------------

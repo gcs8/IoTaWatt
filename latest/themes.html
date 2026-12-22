@@ -74,6 +74,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#selection-installation-and-trust">Selection, installation and trust</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#access-and-requests">Access and requests</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#saving-configuration">Saving configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#client-module">Client module</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#services-and-references">Services and references</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#submitting-a-theme">Submitting a theme</a></li>
 </ul>
@@ -124,14 +125,16 @@ firmware or replace the current UI.</p>
 </div>
 <p>Open the address it prints. The preview binds to loopback. Edit a file and
 reload. Try <code class="docutils literal notranslate"><span class="pre">--scenario</span> <span class="pre">legacy-fw</span></code> for current routes or <code class="docutils literal notranslate"><span class="pre">--scenario</span>
-<span class="pre">three-wye</span></code> for derived references. The preview substitutes a notice for
-Recovery until the real files exist. It serves the chosen theme as the
-built-in example, not as a change to the planned device default.</p>
+<span class="pre">three-wye</span></code> for derived references. <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> is the page the firmware
+embeds, joined from the <code class="docutils literal notranslate"><span class="pre">recovery</span></code> folder. The preview serves the chosen
+theme as the built-in example, not as a change to the planned device default.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">--fault</span> <span class="pre">busy</span></code> returns 503 on every third poll. <code class="docutils literal notranslate"><span class="pre">offline</span></code> closes the
 connection and <code class="docutils literal notranslate"><span class="pre">restricted</span></code> models a script fault. Outputs are null,
 series discovery works and history queries return 503. Use the direct
-theme URL to inspect a restricted boot after the dispatcher falls back.</p></li>
+theme URL to inspect a restricted boot after the dispatcher falls back.
+<code class="docutils literal notranslate"><span class="pre">corrupt-theme</span></code> and <code class="docutils literal notranslate"><span class="pre">broken-sdwebui</span></code> add damaged files for Recovery.
+<code class="docutils literal notranslate"><span class="pre">low-memory</span></code> refuses the larger replies until a restart.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--digest</span> <span class="pre">USER:PASS</span></code> enables a browser Digest challenge for admin
 requests. Use throwaway values only. Command lines are visible to other
 processes. <code class="docutils literal notranslate"><span class="pre">--bucket</span></code> starts with ten requests and replenishes one
@@ -145,30 +148,30 @@ accepts a private HTTP IPv4 origin. Only GET requests to <code class="docutils l
 optional <code class="docutils literal notranslate"><span class="pre">--allow-writes</span></code> permits real changes and config reads. Do
 not use it with untrusted code. The proxy does not relay browser logins.</p></li>
 </ul>
-<p>Today’s firmware has no dispatcher, gallery or shared module. A plain copy
-of the starter can run from an SD directory with its own <code class="docutils literal notranslate"><span class="pre">index.htm</span></code>,
-JavaScript and CSS. Use a direct directory URL with a trailing slash.
-Current folder permissions still apply. The built-in UI is at
-<code class="docutils literal notranslate"><span class="pre">/?ui=embedded</span></code>. An older firmware release can require login even for
-reads. The preview is the safer place to try configuration changes.</p>
+<p>On firmware without a dispatcher a plain copy of the starter can run from an
+SD directory with its own <code class="docutils literal notranslate"><span class="pre">index.htm</span></code>, JavaScript and CSS. Use a direct
+directory URL with a trailing slash. Current folder permissions still apply.
+The built-in UI is at <code class="docutils literal notranslate"><span class="pre">/?ui=classic</span></code>. An older firmware release can require
+login even for reads. The preview is the safer place to try configuration changes.</p>
 </section>
 <section id="selection-installation-and-trust">
 <h2>Selection, installation and trust<a class="headerlink" href="#selection-installation-and-trust" title="Link to this heading"></a></h2>
 <p>The plan is to ship Board as the default, with Instrument, Loadcenter,
 Home and optional Classic on SD. Classic is never the theme default. A
 small <code class="docutils literal notranslate"><span class="pre">Basic</span></code> view in flash will show live inputs, outputs, phases and health
-read-only. Recovery will also live in flash so a missing card or a broken
-theme cannot block repairs. The combined target is 20 to 25 KiB compressed.</p>
+read-only. Recovery already lives in flash so a broken theme cannot block
+repairs. The combined target is 20 to 25 KiB compressed.</p>
 <p>A first-run picker will offer live previews. Any viewer may select a theme
 for this browser with <code class="docutils literal notranslate"><span class="pre">/?theme=workshop</span></code>. An empty value clears the
 <code class="docutils literal notranslate"><span class="pre">sf_theme</span></code> cookie. The cookie takes priority over <code class="docutils literal notranslate"><span class="pre">device.theme</span></code>.
-Only an admin can change the device default on a protected unit. The
-planned dispatcher redirects to <code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> or reports why it fell
-back. <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> will work independently of the selected theme.</p>
-<p>Recovery and theme settings will offer a GitHub Pages gallery with one-click
-installation. Recovery will also accept a zip. The browser will check file
-hashes and upload the entry last. Official themes will carry a <strong>signed</strong>
-badge. Unsigned themes are allowed. A signature identifies the publisher;
+Only an admin can change the device default on a protected unit. <code class="docutils literal notranslate"><span class="pre">/</span></code>
+redirects to <code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> or reports why it fell back. <code class="docutils literal notranslate"><span class="pre">/recovery</span></code>
+works independently of the selected theme.</p>
+<p>Install a zip from <code class="docutils literal notranslate"><span class="pre">package.py</span></code> under <strong>Recovery -&gt; Themes</strong>. The browser
+checks the file list and every hash, uploads the entry page last, reads each
+file back and then removes files the new version does not ship. A gallery
+with one-click installation is planned, and official themes will carry a
+<strong>signed</strong> badge. Unsigned themes are allowed. Today none are signed. A signature identifies the publisher;
 it does not make code safe.</p>
 <p>A theme runs with the viewer’s authority. With an admin session it can
 change passwords, overwrite configuration or delete logs. The firmware
@@ -192,8 +195,9 @@ planned. UI checks do not replace server authorization.</p>
 mean API 0. For a viewer or an older unit, read <code class="docutils literal notranslate"><span class="pre">/status?passwords</span></code>.
 Only an explicit false <code class="docutils literal notranslate"><span class="pre">passwords.admin</span></code> means no password. If the
 answer is missing, stay read-only. The starter requests the admin-only
-config after a login click. The planned Recovery login route will support
-top-level navigation. Existing firmware restrictions still apply, including
+config after a login click. If <code class="docutils literal notranslate"><span class="pre">caps</span></code> has <code class="docutils literal notranslate"><span class="pre">themes</span></code>, navigate to
+<code class="docutils literal notranslate"><span class="pre">/recovery/login?to=&lt;path&gt;</span></code> instead. The browser asks and then returns to
+that path. Existing firmware restrictions still apply, including
 real admin authentication for signed updates and integration resets.</p>
 <p>Use these routes. See <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a> and <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for current details.</p>
 <ul class="simple">
@@ -243,7 +247,46 @@ named <code class="docutils literal notranslate"><span class="pre">/config+1.txt
 means the config is stale or a restart is pending. Reload rather than
 forcing a write. A 413 means the config exceeds 16 KiB. Read the result
 back before reporting success. The starter implements this locally. The
-planned optional <code class="docutils literal notranslate"><span class="pre">/steadfast-api.v1.js</span></code> will add automatic backups.</p>
+optional client module below also keeps backups.</p>
+</section>
+<section id="client-module">
+<h2>Client module<a class="headerlink" href="#client-module" title="Link to this heading"></a></h2>
+<p>Import what you need from <code class="docutils literal notranslate"><span class="pre">/steadfast-api.v1.js</span></code>. Firmware without it returns
+404, so load it with a dynamic <code class="docutils literal notranslate"><span class="pre">import()</span></code> if you support older units. It has
+no dependencies and changes only by addition within v1. Every request is
+same-origin, runs one at a time and carries <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code>. The module
+never sees a login.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">info(fresh)</span></code> returns <code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code>, or <code class="docutils literal notranslate"><span class="pre">{api:</span> <span class="pre">0,</span> <span class="pre">caps:</span> <span class="pre">[]}</span></code> on older
+firmware. <code class="docutils literal notranslate"><span class="pre">auth()</span></code> returns the caller’s level. <code class="docutils literal notranslate"><span class="pre">login()</span></code> leaves the page
+for the browser’s prompt and comes back.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">get(url,</span> <span class="pre">{signal})</span></code> returns parsed JSON. <code class="docutils literal notranslate"><span class="pre">send(url,</span> <span class="pre">init)</span></code> returns
+<code class="docutils literal notranslate"><span class="pre">status</span></code>, <code class="docutils literal notranslate"><span class="pre">headers</span></code>, <code class="docutils literal notranslate"><span class="pre">text</span></code> and <code class="docutils literal notranslate"><span class="pre">data</span></code>. Errors have <code class="docutils literal notranslate"><span class="pre">kind</span></code> (<code class="docutils literal notranslate"><span class="pre">auth</span></code>,
+<code class="docutils literal notranslate"><span class="pre">forbidden</span></code>, <code class="docutils literal notranslate"><span class="pre">busy</span></code>, <code class="docutils literal notranslate"><span class="pre">conflict</span></code>, <code class="docutils literal notranslate"><span class="pre">too_large</span></code>, <code class="docutils literal notranslate"><span class="pre">offline</span></code>,
+<code class="docutils literal notranslate"><span class="pre">cancelled</span></code> or <code class="docutils literal notranslate"><span class="pre">http</span></code>), <code class="docutils literal notranslate"><span class="pre">status</span></code> and <code class="docutils literal notranslate"><span class="pre">retryAfter</span></code>. A read refused as
+busy is repeated. A write or a <code class="docutils literal notranslate"><span class="pre">/command</span></code> never is.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">scope.signal</span></code> applies to every request and <code class="docutils literal notranslate"><span class="pre">sleep(ms)</span></code> without a signal of
+its own. Abort it to stop whatever the page is doing.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">poll(source,</span> <span class="pre">ms,</span> <span class="pre">onData,</span> <span class="pre">onError)</span></code> takes a URL or a function. It pauses
+while the page is hidden, backs off up to 30 seconds and returns <code class="docutils literal notranslate"><span class="pre">stop()</span></code>.
+It stops by itself when access is denied.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">live()</span></code> returns <code class="docutils literal notranslate"><span class="pre">cfg</span></code>, <code class="docutils literal notranslate"><span class="pre">meta</span></code>, <code class="docutils literal notranslate"><span class="pre">in</span></code> and <code class="docutils literal notranslate"><span class="pre">out</span></code> from live data or
+from the legacy routes. Legacy frames have <code class="docutils literal notranslate"><span class="pre">legacy:</span> <span class="pre">true</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">loadConfig()</span></code> returns <code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">sha</span></code>. <code class="docutils literal notranslate"><span class="pre">json</span></code> is <code class="docutils literal notranslate"><span class="pre">null</span></code> on
+a blank card and <code class="docutils literal notranslate"><span class="pre">undefined</span></code> if the text does not parse.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">saveConfig(next,</span> <span class="pre">{prevSha})</span></code> checks for a conflict, copies the old config
+to <code class="docutils literal notranslate"><span class="pre">/backup/</span></code> on the card, saves and reads back. It keeps the five newest
+copies and none in the browser. An object is merged: keys you leave out
+stay, and a key set to <code class="docutils literal notranslate"><span class="pre">undefined</span></code> is removed. List members pair by
+<code class="docutils literal notranslate"><span class="pre">channel</span></code>, then <code class="docutils literal notranslate"><span class="pre">name</span></code>, then position if the length is unchanged. Each
+stored member is used once. A string is stored exactly.
+A failure carries <code class="docutils literal notranslate"><span class="pre">backup</span></code> and <code class="docutils literal notranslate"><span class="pre">saved</span></code> once those steps are done.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">upload(path,</span> <span class="pre">blob)</span></code>, <code class="docutils literal notranslate"><span class="pre">remove(path)</span></code> and <code class="docutils literal notranslate"><span class="pre">list(dir)</span></code> manage files under
+<code class="docutils literal notranslate"><span class="pre">/themes/</span></code>, <code class="docutils literal notranslate"><span class="pre">/backup/</span></code> and <code class="docutils literal notranslate"><span class="pre">/user/</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">{unsafe:</span> <span class="pre">true}</span></code> to write
+elsewhere.</p></li>
+</ul>
+<p>Importing the module starts a watchdog. Call <code class="docutils literal notranslate"><span class="pre">window.sf.ready()</span></code> once the
+page works. Otherwise it shows links to Recovery after ten seconds.</p>
 </section>
 <section id="services-and-references">
 <h2>Services and references<a class="headerlink" href="#services-and-references" title="Link to this heading"></a></h2>

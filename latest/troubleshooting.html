@@ -84,6 +84,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#locked-credentials-recovery">Locked credentials recovery</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#web-pages-and-http-errors">Web pages and HTTP errors</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#broken-sd-web-ui-override">Broken SD web UI override</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#recovery-page">Recovery page</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#http-503-busy-try-again-shortly">HTTP 503 (“Busy, try again shortly”)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#firmware-upload-pauses-logging">Firmware upload pauses logging</a></li>
 </ul>
@@ -302,8 +303,27 @@ prevents checking the mounted card. Clearing the marker cannot unlock damaged sl
 <h3>Broken SD web UI override<a class="headerlink" href="#broken-sd-web-ui-override" title="Link to this heading"></a></h3>
 <p>The web pages are built into firmware flash. If <strong>Use web UI files from SD
 card</strong> is enabled under <strong>Setup -&gt; Device</strong> and a file on the card is broken or
-stale, open <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/?ui=embedded</span></code> to load the built-in pages, then
-turn the SD override off.</p>
+stale, open <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/recovery</span></code> and click <strong>Stop using web pages from
+the SD card</strong>.</p>
+</section>
+<section id="recovery-page">
+<h3>Recovery page<a class="headerlink" href="#recovery-page" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/recovery</span></code> is built into the firmware and uses nothing from
+the SD card, so it opens with a broken theme, a broken configuration, no card
+or in safe mode. Use it to pick, install or delete a theme, edit or restore
+<code class="docutils literal notranslate"><span class="pre">config.txt</span></code>, manage files, restart, leave safe mode or install firmware.
+Saving the configuration first copies the old one to <code class="docutils literal notranslate"><span class="pre">/backup</span></code> on the card
+and keeps the five newest copies. These files can hold upload passwords, so
+only an admin can read them.</p>
+<p>If the device is short of memory, Health shows one line that says so. Restart
+still works. It doesn’t wait for the other readings. If something is still
+running, the page names it and asks before Restart stops it.</p>
+<p>After a firmware upload the page waits for the device to restart, even if the
+connection drops once the whole image was sent. If the device answers without
+having restarted, the page says so.</p>
+<p>The page never asks for a password. Your browser does. Set device passwords
+and Wi-Fi details in the built-in UI at <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/?ui=classic</span></code>. Without
+a card, Recovery shows health only.</p>
 </section>
 <section id="http-503-busy-try-again-shortly">
 <h3>HTTP 503 (“Busy, try again shortly”)<a class="headerlink" href="#http-503-busy-try-again-shortly" title="Link to this heading"></a></h3>

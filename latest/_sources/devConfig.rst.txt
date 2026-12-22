@@ -75,8 +75,8 @@ Web interface from the SD card
 The web pages are embedded in firmware flash so they stay matched to the
 running build. **Use web UI files from SD card** is off by default. Enable it
 only to test custom UI files on the card. If an SD UI file breaks the page,
-open ``http://<device>/?ui=embedded`` to load the built-in pages and turn the
-override off.
+open ``http://<device>/recovery`` and click **Stop using web pages from the SD
+card**.
 
 Firmware updates
 ----------------
