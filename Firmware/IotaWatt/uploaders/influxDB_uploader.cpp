@@ -105,24 +105,34 @@ static bool influxCursor(const String& response, uint32_t& latest){
     JsonObjectConst root = doc.as<JsonObjectConst>();
     JsonArrayConst results = root[F("results")];
     JsonObjectConst result = results[0];
-    if(!root[F("error")].isUnbound() || results.size() != 1 || !result ||
-       !result[F("error")].isUnbound()) return false;
+    if(!root[F("error")].isNull() || results.isNull()) return false;
     latest = 0;
-    if(result[F("series")].isUnbound()) return true; // genuine empty result
+    // A complete reply with no error and no time column has no cursor to give:
+    // an empty database, or a server that takes v1 writes but answers every
+    // query alike (Telegraf, VictoriaMetrics). Start as for an empty database.
+    if(!results.size()) return true;
+    if(results.size() != 1 || !result || !result[F("error")].isNull()) return false;
+    if(result[F("series")].isNull()) return true;
 
     JsonArrayConst series = result[F("series")];
+    if(series.isNull()) return false;
+    if(!series.size()) return true;
     JsonArrayConst columns = series[0][F("columns")];
-    JsonArrayConst rows = series[0][F("values")];
-    JsonArrayConst row = rows[0];
-    if(series.size() != 1 || rows.size() != 1 || columns.size() != row.size()) return false;
+    if(series.size() != 1 || !columns.size()) return false;
+    size_t time = columns.size();
     for(size_t i = 0; i < columns.size(); ++i){
         if(!columns[i].is<const char*>()) return false;
         if(columns[i] == F("time")){
-            if(latest || !row[i].is<uint32_t>()) return false;
-            latest = row[i].as<uint32_t>();
-            if(!latest) return false;
+            if(time != columns.size()) return false;
+            time = i;
         }
     }
+    if(time == columns.size()) return true;
+
+    JsonArrayConst rows = series[0][F("values")];
+    JsonArrayConst row = rows[0];
+    if(rows.size() != 1 || row.size() != columns.size() || !row[time].is<uint32_t>()) return false;
+    latest = row[time].as<uint32_t>();
     return latest != 0;
 }
 

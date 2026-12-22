@@ -329,9 +329,10 @@ static void test_influxdb_v1_invalid_resume_retries(){
   const char* empty = R"({"results":[{"statement_id":0}]})" "\n";
   for(const char* bad : {R"({"results":[{"statement_id":0,"error":"query failed"}]})",
       "", "<html>", "not json", R"({"results":[{}])", R"({"results":[{}]}junk)",
-      R"({results:[{}]})", R"({"results":[null]})", R"({"results":[{"error":null}]})",
+      R"({results:[{}]})", R"({"results":[null]})", R"({"results":{}})", R"({})",
       R"({"results":[{"statement_id":01}]})", R"({"results":[/* comment */{}]})",
-      R"({"results":[{"series":null}]})", R"({"results":[{"series":[]}]})",
+      R"({"results":[{"series":{}}]})", R"({"results":[{"series":[{}]}]})", R"({"results":[{},{}]})", R"({"error":"x","results":[]})",
+      R"({"results":[{"series":[{"columns":["time","last"],"values":[[null,1]]}]}]})",
       R"({"results":[{"series":[{"columns":["time"],"values":[[-1]]}]}]})"}){
     hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
     influxDB_uploader u;
@@ -360,6 +361,41 @@ static void test_influxdb_v1_invalid_resume_retries(){
     TEST_ASSERT_EQUAL_STRING(hostHttpLog[1].body.c_str(), hostHttpLog[3].body.c_str());
     TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
   }
+}
+
+// Servers that take v1 writes but can't answer the query must still get data.
+static void test_influxdb_v1_canned_replies_upload(){
+  for(const char* canned : {R"({"results":[]})",                    // Telegraf influxdb_listener
+      R"({"results":[{"statement_id":0,"series":[{"name":"databases","columns":["name"],"values":[["_internal"]]}]}]})",
+      R"({"results":[{"statement_id":0,"series":[{"name":"databases","columns":["name"],"values":[["a"],["b"]]}]}]})", // VictoriaMetrics
+      R"({"results":[{"series":null}]})", R"({"results":[{"series":[]}]})", R"({"results":[{"error":null}]})"}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+    influxDB_uploader u;
+    std::string begin = ",\"begdate\":" + std::to_string(T0 + 3600);
+    TEST_ASSERT_TRUE(u.config(influxV1Config(1, begin.c_str()).c_str()));
+    auto sb = hostServices.back();
+    hostHttpReplies.push_back({200, canned});
+    hostHttpReplies.push_back({200, canned});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, 3, 300);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, hostHttpLog.size(), canned);
+    TEST_ASSERT_TRUE_MESSAGE(hostHttpLog.back().url.find("/write") != std::string::npos, canned);
+  }
+}
+
+// A reply that didn't fit in RAM is not an empty range.
+static void test_influx2_reply_without_ram_retries(){
+  std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
+      std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
+  influxDB2_uploader u;
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  auto sb = hostServices.back();
+  hostResponseNoRAM = true;
+  hostHttpReplies.push_back({200, ",result,table,_time\r\n,_result,0," + std::to_string(T0 + 3600) + "\r\n"});
+  runUntil(sb, 2, 20);
+  TEST_ASSERT_FALSE(hostResponseNoRAM);
+  TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
+  TEST_ASSERT_NULL(u._request); // don't hold the reply that didn't fit through the wait
 }
 
 static void test_influx2_cursor_retries(){
@@ -1503,6 +1539,7 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v1_reconfigured_after_auth_failure);
   RUN_TEST(test_influxdb_v1_empty_database_starts_at_log_end);
   RUN_TEST(test_influxdb_v1_invalid_resume_retries);
+  RUN_TEST(test_influxdb_v1_canned_replies_upload);
   RUN_TEST(test_influxdb_v2_query_and_write);
   RUN_TEST(test_influxdb_v2_rate_limited);
   RUN_TEST(test_influx_heap_line_both_versions);
@@ -1534,5 +1571,6 @@ int main(int, char**){
   RUN_TEST(test_fuzz_server_replies);
   RUN_TEST(test_emoncms_unsigned_resume);
   RUN_TEST(test_influx2_cursor_retries);
+  RUN_TEST(test_influx2_reply_without_ram_retries);
   return UNITY_END();
 }

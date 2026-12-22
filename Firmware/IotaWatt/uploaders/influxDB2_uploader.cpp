@@ -147,8 +147,11 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
     }
 
     // A malformed row must not masquerade as an empty range or a timestamp.
+    // Neither must a reply that didn't fit in RAM: responseText() returns ""
+    // for that too, but leaves an error code.
     uint32_t latest;
-    if(fluxCursor(_request->responseText(), latest) &&
+    String response = _request->responseText();
+    if(_request->responseHTTPcode() == 200 && fluxCursor(response, latest) &&
        (!latest || (latest >= MAX(Current_log.firstKey(), _uploadStartDate) && latest < _rangeStop))){
         return queryComplete(latest);
     }
@@ -156,6 +159,9 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
     _statusMessage = charstar(F("Last sent query invalid, delay and retry."));
     _lookbackHours = 0;
     _script = nullptr;
+    _lastSent = 0;
+    delete _request; // don't hold the reply through the wait
+    _request = nullptr;
     delay(backoff(60), query_s);
     return 1;
 }
