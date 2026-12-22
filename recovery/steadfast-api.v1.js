@@ -6,21 +6,30 @@
 const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 export const failure = (kind, detail = kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(detail), {kind, status, retryAfter});
-export const sleep = ms => new Promise(done => setTimeout(done, ms));
+// scope.signal stops every wait and request that has no signal of its own.
+export const scope = {};
+export const sleep = (ms, signal = scope.signal) => new Promise((done, fail) => {
+  const stop = () => fail(failure('cancelled', 'Cancelled'));
+  if (signal?.aborted) return stop();
+  signal?.addEventListener('abort', stop);
+  setTimeout(() => { signal?.removeEventListener('abort', stop); done(); }, ms);
+});
 
 // The meter handles one request at a time. Hold the queue until the body has
-// arrived. A refusal by the overload guard happens before any work, so a GET
-// can be repeated. A write is never repeated.
+// arrived. A refusal by the overload guard happens before any work, so a read
+// can be repeated. A write or a command is never repeated. A command is light,
+// so it doesn't wait for a guard that refused a heavy read either.
 let tail = Promise.resolve(), guard = 0;
-export function send(url, {signal, timeout, headers, ...init} = {}) {
+export function send(url, {signal = scope.signal, timeout, headers, ...init} = {}) {
   const job = tail.then(async () => {
     const target = new URL(url, location.href);
     if (target.origin !== location.origin || target.username) throw failure('forbidden');
+    const command = target.pathname === '/command';
+    const read = !command && (init.method ?? 'GET').toUpperCase() === 'GET';
     for (let tries = 1; ; tries++) {
-      await sleep(Math.max(0, guard - Date.now()));
+      await sleep(command ? 0 : Math.max(0, guard - Date.now()), signal);
       const stop = new AbortController();
       const abort = () => stop.abort();
-      if (signal?.aborted) abort();
       signal?.addEventListener('abort', abort);
       const timer = setTimeout(abort, timeout || (target.pathname === '/query' ? 20000 : 15000));
       try {
@@ -32,12 +41,12 @@ export function send(url, {signal, timeout, headers, ...init} = {}) {
         const wait = Math.min(300, Number(reply.headers.get('Retry-After')) || 2);
         if (reply.status === 503 && text.startsWith('Busy')) {
           guard = Date.now() + 1000 * wait;
-          if (!init.method && tries < 4) continue;
+          if (read && tries < 4) continue;
         }
         throw failure(kinds[reply.status] || 'http', text.trim().slice(0, 200) || `HTTP ${reply.status}`,
           reply.status, kinds[reply.status] === 'busy' ? wait : 0);
       } catch (error) {
-        throw error.kind ? error : failure('offline', 'No answer from the device');
+        throw error.kind ? error : signal?.aborted ? failure('cancelled', 'Cancelled') : failure('offline', 'No answer from the device');
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
@@ -93,16 +102,19 @@ export async function loadConfig() {
 
 // Start from the stored tree and apply next, keeping every key next lacks.
 // Delete a key by setting it to undefined. Array members pair by channel, then
-// name. A rename pairs by position, but only while the length is unchanged.
+// name. A rename pairs by position, but only while the length is unchanged and
+// with a member that nothing else paired with.
 const tree = value => value !== null && typeof value === 'object';
 function merge(old, next) {
   if (!tree(old) || !tree(next) || Array.isArray(old) !== Array.isArray(next)) return next;
   if (Array.isArray(next)) {
-    return next.map((item, i) => {
-      if (!tree(item)) return item;
-      const pair = by => item[by] !== undefined && old.find(o => tree(o) && o[by] === item[by]);
-      return merge(pair('channel') || pair('name') || (old.length === next.length ? old[i] : null), item);
-    });
+    const free = new Set(old.keys()), pairs = [];
+    const pair = (i, at) => { if (!pairs[i] && free.delete(at)) pairs[i] = old[at]; };
+    for (const by of ['channel', 'name']) {
+      next.forEach((item, i) => item?.[by] !== undefined && pair(i, old.findIndex((o, at) => free.has(at) && o?.[by] === item[by])));
+    }
+    if (old.length === next.length) next.forEach((item, i) => pair(i, i));
+    return next.map((item, i) => merge(pairs[i], item));
   }
   return Object.fromEntries([...new Set([...Object.keys(old), ...Object.keys(next)])]
     .map(name => [name, Object.hasOwn(next, name) ? merge(old[name], next[name]) : old[name]]));
@@ -117,8 +129,8 @@ async function backup({text, sha}) {
   const path = `/backup/config-${time}-${hex}.txt`;
   await upload(path, text);
   try {
-    const old = (await list('/backup')).map(f => '/backup/' + f.name)
-      .filter(p => /config-\d{14}-[\da-f]{8}\.txt$/.test(p) && p !== path).sort();
+    const old = (await list('/backup')).filter(f => f.type === 'file' && /^config-\d{14}-[\da-f]{8}\.txt$/.test(f.name))
+      .map(f => '/backup/' + f.name).filter(p => p !== path).sort();
     for (const name of old.slice(0, -4)) await remove(name);
   } catch { /* the new copy is safe, an old one can wait */ }
   return path;

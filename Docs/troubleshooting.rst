@@ -216,6 +216,14 @@ Saving the configuration first copies the old one to ``/backup`` on the card
 and keeps the five newest copies. These files can hold upload passwords, so
 only an admin can read them.
 
+If the device is short of memory, Health shows one line that says so. Restart
+still works. It doesn't wait for the other readings. If something is still
+running, the page names it and asks before Restart stops it.
+
+After a firmware upload the page waits for the device to restart, even if the
+connection drops once the whole image was sent. If the device answers without
+having restarted, the page says so.
+
 The page never asks for a password. Your browser does. Set device passwords
 and Wi-Fi details in the built-in UI at ``http://<device>/?ui=classic``. Without
 a card, Recovery shows health only.

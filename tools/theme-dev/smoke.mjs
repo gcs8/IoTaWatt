@@ -377,8 +377,8 @@ async function roundTrip(browser, folder, manifest) {
 
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
 try {
-  await recovery(browser, preview, themes, shots);
-  // node smoke.mjs recovery: skip the slower theme matrix.
+  await recovery(browser, preview, themes, shots, process.argv[3]);
+  // node smoke.mjs recovery [group]: skip the slower theme matrix.
   const folders = process.argv[2] === 'recovery' ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
   assert.ok(folders.length || process.argv[2]);
   for (const folder of folders) {

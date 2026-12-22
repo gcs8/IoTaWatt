@@ -37,6 +37,9 @@ LOG = '/iotawatt/iotamsgs.txt'
 GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">'
         '<title>Theme not found</title><h1>Theme not found</h1><p><a href=/>Open the current theme</a>'
         '<p><a href=/recovery>Recovery</a></html>')
+# What a meter short of memory answers to /status?stats, from the Home Assistant capture.
+LOW_MEMORY = next(row['body'] for row in map(json.loads, (ROOT / 'Firmware/test/ha/golden.jsonl').read_text().splitlines())
+                  if row['url'] == '/status?stats=yes' and row['body'].startswith('{"stats":{"pressure_degraded"'))
 # Fields current firmware adds to the upstream status captures.
 HEALTH = dict(sd_ok=True, sd_readonly=False, storage_state=1, log_failed=False, min_heap=14200, reset_reason=4)
 MAX = 1 << 20
@@ -180,7 +183,11 @@ class Device:
             # sdwebui is on and every page file on the card throws.
             self.files.update({'/' + name: b'throw new Error("SD asset")' for name in (
                 'index.htm', 'iotanav.js', 'cnfstyle.css', 'bootstrap.min.css', 'bootstrap.min.js',
-                'recovery', 'recovery.js', 'recovery.css', 'steadfast-api.v1.js')})
+                'recovery', 'recovery.js', 'recovery.css', 'steadfast-api.v1.js',
+                'recovery/index.htm', 'login/index.htm')})
+        # Like FAT: a folder stays when its last file goes.
+        self.dirs = {folder for path in self.files for folder in self.parents(path)}
+        self.restarted = False
         self.polls = 0
         self.started = time.monotonic()
         self.tokens = 10
@@ -206,6 +213,11 @@ class Device:
             import os
             self.record = open(args.record, 'x', encoding='utf8',
                                opener=lambda path, flags: os.open(path, flags, 0o600))
+
+    @staticmethod
+    def parents(path):
+        parts = path.split('/')
+        return {'/'.join(parts[:i]) for i in range(2, len(parts))}
 
     def valid_theme(self, name):
         return valid_id(name, self.args.theme.parent / name)
@@ -249,7 +261,14 @@ class Device:
             if path.startswith(prefix):
                 name, _, below = path[len(prefix):].partition('/')
                 entries[name] = 'dir' if below else 'file'
+        for path in self.dirs:
+            if path.startswith(prefix):
+                entries[path[len(prefix):].partition('/')[0]] = 'dir'
         return [dict(type=kind, name=name) for name, kind in sorted(entries.items())]
+
+    def restart(self):
+        self.restarted = True
+        self.started = time.monotonic()
 
     def throttle(self):
         now = time.monotonic()
@@ -423,6 +442,14 @@ class Handler(BaseHTTPRequestHandler):
             if not dev.locked or self.headers.get('X-IotaWatt-Update') != '1':
                 return self.reply(403, 'Set an admin password before using local updates.')
             if path == '/update/upload':
+                kind = re.search(rb'\r\n\r\nMOCK (installed|installed, reply lost|refused, reply lost)\r\n', payload)
+                if kind:
+                    if b'refused' not in kind[1]:
+                        dev.restart()
+                    if b'lost' not in kind[1]:
+                        return self.reply(200, 'Firmware installed, restarting.')
+                    self.close_connection = True
+                    return
                 return self.reply(400, 'Image rejected. Check format, signature and policy.')
             dev.update_mode = parse_qs(payload.decode())['mode'][0]
             return self.reply(200, 'OK')
@@ -450,20 +477,25 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
                 return self.reply(403)
             if self.command == 'DELETE':
-                gone = [k for k in dev.files if k == target or k.startswith(target + '/')]
+                gone = [k for k in (*dev.files, *dev.dirs) if (k + '/').lower().startswith(target.lower() + '/')]
                 for key in gone:
-                    del dev.files[key]
+                    dev.files.pop(key, None)
+                    dev.dirs.discard(key)
                 if target.count('/') == 2 and target.startswith('/themes/'):
                     dev.removed.add(target[8:])
                 elif not gone:
                     return self.reply(400, 'BAD PATH')
             else:
+                target = target.lower()
+                if target in dev.dirs or dev.parents(target) & dev.files.keys():
+                    return self.reply(500, 'Upload write failed')
                 dev.files[target] = payload
+                dev.dirs |= dev.parents(target)
         elif path == '/command':
             if 'safemode' in self.query:
                 dev.restricted = False
             if 'restart' in self.query:
-                dev.started = time.monotonic()
+                dev.restart()
         elif path == '/auth':
             if len(payload) > 1024:
                 return self.reply(400)
@@ -506,12 +538,25 @@ class Handler(BaseHTTPRequestHandler):
             if selected['reason'] != 'ok':
                 location += '?fallback=' + selected['reason']
             return self.reply(302, headers={'Location': location})
-        if path == '/recovery':
+        lower = path.lower()
+        if lower in ('/recovery', '/recovery/', '/recovery/index.htm'):
             page, csp = recovery_page.page()
             return self.reply(200, page, {'Content-Type': 'text/html', 'Content-Security-Policy': csp,
                                           'X-Content-Type-Options': 'nosniff'})
         if path == '/steadfast-api.v1.js':
             return self.reply(200, recovery_page.library(), {'Content-Type': 'application/javascript'})
+        if lower.startswith(('/recovery/', '/login/')):
+            if lower not in ('/recovery/login', '/recovery/login/', '/login/'):
+                return self.reply(404)
+            path = '/recovery/login'
+        if path.startswith('/themes/') and self.command == 'GET' and 'download' not in query:
+            # A compressed sibling wins, whatever its age.
+            stored = path + 'index.htm' * path.endswith('/')
+            packed = 'gzip' in self.headers.get('Accept-Encoding', '') and dev.files.get(stored + '.gz')
+            if packed or stored != path and stored in dev.files:
+                return self.reply(200, packed or dev.files[stored], {'Content-Type': mimetypes.guess_type(stored)[0] or 'text/plain',
+                                  **({'Content-Encoding': 'gzip'} if packed else {}),
+                                  **({'Content-Security-Policy': CSP} if stored.endswith('.htm') else {})})
         if path.startswith('/themes/') and self.command == 'GET' and path not in dev.files:
             name, _, rel = path[8:].partition('/')
             folder = dev.folder(name)
@@ -536,7 +581,6 @@ class Handler(BaseHTTPRequestHandler):
         admin = dev.admin(self)
         password_request = path == '/status' and query.keys() == {'passwords'}
         # Legacy firmware checks webLevel before looking up a missing SD file.
-        lower = path.lower()
         legacy_admin = (args.scenario == 'legacy-fw' and
                         (path in ('/DSTtest', '/wifi/scan') or lower.startswith('/config') or
                          ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
@@ -559,6 +603,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, 'Unavailable during recovery', {'Retry-After': '60'})
         if args.bucket and path in ('/query', '/status', '/list', '/api/v1/live') and dev.throttle():
             return self.reply(503, 'Busy, try again shortly', {'Retry-After': '1'})
+        starved = args.fault == 'low-memory' and not dev.restarted
+        if starved and path in ('/list', '/metrics', '/feed/list.json', '/feed/data.json'):
+            return self.reply(503, 'Busy, try again shortly', {'Retry-After': '5'})
+        if starved and path == '/status' and query.keys() == {'stats'}:
+            return self.reply(200, LOW_MEMORY, {'Content-Type': 'application/json'})
         if not args.fast:
             delay = 1.3 if path == '/query' and 'select' in query else .09
             if delay >= self.remaining():
@@ -576,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)
-            if not entries and prefix != '/':
+            if not entries and prefix != '/' and prefix[:-1] not in dev.dirs:
                 return self.reply(500, 'BAD PATH')
             return self.reply(200, entries, {'Content-Type': 'application/json'})
         if path == '/tables.txt' and path not in dev.routes:
@@ -612,6 +661,10 @@ class Handler(BaseHTTPRequestHandler):
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
                 merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
                 merged.setdefault('update_mode', dev.update_mode)
+                if dev.restarted:
+                    merged['stats']['runseconds'] = int(time.monotonic() - dev.started)
+                if args.fault == 'corrupt-theme':
+                    merged['stats']['history_damaged'] = 1797037275
             if 'outputs' in merged and dev.restricted:
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})
@@ -659,6 +712,9 @@ class Handler(BaseHTTPRequestHandler):
             self.route_path = url.path
             self.query = parse_qs(url.query, keep_blank_values=True)
             size = int(self.headers.get('Content-Length', '0'))
+            if url.path == '/update/upload' and size > MAX:
+                self.close_connection = True  # the connection drops while the image is on its way
+                return
             if not 0 <= size <= MAX or 'Transfer-Encoding' in self.headers:
                 return self.reply(413)
             self.body = self.rfile.read(size)
@@ -701,7 +757,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui'])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory'])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

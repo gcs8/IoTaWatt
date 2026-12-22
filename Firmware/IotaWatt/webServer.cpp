@@ -257,13 +257,31 @@ authLevel sdLevel(const String& path){
   return lower.substring(1).indexOf('/') == -1 ? authUser : authAdmin;
 }
 
+#ifdef IOTAWATT_EMBED_WEBUI
+// /recovery and /login belong to the firmware with everything below them.
+// Return what follows the name, or null for any other path. FAT ignores case.
+static const char* below(const char* path, PGM_P name){
+  const size_t n = strlen_P(name);
+  if(strncasecmp_P(path, name, n) || (path[n] && path[n] != '/')) return nullptr;
+  return path + n;
+}
+
+// The name itself, also written as a folder.
+static bool itself(const char* rest){
+  return rest && (!*rest || !strcmp_P(rest, PSTR("/")) || !strcasecmp_P(rest, PSTR("/index.htm")));
+}
+#endif
+
 authLevel webLevel(const String& uri, HTTPMethod method){
   webRoute r;
   if(webRouteFind(uri.c_str(), method, r)){
     if(r.fn == handleMetrics && hasSD && metricsAccess() == MetricsAccess::Open) return authOpenMetrics;
     return r.level;
   }
-  if(!strcasecmp_P(uri.c_str(), PSTR("/login"))) return authAdmin;
+#ifdef IOTAWATT_EMBED_WEBUI
+  if(itself(below(uri.c_str(), PSTR("/recovery")))) return authUser;
+  if(below(uri.c_str(), PSTR("/login"))) return authAdmin;
+#endif
   return sdLevel(uri);
 }
 
@@ -893,10 +911,16 @@ static __attribute__((noinline)) bool dispatch(const String& uri){
   // From flash for every method and spelling. A file on the card, sdwebui and
   // the boot tier have no say. FAT ignores case, so do these.
   const char* path = uri.c_str();
-  if(!strcasecmp_P(path, PSTR("/recovery"))) return webuiServe(path, PSTR("text/html"));
+  const char* rest = below(path, PSTR("/recovery"));
+  if(itself(rest)){
+    char name[sizeof("/recovery")];
+    strcpy_P(name, PSTR("/recovery"));
+    return webuiServe(name, PSTR("text/html"));
+  }
   if(!strcasecmp_P(path, PSTR("/steadfast-api.v1.js"))) return webuiServe(path, PSTR("application/javascript"));
-  if(!strcasecmp_P(path, PSTR("/recovery/login"))) return login(false);
-  if(!strcasecmp_P(path, PSTR("/login"))) return login(true);
+  if(rest && itself(below(rest, PSTR("/login")))) return login(false);
+  rest = below(path, PSTR("/login"));
+  if(itself(rest)) return login(!*rest); // as a folder it is no better than /recovery/login
   if(server.method() != HTTP_GET) return false; // HEAD must not set preferences
   if(uri != F("/") && uri != F("/index.htm")) return false;
   if(server.hasArg(F("download")) || server.hasArg(F("textpos"))) return false;
@@ -1102,6 +1126,10 @@ bool loadFromSdCard(String path){
      lowerPath == F("/graph.htm") || lowerPath == F("/graph.js") ||
      lowerPath == F("/graph2") || lowerPath == F("/graph2.htm") || lowerPath == F("/graph2.js") ||
      lowerPath == F("/uplot.min.js") || lowerPath == F("/uplot.min.css")) return false;
+#ifdef IOTAWATT_EMBED_WEBUI
+  // Also after .src is gone: a card folder of that name would answer as HTML.
+  if(below(lowerPath.c_str(), PSTR("/recovery")) || below(lowerPath.c_str(), PSTR("/login"))) return false;
+#endif
   if(protectedSettings(lowerPath)){
     returnFail(F("Protected"), 403);
     return true;                          // B107: answered (false made the caller add a 404)

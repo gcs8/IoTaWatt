@@ -1,4 +1,4 @@
-import {failure, get, info, list, loadConfig, remove, saveConfig, send, sleep, upload} from '/steadfast-api.v1.js';
+import {failure, get, info, list, loadConfig, remove, saveConfig, scope, send, sleep, upload} from '/steadfast-api.v1.js';
 
 // Everything the meter or a theme reports is untrusted. It reaches the page as
 // text nodes only, and an id or path is checked before it becomes a URL.
@@ -10,32 +10,59 @@ const el = (tag, props, ...children) => {
 };
 const say = text => { $('note').textContent = text; };
 
-// One action at a time. Buttons stay enabled so keyboard focus isn't lost.
-let busy = false;
-async function run(action) {
-  if (busy) return;
-  busy = true;
-  say('');
+// One thing at a time: start-up reads, then what the user asks for. An action
+// stops the reads and they go on after it. Only Restart may stop an action, and
+// it asks by name first. Buttons stay enabled so keyboard focus isn't lost.
+const todo = [];
+let busy = '', risk, job = new AbortController(), running;
+function run(name, action, danger = 'It may stay half done.', force) {
+  if (busy && !force) return;
+  job.abort();
+  job = new AbortController();
+  busy = name;
+  risk = danger;
   document.body.setAttribute('aria-busy', 'true');
+  running = work(job.signal, action, running);
+}
+async function work(signal, action, before) {
+  await before; // it sees the abort and ends, so the new signal can't revive it
+  scope.signal = signal;
+  say('');
   try { await action(); }
   catch (error) {
     say((error.saved ? 'Saved, but not confirmed: ' : 'Failed: ') + error.message +
       (error.kind === 'auth' ? '. Log in again.' : '') + (error.backup ? `. Previous copy: ${error.backup}` : ''));
     if (error.kind === 'auth') $('viewer').hidden = false;
   }
+  if (signal.aborted) return;
   document.body.removeAttribute('aria-busy');
-  busy = false;
+  busy = '';
+  while (todo.length) {
+    const [what, step] = todo[0];
+    try { await step(); }
+    catch (error) {
+      if (signal.aborted) return;
+      say(`${$('note').textContent} ${what} unavailable: ${error.message}.`.trim());
+    }
+    todo.shift();
+    if (signal.aborted) return;
+  }
+}
+// The action is done. A failed refresh must not make it look like a failure.
+async function refresh(what, step) {
+  try { await step(); } catch { todo.unshift([what, step]); }
 }
 const named = (node, name) => {
   node.setAttribute('aria-label', `${node.textContent}: ${name}`);
   return node;
 };
-const button = (text, name, action) => named(el('button', {type: 'button', onclick: () => run(action)}, text), name);
+const button = (text, name, action, danger) => named(el('button', {type: 'button', onclick: () => run(`${text}: ${name}`, action, danger)}, text), name);
 const link = (text, name, href, props) => named(el('a', {href, ...props}, text), name);
 // Names from a package end up in confirm(). Keep them short, on one line and
 // unable to close the quotes around them.
 const plain = text => String(text ?? '').replace(/\p{C}/gu, ' ').replace(/["“”]/g, "'").slice(0, 60);
-const on = (id, action) => { $(id).onclick = () => run(action); };
+const on = (id, action, danger) => { $(id).onclick = () => run($(id).textContent, action, danger); };
+const configRisk = 'The new configuration may not be saved.';
 const chosen = id => {
   const file = $(id).files[0];
   if (!file) throw failure('input', 'Choose a file first');
@@ -56,75 +83,85 @@ const reasons = {
   no_sd: 'The SD card is missing or not ready. Repairs need the card. Reload this page to check again.',
 };
 const pick = (names, i) => names[i] ?? `Code ${i}`;
-let device;
+let device, mode;
 async function health() {
-  const s = await get('/status?stats');
+  const reply = await get('/status?stats'), s = reply.stats;
+  mode = reply.update_mode;
   let radio;
-  if (s.stats.sd_ok) try { radio = (await get('/status?wifi')).wifi; } catch { /* optional */ }
-  show(s.stats, radio);
-  return s;
+  if (s.sd_ok) try { radio = (await get('/status?wifi')).wifi; } catch { /* optional */ }
+  show(s, radio);
+  if (typeof s.sd_ok === 'boolean') repairs(s.sd_ok);
+  if ($('repairs').hidden) todo.length = 1; // the other steps are for repairs
 }
+const repairs = card => { $('repairs').hidden = device.level !== 'admin' || !card; };
 function show(s, radio) {
   const kib = n => `${(n / 1024).toFixed(1)} KiB`;
-  const rows = {
+  // Short of memory, the device sends no other reading than that.
+  const rows = typeof s.runseconds !== 'number' ? {Memory: 'Low. The device left out its other readings. A restart may help.'} : {
     'Boot tier': pick(['Normal', 'Safe mode', 'Query trial', 'Uploader trial'], s.tier),
     'Last reset': pick(['Power on', 'Hardware watchdog', 'Exception', 'Software watchdog', 'Restart', 'Deep sleep', 'Reset pin'], s.reset_reason),
     Uptime: `${Math.floor(s.runseconds / 86400)} d ${Math.floor(s.runseconds / 3600) % 24} h ${Math.floor(s.runseconds / 60) % 60} min`,
     'SD card': !s.sd_ok ? 'Missing or not ready' : s.sd_readonly ? 'Read only' : 'Ready',
     'Data log': s.log_failed ? 'Failed' : pick(['Waiting', 'Recording', 'Stalled', 'Degraded', 'Offline'], s.storage_state),
+    ...(s.history_damaged && {'Energy history': 'Damaged file set aside'}),
     'Free heap': kib(s.stack),
     'Lowest free heap': kib(s.min_heap),
     'Wi-Fi signal': radio?.RSSI ? `${radio.RSSI} dBm` : 'Not reported',
   };
   $('health').replaceChildren(...Object.entries(rows).map(([name, value]) => el('div', {}, el('dt', {}, name), el('dd', {}, value))));
-  $('normal').hidden = !s.tier;
+  $('normal').hidden = !(s.tier ?? device.tier);
 }
 
 // Discovery is the only request that has to work. Show the repairs before the
 // rest: low memory refuses the larger replies, and Restart may be the cure.
 async function start() {
-  device = await info(true);
+  try { device = await info(true); }
+  catch (error) {
+    const locked = error.kind === 'auth';
+    $('who').textContent = locked ? 'Not logged in' : 'No connection';
+    $('viewer').hidden = !locked;
+    return say(locked ? 'This device needs a login.' : `No connection: ${error.message}. Reload to try again.`);
+  }
   document.title = `Recovery · ${device.name ?? ''}`;
   $('who').textContent = [device.name, device.product, device.fw, device.build].filter(Boolean).join(' · ');
   const {reason} = device.theme;
   const why = reason !== 'ok' ? reason : new URLSearchParams(location.search).get('fallback')?.split(':')[0];
   $('why').textContent = Object.hasOwn(reasons, why ?? '') ? reasons[why] : '';
   $('why').hidden = !$('why').textContent;
-  const admin = device.level === 'admin';
-  const repairs = card => { $('repairs').hidden = !admin || !card; };
-  $('viewer').hidden = admin;
+  $('viewer').hidden = device.level === 'admin';
   repairs(reason !== 'no_sd');
-  const optional = async (what, step) => {
-    try { return await step(); }
-    catch (error) { say(`${what} unavailable: ${error.message}`); }
-  };
-  const status = await optional('Health', health);
-  if (status) repairs(status.stats.sd_ok);
-  if ($('repairs').hidden) return;
-  await optional('Themes', themes);
-  if (location.hash === '#themes') $('themes').scrollIntoView();
-  // Only an admin may ask this alone. It would challenge a viewer.
-  const access = await optional('Login state', () => get('/status?passwords'));
-  const locked = access?.passwords?.admin;
-  $('firmware').hidden = locked === false;
-  if (locked === false) $('policy').textContent = 'Set an admin password in the built-in UI before updating firmware or leaving safe mode here.';
-  else if (!$('policy').textContent) $('policy').textContent = `Active signature check: ${status?.update_mode ?? 'unknown'}`; // not changed meanwhile
-  await optional('Message log', async () => {
+  todo.push(['Health', health], ['Themes', async () => {
+    await themes();
+    if (location.hash === '#themes') $('themes').scrollIntoView();
+  }], ['Login state', access], ['Message log', async () => {
     $('log').textContent = (await send('/iotawatt/iotamsgs.txt?textpos=-2048')).text;
     $('messages').hidden = false;
-  });
+  }]);
 }
 
-// Poll without credentials: a 401 also means it is back, and never prompts.
-async function comeBack() {
+// Only an admin may ask this alone. It would challenge a viewer.
+async function access() {
+  const locked = (await get('/status?passwords')).passwords?.admin;
+  $('firmware').hidden = locked === false;
+  if (locked === false) $('policy').textContent = 'Set an admin password in the built-in UI before updating firmware or leaving safe mode here.';
+  else if (!$('policy').textContent) $('policy').textContent = `Active signature check: ${mode ?? 'unknown'}`; // not changed meanwhile
+}
+
+// Wait until the device runs for less time than has passed since then. Poll
+// without credentials: a 401 can't show that, but it never prompts either.
+async function comeBack(since) {
   say('Restarting. This page reloads when the device answers.');
-  for (let tries = 0; tries < 36; tries++) {
+  for (let tries = 0, same = 0; tries < 36; tries++) {
     await sleep(5000);
-    try {
-      await fetch('/api/v1/info', {credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(4000)});
-      busy = false;
+    let up = 0;
+    try { up = (await get('/status?stats', {credentials: 'omit', timeout: 4000})).stats.runseconds; }
+    catch (error) { if (error.kind !== 'auth') continue; }
+    if (1000 * up <= Date.now() - since) {
+      busy = '';
+      todo.length = 0; // the new page reads everything itself
       return location.reload();
-    } catch { /* not yet */ }
+    }
+    if (++same > 2) throw failure('http', 'The device answers but has not restarted. The latest messages may say why');
   }
   throw failure('offline', 'The device has not answered for 3 minutes. Check its power and network');
 }
@@ -147,9 +184,11 @@ function manifest(text) {
   let m;
   try { m = JSON.parse(text); } catch { /* reported below */ }
   const need = (ok, what) => { if (!ok) throw failure('input', `theme.json: ${what}`); };
+  // Types first: a pattern or a range would turn null or a list into a match.
   need(m && typeof m === 'object', 'not readable');
-  need(m.schema === 1 && themeId.test(m.id), 'unknown schema or id');
-  need(m.api?.min <= device.api && m.api.max >= device.api_min, 'made for another API version');
+  need(m.schema === 1 && typeof m.id === 'string' && themeId.test(m.id), 'unknown schema or id');
+  need(typeof m.api?.min === 'number' && typeof m.api.max === 'number' &&
+    m.api.min <= device.api && m.api.max >= device.api_min, 'made for another API version');
   const missing = [m.requires_caps ?? []].flat().filter(cap => !device.caps.includes(cap));
   need(!missing.length, `needs newer firmware (${missing.join(', ')})`);
   return m;
@@ -157,8 +196,10 @@ function manifest(text) {
 function files(m) {
   const seen = new Set();
   const all = (Array.isArray(m.files) ? m.files : []).map(f => {
-    const path = f?.path + (f?.gz ? '.gz' : '');
-    if (!themePath.test(path) || seen.has(path) || !/^[\da-f]{64}$/.test(f.sha256) || !(f.size <= 262144)) {
+    const path = f?.path + (f?.gz === true ? '.gz' : '');
+    if (typeof f?.path !== 'string' || !themePath.test(path) || seen.has(path) ||
+        typeof f.sha256 !== 'string' || !/^[\da-f]{64}$/.test(f.sha256) ||
+        !Number.isInteger(f.size) || f.size < 0 || f.size > 262144) {
       throw failure('input', 'theme.json: bad file list');
     }
     seen.add(path);
@@ -187,10 +228,11 @@ async function useDefault(id, complete) {
   say('Saving…');
   await setDevice({theme: id});
   await sleep(1500); // the meter applies the new settings in its main loop
-  await themes(true);
+  await refresh('Themes', newThemes);
   say(`${id} is now the default theme.`);
 }
 
+const newThemes = () => themes(true);
 async function themes(fresh) {
   if (fresh) device = await info(true);
   const focus = $('installed').contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
@@ -198,7 +240,7 @@ async function themes(fresh) {
   $('picked').replaceChildren(`Default: ${standard}. Shown now: ${served}. `,
     ...(override ? [`This browser prefers ${override}. `, el('a', {href: '/?theme='}, 'Use the default instead')] : []));
   const rows = [el('li', {}, el('span', {}, 'classic · Built-in UI'),
-    button('Make default', 'classic', () => useDefault('classic', true)),
+    button('Make default', 'classic', () => useDefault('classic', true), configRisk),
     link('Use in this browser', 'classic', '/?theme=classic'))];
   for (const {name: id, type} of await listThemes('/themes')) {
     if (type !== 'dir') continue;
@@ -210,14 +252,17 @@ async function themes(fresh) {
         m = manifest((await raw(folder(id) + 'theme.json')).text);
         if (m.id !== id) throw failure('input', 'theme.json: names another theme');
         about += ` · ${plain(m.name)} ${plain(m.version)}`;
-        actions.push(button('Make default', id, () => useDefault(id, m.complete === true)),
+        actions.push(button('Make default', id, () => useDefault(id, m.complete === true), configRisk),
           link('Use in this browser', id, '/?theme=' + id),
           button('Verify', id, async () => say(`${id}: all ${await verify(id)} files are intact.`)));
-      } catch (error) { about += ` · Not usable. ${error.message}`; }
+      } catch (error) {
+        if (error.kind === 'cancelled') throw error;
+        about += ` · Not usable. ${error.message}`;
+      }
       actions.push(button('Delete', id, async () => {
         if (!confirm(`Delete the theme ${id}${selected === id ? ', which is selected now' : ''}?`)) return;
         await remove('/themes/' + id);
-        await themes(true);
+        await refresh('Themes', newThemes);
         say(`Deleted ${id}.`);
       }));
     } else about += ' · Not a theme name. Remove it under Files.';
@@ -266,6 +311,7 @@ async function install() {
   if (file.size > 1048576) throw failure('input', 'The package is too large');
   say('Checking the package…');
   const members = await unzip(await file.arrayBuffer());
+  await sleep(0); // Restart may have stopped this
   const text = new TextDecoder().decode(members.get('theme.json') ?? new Uint8Array());
   const m = manifest(text), all = files(m);
   if (all.length + 1 !== members.size || !all.every(f => members.get(f.path)?.length === f.size && sha256(members.get(f.path)) === f.sha)) {
@@ -276,26 +322,37 @@ async function install() {
   // theme isn't selectable, and an old one keeps its own entry page.
   const entry = f => /^index\.htm(\.gz)?$/.test(f.path);
   const order = [...all.filter(f => !entry(f)), {path: 'theme.json', sha: sha256(members.get('theme.json'))}, ...all.filter(entry)];
+  // What this version doesn't ship. The manifest goes one folder deep.
+  const keep = order.map(f => f.path), base = folder(m.id), stale = [];
+  const inside = name => keep.some(path => path.startsWith(name.toLowerCase() + '/'));
+  for (const {name, type} of await listThemes('/themes/' + m.id)) {
+    const names = type === 'dir' && inside(name) ? (await list(base + name)).map(f => `${name}/${f.name}`) : [name];
+    stale.push(...names.filter(path => (type === 'dir' && path === name) || !keep.includes(path.toLowerCase())));
+  }
   let at;
+  const drop = async which => {
+    for (at of stale.filter(which)) {
+      await remove(base + at);
+      stale.splice(stale.indexOf(at), 1);
+    }
+  };
   try {
+    // A file where a folder goes now, or the other way round.
+    await drop(path => inside(path) || keep.includes(path.toLowerCase()));
     for (const [i, f] of order.entries()) {
       at = f.path;
       say(`Installing ${m.id}: file ${i + 1} of ${order.length}`);
-      await upload(folder(m.id) + f.path, members.get(f.path));
-      if (sha256((await raw(folder(m.id) + f.path)).data) !== f.sha) throw failure('input', 'the card returned different data');
+      await upload(base + f.path, members.get(f.path));
+      if (sha256((await raw(base + f.path)).data) !== f.sha) throw failure('input', 'the card returned different data');
+      await drop(path => path.toLowerCase() === f.path + '.gz'); // browsers would get this one instead
       await sleep(250); // give sampling its share
     }
-    // Drop what this version doesn't ship, one folder deep like the manifest.
-    const keep = new Set(order.map(f => f.path));
-    for (const {name, type} of await list('/themes/' + m.id)) {
-      const names = type === 'dir' ? (await list(folder(m.id) + name)).map(f => `${name}/${f.name}`) : [name];
-      for (at of names) if (!keep.has(at.toLowerCase())) await remove(folder(m.id) + at);
-    }
+    await drop(() => true);
   } catch (error) {
     throw Object.assign(error, {message: `${at}: ${error.message}. ${m.id} may be incomplete. Install it again or delete it`});
   }
   $('zip').value = '';
-  await themes(true);
+  await refresh('Themes', newThemes);
   say(`Installed ${m.id} ${plain(m.version)}.`);
 }
 
@@ -337,6 +394,7 @@ function sha256(input) {
 // ---- Configuration ----
 
 let config, opened = '';
+const typed = text => text.replace(/\r\n?/g, '\n'); // as a textarea reports it
 function edit(text, from) {
   $('editor').hidden = false;
   $('text').value = text;
@@ -344,17 +402,20 @@ function edit(text, from) {
 }
 async function openConfig() {
   config = await loadConfig();
-  opened = config.text.replace(/\r\n?/g, '\n'); // as a textarea reports it
+  opened = typed(config.text);
   edit(config.text, config.json === undefined ? 'Loaded. This file is not valid JSON.'
     : config.json ? 'Loaded config.txt.' : 'There is no stored configuration. Load a copy or use the built-in UI.');
-  const copies = (await listThemes('/backup')).filter(f => f.type === 'file').map(f => f.name).sort().reverse();
-  $('copies').replaceChildren(...copies.map(name => new Option(name)));
-  $('reload').hidden = !copies.length;
+  await refresh('Copies', copies);
+}
+async function copies() {
+  const names = (await listThemes('/backup')).filter(f => f.type === 'file').map(f => f.name).sort().reverse();
+  $('copies').replaceChildren(...names.map(name => new Option(name)));
+  $('reload').hidden = !names.length;
 }
 on('open', async () => { await openConfig(); $('text').focus(); });
 on('copy', () => download('config.txt', $('text').value));
 on('reload', async () => edit((await raw('/backup/' + $('copies').value)).text, 'Copy loaded. Save to use it.'));
-$('restore').onchange = () => run(async () => {
+$('restore').onchange = () => run('Load a copy', async () => {
   const file = chosen('restore');
   if (file.size > 16384) throw failure('too_large', 'The file exceeds 16 KiB');
   edit(await file.text(), 'Copy loaded. Save to use it.');
@@ -368,20 +429,20 @@ on('save', async () => {
   }
   if (!confirm('Replace the device configuration? The current one is copied to /backup on the SD card first.')) return;
   say('Saving…');
-  let saved;
-  try { saved = await saveConfig(text, {prevSha: config.sha}); }
+  try { config = await saveConfig(text, {prevSha: config.sha}); }
   catch (error) {
-    if (error.step !== 'backup' || error.kind === 'auth' ||
+    if (error.step !== 'backup' || error.kind === 'auth' || error.kind === 'cancelled' ||
         !confirm(`The backup failed: ${error.message}. Save without a backup?`)) throw error;
-    saved = await saveConfig(text, {prevSha: config.sha, backup: false});
+    config = await saveConfig(text, {prevSha: config.sha, backup: false});
   }
-  await openConfig();
-  say(saved.backup ? `Saved. Previous copy: ${saved.backup}` : 'Saved.');
-});
+  opened = typed(config.text);
+  await refresh('Copies', copies);
+  say(config.backup ? `Saved. Previous copy: ${config.backup}` : 'Saved.');
+}, configRisk);
 on('builtin', async () => {
   await setDevice({sdwebui: undefined});
   say('Saved. The built-in UI no longer uses files from the SD card.');
-});
+}, configRisk);
 
 // ---- Files ----
 
@@ -426,15 +487,19 @@ on('put', async () => {
 
 // ---- Device ----
 
-on('restart', async () => {
-  if (!confirm('Restart the device? Recording pauses for a few seconds.')) return;
-  await send('/command?restart');
-  await comeBack();
-});
+$('restart').onclick = () => {
+  if (!confirm(busy ? `"${plain(busy)}" is still running. ${risk} Stop it and restart the device?`
+    : 'Restart the device? Recording pauses for a few seconds.')) return;
+  run('Restart', async () => {
+    const since = Date.now();
+    await send('/command?restart');
+    await comeBack(since);
+  }, '', true);
+};
 on('normal', async () => {
   if (!confirm('Leave safe mode? The device tries queries first, then uploads.')) return;
   await send('/command?safemode=exit');
-  await health();
+  todo.unshift(['Health', health]);
   say('Leaving safe mode. This takes about 20 minutes.');
 });
 on('hotspot', async () => {
@@ -450,16 +515,31 @@ on('apply', async () => {
   $('policy').textContent = `Active signature check: ${(await get('/status?update')).update_mode}`;
   say('Signature check changed.');
 });
+// fetch can't tell when the whole body is out. After that a lost connection is
+// no failure: the device checks the image, installs it and restarts.
+const sendImage = (url, body) => new Promise((done, fail) => {
+  const request = new XMLHttpRequest();
+  let sent = 0;
+  request.open('POST', url);
+  for (const [name, value] of Object.entries({...update.headers, 'X-IotaWatt-Request': '1'})) request.setRequestHeader(name, value);
+  request.timeout = 630000; // the device allows 600 s for the body
+  request.upload.onload = () => { sent = Date.now(); };
+  request.onload = () => request.status === 200 ? done(sent)
+    : fail(failure(request.status !== 401 ? 'http' : 'auth', request.responseText.trim().slice(0, 200) || `HTTP ${request.status}`, request.status));
+  request.onerror = request.ontimeout = () => sent ? done(sent)
+    : fail(failure('offline', 'The connection broke before the whole image was sent. Nothing was installed'));
+  scope.signal.addEventListener('abort', () => { request.abort(); fail(failure('cancelled')); });
+  request.send(body);
+});
 on('flash', async () => {
   const image = chosen('image'), older = $('older').checked;
   if (!confirm(`Install ${image.name}${older ? ', even if it is an older build' : ''}? The device checks it first, then restarts.`)) return;
   say('Uploading and checking. Keep this page open. Recording pauses for about a minute.');
   const body = new FormData();
   body.append('firmware', image, 'firmware.bin');
-  await send('/update/upload' + (older ? '?older=yes' : ''), {...update, body, timeout: 300000});
-  await comeBack();
-});
+  await comeBack(await sendImage('/update/upload' + (older ? '?older=yes' : ''), body));
+}, 'The firmware may not be installed.');
 
-on('install', install);
+on('install', install, 'The theme may stay incomplete.');
 addEventListener('beforeunload', event => { if (busy || $('text').value !== opened) event.preventDefault(); });
-start().catch(error => say(`No connection: ${error.message}. Reload to try again.`));
+running = work(job.signal, start);

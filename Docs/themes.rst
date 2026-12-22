@@ -26,6 +26,7 @@ theme as the built-in example, not as a change to the planned device default.
   series discovery works and history queries return 503. Use the direct
   theme URL to inspect a restricted boot after the dispatcher falls back.
   ``corrupt-theme`` and ``broken-sdwebui`` add damaged files for Recovery.
+  ``low-memory`` refuses the larger replies until a restart.
 * ``--digest USER:PASS`` enables a browser Digest challenge for admin
   requests. Use throwaway values only. Command lines are visible to other
   processes. ``--bucket`` starts with ten requests and replenishes one
@@ -163,9 +164,11 @@ never sees a login.
   for the browser's prompt and comes back.
 * ``get(url, {signal})`` returns parsed JSON. ``send(url, init)`` returns
   ``status``, ``headers``, ``text`` and ``data``. Errors have ``kind`` (``auth``,
-  ``forbidden``, ``busy``, ``conflict``, ``too_large``, ``offline`` or
-  ``http``), ``status`` and ``retryAfter``. A read refused as busy is repeated.
-  A write never is.
+  ``forbidden``, ``busy``, ``conflict``, ``too_large``, ``offline``,
+  ``cancelled`` or ``http``), ``status`` and ``retryAfter``. A read refused as
+  busy is repeated. A write or a ``/command`` never is.
+* ``scope.signal`` applies to every request and ``sleep(ms)`` without a signal of
+  its own. Abort it to stop whatever the page is doing.
 * ``poll(source, ms, onData, onError)`` takes a URL or a function. It pauses
   while the page is hidden, backs off up to 30 seconds and returns ``stop()``.
   It stops by itself when access is denied.
@@ -176,7 +179,9 @@ never sees a login.
 * ``saveConfig(next, {prevSha})`` checks for a conflict, copies the old config
   to ``/backup/`` on the card, saves and reads back. It keeps the five newest
   copies and none in the browser. An object is merged: keys you leave out
-  stay, and a key set to ``undefined`` is removed. A string is stored exactly.
+  stay, and a key set to ``undefined`` is removed. List members pair by
+  ``channel``, then ``name``, then position if the length is unchanged. Each
+  stored member is used once. A string is stored exactly.
   A failure carries ``backup`` and ``saved`` once those steps are done.
 * ``upload(path, blob)``, ``remove(path)`` and ``list(dir)`` manage files under
   ``/themes/``, ``/backup/`` and ``/user/``. Pass ``{unsafe: true}`` to write

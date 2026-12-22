@@ -37,7 +37,7 @@ class RecoveryPageTests(unittest.TestCase):
 
     def test_unexpected_sources_stop_the_build(self):
         for name, old, new in (("recovery.js", "import {", "import extra from '/x.js';\nimport {"),
-                               ("recovery.js", "start().", "import '/x.js';\nstart()."),
+                               ("recovery.js", "running = work(", "import '/x.js';\nrunning = work("),
                                ("recovery.js", "// ---- Health", "const x = '</script>';\n// ---- Health"),
                                ("recovery.css", ":root", "/*</style>*/ :root"),
                                ("index.htm", 'src="recovery.js"', 'src="other.js"'),

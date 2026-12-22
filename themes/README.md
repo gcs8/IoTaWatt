@@ -68,4 +68,5 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
 - **C9:** `recovery.mjs` opens the joined Recovery page over a missing card,
   a corrupt theme, broken `sdwebui` files and safe mode, then drives login,
   config, theme packages, files and the client module. Run it alone with
-  `node tools/theme-dev/smoke.mjs recovery`.
+  `node tools/theme-dev/smoke.mjs recovery`, or one part of it by adding its name,
+  such as `firmware`.

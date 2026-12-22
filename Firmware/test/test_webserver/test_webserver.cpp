@@ -2039,7 +2039,7 @@ static void test_recovery_from_flash(){
   for(auto tier : {Boot::Normal, Boot::Restricted, Boot::QueryTrial, Boot::UploadTrial}){
     hasSD = card; webuiFromSD = sdPages; Boot::ledger.tier = tier;
     const unsigned opens = SD.opens;
-    for(auto uri : {"/recovery", "/Recovery"}){
+    for(auto uri : {"/recovery", "/Recovery", "/recovery/", "/Recovery/", "/recovery/index.htm", "/recovery/INDEX.HTM"}){
       entry(uri, "sf_theme=gone", {{"ui", "embedded"}, {"theme", "board"}, {"download", "true"}});
       auto page = flashPage(uri);
       TEST_ASSERT_TRUE(page.find("<title>Recovery</title>") != std::string::npos);
@@ -2064,6 +2064,34 @@ static void test_recovery_from_flash(){
     TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
   }
   hasSD = true; webuiFromSD = false; Boot::ledger.tier = Boot::Normal; Theme::device[0] = 0;
+}
+
+// A card cannot add pages to the names the firmware owns, under any spelling.
+static void test_recovery_names_are_reserved(){
+  SD.reset();
+  for(auto path : {"/recovery/index.htm", "/recovery/index.htm.gz", "/recovery/x.htm", "/recovery/x.js.gz", "/recovery/login/index.htm",
+                   "/recovery/login/x.htm", "/login/index.htm", "/login/x.htm", "/login/index.htm.gz", "/recoverykit.htm", "/logins/index.htm"}){
+    auto f = SD.create(path); f->writeAt(0, (const uint8_t*)"hostile", 7); f->size = 7;
+  }
+  adminH1 = new uint8_t[16]{};
+  for(bool sdPages : {false, true}) for(auto uri : {"/recovery/x.htm", "/Recovery/X.htm", "/recovery/x.js", "/recovery/login/x.htm", "/login/x.htm",
+      "/recovery/index.htm.src", "/recovery/index.htm.gz", "/recovery.src", "/login.src", "/login/index.htm.src", "/recovery/login.src",
+      "//recovery/x.htm", "/./recovery/x.htm", "/recovery./x.htm", "/recovery//x.htm", "/user/../recovery/x.htm"}){
+    webuiFromSD = sdPages;
+    for(auto arg : {"plain", "download", "textpos"}){
+      int code = entry(uri, "", {{arg, *arg == 'd' ? "true" : "0"}});
+      TEST_ASSERT_TRUE_MESSAGE(code == 404 || code == 400, uri);
+      TEST_ASSERT_TRUE_MESSAGE(server.content.find("hostile") == std::string::npos, uri);
+    }
+  }
+  webuiFromSD = false;
+  // Neighbours keep working.
+  TEST_ASSERT_EQUAL_INT(200, entry("/recoverykit.htm"));
+  TEST_ASSERT_EQUAL_INT(200, entry("/logins/"));
+  // The page needs what /status needs. Everything else there needs the admin.
+  for(auto uri : {"/recovery", "/recovery/", "/Recovery/Index.htm"}) TEST_ASSERT_EQUAL_INT_MESSAGE(authUser, webLevel(uri, HTTP_GET), uri);
+  for(auto uri : {"/recovery/login", "/recovery/login/", "/login", "/login/", "/Login/index.htm", "/recovery/x.htm"})
+    TEST_ASSERT_EQUAL_INT_MESSAGE(authAdmin, webLevel(uri, HTTP_GET), uri);
 }
 
 // Follow /recovery/login to /login and on, decoding the query as the core does.
@@ -2094,12 +2122,17 @@ static void test_recovery_login(){
     TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget(to).c_str());
   TEST_ASSERT_EQUAL_UINT(128, loginTarget("/" + std::string(127, 'a')).size());
   TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget("/" + std::string(128, 'a')).c_str());
+  // As folders both lead through /login, whose login covers every route.
+  for(auto uri : {"/recovery/login/", "/recovery/login/index.htm", "/login/", "/Login/index.htm"}){
+    TEST_ASSERT_EQUAL_INT_MESSAGE(302, entry(uri, "", {{"to", "/themes/board/"}}), uri);
+    TEST_ASSERT_EQUAL_STRING("/login?to=/themes/board/", server.sentHeaders["Location"].c_str());
+  }
   // A viewer gets the challenge, with or without a card, in either case and
   // for every method. The page itself stays readable.
   hostAdminResult = false;
   adminH1 = new uint8_t[16]{};
   std::string failed;
-  for(bool card : {true, false}) for(auto uri : {"/recovery/login", "/Recovery/LOGIN", "/login", "/Login"})
+  for(bool card : {true, false}) for(auto uri : {"/recovery/login", "/Recovery/LOGIN", "/login", "/Login", "/login/", "/recovery/login/"})
   for(auto method : {HTTP_GET, HTTP_HEAD, HTTP_POST}){
     hasSD = card;
     request({{"to", "/themes/board/"}}); server._uri = uri; server._method = method; webGuard = WebGuard();
@@ -3968,6 +4001,7 @@ int main(int, char**){
   RUN_TEST(test_theme_head_does_not_set_cookie);
   RUN_TEST(test_theme_entry);
   RUN_TEST(test_recovery_from_flash);
+  RUN_TEST(test_recovery_names_are_reserved);
   RUN_TEST(test_recovery_login);
   RUN_TEST(test_theme_bookmark);
   RUN_TEST(test_tables_spare);
