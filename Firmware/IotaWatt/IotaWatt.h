@@ -34,7 +34,8 @@
 #include <EEPROM.h>
 #include <ESP8266WiFi.h>
 #include <WiFiClient.h>
-#include <ESP8266WebServer.h>
+#include "httpInput.h"
+#include <IotaWebCore.h>
 #include <ESPAsyncTCP.h>
 #include <asyncHTTPrequest.h>
 

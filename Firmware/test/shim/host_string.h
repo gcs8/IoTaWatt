@@ -9,6 +9,12 @@
 
 class String {
  public:
+  bool isEmpty() const { return _s.empty(); }
+  void clear(){ _s.clear(); }
+  void replace(const char* from, const char* to){
+    size_t i = 0;
+    while((i = _s.find(from,i)) != std::string::npos){ _s.replace(i,strlen(from),to); i += strlen(to); }
+  }
   String() {}
   bool reserve(size_t n) { _s.reserve(n); return true; }    // xbuf (the vendored uploader transport)
   String(const char* s) : _s(s ? s : "") {}
