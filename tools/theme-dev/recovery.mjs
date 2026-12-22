@@ -848,12 +848,20 @@ async function refused(browser, preview, theme) {
     for (const late of [false, true]) await open(browser, origin, async (page, {requests}) => {
       await page.locator('#messages').waitFor();
       assert.ok(await page.isVisible('#repairs') && await page.locator('#installed li').count() > 1);
+      assert.ok(await page.isHidden('#why'), 'the page still says the card is missing');
       await page.waitForLoadState('networkidle');
       for (const path of ['/list?dir=%2Fthemes', '/status?passwords']) assert.equal(requests.filter(r => r === 'GET ' + path).length, 1, path);
     }, {settle: page => late && page.route('**/api/v1/info', async route => {
       const reply = await route.fetch(), info = await reply.json();
       return route.fulfill({response: reply, json: {...info, theme: {...info.theme, reason: 'no_sd'}}});
     })});
+    // An action in the middle of Health's second read: it is read again after it.
+    let held;
+    await open(browser, origin, async page => {
+      while (!held) await page.waitForTimeout(20);
+      await page.click('#browse');
+      await page.locator('#health').filter({hasText: /-?\d+ dBm/}).waitFor({timeout: 10000});
+    }, {settle: page => page.route('**/status?wifi', route => held ? route.fulfill({json: {wifi: {RSSI: -61}}}) : void (held = route))});
     // And the other way round: the card is gone.
     await open(browser, origin, async (page, {requests}) => {
       await page.locator('#health').filter({hasText: 'Missing or not ready'}).waitFor();

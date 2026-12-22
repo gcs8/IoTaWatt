@@ -88,7 +88,7 @@ async function health() {
   const reply = await get('/status?stats'), s = reply.stats;
   mode = reply.update_mode;
   let radio;
-  if (s.sd_ok) try { radio = (await get('/status?wifi')).wifi; } catch { /* optional */ }
+  if (s.sd_ok) try { radio = (await get('/status?wifi')).wifi; } catch (error) { if (error.kind === 'cancelled') throw error; } // optional
   show(s, radio);
   if (typeof s.sd_ok === 'boolean') repairs(s.sd_ok);
 }
@@ -97,6 +97,7 @@ async function health() {
 function repairs(card) {
   const {hidden} = $('repairs');
   $('repairs').hidden = device.level !== 'admin' || !card;
+  if (card && device.theme.reason === 'no_sd') $('why').hidden = true; // it is ready now
   if ($('repairs').hidden) todo.length = 1;
   else if (hidden) todo.push(['Themes', async () => {
     await themes();
