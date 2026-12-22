@@ -1264,3 +1264,73 @@ static void test_rolling_remount_limit(){
     TEST_ASSERT_FALSE(hasSD);
   });
 }
+
+static void test_intermittent_bus(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk disk;
+    Reader r;
+    r.mount(disk);
+    integrations = new ScriptSet;
+    auto recover = [&](unsigned expected){
+      SdMedia::quiesce(SdMedia::Unresponsive);
+      for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_TRUE(hasSD);
+      TEST_ASSERT_EQUAL(expected,SdMedia::mhz);
+      TEST_ASSERT_EQUAL(expected * 1000000,SdSlice::speed);
+      advance(60000);
+    };
+    recover(25);
+    // An unanswered remount and eventual reinsertion are not bus evidence.
+    SdMedia::quiesce(SdMedia::Unresponsive);
+    r.absent = true;
+    SdRecovery::dispatch(nullptr);
+    SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_EQUAL(SdMedia::Backoff,SdMedia::stage);
+    r.absent = false;
+    advance(30000);
+    for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+    TEST_ASSERT_TRUE(hasSD);
+    recover(25);
+    recover(25);
+    recover(8);
+    recover(8);
+    TEST_ASSERT_EQUAL(8000000,r.attempts.back());
+    TEST_ASSERT_EQUAL(6,SdMedia::remounts);
+    Boot::begin(Boot::Software,"warp");
+    TEST_ASSERT_EQUAL(1,SdMedia::rateHint);
+    advance(3600000); // hourly slots and the last timeout have expired
+    recover(8);
+    recover(8);
+    recover(4);
+    recover(4);
+    recover(4);
+    recover(4); // the slowest rate: a full streak changes nothing
+  });
+}
+
+// A step needs three timeouts within 15 minutes, all from the same cause.
+static void test_rate_needs_a_streak(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk disk;
+    Reader r;
+    r.mount(disk);
+    integrations = new ScriptSet;
+    auto recover = [&](SdMedia::StopReason cause, uint32_t wait){
+      SdMedia::quiesce(cause);
+      for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_TRUE(hasSD);
+      TEST_ASSERT_EQUAL(25,SdMedia::mhz);
+      advance(wait);
+    };
+    for(int i=0; i<4; ++i) recover(SdMedia::Unresponsive,480000);
+    advance(3600000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::IOErrors,60000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::Unresponsive,60000);
+    TEST_ASSERT_EQUAL(0,SdMedia::rateHint);
+  });
+}

@@ -530,6 +530,8 @@ int main(int, char**){
   RUN_TEST(test_runtime_images);
   RUN_TEST(test_private_expiry);
   RUN_TEST(test_reset_transport);
+  RUN_TEST(test_intermittent_bus);
+  RUN_TEST(test_rate_needs_a_streak);
   RUN_TEST(test_rolling_remount_limit);
   RUN_TEST(test_io_threshold);
   RUN_TEST(test_stuck_and_slow);
