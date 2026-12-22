@@ -75,6 +75,28 @@ static void test_restricted_end_clears_global(){
   hostServices.pop_back(); delete sb;
 }
 
+// The setup page could save a blank key. PVOutput refuses it, the meter must not.
+static void test_blank_credentials(void){
+  const std::string cfg(CFG), key = "\"apikey\":\"0123456789abcdef0123456789abcdef01234567\",", system = "\"systemid\":\"12345\",";
+  auto swap = [&](const std::string& from, const char* to){ std::string s(cfg); s.replace(s.find(from), from.size(), to); return s; };
+  for(auto& bad : {swap(key,"\"apikey\":\"\","), swap(key,""), swap(system,"\"systemid\":\"\","), swap(system,"")}){
+    hostHttpLog.clear();
+    PVoutput = new PVoutput_uploader();
+    TEST_ASSERT_TRUE(PVoutput->config(bad.c_str()));
+    auto* sb = hostServices.back();
+    for(int i = 0; i < 5; ++i) hostHttpReplies.push_back({401, "Unauthorized 401: Invalid API Key"});
+    runSteps(sb, 20);
+    TEST_ASSERT_FALSE(hostHttpLog.empty());
+    auto& sent = hostHttpLog.front().headers;
+    TEST_ASSERT_TRUE(sent["X-Pvoutput-Apikey"].empty() != sent["X-Pvoutput-SystemId"].empty()); // only the blank one
+    PVoutput->end();
+    for(int i = 0; i < 200 && PVoutput; i++) runSteps(sb, 1);
+    TEST_ASSERT_NULL(PVoutput);
+    hostHttpReplies.clear();
+    delete sb;
+  }
+}
+
 // B55: end() while the server can't be reached (bad key, no internet) must still stop the service.
 static void test_end_while_server_unreachable(void){
   PVoutput = new PVoutput_uploader();
@@ -302,6 +324,7 @@ int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_end_unstarted_clears_global);
   RUN_TEST(test_end_running_clears_global);
+  RUN_TEST(test_blank_credentials);
   RUN_TEST(test_end_while_server_unreachable);
   RUN_TEST(test_readd_before_stop_keeps_running);
   RUN_TEST(test_start_after_stopped_at_boot);

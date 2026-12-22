@@ -664,8 +664,8 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     if(HTTPSproxy){
         request->setReqHeader(F("X-proxypass"), F("HTTPS://pvoutput.org"));
     }
-    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey);
-    request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID);
+    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey ? _apiKey : "");      // blank is saved as NULL
+    request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID ? _systemID : "");
     request->setReqHeader(FPSTR(reqHeaderRate), F("1"));
     if(_POSTrequest->contentType){
         request->setReqHeader(FPSTR(reqHeaderContentType), _POSTrequest->contentType);

@@ -346,6 +346,17 @@ static void test_name_kept_while_passwords_set(void){
   TEST_ASSERT_EQUAL_STRING("house", deviceName);
 }
 
+// A blank or unusable name must never leave deviceName NULL: Wi-Fi reads it on
+// every boot, so the meter couldn't start until its card was edited.
+static void test_blank_name_is_ignored(void){
+  for(const char* name : {"\"\"", "{}", "[]", "null"}){
+    putFile("/config.txt", std::string("{\"device\":{\"name\":") + name + "}}");
+    TEST_ASSERT_TRUE_MESSAGE(activate(Legacy, false, false), name);
+    TEST_ASSERT_NOT_NULL_MESSAGE(deviceName, name);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("IotaWatt", deviceName, name);
+  }
+}
+
 static void test_channels_is_the_board_count(void){
   for(const char* ch : {"\"channels\":7,", "\"channels\":\"15\",", "\"channels\":99,", ""}){
     for(auto& u : hostUploaders) delete u.second;
@@ -858,6 +869,7 @@ int main(int, char**){
   RUN_TEST(test_tables_array_longer_than_100_chars);
   RUN_TEST(test_tables_hostile);
   RUN_TEST(test_name_kept_while_passwords_set);
+  RUN_TEST(test_blank_name_is_ignored);
   RUN_TEST(test_channels_is_the_board_count);
   RUN_TEST(test_shorter_inputs_reset_the_rest);
   RUN_TEST(test_reload_does_not_leak);
