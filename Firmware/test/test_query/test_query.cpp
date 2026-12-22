@@ -290,6 +290,17 @@ static void test_group_and_month_parsing(void){
   TEST_ASSERT_EQUAL_UINT32_MESSAGE((uint32_t)timegm(&want), d[0][0].as<uint32_t>(), "begin=2026-11 isn't 1 Nov 2026");
 }
 
+// A dot at the end of a column is an empty method: skip it, like one in the middle.
+static void test_empty_methods(void){
+  auto run = [](const char* select){
+    return query({{"select", select}, {"begin", U(T0)}, {"end", U(T0 + 3600)}, {"group", "1h"}, {"format", "json"}});
+  };
+  for(const char* columns : {"[Main.watts.]", "[Main.watts..]", "[Main..watts]", "[Main.]", "[Main..]"})
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(run("[Main.watts]").c_str(), run(columns).c_str(), columns);
+  TEST_ASSERT_EQUAL_STRING(run("[time.utc.unix,Main.wh.d3,Total]").c_str(), run("[time.utc.unix.,Main.wh.d3.,Total.]").c_str());
+  query({{"select", "[Main.furlongs.]"}, {"begin", U(T0)}, {"end", U(T0 + 3600)}, {"group", "1h"}}, false);
+}
+
 // S33: the number of select= columns is bounded (each is an allocation, and freeing the list recursed
 // once per column on the 4 KB stack): 400 columns are refused, 64 still work.
 static void test_column_count_bounded(void){
@@ -429,6 +440,7 @@ int main(int, char**){
   delete outputs; outputs = new ScriptSet(od.as<JsonArray>());
   buildLog();
   UNITY_BEGIN();
+  RUN_TEST(test_empty_methods);
   RUN_TEST(test_hole_and_bad_measurements);
   RUN_TEST(test_hourly_json_with_header);
   RUN_TEST(test_units_and_decimals);
