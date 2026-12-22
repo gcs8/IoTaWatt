@@ -16,12 +16,12 @@ bool configOutputs(const char*);
 bool exportLogConfig(const char *configObj);
 bool configIntegrators(const char *);
 
-        // B125: a phase correction (degrees) the sampling code can use: finite and within +-90. Bigger ones
-        // shifted the sample index outside the sample buffer; NaN stayed in the data log's sums.
+// Sensor calibration is limited to a quarter turn. Derived voltage references
+// can span a full turn: phaseAccumulate wraps the start index modulo samples.
 static bool finiteValue(float x){ return x == x && (x - x) == 0; }     // not NaN (x != x) and not inf (inf - inf is NaN)
 
-static float configPhase(float phase, int channel){
-  if(finiteValue(phase) && phase >= -90 && phase <= 90) return phase;
+static float configPhase(float phase, int channel, float limit){
+  if(finiteValue(phase) && phase >= -limit && phase <= limit) return phase;
   log("Config input %d: phase correction not valid, using 0.", channel);
   return 0;
 }
@@ -567,8 +567,8 @@ bool configInputs(const char* JsonStr){
       if(inputChannel[i]->_turns && inputChannel[i]->_burden){
         inputChannel[i]->_calibration = inputChannel[i]->_turns / inputChannel[i]->_burden;
       }
-      inputChannel[i]->_phase = configPhase(jFloat(input[F("phase")]), i);
-      inputChannel[i]->_vphase = configPhase(jFloat(input[F("vphase")]), i);
+      inputChannel[i]->_phase = configPhase(jFloat(input[F("phase")]), i, 90);
+      inputChannel[i]->_vphase = configPhase(jFloat(input[F("vphase")]), i, 360);
       inputChannel[i]->_vchannel = ( ! input[F("vref")].isNull()) ? jInt<int>(input[F("vref")]) : 0;
       inputChannel[i]->active(true);
       String type = jStr(input[F("type")]);
