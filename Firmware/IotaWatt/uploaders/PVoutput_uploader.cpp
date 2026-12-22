@@ -664,8 +664,8 @@ uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     if(HTTPSproxy){
         request->setReqHeader(F("X-proxypass"), F("HTTPS://pvoutput.org"));
     }
-    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey ? _apiKey : "");      // NULL if just cleared
-    request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID ? _systemID : "");
+    request->setReqHeader(FPSTR(reqHeaderApikey), _apiKey);
+    request->setReqHeader(FPSTR(reqHeaderSystemId), _systemID);
     request->setReqHeader(FPSTR(reqHeaderRate), F("1"));
     if(_POSTrequest->contentType){
         request->setReqHeader(FPSTR(reqHeaderContentType), _POSTrequest->contentType);
@@ -839,6 +839,13 @@ bool PVoutput_uploader::config(const char* configObj){
     if(config[F("type")].as<String>() != F("pvoutput")){
         return false;
     }
+    // Without both, a request would pass NULL to strlen(). Remove the service,
+    // as if it weren't configured, and keep what a running one still uses.
+    if( ! *jStr(config[F("apikey")]).c_str() || ! *jStr(config[F("systemid")]).c_str()){
+        log("PVoutput: API key or system ID missing, not used.");
+        end();                              // may delete this
+        return false;
+    }
     _end = false;                           // configured again before a pending end() took effect
     trace(T_PVoutput,201);
     if(_revision == jInt<int32_t>(config[F("revision")]) && _integrationsGeneration == integrationsGeneration){
@@ -857,13 +864,6 @@ bool PVoutput_uploader::config(const char* configObj){
     _apiKey = charstar(jStr(config[F("apikey")]));
     delete[] _systemID;
     _systemID = charstar(jStr(config[F("systemid")]));
-    if( ! _apiKey || ! _systemID){          // idle until the settings are corrected: a new revision
-        _stop = true;
-        _restart = false;
-        delete[] _statusMessage;
-        _statusMessage = charstar(F("API key or system ID missing"));
-        log("%s: %s", _id, _statusMessage);
-    }
     trace(T_PVoutput,203);
     delete _outputs;
     JsonVariant var = config[F("outputs")];

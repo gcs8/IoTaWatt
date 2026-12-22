@@ -75,58 +75,57 @@ static void test_restricted_end_clears_global(){
   hostServices.pop_back(); delete sb;
 }
 
-// The setup page could save a blank key. Without a key or system ID nothing is
-// sent and one line is logged, until the settings are corrected.
+// The setup page could save a blank key. Without a key or system ID PVOutput is
+// removed, as if it weren't configured, whatever it was doing at that moment.
 static void test_blank_credentials(void){
   const std::string cfg(CFG), key = "\"apikey\":\"0123456789abcdef0123456789abcdef01234567\",", system = "\"systemid\":\"12345\",";
-  auto swap = [&](const std::string& from, const char* to, const char* revision){
-    std::string s(cfg); s.replace(s.find(from), from.size(), to); s.replace(s.find("\"revision\":1"), 12, revision); return s;
+  auto swap = [&](const std::string& from, const char* to){
+    std::string s(cfg); s.replace(s.find(from), from.size(), to); s.replace(s.find("\"revision\":1"), 12, "\"revision\":2"); return s;
   };
-  auto replies = []{
-    hostHttpReplies.clear();
+  auto start = [&]{
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 2 * 3600;
     hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
     hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
     for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
-  };
-  auto said = []{ int n = 0; for(auto& l : hostLog) n += l.find("API key or system ID missing") != std::string::npos; return n; };
-  struct { const std::string& from; const char* to; } blanks[] = {
-    {key,"\"apikey\":\"\","}, {key,""}, {key,"\"apikey\":\"\\u0000\","}, {system,"\"systemid\":\"\","}, {system,""}};
-  for(auto& b : blanks){
-    hostHttpLog.clear(); hostLog.clear(); hostUTC = T0 + 2 * 3600; replies();
     PVoutput = new PVoutput_uploader();
-    TEST_ASSERT_TRUE(PVoutput->config(swap(b.from, b.to, "\"revision\":1").c_str()));
-    auto* sb = hostServices.back();
-    runSteps(sb, 300);
-    TEST_ASSERT_TRUE(hostHttpLog.empty());
-    TEST_ASSERT_EQUAL(1, said());
-    JsonDocument doc;
-    JsonObject status = doc.to<JsonObject>();
-    PVoutput->getStatusJson(status);
-    TEST_ASSERT_EQUAL_STRING("stopped", status["status"].as<const char*>());
-    TEST_ASSERT_EQUAL_STRING("API key or system ID missing", status["message"].as<const char*>());
-    TEST_ASSERT_TRUE(PVoutput->config(swap(key, key.c_str(), "\"revision\":2").c_str())); // corrected
-    runSteps(sb, 60);
-    TEST_ASSERT_GREATER_THAN(1, hostHttpLog.size());
-    // Cleared while running, with a request about to go out and with "reload" set.
-    for(int step = 0; step < 6; ++step){
-      hostUTC = T0 + 2 * 3600; replies();
-      auto revision = [&](int n){ return "\"revision\":" + std::to_string(100+2*step+n); };
-      TEST_ASSERT_TRUE(PVoutput->config(swap(key, key.c_str(), revision(0).c_str()).c_str()));
-      runSteps(sb, 20 + step);
-      std::string cleared = swap(b.from, b.to, revision(1).c_str());
-      cleared.replace(cleared.find("\"reload\":false"), 14, "\"reload\":true");
-      TEST_ASSERT_TRUE(PVoutput->config(cleared.c_str()));
-      runSteps(sb, 20);
-      auto sent = hostHttpLog.size();
-      runSteps(sb, 200);
-      TEST_ASSERT_EQUAL(sent, hostHttpLog.size());
-    }
-    PVoutput->end();
-    for(int i = 0; i < 200 && PVoutput; i++) runSteps(sb, 1);
+    TEST_ASSERT_TRUE(PVoutput->config(CFG));
+    return hostServices.back();
+  };
+  const int live = hostHttpLive;
+  size_t most = 0;
+  bool waiting = false;
+  for(auto& blank : {swap(key,"\"apikey\":\"\","), swap(key,""), swap(key,"\"apikey\":\"\\u0000\","), swap(system,"\"systemid\":\"\","), swap(system,"")}){
+    const auto services = hostServices.size();
+    PVoutput = new PVoutput_uploader();
+    TEST_ASSERT_FALSE(PVoutput->config(blank.c_str()));
     TEST_ASSERT_NULL(PVoutput);
-    hostHttpReplies.clear();
-    delete sb;
+    TEST_ASSERT_EQUAL(services, hostServices.size());
+    // One step further each time, so also with a request queued and one waiting.
+    for(int step = 0; step < 40; ++step) for(bool corrected : {false,true}){
+      auto* sb = start();
+      runSteps(sb, step);
+      waiting |= hostHttpHeld > 0;
+      auto sent = hostHttpLog.size();
+      most = std::max(most, sent);
+      TEST_ASSERT_FALSE(PVoutput->config(blank.c_str()));
+      if(corrected){ // the service runs again: it carries on
+        TEST_ASSERT_TRUE(PVoutput->config(CFG));
+        runSteps(sb, 60);
+        TEST_ASSERT_NOT_NULL(PVoutput);
+        TEST_ASSERT_GREATER_THAN(2, hostHttpLog.size());
+        PVoutput->end();
+        sent = hostHttpLog.size();
+      }
+      TEST_ASSERT_EQUAL_UINT32(0, sb->service(sb));
+      TEST_ASSERT_NULL(PVoutput);
+      TEST_ASSERT_EQUAL(sent, hostHttpLog.size());
+      TEST_ASSERT_EQUAL(live, hostHttpLive);
+      TEST_ASSERT_EQUAL(0, hostHttpHeld);
+      hostServices.pop_back(); delete sb;
+    }
   }
+  TEST_ASSERT_TRUE(waiting);
+  TEST_ASSERT_GREATER_THAN(2, most); // getsystem, getstatus and an upload
 }
 
 // B55: end() while the server can't be reached (bad key, no internet) must still stop the service.
