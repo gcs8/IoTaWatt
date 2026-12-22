@@ -442,6 +442,11 @@ static void test_previous_boot_stats(){
   auto first = lastJson();
   TEST_ASSERT_TRUE(first["stats"]["log_pending"] == true);
   TEST_ASSERT_TRUE(first["stats"]["log_age_s"].isNull());
+  TEST_ASSERT_FALSE(first["stats"].as<JsonObject>()["history_damaged"].is<uint32_t>());
+  IotaLog::damagedHistory = 1797037275;
+  request({{"stats", ""}}); handleStatus();
+  IotaLog::damagedHistory = 0;
+  TEST_ASSERT_TRUE(lastJson()["stats"]["history_damaged"] == 1797037275);
   Boot::restart(Boot::Admin);
   Boot::begin(Boot::Software, "test");
   hostMillis = 12000; ESP.freeHeap = 23456;

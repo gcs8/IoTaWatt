@@ -112,7 +112,7 @@ class IotaLog
     delete[] _cacheSerial;
   }
 	      
-    enum OpenPolicy { Repair, PreserveBaseline, RequireTail };
+    enum OpenPolicy { Repair, PreserveBaseline, RequireTail, SetAside };
     int begin(const char* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
     int begin(const __FlashStringHelper* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
     int write (IotaLogRecord* /* pointer to record to be written*/);
@@ -155,7 +155,10 @@ class IotaLog
     static bool retireCurrent();
     void upstreamUpgrade(){ _upstream = true; }
     static bool quarantine(const char* path, const char* backup);
-    static bool saveDamaged(const char* path, bool operatorReset = false);
+    enum SaveReason : uint8_t { Damaged, OperatorReset, TotalsRestart };
+    static bool saveDamaged(const char* path, SaveReason reason = Damaged);
+    // Time in the name of the newest History set aside on this card, or 0.
+    static inline uint32_t damagedHistory;
     // Also cover integrations and readers in degraded/recovery states.
     static bool ownsSector(uint32_t sector, const IotaLog* except){
       for(auto p = _logs; p; p = p->_next){

@@ -329,7 +329,7 @@ integrator::ResetResult integrator::resetLog(){
     _state = initialize_s;
     if(_synchronized) NewService(integrator_dispatch, T_integrator, this);
     _synchronized = false;
-    if(!closed || !IotaLog::saveDamaged(path.c_str(), true)){
+    if(!closed || !IotaLog::saveDamaged(path.c_str(), IotaLog::OperatorReset)){
         if(!closed) log("%s: integration reset failed: could not close log", _name);
         else log("%s: integration reset failed: backup rename failed", _name);
         ioFailed(false, true); // Keep backoff without a second message at the threshold.

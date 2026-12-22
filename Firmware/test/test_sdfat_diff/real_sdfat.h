@@ -30,6 +30,7 @@ class Card {
   // Device
   std::vector<Op> trace;
   bool readOnly = false;
+  uint32_t badFrom = 0, badCount = 0;            // sectors that fail every read
   uint32_t rejectFrom = 0;
   bool ignoreWrites = false;
   // Optional T3b backing. File descriptors live across simulated reboots.
