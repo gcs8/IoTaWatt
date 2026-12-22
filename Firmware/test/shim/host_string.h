@@ -7,6 +7,19 @@
 #include <cstdio>
 #include <cctype>
 
+// The device's newlib returns NULL for an empty last piece ("a." gives "a",
+// then NULL). glibc returns "" there, which hid a NULL read in /query.
+inline char* deviceStrsep(char** source, const char* delimiters){
+  char* start = *source;
+  if(!start) return nullptr;
+  if(!*start) return *source = nullptr;
+  char* end = start + strcspn(start, delimiters);
+  *source = *end ? end + 1 : nullptr;
+  *end = 0;
+  return start;
+}
+#define strsep deviceStrsep
+
 class String {
  public:
   bool isEmpty() const { return _s.empty(); }
