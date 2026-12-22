@@ -396,6 +396,22 @@ static void test_influx2_reply_without_ram_retries(){
   TEST_ASSERT_FALSE(hostResponseNoRAM);
   TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
   TEST_ASSERT_NULL(u._request); // don't hold the reply that didn't fit through the wait
+  // A long query is split. Restarting the scan drops an earlier part's cursor,
+  // whether a later part got an HTTP error or was never sent.
+  u._lastSent = T0 + 3600;
+  hostUTC += 60;
+  hostHttpReplies.push_back({500, "busy"});
+  runUntil(sb, 3, 20);
+  TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
+  TEST_ASSERT_EQUAL_UINT32(0, u._lastSent);
+  u._lastSent = T0 + 3600;
+  hostUTC += 120;
+  for(int i = 0; i < 20 && !u._POSTrequest; ++i) sb->service(sb);
+  TEST_ASSERT_NOT_NULL(u._POSTrequest);
+  u.reqData.flush(); // a failed send() consumed the body
+  u.transportRetry();
+  TEST_ASSERT_EQUAL(Uploader::query_s, u._state);
+  TEST_ASSERT_EQUAL_UINT32(0, u._lastSent);
 }
 
 static void test_influx2_cursor_retries(){

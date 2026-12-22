@@ -140,6 +140,7 @@ uint32_t influxDB2_uploader::handle_checkQuery_s(){
         _statusMessage = charstar(F("Last sent query failed. HTTPcode "), String(_request->responseHTTPcode()).c_str());
         _script = nullptr;
         _lookbackHours = 0;
+        _lastSent = 0; // from an earlier part of this scan
         delete _request;
         _request = nullptr;
         delay(backoff(60), query_s);
@@ -182,7 +183,7 @@ uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
 
 uint32_t influxDB2_uploader::transportRetry(){
     auto wait = influxBase::transportRetry();
-    if(_state == query_s){ _script = nullptr; _lookbackHours = 0; }
+    if(_state == query_s){ _script = nullptr; _lookbackHours = 0; _lastSent = 0; }
     return wait;
 }
 
