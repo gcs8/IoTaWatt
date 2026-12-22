@@ -18,10 +18,14 @@ const webuiFile* webuiFind(const char* path){
 }
 
         // Embedded unless the SD override is on and the SD has the file (and the request didn't ask
-        // for the embedded copy).
+        // for the embedded copy). tables.txt always prefers the card: setConfig() reads the phase
+        // curves there, so the models a setup page offers must be the ones the meter applies.
+        // Recovery and its client library never get here: Theme::dispatch() answers for them.
 
 bool webuiUseEmbedded(const char* path, bool sdFileExists, bool forceEmbedded){
-  if( ! webuiFind(path)) return false;
+  const webuiFile* file = webuiFind(path);
+  if( ! file) return false;
+  if(file == webuiFiles + WEBUI_TABLES) return ! sdFileExists;
   return forceEmbedded || ! webuiFromSD || ! sdFileExists;
 }
 
@@ -30,6 +34,10 @@ bool webuiServe(const char* path, const char* dataType){
   if( ! file) return false;
   webuiFile entry;
   memcpy_P(&entry, file, sizeof entry);
+  if(file == webuiFiles + WEBUI_RECOVERY){
+    server.sendHeader(F("Content-Security-Policy"), F(WEBUI_RECOVERY_CSP));
+    server.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+  }
   server.sendHeader(F("Content-Encoding"), F("gzip"));
   server.sendHeader(F("Vary"), F("Accept-Encoding"));
   server.sendHeader(F("Cache-Control"), F("no-cache"));

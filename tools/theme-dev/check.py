@@ -13,6 +13,8 @@ import subprocess
 
 sys.dont_write_bytecode = True
 from scan_private import ROOT, inflate, scan
+sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
+import recovery_page
 
 THEMES = ROOT / 'themes'
 SCHEMA = json.loads((THEMES / 'theme.schema.json').read_bytes())
@@ -261,9 +263,12 @@ def main():
         for p in recovery.rglob('*'):
             if p.is_file():
                 lint(p.name, p.read_bytes(), True)
-        for name, limit in [('index.htm', 16), ('steadfast-api.v1.js', 4)]:
-            require(len(gzip.compress((recovery / name).read_bytes(), mtime=0)) <= limit * 1024,
-                    'C3: embedded asset too large')
+        # As embedded: one document, not its sources.
+        for name, data, limit in [('recovery', recovery_page.page()[0], 16),
+                                  (recovery_page.LIBRARY, recovery_page.library(), 4)]:
+            size = len(gzip.compress(data, mtime=0))
+            print(f'{name}: raw {len(data)}, gzip {size} of {limit * 1024}')
+            require(size <= limit * 1024, 'C3: embedded asset too large')
     print('C1/C3/C4 passed')
 
 

@@ -114,7 +114,7 @@ function route() {
   const title = Object.prototype.hasOwnProperty.call(titles, path) ? titles[path] : 'Page unavailable';
   page.replaceChildren(el('h2', title, input ? ' · ' + input.name : ''),
     el('p', 'This Board preview is read-only. ', title, ' is not included yet.'),
-    link('Open the built-in UI', '/?ui=embedded'), ' · ', link('Return to Board', '#/'));
+    link('Open the built-in UI', '/?ui=classic'), ' · ', link('Return to Board', '#/'));
 }
 // The uploader document is relatively expensive. Only read it on demand.
 const check = $('#uploads button');

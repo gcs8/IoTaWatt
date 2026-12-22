@@ -202,8 +202,31 @@ Broken SD web UI override
 
 The web pages are built into firmware flash. If **Use web UI files from SD
 card** is enabled under **Setup -> Device** and a file on the card is broken or
-stale, open ``http://<device>/?ui=embedded`` to load the built-in pages, then
-turn the SD override off.
+stale, open ``http://<device>/recovery`` and click **Stop using web pages from
+the SD card**.
+
+Recovery page
+^^^^^^^^^^^^^
+
+``http://<device>/recovery`` is built into the firmware and uses nothing from
+the SD card, so it opens with a broken theme, a broken configuration, no card
+or in safe mode. Use it to pick, install or delete a theme, edit or restore
+``config.txt``, manage files, restart, leave safe mode or install firmware.
+Saving the configuration first copies the old one to ``/backup`` on the card
+and keeps the five newest copies. These files can hold upload passwords, so
+only an admin can read them.
+
+If the device is short of memory, Health shows one line that says so. Restart
+still works. It doesn't wait for the other readings. If something is still
+running, the page names it and asks before Restart stops it.
+
+After a firmware upload the page waits for the device to restart, even if the
+connection drops once the whole image was sent. If the device answers without
+having restarted, the page says so.
+
+The page never asks for a password. Your browser does. Set device passwords
+and Wi-Fi details in the built-in UI at ``http://<device>/?ui=classic``. Without
+a card, Recovery shows health only.
 
 HTTP 503 ("Busy, try again shortly")
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

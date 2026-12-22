@@ -44,7 +44,7 @@ accuracy or firmware compatibility. The native contract test owns response shape
   200 with zero bytes and their SHA. Even series discovery returns 503.
 - `no-sd`: cold boot without channels or scripts, not a hot removal. RAM
   status always includes stats, omits wifi and has empty inputs/outputs.
-  SD-dependent data routes return 503. Recovery remains a preview.
+  SD-dependent data routes return 503. Recovery shows health only.
 - `peers`: example cards for five states. `big`: 15 inputs, 64 outputs, 16 KiB.
 - `single`, `three-wye`, `three-direct`: **synthetic** wiring examples.
   Select delta in Setup to compare it with wye.

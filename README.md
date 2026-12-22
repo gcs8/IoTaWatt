@@ -177,7 +177,8 @@ Detailed procedures are in [Docs/troubleshooting.rst](Docs/troubleshooting.rst) 
 
   A damaged or missing SD pair falls back to flash. If both sources fail, or you forgot the password, use `auth clear` to erase the flash copy and clear the marker. Recovery requires physical access. Power off, back up the SD card, delete `/iotawatt/auth.a`, `/iotawatt/auth.b`, and (unless you want to re-import it) `/iotawatt/auth.txt`, reinsert the card, connect USB at 115200 baud, power up, and send the exact line `auth clear` followed by Enter. The unit prints `auth marker cleared` and opens so you can set a new password immediately. `auth clear` refuses to clear the marker if a slot is valid or the mounted card cannot be checked for credentials.
 - **Locked update trust.** If `/status` reports `update_mode: locked`, power off, back up the SD card, and either restore `/iotawatt/trust.a` and `/iotawatt/trust.b` together from a trusted backup or remove both to reset to `signed` mode. Leave auth and config slots untouched.
-- **Broken SD web UI override.** Open `http://<device>/?ui=embedded` to load the built-in pages, then turn off **Use web UI files from SD card** under **Setup -> Device**.
+- **Broken SD web UI override.** Open `http://<device>/recovery` and click **Stop using web pages from the SD card**.
+- **Broken theme or configuration.** `http://<device>/recovery` is served from flash and uses nothing from the card. See [Docs/troubleshooting.rst](Docs/troubleshooting.rst).
 - **Diagnostic LED codes.** Steady dull green means connected with a running RTC. Steady dull red means Wi-Fi is disconnected or the RTC is not running. Pulsing red over green means the setup hotspot is open. Red-only flash sequences (counted between pauses) indicate errors:
   - 1 red flash. Missing configuration file.
   - 2 red flashes. SD card initialization failed.
