@@ -634,6 +634,17 @@ static void test_theme_cookie(){
     TEST_ASSERT_EQUAL(over ? 400 : 200,status(line+pad+theme+"\r\n"));
   }
 
+  // Nothing after the theme is kept, not even the start of the next cookie.
+  {
+    server.reset();
+    std::string none;
+    Client c{&server.client(),&none};
+    server.client().received = "GET / HTTP/1.1\r\nCookie: "+pick+"; token=abcdef\r\n\r\n";
+    TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+    TEST_ASSERT_EQUAL(16+8+pick.size()+2+2,HttpInput::head.used);
+    HttpInput::head.reset();
+  }
+
   // For any cookies, cookieId() finds the same in what is kept as in the whole line.
   srand(155);
   const std::vector<std::string> parts{"sf_theme=board","; sf_theme=a1-b","sf_theme=","sf_theme","sf_","board","a1-b","B","=",";","; "," ","\t","x","c=2","0123456789"};

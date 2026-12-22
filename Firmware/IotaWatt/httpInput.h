@@ -64,6 +64,7 @@ struct Head {
     const char* name = PSTR("sf_theme=");
     if(match == Done) return 0;
     if(match == Value){
+      if(c == ';'){ match = Done; return 0; }
       if(used-line == 8+9+sizeof Theme::device-1) match = Done;
       return put(c);
     }

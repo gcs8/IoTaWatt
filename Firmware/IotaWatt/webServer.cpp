@@ -1364,6 +1364,7 @@ public:
   void takeHead(){
     do headCode = HttpInput::head.readLine(text) ? header() : 503;
     while(!headCode && text.length());
+    text = String(); // a refusal can leave a 9 KB line behind
   }
   bool poll(){
     auto& client = server.client();
