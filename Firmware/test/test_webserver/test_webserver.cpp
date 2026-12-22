@@ -2521,8 +2521,15 @@ static std::string editHeaders(size_t size){
 }
 static auto startEdit(const std::string& wire){
   request({}); server._uri = "/edit"; server._method = HTTP_POST;
-  auto& c = server.client(); c.idleMs = 1; c.received = wire;
-  return webRequestHook("POST", "/edit", &c, nullptr);
+  auto& c = server.client(); c.idleMs = 1; c.received = "POST /edit HTTP/1.1\r\n" + wire;
+  // The core's part (test_ha_contract runs the real one): collect the head,
+  // read the request line, run the hook, then drop whatever the hook left.
+  String line;
+  TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+  TEST_ASSERT_TRUE(HttpInput::head.readLine(line));
+  auto result = webRequestHook("POST", "/edit", &c, nullptr);
+  HttpInput::head.reset();
+  return result;
 }
 static void finishEdit(){
   unsigned visits = 0;
@@ -2539,7 +2546,7 @@ static void busyEdit(const std::string& wire){
   c.span = 1460;
   bingoTime = micros()+1500;
   TEST_ASSERT_TRUE(webPollEdit());
-  TEST_ASSERT_EQUAL(wire.size(),c.received.size());
+  TEST_ASSERT_EQUAL(wire.size()-wire.find("\r\n\r\n")-4,c.received.size());
   auto savedHz = frequency;
   frequency = 50;
   unsigned visits = 0, services = 0, dispatches = server.dispatches;
@@ -2610,33 +2617,41 @@ static void test_edit_boundary_auth(){
   TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
 }
 
-static void test_edit_header_deadline(){
+// The wait for the head counts toward the ten seconds, and the hand-over
+// does not start them again.
+static void test_edit_one_clock(){
   SD.reset(); webGuard = {};
-  hostMillis = UINT32_MAX-250;
-  auto start = millis();
-  startEdit("Content-Length: 1\r\n");
-  server.client().idleMs = 0; // drive this clock explicitly, even on an empty peek
-  TEST_ASSERT_LESS_THAN_UINT32(500, millis()-start);
-  webPollEdit();
-  hostMillis = uint64_t(start)+499;
-  server.client().received = "X-Hint: a\r\n";
-  webPollEdit();
-  TEST_ASSERT_TRUE(server.responses.empty());
-  ++hostMillis;
-  server.client().received = "\r\n";
+  const std::string body = editHead + "ok\r\n--b--\r\n";
+  for(uint32_t late : {0u,1u}){
+    request({}); server._uri = "/edit"; server._method = HTTP_POST;
+    auto& c = server.client();
+    hostMillis = UINT32_MAX-1000;
+    c.received = "POST /edit HTTP/1.1\r\n";
+    TEST_ASSERT_EQUAL(0,HttpInput::head.poll(c));
+    hostMillis += 1900;
+    c.received = editHeaders(body.size());
+    TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+    String line;
+    TEST_ASSERT_TRUE(HttpInput::head.readLine(line));
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED,webRequestHook("POST","/edit",&c,nullptr));
+    TEST_ASSERT_NULL(HttpInput::head.bytes);
+    hostMillis += 9699-1900-1+late;
+    c.received = body.substr(0,body.size()-1);
+    TEST_ASSERT_TRUE(webPollEdit());
+    c.received = body.substr(body.size()-1);
+    ++hostMillis;
+    finishEdit();
+    TEST_ASSERT_EQUAL(late ? 503 : 200,server.responses.at(0).code);
+    TEST_ASSERT_EQUAL(!late,SD.exists("/keep.txt"));
+    SD.reset();
+  }
+  // No head, no upload. The core never calls the hook like this.
+  request({});
+  HttpInput::head.start = millis();
+  webRequestHook("POST","/edit",&server.client(),nullptr);
   finishEdit();
   TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
-  TEST_ASSERT_EQUAL_UINT32(500,millis()-start);
-  TEST_ASSERT_TRUE(server.responses.at(0).body.find("header") != std::string::npos);
-  TEST_ASSERT_TRUE(server.responses.at(0).body.find("/xfer/") == std::string::npos);
-
-  const std::string body = editHead + "ok\r\n--b--\r\n";
-  startEdit(editHeaders(body.size()));
-  while(!server.client().received.empty()) TEST_ASSERT_TRUE(webPollEdit());
-  hostMillis += 600; // the short budget does not apply to multipart headers
-  server.client().received = body;
-  finishEdit();
-  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.responses.at(0).body == "Upload unavailable\r\n");
 }
 
 static void test_edit_cancel_before_publish(){
@@ -2676,13 +2691,13 @@ static void test_edit_fragmented_config(){
   std::string body = editHead;
   body.replace(body.find("/keep.txt"),9,IOTA_CONFIG_NEW_PATH);
   body += "{\"new\":1}" + std::string(2100,' ') + "\r\n--b--";
-  const std::string wire = "X-configSHA256: " + std::string(base64encode(configSHA256,32).c_str()) +
-                           "\r\n" + editHeaders(body.size()) + body;
+  const std::string head = "X-configSHA256: " + std::string(base64encode(configSHA256,32).c_str()) +
+                           "\r\n" + editHeaders(body.size());
   for(bool cancel : {true,false}){
-    startEdit("");
+    startEdit(head);
     auto& c = server.client();
     TEST_ASSERT_FALSE(c.stopped);
-    for(char ch : wire){
+    for(char ch : body){
       c.received += ch;
       TEST_ASSERT_TRUE(webPollEdit());
     }
@@ -3756,7 +3771,7 @@ int main(int, char**){
   RUN_TEST(test_edit_empty_poll);
   RUN_TEST(test_edit_busy_headers);
   RUN_TEST(test_edit_boundary_auth);
-  RUN_TEST(test_edit_header_deadline);
+  RUN_TEST(test_edit_one_clock);
   RUN_TEST(test_edit_fragmented_config);
   RUN_TEST(test_edit_flash_stage);
   RUN_TEST(test_edit_request_budget);

@@ -18,6 +18,11 @@
 #include "CSVquery.cpp"
 #include "webGuard.cpp"
 #include "auth.cpp"
+static bool headNoRAM;
+static void* headRealloc(void* p, size_t n){ return headNoRAM ? nullptr : realloc(p,n); }
+#define realloc headRealloc
+#include "httpInput.h"
+#undef realloc
 #include "webServer.cpp"
 #include "messageFile.h"
 #include "webui.cpp"
@@ -271,6 +276,10 @@ static void test_metrics_token(){
   ESP.randomFill = nullptr;
 }
 
+#ifdef IOTA_CORE_TEST
+#include "httpCore.h"
+#endif
+
 int main(){
   setenv("TZ", "UTC", 1);
   tzset();
@@ -283,6 +292,20 @@ int main(){
   if(capture.is_open()) capture.close();
   RUN_TEST(test_pressure_status_login);
   RUN_TEST(test_capped_status_budget);
+#ifdef IOTA_CORE_TEST
+  RUN_TEST(test_split_poll);
+  RUN_TEST(test_absolute_header_wait);
+  RUN_TEST(test_head_memory);
+  RUN_TEST(test_body_deadline);
+  RUN_TEST(test_head_grammar);
+  RUN_TEST(test_form_framing);
+  RUN_TEST(test_argument_budget);
+  RUN_TEST(test_core_uploads);
+  RUN_TEST(test_edit_handover);
+  RUN_TEST(test_edit_cancelled_at_handover);
+  RUN_TEST(test_theme_cookie);
+  RUN_TEST(test_other_headers);
+#endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();
 }

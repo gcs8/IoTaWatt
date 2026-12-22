@@ -42,18 +42,16 @@ file** and **New folder** create entries in the current folder.
 
 ``POST /edit`` accepts one named multipart file with a Content-Length and a
 boundary of at most 70 characters. The file limit is 1 MiB (16 KiB for
-configuration). Send the HTTP headers promptly: after the request line,
-the meter allows 500 ms for all headers together. That time counts toward
-the 10-second upload budget, including a 300 ms reserve for the reply and
-close. Oversized uploads return 413. A timeout returns 503 if the connection
-still works.
+configuration). The request line and headers must arrive within 2 seconds of
+the first byte, as for any request (see :doc:`api`), or the connection closes
+without a reply. That time counts toward the 10-second upload budget, which
+includes a 300 ms reserve for the reply and close. Oversized uploads return
+413. A timeout after the headers returns 503 if the connection still works.
 
-The ESP8266 core reads the request line before the meter starts that timer.
-An incomplete line can still block sampling until the stream times out.
 The server does not send ``100 Continue``. With ``Expect: 100-continue``,
 curl normally waits a second before sending data, using part of the budget.
 
-Once the request line arrives, the meter processes buffered lines and data
+Once the headers have arrived, the meter processes buffered data
 without waiting for another packet. Each pass reads at most 6 KiB and stops
 when 1.5 ms or less remains before sampling. A single card operation, flash
 erase or settings validation can still delay a sample. Other HTTP requests
