@@ -363,11 +363,23 @@ Both feed routes enforce heavy-request memory and per-IP rate admission.
 Errors and admission limits
 ---------------------------
 
+Send the request line and headers within 2 seconds of the first byte. The
+meter keeps sampling while it waits and closes incomplete requests on timeout.
+The limit is 16 KiB on the wire, with 9,216 bytes for the request line and
+headers. Of a ``Cookie`` header only the theme choice counts toward the 9,216
+bytes. The request line may have 4,608 bytes, counted as sent, with percent
+encoding. A body gets 10 seconds plus the time it needs
+at about 1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds.
+Multipart bodies require one positive decimal ``Content-Length``. Query
+arguments and form fields together may total 32.
+A comma-separated list of selectors or feed IDs counts as one argument.
+
 * ``400``. Bad request or exceeded query/feed parameter limits.
 * ``401``. Login required (Digest challenge in ``WWW-Authenticate``). Unauthenticated
   requests with bodies are rejected before reading the body and closed.
 * ``413``. Request body too large (over 1 KB on data-plane paths, over 16 KiB
   for config uploads, about 24 KB on other non-upload routes, or chunked body).
+* ``414``. Request line too long or too many query arguments.
 * ``503``. Busy or unavailable. Wait for ``Retry-After`` seconds and retry.
 
   * **Light admission** (``/query`` and ``/status`` without ``stats``).
