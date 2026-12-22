@@ -38,6 +38,11 @@ def parse(text):
     text = replace(text, r"  client.readStringUntil('\n');" + "\n  //reset header value", "  //reset header value")
     text = replace(text, r"""req = client.readStringUntil('\r');
       client.readStringUntil('\n');""", "if (!HttpInput::head.readLine(req)) return CLIENT_MUST_STOP;", 2)
+    # The core's timeout restarts on every byte. Read plain bodies like forms.
+    text = replace(text, "!readBytesWithTimeout<ServerType>(client, contentLength, plainBuf, HTTP_MAX_POST_WAIT)",
+                   "!HttpInput::Form<ClientType>{client, contentLength}.readAll(plainBuf)")
+    # Return up to 4 KB before the arguments are decoded or a file arrives.
+    text = replace(text, "  _currentUri = url;\n", "  _currentUri = url;\n  req = String();\n")
     # Don't silently truncate the combined query/body if concat fails.
     text = replace(text, """        if (searchStr.length())
           searchStr += '&';
@@ -71,11 +76,16 @@ def parse(text):
       ++arg_total;
     }
     pos = next_index + 1;""")
+    # A file can arrive whole and the form still fail after it. Tell the
+    # upload handler, but never about an earlier request's upload.
+    text = replace(text, "      // here: content is not yet read (plainBuf is still empty)\n",
+                   "      // here: content is not yet read (plainBuf is still empty)\n      _currentUpload.reset();\n")
     text = replace(text, "if (!_parseForm(client, boundaryStr, contentLength)) {", """if (!contentLength || !boundaryStr.length() || boundaryStr.length() > 70 ||
           !_parseForm(client, boundaryStr, contentLength)) {
         delete[] _postArgs;
         _postArgs = nullptr;
         _postArgsLen = 0;
+        if (_currentUpload && _currentUpload->status == UPLOAD_FILE_END) _parseFormUploadAborted();
         HttpInput::refuse(client, 400);""")
     # Read the entire multipart grammar, not just the outer loop, through
     # the length/deadline cursor. A failed file read still sends ABORTED.
@@ -92,6 +102,9 @@ def parse(text):
                        "\n" + prefix + "if (!form.readLine(line)) return false;")
     text = replace(text, r"""            line = client.readStringUntil('\r');
             client.readStringUntil('\n');""", "            if (!form.readLine(line)) return false;")
+    text = replace(text, """if (!form.readLine(line)) return false;
+              if (line.startsWith("--"+boundary)) break;""", """if (!form.readLine(line, true)) return false;
+              if (line.startsWith("--"+boundary)) break;""")
     text = replace(text, "char fastBoundary[ fastBoundaryLen ];", "char fastBoundary[4 + 70 + 1];")
     text = replace(text, "int ret = _uploadReadByte(client);", "int ret = form.next();")
     text = replace(text, "_postArgs = new RequestArgument[WEBSERVER_MAX_POST_ARGS];", """_postArgs = new (std::nothrow) RequestArgument[WEBSERVER_MAX_POST_ARGS];

@@ -542,8 +542,7 @@ webHeaders webPeekHeaders(const char* block, size_t len){
       else if(nameLen == 17 && strncasecmp_P(name, PSTR("Transfer-Encoding"), 17) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
-        h.badLength = true; // Transfer-Encoding supersedes Content-Length
-        h.chunked |= webSpanContainsP(block + v, vEnd - v, PSTR("chunked"), 7);
+        h.badLength = h.chunked = true; // supersedes Content-Length, and the core decodes none
 #ifdef IOTAWATT_XFER
         h.ambiguous = true;
       }
@@ -607,7 +606,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   authDecide(hashMethod, path, h.authorization, remoteIP);
   HTTPMethod m = webMethod(method);
   if((m == HTTP_POST || m == HTTP_PUT || m == HTTP_PATCH || m == HTTP_DELETE) &&
-     (h.multipart || h.encoded) && (!h.contentLength || h.badLength)){
+     ((h.multipart && !h.contentLength) || ((h.multipart || h.encoded) && h.badLength))){
     // A bodyless Digest probe still needs a challenge, never a body read.
     return auth(webLevel(path,m)) ? webEarlyBadForm : webEarlyRefuse;
   }

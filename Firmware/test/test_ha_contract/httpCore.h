@@ -178,11 +178,15 @@ static void test_absolute_header_wait(){
   server.reset(); Web w;
   hostMillisOffset = UINT32_MAX-millis()-200;
   w.feed("GET /");
-  hostMillis += 499; w.feed(" HTTP/1.1\r\n");
+  hostMillis += 1999; w.feed(" HTTP/1.1\r\n");
   TEST_ASSERT_FALSE(server.client().stopped);
   hostMillis++; w.feed("");
   TEST_ASSERT_TRUE(server.client().stopped);
   TEST_ASSERT_EQUAL(0,w.hooks);
+  server.reset(); Web late; // the rest was already there when the loop came back
+  late.feed("GET /");
+  hostMillis += 5000; late.feed("status HTTP/1.1\r\n\r\n");
+  TEST_ASSERT_EQUAL(1,late.routed);
   hostMillisOffset = 0;
 }
 
@@ -194,8 +198,10 @@ static void test_head_memory(){
   TEST_ASSERT_EQUAL(1024,head.room);
   w.feed("\r\n");
   TEST_ASSERT_EQUAL(1,w.routed);
-  w.feed("GET /query?select="+std::string(4096,'a')+" HTTP/1.1\r\nHost: m\r\n");
-  TEST_ASSERT_EQUAL(4608,head.room);
+  // Digest repeats the whole address in its uri.
+  std::string uri = "/query?select="+std::string(4096,'a');
+  w.feed("GET "+uri+" HTTP/1.1\r\nHost: m\r\nAuthorization: Digest uri=\""+uri+"\"\r\n");
+  TEST_ASSERT_EQUAL(9216,head.room);
   w.feed("\r\n");
   TEST_ASSERT_EQUAL(2,w.routed);
   TEST_ASSERT_EQUAL(4096,w._currentArgs[0].value.length());
@@ -214,21 +220,73 @@ static void test_head_memory(){
   TEST_ASSERT_NULL(head.bytes);
 }
 
-// An image over weak Wi-Fi may take minutes. A small form may not.
-static void test_form_deadline(){
+// A connected peer that sends one byte every `gap` ms, watched by the clock.
+struct SlowPeer {
+  uint32_t gap, sent = 0, begun = millis(), taken = 0;
+  bool due(){ return uint32_t(millis()-begun) >= (taken+1)*gap; }
+  bool connected(){ return true; }
+  int available(){ if(!due()) hostMillis += 100; return due(); }
+  size_t peekAvailable(){ return due(); }
+  const char* peekBuffer(){ return "x"; }
+  void peekConsume(size_t n){ taken += n; }
+  int read(){ if(!due()) return -1; ++taken; return 'x'; }
+};
+
+// An image over weak Wi-Fi may take minutes (268 s once). A small body may not,
+// however it is dripped, and a pause alone must not end an upload.
+static void test_body_deadline(){
   server.reset();
   std::string none;
   Client c{&server.client(),&none};
   for(uint32_t size : {819200u,1000u}){
+    const uint32_t limit = size > 65536 ? 600000 : 10750;
     HttpInput::Form<Client> form{c,size};
     server.client().received = "ab";
-    hostMillis += 59999;
+    hostMillis += limit/2;
     TEST_ASSERT_EQUAL('a',form.next());
-    hostMillis += size > 65536 ? 180000 : 1;
-    TEST_ASSERT_EQUAL(size > 65536 ? 'b' : -1,form.next());
+    hostMillis += limit-limit/2-1;
+    TEST_ASSERT_EQUAL('b',form.next());
     hostMillis += 1;
     server.client().received = "c";
     TEST_ASSERT_EQUAL(-1,form.next());
+  }
+  SlowPeer paused{29000};
+  HttpInput::Form<SlowPeer> upload{paused,819200};
+  TEST_ASSERT_EQUAL('x',upload.next());
+  SlowPeer silent{31000};
+  HttpInput::Form<SlowPeer> lost{silent,819200};
+  TEST_ASSERT_EQUAL(-1,lost.next());
+  SlowPeer drip{4500};
+  auto begun = millis();
+  String body;
+  TEST_ASSERT_FALSE((HttpInput::Form<SlowPeer>{drip,1000}.readAll(body)));
+  TEST_ASSERT_LESS_THAN(11000,millis()-begun);
+  SlowPeer steady{5};
+  body = String();
+  TEST_ASSERT_TRUE((HttpInput::Form<SlowPeer>{steady,1000}.readAll(body)));
+  TEST_ASSERT_EQUAL(1000,body.length());
+}
+
+static int status(const std::string& request){
+  server.reset(); Web w;
+  w.feed(request);
+  auto& reply = server.client().written;
+  return w.routed ? 200 : reply.size() > 12 ? atoi(reply.c_str()+9) : 0;
+}
+static void test_head_grammar(){
+  const std::string get = "GET /status HTTP/1.1\r\n", form = "POST /wifi HTTP/1.1\r\n",
+    encoded = "Content-Type: application/x-www-form-urlencoded\r\n", multi = "Content-Type: multipart/form-data; boundary=b\r\n";
+  TEST_ASSERT_EQUAL(200,status(get+"X-Name: Gar\xc3\xa7on\tx\r\n\r\n"));
+  for(auto bad : {std::string(1,'\0'),std::string("\v"),std::string("\f"),std::string("\x7f"),std::string("\n"),std::string("\r")})
+    TEST_ASSERT_EQUAL(400,status(get+"X-Name: a"+bad+"b\r\n\r\n"));
+  TEST_ASSERT_EQUAL(200,status("GET /status?=x&a=1 HTTP/1.1\r\n\r\n")); // no name: the core never got past it
+  TEST_ASSERT_EQUAL(200,status(form+encoded+"Content-Length: 0\r\n\r\n"));
+  TEST_ASSERT_EQUAL(200,status(form+encoded+"\r\n"));
+  TEST_ASSERT_EQUAL(400,status(form+encoded+"Content-Length: 3\r\nContent-Length: 4\r\n\r\na=b"));
+  TEST_ASSERT_EQUAL(400,status(form+multi+encoded+"Content-Length: 3\r\n\r\na=b"));
+  for(std::string coding : {"chunked","CHUNKED","gzip"}){
+    TEST_ASSERT_EQUAL(413,status(form+"Transfer-Encoding: "+coding+"\r\n\r\n"));
+    TEST_ASSERT_EQUAL(400,status(form+encoded+"Transfer-Encoding: "+coding+"\r\nContent-Length: 3\r\n\r\na=b"));
   }
 }
 
@@ -259,6 +317,21 @@ static void test_form_framing(){
   TEST_ASSERT_TRUE(server.client().stopped);
   TEST_ASSERT_EQUAL(0,w.routed);
   TEST_ASSERT_NULL(w._postArgs);
+  for(size_t size : {70u,71u}){ // RFC 2046 allows 70, and so does the core's stack buffer now
+    std::string b(size,'b');
+    std::string body = "--"+b+"\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--"+b+"--\r\n";
+    TEST_ASSERT_EQUAL(size > 70 ? 400 : 200,status("POST /wifi HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=\""+b+
+      "\"\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body));
+  }
+  server.reset(); Web key; // a pasted PEM keeps its line feeds
+  key.feed(post("/update/mode","--b\r\nContent-Disposition: form-data; name=\"pem\"\r\n\r\none\ntwo\n\r\n--b--\r\n"));
+  TEST_ASSERT_EQUAL(1,key.routed);
+  TEST_ASSERT_EQUAL_STRING("one\ntwo\n",key._currentArgs[0].value.c_str());
+  server.reset(); Web cut; // the file is whole, the form around it is not
+  cut.feed(post("/update/upload","--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n{}\r\n--b"));
+  TEST_ASSERT_EQUAL_STRING("{}",cut.handler.bytes.c_str());
+  TEST_ASSERT_EQUAL(UPLOAD_FILE_ABORTED,cut.handler.last);
+  TEST_ASSERT_EQUAL(0,cut.routed);
 }
 static void test_argument_budget(){
   std::string q = "a";

@@ -315,11 +315,13 @@ Both feed routes enforce heavy-request memory and per-IP rate admission.
 Errors and admission limits
 ---------------------------
 
-Send the request line and headers within 500 ms of the first byte. The meter
-keeps sampling while it waits and closes incomplete requests on timeout.
-The limit is 16 KiB on the wire, with 4,608 bytes for the request line and
-headers other than ``Cookie``. Form bodies require one positive decimal
-``Content-Length``. Query arguments and form fields together may total 32.
+Send the request line and headers within 2 seconds of the first byte. The
+meter keeps sampling while it waits and closes incomplete requests on timeout.
+The limit is 16 KiB on the wire, with 9,216 bytes for the request line and
+headers other than ``Cookie``. A body gets 10 seconds plus the time it needs
+at about 1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds.
+Multipart bodies require one positive decimal ``Content-Length``. Query
+arguments and form fields together may total 32.
 A comma-separated list of selectors or feed IDs counts as one argument.
 
 * ``400``. Bad request or exceeded query/feed parameter limits.

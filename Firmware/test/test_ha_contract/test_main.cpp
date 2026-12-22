@@ -227,7 +227,8 @@ int main(){
   RUN_TEST(test_split_poll);
   RUN_TEST(test_absolute_header_wait);
   RUN_TEST(test_head_memory);
-  RUN_TEST(test_form_deadline);
+  RUN_TEST(test_body_deadline);
+  RUN_TEST(test_head_grammar);
   RUN_TEST(test_form_framing);
   RUN_TEST(test_argument_budget);
   RUN_TEST(test_core_uploads);

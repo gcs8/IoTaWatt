@@ -2,10 +2,10 @@
 // One synchronous server, one pending head. Consume each lwIP span once:
 // peekBytes() on core 3.1.2 cannot see past the first pbuf. Leave the body
 // and any pipelined request in the socket. The head is borrowed from the heap
-// for at most the 500 ms wait plus parsing, and returned before a handler runs.
+// for at most the 2 s wait plus parsing, and returned before a handler runs.
 namespace HttpInput {
 struct Head {
-  static constexpr size_t Max = 4608; // a 4096-byte select plus request framing and headers
+  static constexpr size_t Max = 9216; // a 4096-byte select, again in Digest uri=, plus headers
   char* bytes = nullptr;
   uint32_t start;
   uint16_t wire = 0, used = 0, line = 0, pos = 0, room = 0;
@@ -39,15 +39,18 @@ struct Head {
   }
 
   // 0: wait, 1: complete, otherwise a terminal HTTP error. Drain all
-  // buffered lines together, even on a busy 50 Hz sampling turn (#118).
+  // buffered lines together, even on a busy 50 Hz sampling turn (#118),
+  // and before the deadline: a late visit must not drop a complete head.
+  // 2 s allows for one lost packet.
   template<class Client> int poll(Client& client){
     if(!wire) start = millis();
-    if(uint32_t(millis()-start) >= 500) return 408;
     while(size_t n = client.peekAvailable()){
       const char* p = client.peekBuffer();
       for(size_t i=0; i<n; ++i){
         char c = p[i];
-        if(++wire > 16384 || !c || cr != (c=='\n')) return 400;
+        // String::trim() drops more controls than webTrimRange() does. Allow none.
+        const bool control = (uint8_t(c) < 32 && c!='\t' && c!='\r' && c!='\n') || c==127;
+        if(++wire > 16384 || control || cr != (c=='\n')) return 400;
         cr = c=='\r';
         if(cookie){
           if(c=='\n') cookie = false;
@@ -71,7 +74,7 @@ struct Head {
       }
       client.peekConsume(n);
     }
-    return 0;
+    return uint32_t(millis()-start) >= 2000 ? 408 : 0;
   }
 };
 inline Head head;
@@ -94,14 +97,14 @@ template<class Client> void refuse(Client& client, int code){
   for(unsigned i=0; i<64 && client.peekAvailable(); ++i) client.peekConsume(client.peekAvailable());
 }
 
-// Multipart reads have a length budget and an absolute deadline, including
-// file data. Never restart a Stream timeout for each missing delimiter.
+// Every body read has a length budget and an absolute deadline. Never
+// restart a Stream timeout for each byte or missing delimiter.
 template<class Client> struct Form {
   Client& client;
   uint32_t left;
-  // A firmware image over weak Wi-Fi can need minutes. Stay under the
-  // 300 s supervisor; nothing smaller has a reason to take that long.
-  const uint32_t limit = left > 65536 ? 240000 : 60000;
+  // Allow 10 s plus the time at 1.3 KB/s. A firmware image over weak Wi-Fi
+  // gets the ten minutes that dataLogWDTFeed() holds the watchdog off (B147).
+  const uint32_t limit = left < 786432 ? 10000 + left/4*3 : 600000;
   const uint32_t start = millis();
   int next(){
     if(!left || uint32_t(millis()-start) >= limit) return -1;
@@ -109,18 +112,37 @@ template<class Client> struct Form {
     int c = client.read();
     if(c >= 0) return c;
     uint32_t idle = millis();
-    while(client.connected() && uint32_t(millis()-idle)<5000 && uint32_t(millis()-start)<limit){
+    while(client.connected() && uint32_t(millis()-idle)<30000 && uint32_t(millis()-start)<limit){
       if(client.available()) return client.read();
       yield();
     }
     return -1;
   }
-  bool readLine(String& text){
+  bool readAll(String& data){
+    if(!data.reserve(left)) return false;
+    while(left){ // next() watches the clock whenever this has to wait
+      size_t n = client.peekAvailable();
+      if(n > left) n = left;
+      if(n){
+        if(!data.concat(client.peekBuffer(),n)) return false;
+        client.peekConsume(n);
+        left -= n;
+      } else {
+        int c = next();
+        if(c < 0) return false;
+        char ch = c;
+        if(!data.concat(&ch,1)) return false;
+      }
+    }
+    return true;
+  }
+  // A field value may hold bare LFs (a pasted PEM key). Framing may not.
+  bool readLine(String& text, bool value = false){
     text.remove(0);
     while(left){
       int c = next();
       if(c=='\r') return next()=='\n';
-      if(c<=0 || c=='\n' || text.length()>=1024) return false;
+      if(c<=0 || (c=='\n' && !value) || text.length()>=(value ? 4096 : 1024)) return false;
       char ch = c;
       if(!text.concat(&ch,1)) return false;
     }
