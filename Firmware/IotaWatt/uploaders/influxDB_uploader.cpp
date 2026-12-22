@@ -1,5 +1,4 @@
 #include "influxDB_uploader.h"
-#include "splitstr.h"
 #include "influxEscape.h"
 
 Uploader *influxDB_v1 = nullptr;
@@ -50,6 +49,93 @@ Uploader *influxDB_v1 = nullptr;
 /*****************************************************************************************
  *          handle_checkQuery_s()
  * **************************************************************************************/
+// ArduinoJson also accepts config-file syntax (comments, bare keys, single
+// quotes) and stops at the first object. Check wire tokens and the end of
+// the document too; leave structure and string escapes to deserializeJson.
+static bool queryTokens(const String& response){
+    const char* p = response.c_str();
+    if(!p || strlen(p) != response.length()) return false;
+    auto digit = [](char c){ return c >= '0' && c <= '9'; };
+    unsigned depth = 0;
+    while(*p){
+        char c = *p++;
+        if(c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if(c == '{' || c == '[') ++depth;
+        else if(c == '}' || c == ']'){
+            if(--depth == 0) return !p[strspn(p, " \t\r\n")];
+        } else if(c == '"'){
+            while(*p && *p != '"'){
+                if(uint8_t(*p) < 32) return false;
+                if(*p++ == '\\'){
+                    if(!*p || *p == '\'') return false;
+                    ++p;
+                }
+            }
+            if(!*p) return false;
+            ++p;
+            p += strspn(p, " \t\r\n");
+            if(*p == ':') ++p; // only a quoted string can be a key
+        } else if(c != ','){
+            --p;
+            if(!strncmp(p, "true", 4) || !strncmp(p, "null", 4)){ p += 4; continue; }
+            if(!strncmp(p, "false", 5)){ p += 5; continue; }
+            if(*p == '-') ++p;
+            if(!digit(*p)) return false;
+            if(*p == '0') ++p;
+            else while(digit(*p)) ++p;
+            if(*p == '.'){
+                if(!digit(*++p)) return false;
+                while(digit(*p)) ++p;
+            }
+            if(*p == 'e' || *p == 'E'){
+                ++p;
+                if(*p == '+' || *p == '-') ++p;
+                if(!digit(*p)) return false;
+                while(digit(*p)) ++p;
+            }
+            if(!*p || !strchr(",]} \t\r\n", *p)) return false;
+        }
+    }
+    return false;
+}
+
+static bool influxCursor(const String& response, uint32_t& latest){
+    JsonDocument doc;
+    if(deserializeJson(doc, response) || !queryTokens(response)) return false;
+    JsonObjectConst root = doc.as<JsonObjectConst>();
+    JsonArrayConst results = root[F("results")];
+    JsonObjectConst result = results[0];
+    if(!root[F("error")].isNull() || results.isNull()) return false;
+    latest = 0;
+    // A complete reply with no error and no time column has no cursor to give:
+    // an empty database, or a server that takes v1 writes but answers every
+    // query alike (Telegraf, VictoriaMetrics). Start as for an empty database.
+    if(!results.size()) return true;
+    if(results.size() != 1 || !result || !result[F("error")].isNull()) return false;
+    if(result[F("series")].isNull()) return true;
+
+    JsonArrayConst series = result[F("series")];
+    if(series.isNull()) return false;
+    if(!series.size()) return true;
+    JsonArrayConst columns = series[0][F("columns")];
+    if(series.size() != 1 || !columns.size()) return false;
+    size_t time = columns.size();
+    for(size_t i = 0; i < columns.size(); ++i){
+        if(!columns[i].is<const char*>()) return false;
+        if(columns[i] == F("time")){
+            if(time != columns.size()) return false;
+            time = i;
+        }
+    }
+    if(time == columns.size()) return true;
+
+    JsonArrayConst rows = series[0][F("values")];
+    JsonArrayConst row = rows[0];
+    if(rows.size() != 1 || row.size() != columns.size() || !row[time].is<uint32_t>()) return false;
+    latest = row[time].as<uint32_t>();
+    return latest != 0;
+}
+
 uint32_t influxDB_uploader::handle_checkQuery_s(){
     trace(T_influx1,30);
     int HTTPcode = _request->responseHTTPcode();
@@ -59,12 +145,15 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
         stop();
         return 1;
     }
-        // Check for invalid request.
 
-    if(HTTPcode != 200){
+    uint32_t latest;
+    if(HTTPcode != 200 || !influxCursor(_request->responseText(), latest)){
         trace(T_influx1,31);
         char message[100];
-        if(HTTPcode < 0){
+        if(HTTPcode == 200){
+            strcpy_P(message, PSTR("Invalid resume query response, retrying."));
+        }
+        else if(HTTPcode < 0){
             trace(T_influx1,32);
             sprintf_P(message, PSTR("Query failed, code %d"), HTTPcode);
         }
@@ -78,43 +167,20 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
         delete[] _statusMessage;                // B136: it was replaced without freeing the old one
         _statusMessage = charstar(message);
         _script = nullptr;
+        _lastSent = 0; // discard partial results before restarting the output scan
         delete _request;
         _request = nullptr;
         delay(backoff(5), query_s);
         return 15;
     }
 
-        // Json parse the response to get the columns and values arrays
-        // and extract time
-
-    String response = _request->responseText();
-    trace(T_influx1,35);
-    JsonDocument Json;
-    DeserializationError parseError = deserializeJson(Json, response);
-    JsonObject results = Json.as<JsonObject>();
-    if( ! parseError && ! results.isNull()){
-        trace(T_influx1,35);
-        JsonArray columns = results[F("results")][0][F("series")][0][F("columns")];
-        JsonArray values = results[F("results")][0][F("series")][0][F("values")][0];
-        if( ! columns.isNull() && ! values.isNull()){
-            trace(T_influx1,35);
-            for(int i=0; i<columns.size(); i++){
-                trace(T_influx1,35);
-                const char* column = columns[i].as<const char*>();     // null if the server sent a non-string
-                if(column && strcmp_P(column, PSTR("time")) == 0){
-                    _lastSent = MAX(_lastSent, jInt<unsigned long>(values[i]));
-                    break;
-                }
-            }
-        }
-    }
-    
     trace(T_influx1,37);
     if( ! _script){                       // B114: the configuration changed during the query: start over
         _lastSent = 0;                    // from the new outputs only
         _state = query_s;
         return 1;
     }
+    _lastSent = MAX(_lastSent, latest);
     _script = _script->next();
     if(_script){
         _state = query_s;

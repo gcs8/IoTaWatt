@@ -314,12 +314,118 @@ static void test_credentials_not_logged(void){
 static void test_influxdb_v1_empty_database_starts_at_log_end(void){
   influxDB_uploader* u = new influxDB_uploader;
   TEST_ASSERT_TRUE(u->config(influxV1Config(1, ",\"begdate\":0").c_str()));
-  hostHttpReplies.push_back({200, "{\"results\":[{\"statement_id\":0}]}"});
-  hostHttpReplies.push_back({200, "{\"results\":[{\"statement_id\":0}]}"});
+  // InfluxDB 1.x SELECT LAST on two missing measurements in an empty DB.
+  const char* empty = R"({"results":[{"statement_id":0}]})" "\n";
+  hostHttpReplies.push_back({200, empty});
+  hostHttpReplies.push_back({200, empty});
   runUntil(hostServices.back(), 3, 300);
   TEST_ASSERT_EQUAL_INT(2, hostHttpLog.size());               // nothing to write yet: starts at the log's end
   TEST_ASSERT_TRUE(logged("Start posting at"));
+  TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
   delete u;
+}
+
+static void test_influxdb_v1_invalid_resume_retries(){
+  const char* empty = R"({"results":[{"statement_id":0}]})" "\n";
+  for(const char* bad : {R"({"results":[{"statement_id":0,"error":"query failed"}]})",
+      "", "<html>", "not json", R"({"results":[{}])", R"({"results":[{}]}junk)",
+      R"({results:[{}]})", R"({"results":[null]})", R"({"results":{}})", R"({})",
+      R"({"results":[{"statement_id":01}]})", R"({"results":[/* comment */{}]})",
+      R"({"results":[{"series":{}}]})", R"({"results":[{"series":[{}]}]})", R"({"results":[{},{}]})", R"({"error":"x","results":[]})",
+      R"({"results":[{"series":[{"columns":["time","last"],"values":[[null,1]]}]}]})",
+      R"({"results":[{"series":[{"columns":["time"],"values":[[-1]]}]}]})"}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    auto sb = hostServices.back();
+    // Also discard a cursor obtained before the failed query on this pass.
+    hostHttpReplies.push_back({200, *bad ? empty : influxSeries("Main", T0 + 7200)});
+    hostHttpReplies.push_back({200, bad}); // second output must block the entire write
+    runUntil(sb, 3, 30);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(Uploader::delay_s, u._state, bad);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_TRUE(o["message"].is<const char*>());
+    TEST_ASSERT_EQUAL_UINT32(0, o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_FALSE(logged("Start posting at"));
+    hostUTC += 4;
+    runUntil(sb, 3, 10);
+    TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+    ++hostUTC;
+    hostHttpReplies.push_back({200, empty});
+    hostHttpReplies.push_back({200, influxSeries("Volts", T0 + 3600)});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, 5, 30);
+    TEST_ASSERT_EQUAL(5, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_STRING(hostHttpLog[0].body.c_str(), hostHttpLog[2].body.c_str());
+    TEST_ASSERT_EQUAL_STRING(hostHttpLog[1].body.c_str(), hostHttpLog[3].body.c_str());
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
+  }
+}
+
+// Servers that take v1 writes but can't answer the query must still get data.
+static void test_influxdb_v1_canned_replies_upload(){
+  for(const char* canned : {R"({"results":[]})",                    // Telegraf influxdb_listener
+      R"({"results":[{"statement_id":0,"series":[{"name":"databases","columns":["name"],"values":[["_internal"]]}]}]})",
+      R"({"results":[{"statement_id":0,"series":[{"name":"databases","columns":["name"],"values":[["a"],["b"]]}]}]})", // VictoriaMetrics
+      R"({"results":[{"series":null}]})", R"({"results":[{"series":[]}]})", R"({"results":[{"error":null}]})"}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+    influxDB_uploader u;
+    std::string begin = ",\"begdate\":" + std::to_string(T0 + 3600);
+    TEST_ASSERT_TRUE(u.config(influxV1Config(1, begin.c_str()).c_str()));
+    auto sb = hostServices.back();
+    hostHttpReplies.push_back({200, canned});
+    hostHttpReplies.push_back({200, canned});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, 3, 300);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, hostHttpLog.size(), canned);
+    TEST_ASSERT_TRUE_MESSAGE(hostHttpLog.back().url.find("/write") != std::string::npos, canned);
+  }
+}
+
+// A reply that didn't fit in RAM is not an empty range. A long query is split:
+// restarting the scan must also drop an earlier part's cursor, whether a later
+// part got an HTTP error or was never sent.
+static void test_influx2_scan_restarts_clean(){
+  std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
+      std::string(88,'A') + "\",\"postInterval\":10,\"measurement\":\"" + std::string(300,'m') + "\",\"outputs\":[";
+  for(const char* name : {"A","B","C","D"})
+    cfg += std::string(*name == 'A' ? "" : ",") + "{\"name\":\"" + name + "\",\"units\":\"Watts\",\"script\":\"@1\"}";
+  cfg += "]}";
+  std::string found = ",result,table,_time\r\n,_result,0," + std::to_string(T0 + 3600) + "\r\n";
+  influxDB2_uploader u;
+  hostUTC = T0 + 7200;
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  auto sb = hostServices.back();
+  auto lastPost = [&]{ JsonDocument d; auto o = d.to<JsonObject>(); u.getStatusJson(o); return o["lastpost"].as<uint32_t>(); };
+  int live = hostHttpLive;
+  hostResponseNoRAM = true;
+  hostHttpReplies.push_back({200, found});
+  runUntil(sb, 2, 20);
+  TEST_ASSERT_FALSE(hostResponseNoRAM);
+  TEST_ASSERT_EQUAL(Uploader::delay_s, u._state);
+  TEST_ASSERT_EQUAL(live, hostHttpLive); // don't hold the reply that didn't fit through the wait
+  for(bool sent : {true, false}){
+    hostHttpLog.clear();
+    hostUTC += 300;
+    // Two parts per window: nothing in the last hour, then only the first part has data.
+    for(auto reply : {std::string("\r\n"), std::string("\r\n"), found}) hostHttpReplies.push_back({200, reply});
+    runUntil(sb, 3, 60);
+    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+    for(int i = 0; i < 5 && !lastPost(); ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL_UINT32(T0 + 3600, lastPost());
+    // Stop at the failure itself: another failed request would clear it too.
+    if(sent){
+      hostHttpReplies.push_back({500, "busy"});
+      for(int i = 0; i < 10 && u._state != Uploader::delay_s; ++i) sb->service(sb);
+      TEST_ASSERT_TRUE(hostHttpReplies.empty());
+    } else {
+      hostSendFails = true;
+      for(int i = 0; i < 10 && hostSendFails; ++i) sb->service(sb);
+      TEST_ASSERT_FALSE(hostSendFails);
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, lastPost());
+  }
 }
 
 static void test_influxdb_v2_query_and_write(void){
@@ -1524,6 +1630,8 @@ int main(int, char**){
   RUN_TEST(test_credentials_not_logged);
   RUN_TEST(test_influxdb_v1_reconfigured_after_auth_failure);
   RUN_TEST(test_influxdb_v1_empty_database_starts_at_log_end);
+  RUN_TEST(test_influxdb_v1_invalid_resume_retries);
+  RUN_TEST(test_influxdb_v1_canned_replies_upload);
   RUN_TEST(test_influxdb_v2_query_and_write);
   RUN_TEST(test_influxdb_v2_rate_limited);
   RUN_TEST(test_influx_heap_line_both_versions);
@@ -1556,6 +1664,7 @@ int main(int, char**){
   RUN_TEST(test_fuzz_server_replies);
   RUN_TEST(test_emoncms_unsigned_resume);
   RUN_TEST(test_influx2_cursor_retries);
+  RUN_TEST(test_influx2_scan_restarts_clean);
   RUN_TEST(test_emoncms_final_batch);
   return UNITY_END();
 }

@@ -48,7 +48,6 @@ IotaWatt/uploaders/Uploader.h: 'Uploader::oldRecord' will be initialized after [
 IotaWatt/uploaders/Uploader.h: 'Uploader::states Uploader::_state' [-Wreorder] | } _state;
 IotaWatt/uploaders/Uploader.h: 'bool Uploader::_stop' [-Wreorder] | bool _stop;
 IotaWatt/uploaders/Uploader.h: when initialized here [-Wreorder] | Uploader() :
-IotaWatt/uploaders/influxDB_uploader.cpp: comparison of integer expressions of different signedness: 'int' and 'size_t' {aka 'unsigned int'} [-Wsign-compare] | for(int i=0; i<columns.size(); i++){
 vendor/Crypto/src/AES128.cpp: unused parameter 'input' [-Wunused-parameter]
 vendor/Crypto/src/AES128.cpp: unused parameter 'output' [-Wunused-parameter]
 vendor/Crypto/src/AES256.cpp: unused parameter 'input' [-Wunused-parameter]
