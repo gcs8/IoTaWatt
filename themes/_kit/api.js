@@ -79,6 +79,15 @@ export function get(path, signal) {
   return job;
 }
 
+// Hold the queue for several requests that must not interleave with polls, such
+// as a save. The job sends them itself: calling get() from inside would wait
+// for its own end.
+export function exclusive(job) {
+  const run = tail.then(job);
+  tail = run.catch(() => {});
+  return run;
+}
+
 export async function discover() {
   let info;
   try {
@@ -107,9 +116,15 @@ export async function discover() {
 
 // Return the same channel-indexed shape on either API. Only pair active inputs
 // with series by position, never use a sparse channel number as a series index.
+//
+// read.forget() drops the cached names. Call it after a configuration change
+// made here: older firmware sends no version, so a new name, phase or script
+// would go unnoticed. The next frame has a new `cfg`, also after a reload of
+// the tab, whose saved history belongs to the old one.
 export function reader(device) {
-  let meta, cfg, series, shape;
-  return async () => {
+  let meta, cfg, series, shape, round = '', renamed = false;
+  try { round = sessionStorage.getItem('sf.round') || ''; } catch { /* No storage, no saved history. */ }
+  const fetchFrame = async () => {
     if (device.live) {
       let data = await get(meta ? '/api/v1/live' : '/api/v1/live?meta=1');
       if (meta && data.cfg !== cfg) data = await get('/api/v1/live?meta=1');
@@ -120,6 +135,10 @@ export function reader(device) {
       }
       if (!Array.isArray(data.in)) throw failure('invalid');
       return {...data, meta};
+    }
+    if (renamed) {
+      renamed = false;
+      try { device.name = (await get('/status?device')).device?.name ?? device.name; } catch { /* Keep the name. */ }
     }
     const data = await get('/status?inputs&outputs');
     const outputs = data.outputs || [];
@@ -142,11 +161,25 @@ export function reader(device) {
       n: series?.[index]?.name || `Input ${i.channel}`}));
     // Resolving provisional names also invalidates the dashboard's wiring,
     // phase legend and totals, even when the channel numbers haven't changed.
-    return {legacy: true, cfg: shape ?? 'pending:' + signature, meta: {name: device.name, in: inputs,
+    return {legacy: true, cfg: shape ? shape + round : 'pending:' + signature, meta: {name: device.name, in: inputs,
       out: outputs.map(o => ({n: o.name, u: o.units}))}, out: outputs.map(o => o.value),
       ...data.stats && {stats: data.stats}, // sent unasked while the SD card is gone
       in: data.inputs.map(i => [i.channel, 'Vrms' in i ? i.Vrms : i.Watts, i.Hz, i.sample_fault, i.Pf])};
   };
+  // A read that was under way during forget() could bring the old names back.
+  const read = async () => {
+    const mine = round, data = await fetchFrame();
+    if (mine === round) return data;
+    meta = cfg = series = shape = undefined;
+    return read();
+  };
+  read.forget = () => {
+    meta = cfg = series = shape = undefined;
+    round = ' ' + Date.now();
+    renamed = true;
+    try { sessionStorage.setItem('sf.round', round); } catch { /* This page still knows. */ }
+  };
+  return read;
 }
 
 // No interval or catch-up bursts. A visibility change cannot overlap a read

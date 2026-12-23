@@ -103,6 +103,11 @@ class History:
         self.watts = lru_cache(400000)(self.watts)
         self.mean = lru_cache(400000)(self.mean)
 
+    def add(self, ch, volts):
+        """An input set up after the capture. Nothing flows through it."""
+        self.inputs.setdefault(ch, dict(volts=volts, value=120 if volts else 0, phase='A', grid=False,
+                                        shape=OTHERS[ch % len(OTHERS)], pf=1, loads=[], rest=0))
+
     @staticmethod
     def legacy(rows, config):
         """Older firmware has no live route. Status and the config say enough."""

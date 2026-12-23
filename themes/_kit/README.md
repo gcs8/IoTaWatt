@@ -25,6 +25,8 @@ not the value of the password-set flag inside it.
 - A 400 rejects with `kind: 'refused'`. The same request would be refused again,
   so do not retry it.
 - `await reader(device)()` returns a frame. Reuse the reader to cache metadata.
+  After a save made in this page call `read.forget()`. Older firmware does not
+  say that names, phases or scripts changed. The next frame has a new `cfg`.
   Rebuild derived UI when `cfg` changes, including when provisional legacy
   names resolve. Match `meta.in` entries (`ch`, `n`, `t`) by channel to `in`
   rows `[ch, value, hz|va, fault, pf]`. Voltage rows carry volts and Hz;
@@ -105,7 +107,8 @@ history.close();
 - The cache keeps about two screens of cells per column and drops the columns
   used longest ago. `size()` says how much it holds.
 - Finished cells stay in `sessionStorage` for the tab. `save()` hands them to
-  another page of the theme, `close()` also removes the listener.
+  another page of the theme and keeps what that page saved, `close()` also
+  removes the listener.
 - `every(step)` is the text for a step, such as `5 min`. `plan` and `LIMITS`
   are there for tests.
 
@@ -146,4 +149,53 @@ plot.close();
 
 `format.js` handles units, signs, low-power PF suppression and missing values.
 `phases.js` matches the starter's canonical tags, labels, reference inference
-and suggestions. Numeric calibration is separate from `phase_tag`.
+and suggestions. Numeric calibration is separate from `phase_tag`. `refs(svc)`
+lists what a voltage input can measure: on `three_delta` the pairs AB, BC and
+CA, otherwise the lines. On delta `infer()` never guesses a phase without a
+tag, and `derived()` only relates one pair to another. `suggestion()` offers no
+doubling for a 240 V load, which is also right with both wires in one CT, but
+it does correct a shift other than 0° or 180° there.
+
+## Change a configuration
+
+`setup.js` is the whole Setup area: device, inputs with phases and virtual
+outputs. `const stop = setup(element, ctx)` takes Board's view context
+(`device`, `reader`, `admin`, `navigate`, `changed`) and listens to
+`#/setup/...` itself. It calls `ctx.changed()` when a save may have changed the
+meter. Drop everything derived from the configuration there: `read.forget()`,
+the wiring from `/config.txt` and the history of the old names. Call the
+exported `forget()` when the meter refuses the login, so that the open document
+with its uploader credentials is dropped.
+It builds plain markup with `su-` class names and no styles. Copy
+[Board's sheet](../board/public/setup.css) as a starting point: `--su-narrow:1`
+tells it that the list and the editor are shown one at a time. Load it with
+`import()`. It is not needed for the dashboard.
+
+A theme with its own forms can use the parts:
+
+- `config.js` is the only way to write. `openConfig()` returns a document, or
+  null on a blank card. Edit `doc.tree` in place, so moved and renamed entries
+  keep their identity. `save(doc)` checks for a conflict, copies the old file
+  to `/backup/` on the card, uploads, reads back and compares. It never
+  throws. Handle all five states it can return: `saved`, `conflict`,
+  `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
+  and nothing else, because the upload may have been stored.
+  It uses the flash client's `saveConfig` and holds the request queue meanwhile.
+- `setup-session.js` keeps the document and the outcome of a save while the
+  reader looks at another page. Start saves with its `launch()`.
+- `config-json.js` prints an edited tree. Values nobody touched keep their
+  original text, including unknown keys, number formats and escapes. It refuses
+  files with a repeated key.
+- `script.js` parses, checks, evaluates and edits output scripts. `parse()`
+  returns `tokens: null` for a script it can't model. Show that as text and
+  leave it alone.
+- `setup-phases.js` explains what a CT's phase, shift, scale and Reverse add up
+  to. It offers other settings only if the line or scale is wrong, never for
+  a half turn alone. Use this rather than `suggestion()` in new code.
+- `setup-model.js` has the sensor, name and reference rules, the list of
+  changes, the affected Home Assistant sensors and the preview of a reading.
+  The rules for Home Assistant name the release they were checked against.
+  `support(info)` says what the firmware accepts.
+
+The document holds uploader credentials. Do not show, log or store it.
+`node tools/theme-dev/test_setup.mjs` tests these rules without a browser.

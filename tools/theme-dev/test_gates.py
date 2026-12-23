@@ -66,6 +66,13 @@ class GateTests(unittest.TestCase):
             self.invoke('scan_private.py', path)
             path.write_text('a::before { background: url(http://[' + ':'.join(('2601', 'abcd', '', '1')) + ']/) }')
             self.invoke('scan_private.py', path, ': public-ip')
+            path = path.with_suffix('.js')
+            # Names a minifier made up, then the same names on real values.
+            path.write_text('let sn=0,' 'lat=r("p"),lon=e;zip=>t;sn=setTimeout(()=>{},9);sn=Date.now()+1')
+            self.invoke('scan_private.py', path)
+            for text, kind in [('sn' + '=AB123456', 'device-number'), ('lat' + '=51.5', 'location'), ('lon' + "='7.1'", 'location')]:
+                path.write_text(text)
+                self.invoke('scan_private.py', path, ': ' + kind)
             for ext in ('js', 'json'):
                 path = path.with_suffix('.' + ext)
                 for name, value, expected in [('cacheKey', 'ui', None),

@@ -15,9 +15,10 @@ unzip -o board.zip -d themes/board/dist
 Use a new archive name and remove obsolete files from `dist/` before committing.
 C2 checks the entire committed directory against a fresh build.
 
-This preview is read-only. It doesn't change firmware defaults. Setup and Tools
-point back to the built-in UI. Use Recovery on firmware that provides it. The
-browser handles login; close it to end a Digest login.
+This preview doesn't change firmware defaults. Setup changes the device, the
+inputs and the virtual outputs. Tools points back to the built-in UI. Use
+Recovery on firmware that provides it. The browser handles login; close it to
+end a Digest login.
 
 ## Pages
 
@@ -46,6 +47,12 @@ export function mount(el, ctx) {
   meter only if the last reading is more than five seconds old.
 - `ctx.admin` is true if this browser may change settings.
 - `ctx.navigate('#/graphs/3')` opens another page.
+- `ctx.changed()` tells Board that this page changed the configuration. Board
+  then reads names, phases and wiring again and starts a new history. The next
+  `ctx.reader()` waits for that.
+
+A module can also export `forget()`. Board calls it when the meter refuses the
+login. Drop what only an admin may see.
 
 Board mounts a page once the first reading arrives. It does not mount it again
 when only the part below its name changes, for example from `#/setup/inputs` to
@@ -59,6 +66,16 @@ runs when the reader opens another page or loses access. Live polling slows to
 
 A module can `import css from './name.css'` to get the text of a style sheet
 that ships inside its own file.
+
+## Setup
+
+`#/setup/device`, `#/setup/inputs` and `#/setup/outputs` are the
+[shared Setup pages](../_kit/README.md#change-a-configuration) with Board's
+style sheet. Changes collect until you choose **Review and save**, which lists
+them with what happens to the sensors in Home Assistant. A viewer sees readings
+and no save button. Uploaders, integrators, burden values, voltage calibration
+and passwords are still in the built-in UI. The price of electricity is on the
+Device page. A price with periods is shown as set elsewhere and kept.
 
 ## Dashboard
 

@@ -1,0 +1,270 @@
+// Device, inputs and virtual outputs of one meter, for any theme:
+//   const stop = setup(element, ctx)
+// ctx is {device, reader, admin, navigate, changed}. The pages live at #/setup/device,
+// #/setup/inputs/3 and #/setup/outputs/0. Edits collect in one draft, which
+// survives a visit to another page and reaches the meter in one save.
+// changed() tells the theme to read names and wiring again.
+import {get, poll} from './api.js';
+import {readings, wiring} from './power.js';
+import {fmt, watts} from './format.js';
+import {label, services} from './phases.js';
+import {openConfig, save, size, LIMIT} from './config.js';
+import {equal} from './config-json.js';
+import {CHANNELS, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {recall, remember as keep, forget, busy, launch, attach} from './setup-session.js';
+import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
+import {el, button, link, note, swap, phase} from './setup-ui.js';
+import {deviceView, serviceNames} from './setup-device.js';
+import {inputsView} from './setup-inputs.js';
+import {outputsView, show} from './setup-outputs.js';
+
+const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView]};
+export {forget};
+
+export function setup(root, ctx) {
+  const kept = recall();
+  // Draw the new page at once. hashchange comes a moment later, and until then
+  // keys would still reach the editor of the previous entry.
+  const s = {go: hash => { ctx.navigate(hash); route(); }, can: support(ctx.device.info), problems: [], changes: [], tables: catalogue(), burdens: [], same: equal, ...kept};
+  s.find = name => [...stage.querySelectorAll('[data-k]')].find(x => x.dataset.k === name);
+  s.live = channel => s.inputs?.find(i => i.ch === channel);
+  s.output = name => s.outputs?.find(o => o.name === name)?.value;
+  s.wrong = (page, at) => s.problems.some(p => p.page === page && p.at === at);
+  let view, closed = false, frame, cfg = kept?.cfg, base, trust = 0;
+
+  const tabs = el('ul', {class: 'su-tabs'}), stage = el('div', {class: 'su-stage'}), notice = el('div', {role: 'status', class: 'su-notice'});
+  const bar = el('div', {class: 'su-bar', role: 'region', 'aria-label': 'Changes', hidden: true});
+  // The status line stays while the rest is replaced, so that it is read out.
+  const spoken = el('p', {class: 'su-spoken', role: 'status'}), sheet = el('div', {class: 'su-sheet'});
+  const dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-review'}, spoken, sheet);
+  root.replaceChildren(el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Setup'), tabs,
+    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Uploaders, integrators, burden values, voltage calibration and passwords'})), notice, stage, bar, dialog));
+
+  const where = () => {
+    const [, , page, item] = location.hash.split('/');
+    return [Object.hasOwn(pages, page ?? '') ? page : 'inputs', item];
+  };
+  function drawTabs() {
+    const [page] = where();
+    tabs.replaceChildren(...Object.entries(pages).map(([id, [title]]) => el('li', {}, el('a', {href: '#/setup/' + id, 'aria-current': id === page ? 'page' : undefined},
+      title, s.changes.some(c => c.page === id) && el('i', {class: 'su-dot', title: 'Not saved yet'})))));
+  }
+  // The editor belongs to the address, so Back and links work.
+  let shown;
+  function route() {
+    if (closed || !/^#\/setup(\/|$)/.test(location.hash)) return;
+    const [page, item] = where();
+    drawTabs();
+    if (!s.doc) return ctx.admin ? undefined : viewer(page);
+    const from = shown;
+    shown = `${page}/${item}`;
+    if (from === shown) return;
+    view = pages[page][1](s, item);
+    swap(stage, view);
+    stage.inert = busy() || Boolean(s.settling);
+    // On a narrow screen the editor replaces the list, so start at its top.
+    if (from && item !== undefined && getComputedStyle(root.firstChild).getPropertyValue('--su-narrow').trim() === '1') root.scrollIntoView();
+  }
+
+  s.touch = () => {
+    s.changes = changes(s.doc);
+    s.problems = problems(s.doc, s.can, s.burdens);
+    view?.sync();
+    drawTabs();
+    const n = s.changes.length, bad = s.problems.length;
+    bar.hidden = !n && !s.settling;
+    // Until the meter says what it stored, more edits would have no base.
+    stage.inert = busy() || Boolean(s.settling);
+    let bytes = 0;
+    try { bytes = size(s.doc.print()); } catch { /* listed under problems */ }
+    swap(bar, el('p', {}, el('b', {}, s.settling ? 'The last save is not confirmed' : `${n} change${n === 1 ? '' : 's'} not saved`),
+      bad ? el('a', {class: 'su-fix', href: `#/setup/${s.problems[0].page}${s.problems[0].at === undefined ? '' : '/' + s.problems[0].at}`}, s.problems[0].text)
+        : bytes > LIMIT * 0.9 && el('span', {}, `Uses ${fmt(bytes / 1024, 'KiB', 1)} of 16 KiB`)),
+    button('Discard', () => { if (confirm('Discard all changes that are not saved?')) reload(); }, {disabled: busy() || Boolean(s.settling)}),
+    button(s.settling ? 'Check the last save' : 'Review and save', review, {class: 'su-primary', disabled: busy() || (bad > 0 && !s.settling)}));
+  };
+
+  // ---- Review, save and every way it can end ----
+
+  function review() {
+    if (s.settling) return outcome(s.settling);
+    const all = s.changes, names = entities(s.doc), groups = Map.groupBy ? Map.groupBy(all, c => c.title) : all.reduce((m, c) => m.set(c.title, [...m.get(c.title) ?? [], c]), new Map());
+    // Allowed, but worth a second look: a phase that the settings contradict.
+    const {tree, base} = s.doc, svc = tree.device?.service;
+    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings);
+    const go = button('Save to the meter', send, {class: 'su-primary'});
+    spoken.textContent = '';
+    sheet.replaceChildren(el('h2', {id: 'su-review'}, 'Review changes'),
+      el('div', {class: 'su-scroll', tabIndex: 0}, ...[...groups].map(([title, list]) => el('section', {}, el('h3', {}, title), el('dl', {}, ...list.flatMap(c => [el('dt', {}, c.what),
+        el('dd', {}, c.from !== undefined && el('del', {}, c.from), c.from !== undefined && ' → ', c.to !== undefined && el('ins', {}, c.to))])))),
+      odd.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these first'), el('ul', {}, ...odd.map(x => el('li', {}, el('b', {}, x.name), ': ', explain(svc, x, vtOf(tree, x), labelsOf(tree.device)))))) : null,
+      names.length ? el('section', {class: 'su-ha', 'data-level': names.every(e => e.what === 'label') ? 'info' : 'warn'}, el('h3', {}, 'Home Assistant'),
+        el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
+        names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
+        el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
+      el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
+      el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
+    if (!dialog.open) dialog.showModal();
+    go.focus();
+  }
+  const send = () => track('Saving. Keep this page open.', () => save(s.doc));
+  function working(title) {
+    spoken.textContent = title;
+    dialog.dataset.state = 'busy';
+    const heading = el('h2', {id: 'su-review', tabIndex: -1}, title);
+    sheet.replaceChildren(heading, el('progress', {'aria-labelledby': 'su-review'}), el('p', {class: 'su-help'}, 'Copy, upload, read back.'));
+    if (!dialog.open) dialog.showModal();
+    heading.focus();
+  }
+  function track(title, work) {
+    working(title);
+    keepDraft();
+    launch(work, ctx.changed);
+    s.touch();
+  }
+  dialog.addEventListener('cancel', e => { if (busy()) e.preventDefault(); });
+
+  function outcome(result) {
+    const {state, reason, step, kind, backup} = result;
+    const copy = backup ? `The previous configuration is on the card as ${backup}.` : '';
+    s.settling = state === 'unknown' ? result : undefined;
+    const say = (title, lines, ...actions) => {
+      spoken.textContent = [title, ...lines.filter(Boolean)].join('. ').replaceAll('..', '.');
+      sheet.replaceChildren(el('h2', {id: 'su-review'}, title), ...lines.filter(Boolean).map(line => el('p', {}, line)), el('div', {class: 'su-actions'}, ...actions));
+      dialog.dataset.state = state;
+      if (!closed && !dialog.open) dialog.showModal();
+      dialog.querySelector('button')?.focus();
+    };
+    const close = () => dialog.close(), fresh = button('Load what the meter has now', () => { close(); reload(); }), keep = button('Keep my changes open', close);
+    if (state === 'saved') {
+      Object.assign(s, {doc: result.doc, changes: [], problems: []});
+      cfg = undefined;
+      trust = Date.now() + 8000; // a reading can still be from before the save
+      shown = undefined;
+      route();
+      s.touch();
+      say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && 'Restart the meter in Recovery so your network sees the new name.'], button('Done', close, {class: 'su-primary'}));
+    } else if (state === 'conflict') {
+      say('Someone else changed the configuration', ['Nothing was written. Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep);
+    } else if (state === 'different') {
+      say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', copy], fresh, keep);
+    } else if (state === 'unknown') {
+      const locked = ['auth', 'forbidden'].includes(kind);
+      say(locked ? 'Log in to check the last save' : 'The meter does not answer', ['The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
+        locked && 'The meter wants the admin login before it says more. Check again and enter it when the browser asks.', copy],
+        result.again ? button('Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
+    } else {
+      const first = {check: 'It was not sent.', backup: 'The copy on the SD card failed, so nothing was changed. Check the card in Recovery.', read: 'The meter could not be read, so nothing was sent.', save: 'The meter kept its old configuration.'}[step];
+      say('Not saved', [first, reason && `Reason: ${reason}`, kind === 'auth' && 'Log in as admin and save again.', 'Your changes are still here.'], button('Try again', send, {class: 'su-primary'}), keep);
+    }
+    keepDraft();
+    s.touch();
+  }
+
+  // ---- Loading ----
+
+  function keepDraft() {
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, locked: s.locked, cfg, settling: s.settling, expert: s.expert});
+  }
+  const problem = (title, lines, ...actions) => stage.replaceChildren(el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), ...lines.map(l => el('p', {}, l)), el('div', {class: 'su-actions'}, ...actions)));
+  async function reload() {
+    if (busy()) return; // the running save still needs its document
+    forget();
+    s.doc = view = shown = undefined;
+    Object.assign(s, {changes: [], problems: [], settling: undefined});
+    cfg = undefined;
+    trust = Date.now() + 8000;
+    bar.hidden = true;
+    notice.replaceChildren();
+    drawTabs();
+    stage.replaceChildren(el('p', {class: 'su-help'}, 'Reading the configuration…'));
+    let doc;
+    try {
+      doc = await openConfig();
+      if (doc) {
+        s.tables = catalogue(await get('/tables.txt').catch(() => undefined));
+        // The board's burden values live in flash. The configuration's own list only seeds them.
+        const stored = await get('/esp_spiffs/config/device/burden.txt').catch(() => undefined);
+        const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
+        s.burdens = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
+        s.locked = (await get('/status?passwords').catch(() => undefined))?.passwords?.admin !== false;
+      }
+    } catch (error) {
+      if (closed) return;
+      const again = button('Try again', reload), recovery = link('Open Recovery', '/recovery');
+      if (error.kind === 'damaged') problem('This configuration can’t be edited here', [`${error.message}.`, 'Nothing was changed. Repair it in Recovery.'], recovery, again);
+      else if (error.kind === 'auth' || error.kind === 'forbidden') problem('Admin login needed', ['The meter did not accept the login.'], loginButton());
+      else if (error.kind === 'conflict') problem('The meter still has to load its settings', ['The stored configuration is newer than the active one. Restart the meter, then come back.'], recovery, again);
+      else problem('The configuration did not load', [error.kind === 'busy' ? 'The meter is busy.' : `${error.message}.`], again);
+      window.sf?.ready?.();
+      return;
+    }
+    if (closed) return;
+    if (!doc) problem('No configuration yet', ['Set the meter up once in the built-in UI. After that you can change it here.'], link('Open the built-in UI', '/?ui=classic'), button('Try again', reload));
+    else {
+      s.doc = doc;
+      keepDraft();
+      route();
+      s.touch();
+    }
+    window.sf?.ready?.();
+  }
+
+  // ---- Without admin rights: what the live data says, and no save ----
+
+  const loginButton = () => button('Log in as admin', async () => {
+    if (ctx.device.info.caps.includes('themes')) return location.assign('/recovery/login?to=' + encodeURIComponent(location.pathname + location.hash));
+    // Older firmware: the browser asks on the first admin request.
+    try { await get('/status?passwords'); location.reload(); } catch { notice.replaceChildren(note('Login cancelled or not accepted.', 'warn')); }
+  }, {class: 'su-primary'});
+  let viewed;
+  function viewer(page) {
+    const {meta = {}} = frame ?? {}, svc = meta.svc;
+    const sign = JSON.stringify([page, meta, s.outputs?.map(o => o.value), s.inputs?.map(i => i.value)]);
+    if (viewed === sign) return;
+    viewed = sign;
+    const rows = page === 'device' ? [['Name', meta.name ?? ctx.device.name ?? '—'], ['Service', serviceNames[svc] ?? 'Not set'], ['Phase labels', (meta.ph_labels?.length ? meta.ph_labels : services[svc] ?? []).join(', ') || '—']]
+      .map(([a, b]) => el('li', {}, el('b', {}, a), el('span'), el('output', {}, b)))
+      : page === 'inputs' ? (s.inputs ?? []).map(i => el('li', {}, el('span', {class: 'su-ch'}, String(i.ch)), el('b', {}, i.name), i.phaseName ? phase(i.phase, i.phaseName) : el('span'), el('output', {}, i.vt ? fmt(i.value, 'V', 1) : watts(i.value))))
+        : (s.outputs ?? []).map(o => el('li', {}, el('b', {}, o.name), el('span'), el('output', {}, show(o.value, o.unit))));
+    swap(stage, el('div', {class: 'su-panel su-viewer'}, el('div', {class: 'su-title'}, el('h3', {}, pages[page][0]), el('span', {}, 'View only')),
+      el('p', {class: 'su-help'}, 'Sensor models, calibration and calculations are part of the configuration, which only an admin can read or change.'), el('div', {class: 'su-actions'}, loginButton()),
+      el('ul', {class: 'su-list'}, ...rows, rows.length ? null : el('li', {class: 'su-none'}, 'Nothing set up yet.'))));
+  }
+
+  // ---- Live readings beside the editors ----
+
+  const stop = poll(ctx.reader, () => ctx.device.live ? 2000 : 5000, data => {
+    if (closed) return;
+    frame = data;
+    if (s.doc && base?.of !== s.doc.base) base = {of: s.doc.base, wiring: wiring(s.doc.base)};
+    ({inputs: s.inputs, outputs: s.outputs} = readings(data, base?.wiring));
+    if (!s.doc) { if (!ctx.admin) route(); return; }
+    // The meter names each configuration. Say early that ours is out of date.
+    if (cfg !== undefined && data.cfg !== cfg && !data.legacy && !busy() && !notice.firstChild) {
+      notice.replaceChildren(note('The configuration on the meter changed after this page read it.', 'warn'), button('Load it again', () => { if (!s.changes.length || confirm('Discard your changes and load it?')) reload(); }));
+    }
+    if (Date.now() > trust) cfg ??= data.cfg;
+    view?.sync();
+  }, () => { s.inputs = s.outputs = undefined; view?.sync(); });
+
+  const leave = event => { if (s.changes.length || s.settling) event.preventDefault(); };
+  addEventListener('hashchange', route);
+  addEventListener('beforeunload', leave);
+  if (!ctx.admin) route();
+  else if (kept) { route(); s.touch(); window.sf?.ready?.(); }
+  else reload();
+  // A save from an earlier visit may still run, or have ended in between.
+  if (ctx.admin && kept && busy()) working('Saving. Keep this page open.');
+  const detach = ctx.admin ? attach(outcome) : () => {};
+
+  return () => {
+    closed = true;
+    if (s.doc && recall()) keepDraft();
+    detach();
+    stop();
+    dialog.close?.();
+    removeEventListener('hashchange', route);
+    removeEventListener('beforeunload', leave);
+  };
+}

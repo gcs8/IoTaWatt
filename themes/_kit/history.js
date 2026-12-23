@@ -132,16 +132,15 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
     const shift = local - utc;
     // A row inside a span contradicts it only after a change of the zone setting.
     spans = spans.filter(([from, to, known]) => known === shift || utc < from || utc > to);
-    spans.push([utc, utc, shift]);
-    spans.sort((a, b) => a[0] - b[0]);
-    // Clocks never change twice within 40 days, so nothing hides in between.
-    spans = spans.reduce((list, span) => {
-      const last = list[list.length - 1];
-      if (last && last[2] === span[2] && span[0] - last[1] < 40 * DAY) last[1] = Math.max(last[1], span[1]);
-      else list.push(span);
-      return list;
-    }, []);
+    spans = joined([...spans, [utc, utc, shift]]);
   }
+  // Clocks never change twice within 40 days, so nothing hides in between.
+  const joined = list => list.map(span => [...span]).sort((a, b) => a[0] - b[0]).reduce((list, span) => {
+    const last = list[list.length - 1];
+    if (last && last[2] === span[2] && span[0] - last[1] < 40 * DAY) last[1] = Math.max(last[1], span[1]);
+    else list.push(span);
+    return list;
+  }, []);
   // The meter's date must be known before asking for days. This answer comes
   // from its clock alone and reads no log.
   async function locate(signal) {
@@ -323,10 +322,36 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
   }
 
   // Keep finished cells for a reload in the same tab. No names or readings
-  // outlive the tab.
+  // outlive the tab. Two pages of a theme can each have a history of the same
+  // version, so add to what the other one left instead of replacing it.
   function save() {
-    const kept = [...store].map(([id, cells]) => [id, [...cells].filter(([slot]) => !open.has(`${id} ${slot}`))]);
-    try { sessionStorage.setItem(drawer, JSON.stringify({spans, seen, starts: [...starts], cells: kept})); } catch { /* Full or denied. */ }
+    rewind();
+    const kept = new Map([...store].map(([id, cells]) => [id, new Map([...cells].filter(([slot]) => !open.has(`${id} ${slot}`)))]));
+    let cells = [...kept], days = starts, shifts = spans;
+    try {
+      const other = JSON.parse(sessionStorage.getItem(drawer));
+      // Not if the meter's clock was set back or its zone changed since.
+      if (other && other.seen <= clock() + 30 && other.spans.every(([from, to, shift]) => spans.every(span => span[2] === shift || span[0] > to || span[1] < from))) {
+        let room = LIMITS.cells - cells.reduce((sum, [, list]) => sum + list.size, 0);
+        const rest = [];
+        for (const [id, list] of other.cells.reverse()) {
+          const own = kept.get(id) ?? new Map();
+          for (const [slot, value] of list.sort((a, b) => b[0] - a[0])) {
+            if (own.size >= LIMITS.kept || room <= 0) break;
+            if (own.has(slot)) continue;
+            own.set(slot, value);
+            room--;
+          }
+          if (!kept.has(id) && own.size) rest.unshift([id, own]);
+        }
+        cells = [...rest, ...cells];
+        days = new Map([...other.starts, ...starts]);
+        shifts = joined([...spans, ...other.spans]);
+      }
+    } catch { /* Nothing usable there. */ }
+    try {
+      sessionStorage.setItem(drawer, JSON.stringify({spans: shifts, seen, starts: [...days], cells: cells.map(([id, list]) => [id, [...list]])}));
+    } catch { /* Full or denied. */ }
   }
   addEventListener('pagehide', save);
 
