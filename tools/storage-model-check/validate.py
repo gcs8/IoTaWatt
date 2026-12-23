@@ -10,7 +10,7 @@ H = Path(__file__).resolve().parent
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('--seeds', default='1-600'); a.add_argument('--only', default=''); a.add_argument('--base', default='f645a3c64888d6a66e37f060075ec471b69d2d8a')
 o, rest = a.parse_known_args()
-EVENTS = 'cut,reset,clock,swap,pull,readonly,8MHz,nomem,readonce,refuseonce,lostack,junk'
+EVENTS = 'cut,reset,clock,swap,pull,readonly,8MHz,nomem,readonce,refuseonce,lostack,junk,dirread'
 
 def classes(tree):
     with tempfile.NamedTemporaryFile('r') as log:

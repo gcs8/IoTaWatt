@@ -9,7 +9,7 @@ cd tools/storage-model-check
 python3 mcheck.py COMMIT --seeds 1-3000 --plain                 # here, 3 processes
 python3 farm.py COMMIT --seeds 1-10000 --pods 4                 # on k3s, from the Hermes VM; COMMIT must be pushed
 python3 farm.py COMMIT --ordinary --seeds 1-10000               # without bad sectors
-python3 mcheck.py COMMIT --compare f645a3c6 --seeds 1-3000 --plain
+python3 mcheck.py COMMIT --compare f645a3c6 --seeds 1-3000 --plain   # farm.py has --compare too
 python3 mcheck.py COMMIT --replay 6516 --ordinary -v            # one seed: firmware log, writes, reads
 ```
 
@@ -21,11 +21,11 @@ python3 mcheck.py COMMIT --replay 6516 --ordinary -v            # one seed: firm
 
 Needs: Linux, Python 3.9, git, patch, g++ with ASan and UBSan, zlib headers. `MC_WORK` (default `$TMPDIR/iotawatt-mcheck`) holds the builds. The libraries are in `deps/`, unchanged: ESP8266SdFat 2.1.1 from the ESP8266 core 3.1.2, ArduinoJson 7.4.3, Unity 2.6.1 and Crypto 0.4.0 (OperatorFoundation, commit 4a6b190f). All are MIT.
 
-`setup.py` instruments a copy of the tree: a wrapper around `IotaLog::write()`, two hooks in the block device, and the firmware's own padding. If a tree changes those places it stops with "anchor not found". The tree must have `Firmware/test/test_sdfat_diff` and `Firmware/test/shim/timewarp.h`.
+`setup.py` instruments a copy of the tree: a wrapper around `IotaLog::write()`, two hooks in the block device, marks on the operations that rename or make files, and the firmware's own padding. If a tree changes those places it stops with "anchor not found". The tree must have `Firmware/test/test_sdfat_diff` and `Firmware/test/shim/timewarp.h`.
 
 ## What a seed is
 
-Files: Current none, linear, ring, padded ring, a full stock year, a year up to 32 rows before its first wrap, and a one-hour log that wraps twice. History and the integration are linear or rings. Then events: sectors that can't be read and heal, stay bad, drop or refuse writes (also in space the file still has to grow into), failed reads, a refused write, a lost reply, power cuts at any sector write, restarts, card pulled, swapped or read-only, clock steps, low memory, slower bus, junk in an integration log. Half of the seeds take a family that aims at one mechanism. With `readCost=300` a failed read takes 300 ms, the library's timeout, and 3.2 s without `yield()` reset the meter as the ESP8266 watchdog does.
+Files: Current none, linear, ring, padded ring, a full stock year, a year up to 32 rows before its first wrap, and a one-hour log that wraps twice. History and the integration are linear or rings. Then events: sectors that can't be read and heal, stay bad, drop or refuse writes (also in space the file still has to grow into), failed reads, a refused write, a lost reply, power cuts at any sector write, restarts, card pulled, swapped or read-only, clock steps, low memory, slower bus, junk in an integration log, and one failed read of a directory or the FAT while a log is renamed or a file is made. Half of the seeds take a family that aims at one mechanism. One seed in ten takes the family `dirread` instead. With `readCost=300` a failed read takes 300 ms, the library's timeout. It never trips the watchdog: the SPI driver of core 3.1.2 (`SdSpiESP.cpp`) calls `optimistic_yield()` every 100 ms while it waits. The first version (396ba326) reset the meter after 3.2 s, so its `RESTART_LOOP` and `wdt_reset` counts are wrong.
 
 After the events, bad sectors stay for a while in a third of the seeds (two thirds of the family `dead`). Then the card is healthy, the logs get up to 65 minutes, every row is audited, the meter restarts, runs 150 s and is audited again.
 
@@ -33,7 +33,7 @@ After the events, bad sectors stay for a while in a third of the seeds (two thir
 
 | Class | Contract that was broken |
 |---|---|
-| `LOST` | From the third row after a power-up on, Current's total is at least the newest landed total (a row that wasn't acknowledged counts once the file reaches it) plus what was metered since, less 75 Wh (one History minute and three rows; 1 Wh a second is metered) |
+| `LOST` | From the third row after a power-up on, Current's total is at least the newest landed total (a row that wasn't acknowledged counts once the file reaches it) plus what was metered since, less 75 Wh (one History minute and three rows; 1 Wh a second is metered). If Current was set aside for a good reason, the totals go on from History's newest landed row |
 | `COUNTED_TWICE` | and at most 7 Wh above it |
 | `TIME_WRONG` | A row doesn't hold energy that was metered more than 12 s after its time (not checked with clock steps) |
 | `OVERWRITE`, `REWRITE` | An acknowledged row is replaced only by its own ring's next lap. `REWRITE`: by another version of the same minute. `_FAULTY`: its sector was unreadable at that moment |
@@ -43,8 +43,9 @@ After the events, bad sectors stay for a while in a third of the seeds (two thir
 | `KEYS_*`, `KEY_ORDER_*`, `DOWN_*`, `HOURS_BACK_*` | Times increase, totals and logHours never fall. `DOWN_BIG`: by more than 340 Wh |
 | `HIS_WRONG` | A History row equals Current's row of that minute |
 | `NET_SUM_OVER`, `NET_SUM_UNDER` | The integration gains what Current gained (over: 11 Wh, under: 6 Wh tolerance) |
+| `INT_LOST_ASIDE` | Since Current was set aside, the integration gained what Current gained, less 75 Wh each time (`--int-loss`). Gaps inside the new Current log are not counted here. No document allows an integration to lose what was metered while the meter waited |
 | `SERVED_WRONG` | A query or uploader never gets more energy than was metered |
-| `ASIDE_HEALTHY_*`, `ASIDE_EARLY_*` | A log is set aside only for more than 64 unreadable rows, after 10 minutes, or for damaged contents. `HEALTHY`: every sector could be read |
+| `ASIDE_HEALTHY_*`, `ASIDE_EARLY_*` | A log is set aside only for more than 64 unreadable rows, after 10 minutes, or for damaged contents (junk, or writes the card dropped). `HEALTHY`: every sector of the file could be read. A rename that landed before a power cut counts too, though the firmware's message is missing |
 | `ASIDE_LOOP` | No log is set aside four times |
 | `DEAD_STOPS_LOG`, `_HIS`, `_INT` | With bad sectors that stay, Current goes on within 75 minutes, History and the integration within 120. The firmware may wait 35 minutes for a sector, and up to an hour for its own limit of six remounts an hour (`--dead-minutes`) |
 | `NOT_LOGGING`, `HISTORY_STUCK`, `INTEGRATION_STUCK`, `SLOW` | On a healthy card all three are up to date within 65 minutes, and Current has rows within 61, again because of the remount limit |
@@ -52,7 +53,7 @@ After the events, bad sectors stay for a while in a third of the seeds (two thir
 | `HALFMADE_DIR` | An interrupted `mkdir` doesn't stop logging for good |
 | `WRITE_ABSENT`, `WRITE_SWAPPED`, `CRASH`, `HANG` | No write without a card or to one that wasn't identified; no crash, sanitizer report or endless loop |
 
-Names in lower case are notes and don't fail. The allowed loss has its own: `gave_up_10min` and `gave_up_35min` are rows that nobody could read for 10 minutes (at most 64 unreadable rows) or 35 minutes (`--wait` changes the limits), `gave_up_energy` is their energy, `his_filled` a History minute whose Current row couldn't be read for 35 minutes. Others: `aside_*` a log set aside for a good reason, `down_his_cut` and `his_vs_cut` History ahead of Current after a cut, by at most a minute, `net_sum_under` an integration that skipped unreadable Current rows, `wdt_reset` a watchdog reset, `slow>2min`.
+Names in lower case are notes and don't fail. The allowed loss has its own: `gave_up_10min` and `gave_up_35min` are rows that nobody could read for 10 minutes (at most 64 unreadable rows) or 35 minutes (`--wait` changes the limits), `gave_up_energy` is their energy, `his_filled` a History minute whose Current row couldn't be read for 35 minutes. Others: `aside_*` a log set aside for a good reason, `down_his_cut` and `his_vs_cut` History ahead of Current after a cut, by at most a minute, `net_sum_under` an integration that skipped unreadable Current rows, `int_lost_aside` an integration's loss within the 75 Wh, `slow>2min`.
 
 `unsavedSeconds` adds up what was metered and not stored when the firmware restarted itself. It isn't a rule.
 
@@ -79,9 +80,9 @@ Seeds with `--ordinary`. A tree based on it that doesn't touch these places fail
 
 ## What it can't see
 
-- Bad sectors in the FAT or in directories, and a card whose contents change without an error.
+- Sectors of the FAT or of directories that stay bad (only single failed reads), and a card whose contents change without an error.
 - Values wrong in the same way on every channel: one channel with constant power is metered. HTTP, uploads and the web UI are not run.
 - Serials near 2^31, and the wrap of a full-size History or integration (they get small rings).
-- A long dispatch that yields. Only `longest=` in the seed lines shows it.
+- Watchdog resets and long dispatches. Only `longest=` in the seed lines shows it.
 - Loss by a firmware that waits longer than needed: energy in RAM at a power cut isn't a fault, however long the row was waiting.
 - Rows of a full-year file outside 3,000 rows around the writer and 1,000 at each end.

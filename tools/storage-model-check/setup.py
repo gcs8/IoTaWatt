@@ -35,6 +35,13 @@ a = "    if(card->gate && !card->gate(false)) return false;\n"
 c = sub(c, a, a + "    if(card->mcRead){ int r = card->mcRead(s,dst); if(r) return r > 0; }\n")
 a = "    if(card->gate && !card->gate(true)) return false;\n"
 c = sub(c, a, a + "    if(card->mcWrite){ int r = card->mcWrite(s,src); if(r > 0) return true; if(r < 0){ if(card->rejected) card->rejected(); return false; } }\n")
+# which reads are directory or FAT reads of a rename or a new file: 1 all, 2 only the FAT's
+h = sub(h, "  bool readOnly = false;\n", "  bool readOnly = false;\n  int meta = 0;\n")
+c = sub(c, "struct Card::Impl {", "struct Meta { int& m; int was; Meta(int& m, int v) : m(m), was(m) { if(v) m = v; } ~Meta(){ m = was; } };\nstruct Card::Impl {")
+for f, when in (('bool Card::exists(const char* p)', 'strstr(p,".damaged-") != nullptr'), ('bool Card::mkdir(const char* p)', '1'), ('bool Card::rename(const char* a, const char* b)', '1'),
+                ('int Card::open(const char* path, int oflag)', '(oflag & O_CREAT) != 0'), ('int Card::openAt(int parent, const char* path, int oflag)', '(oflag & O_CREAT) != 0'), ('int Card::sdOpen(const char* path, bool write)', 'write'),
+                ('size_t Card::write(int h, const void* b, size_t n)', '_i->at(h) && _i->at(h)->fileSize() < 32768 ? 2 : 0'), ('bool Card::sync(int h)', '_i->at(h) && _i->at(h)->fileSize() <= 32768')):
+    c = sub(c, f + ' {', f + ' { Meta mark(meta, ' + when + ');')
 (d / 'real_sdfat.h').write_text(h); (d / 'real_sdfat.cpp').write_text(c)
 shutil.copy(t / 'scripted_spi.cpp', d)
 r = (t / 'recovery_image.h').read_text()

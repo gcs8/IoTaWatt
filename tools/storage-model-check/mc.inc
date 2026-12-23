@@ -27,14 +27,14 @@ struct Peek : IotaLog {
   static uint32_t gap(IotaLog&){ return 0; }
 #endif
 };
-enum Kind : uint8_t { Bad, ReadOnce, WriteOnce, LostAck, Cut, Reset, Pull, Swap, ReadOnly, Clock, NoMem, Slow, Junk, Kinds };
-static const char* kindName[] = {"bad","readonce","refuseonce","lostack","cut","reset","pull","swap","readonly","clock","nomem","8MHz","junk"};
+enum Kind : uint8_t { Bad, ReadOnce, WriteOnce, LostAck, Cut, Reset, Pull, Swap, ReadOnly, Clock, NoMem, Slow, Junk, DirRead, Kinds };
+static const char* kindName[] = {"bad","readonce","refuseonce","lostack","cut","reset","pull","swap","readonly","clock","nomem","8MHz","junk","dirread"};
 enum Where : uint8_t { Ahead, Newest, Oldest, Slot0, Eof, Cluster, Random, Wheres };
 static const char* whereName[] = {"ahead","newest","oldest","slot0","eof","cluster","random"};
 enum OnWrite : uint8_t { Heals, Lands, Drops, Refuses };
 static const char* onWriteName[] = {"heals","lands-unreadable","dropped","refused"};
 struct Ev { uint8_t kind, log, where, onWrite; int32_t a, n; uint32_t t, dur; };
-struct Fault { uint32_t from, count; uint8_t disk, onWrite, log; int32_t left; uint64_t since, until; uint64_t healedAt[256]; };
+struct Fault { uint32_t from, count; uint8_t disk, onWrite, log, epoch, lost; int32_t left; uint64_t since, until; uint64_t healedAt[256]; };
 struct Row { uint64_t hash; int32_t serial; uint32_t key; uint8_t used, log, disk, epoch, landed, dropped; double total; uint32_t ackAt, sector; };
 struct Viol { char cls[24], text[220]; };
 static constexpr uint32_t tableSize = 1u << 16;
@@ -57,9 +57,12 @@ struct Shared {
   struct New { int32_t serial; uint32_t key; double total; uint32_t sector; bool acked; } durable[2], sure[2];   // the newest minute that ever landed; the same, acknowledged
   double base, baseUp, baseTotal; // expected total minus uptime; uptime and newest total when it was set
   double loss, maxLoss; double lastTotal;
-  uint32_t excuse[256]; int excuses; int wdt; bool wdtReset; uint64_t durableAt; double unsaved; uint64_t dwell, liveAt, hisAt, wholeAt;
+  uint32_t excuse[256]; int excuses; uint64_t durableAt; double unsaved; uint64_t dwell, liveAt, hisAt, wholeAt;
   uint64_t healthyAt; double resume;
-  int asides[3]; bool junked, lied; int unreadableNotes;
+  uint32_t fileAt[2][3], wasAt[2][3]; // first cluster of each log; the same of the file set aside last
+  struct { int n, epoch; double cur, net; } cutNet[2];   // Current was set aside n times: its and the integration's newest totals on the card then
+  int32_t skipMeta, failMeta;
+  int asides[3]; bool junked, reasoned[2]; int unreadableNotes;
   uint32_t longest;
   Viol v[24]; int nv;
   uint32_t cnt[Kinds], writes, reads, badReads, healed, served;
@@ -71,7 +74,7 @@ struct Shared {
 static Shared* sh; static Disk* disks[2];
 enum : uint64_t { KeepReader = 1ull<<63, KeepNet = 1ull<<62, KeepCost = 1ull<<61, KeepSlow = 1ull<<60, KeepSize = 1ull<<59, KeepPersist = 1ull<<58 };
 static bool halfMade(bool net);
-static double maxLossAllowed = 75, maxStop = 3660, deadLog = 75, deadOther = 120, waitShort = 600, waitLong = 2100; static int shortRows = 64;
+static double maxLossAllowed = 75, intLoss = 75, maxStop = 3660, deadLog = 75, deadOther = 120, waitShort = 600, waitLong = 2100; static int shortRows = 64;
 static int verbose; static uint64_t mask = ~0ull; static uint32_t seedNo;
 
 static uint64_t rng;
@@ -210,18 +213,17 @@ static Fault* faultAt(uint32_t s, int disk){
     return &f; }
   return nullptr;
 }
-// The ESP8266 software watchdog resets the meter after 3.2 s without yield() or a return from loop().
-static uint64_t fedAt; static long yields;
 static void unsaved(){ sh->unsaved += (simNow() - std::max(sh->durableAt,sh->elapsed))/1000.0; }   // metered, and the firmware restarts without storing it
 [[noreturn]] static void leave(int code);
-static void spend(uint32_t ms){
-  if(hostYields != yields){ yields = hostYields; fedAt = hostMillis; }
-  advance(ms);
-  if(ms && hostMillis - fedAt > 3200){ ++sh->wdt; violation("wdt_reset","%.1fs of card reads without yield()",(hostMillis - fedAt)/1000.0); excuse(); unsaved(); sh->power = false; sh->wdtReset = true; sh->cutOff = 1000; leave(0); }
-}
+// Waiting for the card feeds the ESP8266's watchdog: every byte goes through SdSpiArduinoDriver
+// (core 3.1.2, SdSpiESP.cpp), and that calls optimistic_yield(100 ms).
+static void spend(uint32_t ms){ for(;ms;){ const uint32_t part = std::min(ms,100u); advance(part); ::yield(); ms -= part; } }
 static int mcRead(uint32_t s, uint8_t* dst){
   ++sh->reads;
   const int fd = rd->fat.image;
+  if(sh->failMeta > 0 && rd->fat.meta && (rd->fat.meta == 1 || s < RawFat::data)){
+    if(sh->skipMeta > 0) --sh->skipMeta;
+    else { --sh->failMeta; ++sh->badReads; spend(cfg.readCost); if(verbose) printf("     %8.1fs %s read %u failed once\n",simNow()/1000.0,s < RawFat::data ? "FAT" : "directory",s); return -1; } }
   if(sh->failReads > 0){ if(sh->skipReads > 0) --sh->skipReads; else { --sh->failReads; ++sh->badReads; spend(cfg.readCost); return -1; } }
   if(Fault* f = faultAt(s,curDisk(fd))){
     if(f->left > 0) --f->left;
@@ -232,7 +234,9 @@ static int mcRead(uint32_t s, uint8_t* dst){
   if(!curDisk(fd) && hugeSector(s,dst)) return 1;
   return 0;
 }
+static void cutAsides();
 [[noreturn]] static void leave(int code){
+  cutAsides();
   sh->elapsed += hostMillis;
   memcpy(sh->rtc,RTC_USER_MEM,sizeof sh->rtc);
   sh->remounts += SdMedia::remounts;
@@ -334,6 +338,7 @@ static int mcWrite(uint32_t s, const uint8_t* src){
   if(sh->cutSkip >= 0 && sh->cutSkip-- == 0 && sh->cutMode == 0){ sh->power = true; leave(0); }
   const bool cutAfter = sh->cutMode && sh->cutSkip == -1; 
   if(f && f->onWrite == Drops){
+    f->lost = 1;
     for(int size : {256,32}) for(int o=0;o<512;o+=size) if(validHead(src+o)) if(Row* r = find(hash(src+o,size),disk,false)) r->dropped = 1;
     excuse();                     // rows acknowledged into this sector next are gone too
   } else {
@@ -358,24 +363,44 @@ static void baseline(){           // what the totals must go on from
   sh->baseUp = sh->powered + hostMillis/1000.0; sh->baseTotal = d.total; sh->base = d.total - sh->baseUp;
 }
 static size_t logs; static uint32_t medium;
+static void setAside(int d, int id, const char* text){
+  RawFat fat{disks[d]->fd}; const uint32_t at = sh->fileAt[d][id];
+  std::set<uint32_t> mine; if(at) for(uint32_t c : fat.chain(at)) mine.insert(c);
+  // Allowed: over 64 dead rows, ten minutes of an unreadable sector, or damage (dropped writes, junk).
+  // A sector counts when it is in this file, or was made bad where this file was going to grow.
+  double dark = 0; std::set<uint32_t> dead; bool damage = sh->junked && id == 2;
+  auto inFile = [&](uint32_t q){ return q >= RawFat::data && mine.count((q - RawFat::data)/64 + 2); };
+  for(int i=0;i<sh->nf;++i) if(sh->f[i].disk == d && sh->f[i].lost) for(uint32_t k=0;k<sh->f[i].count;++k) damage |= inFile(sh->f[i].from + k);
+  for(int i=0;i<sh->nf;++i){ const Fault& f = sh->f[i]; if(f.disk != d || simNow() >= f.until) continue;
+    for(uint32_t k=0;k<f.count;++k){ const uint32_t q = f.from + k; if(k < 256 && f.healedAt[k]) continue;
+      if(!(f.log == id && f.epoch == sh->epoch[d][id]) && !inFile(q)) continue;
+      dead.insert(q); dark = std::max(dark,(simNow() - f.since)/1000.0); } }
+  for(auto& r : sh->row) if(r.used && r.log == id && r.disk == d && r.dropped && !r.landed) damage = true;
+  const uint32_t rows = dead.size()*(512/rowSize(id));
+  static const char* healthy[] = {"ASIDE_HEALTHY_CUR","ASIDE_HEALTHY_HIS","ASIDE_HEALTHY_INT"}; static const char* early[] = {"ASIDE_EARLY_CUR","ASIDE_EARLY_HIS","ASIDE_EARLY_INT"}; static const char* note[] = {"aside_cur","aside_his","aside_int"};
+  const bool reason = damage || rows > uint32_t(shortRows) || dark >= waitShort - 10;
+  if(!id) sh->reasoned[d] = reason;
+  if(reason) violation(note[id],"%s",text);
+  else if(!rows) violation(healthy[id],"%s set aside with every sector readable: %s",logName[id],text);
+  else violation(early[id],"%s set aside for %u unreadable rows after %.0fs: %s",logName[id],rows,dark,text);
+  if(++sh->asides[id] == 4) violation("ASIDE_LOOP","%s set aside for the fourth time",logName[id]);
+  if(!id){                          // what the integration has to go on from
+    auto& c = sh->cutNet[d]; int32_t top = -1; double sum = 0;
+    for(uint32_t q : fat.sectors(2)){ uint8_t b[512]; rawSector(disks[d]->fd,q,b); for(int o=0;o<512;o+=32) if(validHead(b+o)){ IotaLogRecord m; memcpy((void*)&m,b+o,32); if(m.serial > top){ top = m.serial; sum = m.accum1[1]; } } }
+    if(top >= 0 && (!c.n || c.epoch != sh->epoch[d][2])) c = {0,sh->epoch[d][2],sh->durable[d].total,sum};
+    if(top >= 0) ++c.n;
+  }
+  ++sh->epoch[d][id]; sh->last[d][id] = {-1,0,0}; sh->wasAt[d][id] = at; sh->fileAt[d][id] = 0;
+}
+// The end of a boot can come between the rename and the firmware's message: ask the card.
+static void cutAsides(){
+  for(int d=0;d<2;++d) for(int id=0;id<3;++id) if(sh->fileAt[d][id] && RawFat{disks[d]->fd}.log(id).cluster != sh->fileAt[d][id]) setAside(d,id,"renamed on the card, no message before the boot ended");
+}
 static void drain(){
   for(;logs<hostLog.size();++logs){ auto& l = hostLog[logs];
     if(verbose) printf("       b%d %8.1fs %s\n",sh->boots,simNow()/1000.0,l.c_str());
     if(l.find("unreadable sector in") != l.npos) ++sh->unreadableNotes;
-    if(l.find("damaged log saved") != l.npos){
-      const int id = l.find("iotalog") != l.npos ? 0 : l.find("histlog") != l.npos ? 1 : 2, d = curDisk(rd->fat.image);
-      if(++sh->asides[id] == 4) violation("ASIDE_LOOP","%s set aside for the fourth time",logName[id]); ++sh->epoch[d][id]; sh->last[d][id] = {-1,0,0}; 
-      // Allowed: over 64 dead rows, ten minutes of an unreadable sector, or damage (dropped writes, junk).
-      double dark = 0; uint32_t dead = 0; bool damage = sh->junked && id == 2;
-      for(int i=0;i<sh->nf;++i){ const Fault& f = sh->f[i]; if(f.disk != d || f.log != id || simNow() >= f.until) continue;
-        for(uint32_t k=0;k<f.count;++k) if(k >= 256 || !f.healedAt[k]){ dead += 512/rowSize(id); dark = std::max(dark,(simNow() - f.since)/1000.0); } }
-      for(auto& r : sh->row) if(r.used && r.log == id && r.disk == d && r.dropped && !r.landed) damage = true;
-      static const char* healthy[] = {"ASIDE_HEALTHY_CUR","ASIDE_HEALTHY_HIS","ASIDE_HEALTHY_INT"}; static const char* early[] = {"ASIDE_EARLY_CUR","ASIDE_EARLY_HIS","ASIDE_EARLY_INT"}; static const char* note[] = {"aside_cur","aside_his","aside_int"};
-      if(!id && damage) sh->lied = true;
-      if(damage || dead > uint32_t(shortRows) || dark >= waitShort - 10) violation(note[id],"%s",l.c_str());
-      else if(!dead) violation(healthy[id],"%s set aside with every sector readable: %s",logName[id],l.c_str());
-      else violation(early[id],"%s set aside for %u unreadable rows after %.0fs: %s",logName[id],dead,dark,l.c_str());
-    }
+    if(l.find("damaged log saved") != l.npos) setAside(curDisk(rd->fat.image),l.find("iotalog") != l.npos ? 0 : l.find("histlog") != l.npos ? 1 : 2,l.c_str());
   }
 }
 static bool failedWrite;
@@ -385,6 +410,7 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
   const int disk = curDisk(rd->fat.image);
   const int id = log == &Current_log ? 0 : log == &History_log ? 1 : 2;
   if(id == 2 && log != logOf(2)) return;
+  if(!sh->fileAt[disk][id]){ const uint32_t c = RawFat{rd->fat.image}.log(id).cluster; if(c != sh->wasAt[disk][id]) sh->fileAt[disk][id] = c; }
   auto& last = sh->last[disk][id];
   if(verbose > 1) printf("     %8.1fs ack %s serial %d key %+ld total %.0f\n",simNow()/1000.0,logName[id],rec->serial,long(rec->UNIXtime)-long(epoch),id==2?rec->logHours:rec->accum1[0]);
   if(rec->serial == last.serial && rec->UNIXtime == last.key){ addRow(rec,rowSize(id),id,disk,false); return; }
@@ -401,16 +427,17 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
   static int short_; short_ = d > maxLossAllowed && UTCtime() - rec->UNIXtime < 5 ? short_ + 1 : 0;   // one row can hold an older snapshot
   if(short_ == 3){
     double kept = -1;             // the newest total at power-up that the meter may not give up
-    // A card that lied about writes cost the whole log: the totals go on from History.
-    for(auto& r : sh->row) if(r.used && r.log == sh->lied && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(r.log,disk,r.serial,r.sector)) kept = r.total;
-    if(!disk && sh->hugeAt && !sh->lied){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
-    // Only if the newest row itself is one of those.
-    bool gone = false;
-    for(auto& r : sh->row) if(r.used && r.log < 2 && r.disk == disk && r.landed && fabs(r.total - sh->baseTotal) < 0.01 && ((!r.log && sh->lied) || gaveUp(r.log,disk,r.serial,r.sector))) gone = true;
-    if(!disk && sh->hugeAt){ IotaLogRecord m; const uint32_t slot = (sh->hugeRows + sh->turn - 1) % year; hugeRow(slot,m); if(fabs(m.accum1[0] - sh->baseTotal) < 0.01 && gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) gone = true; }
+    // Is the newest row itself given up? Or was it in a log set aside for a good reason? Then the totals go on from History.
+    bool gone = false, aside = false;
+    for(auto& r : sh->row) if(r.used && r.log < 2 && r.disk == disk && r.landed && fabs(r.total - sh->baseTotal) < 0.01){
+      if(!r.log && sh->reasoned[disk] && r.epoch != sh->epoch[disk][0]) aside = gone = true; else if(gaveUp(r.log,disk,r.serial,r.sector)) gone = true; }
+    if(!disk && sh->hugeAt){ IotaLogRecord m; const uint32_t slot = (sh->hugeRows + sh->turn - 1) % year; hugeRow(slot,m);
+      if(fabs(m.accum1[0] - sh->baseTotal) < 0.01){ if(sh->reasoned[0] && sh->asides[0]) aside = gone = true; else if(gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) gone = true; } }
+    for(auto& r : sh->row) if(r.used && r.log == aside && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(r.log,disk,r.serial,r.sector)) kept = r.total;
+    if(!disk && sh->hugeAt && !aside){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
     const double given = gone && kept >= 0 ? sh->baseTotal - kept : 0;
     if(d - given > maxLossAllowed) violation("LOST","Current serial %d: %.0f Wh (= s) metered since power-up are missing",rec->serial,d - given);
-    else violation("gave_up_energy","%.0f Wh were in rows that nobody could read or that the card dropped",given);
+    else violation("gave_up_energy","%.0f Wh were in rows that nobody could read or in a log set aside",given);
   }
   sh->loss = d;
 }
@@ -431,7 +458,7 @@ static void makeFile(const char* path, int id, int disk, const std::vector<IotaL
   for(size_t i=0;i<b.size();i+=4096) TEST_ASSERT_EQUAL(std::min<size_t>(4096,b.size()-i),f.write(&b[i],std::min<size_t>(4096,b.size()-i)));
   TEST_ASSERT_TRUE(f.close());
   int32_t top = -1; uint32_t key = 0; double tot = 0;
-  const auto at = RawFat{disks[disk]->fd}.sectors(id);
+  const auto at = RawFat{disks[disk]->fd}.sectors(id); sh->fileAt[disk][id] = RawFat{disks[disk]->fd}.log(id).cluster;
   for(auto& r : rows) if(r.UNIXtime){ const size_t k = (&r - rows.data())*rs/512; addRow(&r,rs,id,disk,true,k < at.size() ? at[k] : 0); if(r.serial > top){ top = r.serial; key = r.UNIXtime; tot = r.accum1[0]; } }
   sh->last[disk][id] = {top,key,0};
   if(!id) sh->sure[disk] = sh->durable[disk] = {top,key,tot,0,true};
@@ -446,7 +473,7 @@ static void build(int disk){
     TEST_ASSERT_TRUE(rd->fat.preallocate(f,sh->hugeSec*512u) && rd->fat.sync(f));
     sh->hugeAt = rd->fat.firstSector(f); sh->turn = cfg.cur == 4 ? cfg.turn : 0;
     IotaLogRecord m; hugeRow(sh->turn ? sh->turn-1 : sh->hugeRows-1,m);
-    sh->last[0][0] = {m.serial,m.UNIXtime,0}; sh->sure[0] = sh->durable[0] = {m.serial,m.UNIXtime,m.accum1[0],0,true};
+    sh->fileAt[0][0] = RawFat{disks[0]->fd}.log(0).cluster; sh->last[0][0] = {m.serial,m.UNIXtime,0}; sh->sure[0] = sh->durable[0] = {m.serial,m.UNIXtime,m.accum1[0],0,true};
   } else if(cur){
     const int shape = disk ? 1 : cfg.cur; const uint32_t n = disk ? 900 : cfg.curRows;
     std::vector<IotaLogRecord> rows;
@@ -472,7 +499,7 @@ static void build(int disk){
   if(!cur && his) sh->sure[disk] = sh->durable[disk] = {-1,sh->last[disk][1].key,base + (double(sh->last[disk][1].key) - epoch),0,true};
 }
 
-static void draw(uint32_t seed){
+static void drawBase(uint32_t seed){
   rng = seed*7919ull + 12345;
   static const uint8_t shapes[] = {0,1,1,2,2,2,3,3,3,4,5,6};
   cfg = {};
@@ -582,6 +609,28 @@ static void draw(uint32_t seed){
     t += oneIn(3) ? rnd(3000) : oneIn(2) ? rnd(60000) : rnd(600000);
   }
 }
+// A family with its own random numbers, so that the other seeds stay what they were: one read of
+// a directory or the FAT fails while a log is set aside or files are made.
+static void draw(uint32_t seed){
+  drawBase(seed);
+  const uint64_t keep = rng; rng = seed*104729ull + 777;
+  const char* want = getenv("MC_FAMILY"); const bool mine = want ? !strcmp(want,"dirread") : oneIn(10);
+  if(mine){
+    cfg.family = "dirread"; cfg.persist = true; sh->nEv = 0;
+    auto put = [&](Ev e){ if(!getenv("MC_ONLY") || strstr(getenv("MC_ONLY"),kindName[e.kind])) sh->ev[sh->nEv++] = e; };
+    const uint32_t t0 = oneIn(2) ? 0 : rnd(100000); const int log = oneIn(2) ? 0 : 1 + rnd(2);
+    Ev d{}; d.kind = DirRead; d.t = t0; d.a = rnd(oneIn(2) ? 6 : 25); d.n = 1;
+    if(oneIn(3) || !cfg.cur){ cfg.cur = cfg.his = 0; cfg.intl = !!cfg.intl; put(d); }        // new files
+    else {
+      put(d); Ev e{}; e.t = t0; e.log = log;
+      if(log == 2){ cfg.intl = 2; e.kind = Junk; e.n = 3 + rnd(60); }
+      else { e.kind = Bad; e.n = 33 + rnd(90); e.where = Newest; e.a = 1 - e.n; e.onWrite = 1 + rnd(3);     // the newest rows
+        if(oneIn(3)){ e.where = Ahead; e.a = 1 + rnd(4); e.n = 1 + rnd(60); } }                              // or the next ones
+      put(e); e = {}; e.kind = Reset; e.t = t0 + 100; e.dur = 2000; put(e);
+    }
+  }
+  rng = keep;
+}
 static void show(const Ev& e, int i){
   printf("    [%2d] %7.1fs %-10s ",i,e.t/1000.0,kindName[e.kind]);
   if(e.kind == Junk) printf("%d sectors at the end of %s",e.n,logName[e.log]);
@@ -601,7 +650,7 @@ static void fire(const Ev& e){
   switch(e.kind){
     case Bad: {
       RawFat fat{disks[disk]->fd}; uint32_t size = 0;
-      Fault f{}; f.disk = disk; f.log = e.log; f.onWrite = e.onWrite; f.left = -1; f.since = simNow(); f.until = e.dur ? simNow() + e.dur : ~0ull; f.count = e.n;
+      Fault f{}; f.disk = disk; f.log = e.log; f.epoch = sh->epoch[disk][e.log]; f.onWrite = e.onWrite; f.left = -1; f.since = simNow(); f.until = e.dur ? simNow() + e.dur : ~0ull; f.count = e.n;
       IotaLog* l = logOf(e.log); const uint32_t rs = rowSize(e.log);
       std::vector<uint32_t> s; uint32_t secs = 0;
       const bool huge = !disk && !e.log && sh->hugeAt && !sh->asides[0];
@@ -646,6 +695,7 @@ static void fire(const Ev& e){
       uint8_t junk[512]; memset(junk,0xA5,512); for(int i=at; i<at+e.n && i<int(s.size()); ++i) if(pwrite(disks[disk]->fd,junk,512,off_t(s[i])*512) != 512) _exit(4);
       break; }
     case ReadOnce: sh->skipReads = e.a; sh->failReads = e.n; break;
+    case DirRead: sh->skipMeta = e.a; sh->failMeta = e.n; break;
     case WriteOnce: sh->skipWrites = e.a; sh->refuse = e.n; break;
     case LostAck: if(e.where){ rd->loseAck = true; excuse(); } else { sh->skipLost = e.a; sh->lose = e.n; } break;
     case Cut: sh->cutSkip = e.a; sh->cutMode = e.n; sh->cutOff = e.dur; break;
@@ -742,6 +792,10 @@ static void audit(){               // every row on the healthy card against the 
         double most = double(z.UNIXtime - a.UNIXtime);
         for(int i=0;i<sh->nOff;++i){ const double f = std::max(double(a.UNIXtime) - epoch,sh->off[i].from/1000.0), t = std::min(double(z.UNIXtime) - epoch,sh->off[i].to/1000.0); if(t > f) most -= t - f; }
         if(sums > std::max(real,most) + 11) violation("NET_SUM_OVER","Net gained %.0f Wh from key %+ld to %+ld, metered at most %.0f",sums,long(a.UNIXtime)-long(epoch),long(z.UNIXtime)-long(epoch),std::max(real,most));
+        // Current was set aside: the integration goes on from its old sum, and what was metered since is in it.
+        const auto& c = sh->cutNet[disk]; const double low = std::max(0.0,real - sums);
+        if(c.n && c.epoch == sh->epoch[disk][2]){ const double gone = truth[z.UNIXtime].first - c.cur - (z.accum1[1] - c.net) - low;
+          if(gone > 11) violation(gone > intLoss*c.n ? "INT_LOST_ASIDE" : "int_lost_aside","Current was set aside %d times: since then it gained %.0f Wh, Net %.0f",c.n,truth[z.UNIXtime].first - c.cur - low,z.accum1[1] - c.net); }
         if(sums < real - 6) violation(sh->faultLogs & 1 ? "net_sum_under" : "NET_SUM_UNDER","Net gained %.0f Wh from key %+ld to %+ld, Current %.0f",sums,long(a.UNIXtime)-long(epoch),long(z.UNIXtime)-long(epoch),real);
       }
     }
@@ -764,8 +818,7 @@ static void boot(){
   static McReader r; rd = &r; r.fat.mcRead = nullptr;
   const bool first = !sh->boots;
   sh->cutSkip = -1; 
-  Boot::begin(sh->boots++ && !sh->power ? sh->wdtReset ? Boot::SoftWDT : Boot::Software : Boot::PowerOn,"warp"); sh->wdtReset = false;
-  fedAt = hostMillis; yields = hostYields;
+  Boot::begin(sh->boots++ && !sh->power ? Boot::Software : Boot::PowerOn,"warp");
   ESP.restarts = 0;
   if(first){
     uint64_t keep = rng;
@@ -806,7 +859,6 @@ static void boot(){
       else if(e.kind == Slow){ ++sh->cnt[Slow]; r.stuck = 1; SdMedia::quiesce(); excuse(); if(verbose) show(e,i); }
       else fire(e); }
     conditions();
-    fedAt = hostMillis; yields = hostYields;
     const auto start = hostMillis; const bool mounted = SdMedia::ready();
     loop();
     if(cfg.reader && failedWrite){ failedWrite = false; for(int i = rand()%4; i > 0; --i) reader(nullptr); }
@@ -839,7 +891,7 @@ static void boot(){
       if(what) violation(halfMade(what[11] == 'I') ? "HALFMADE_DIR" : what,"dead sectors stay, and %s has no new rows for %.0f min",logName[what[11] == 'L' ? 0 : what[11] == 'H' ? 1 : 2],what[11] == 'L' ? deadLog : deadOther);
       if(what || ((clockWait || (live && his && whole)) && t > std::max(sh->phaseAt + 60000,sh->dwell))){ sh->phase = 2; sh->phaseAt = t; }
     }
-    if(sh->phase == 2){ for(int i=0;i<sh->nf;++i) sh->f[i].until = std::min(sh->f[i].until,simNow()); sh->over = true; conditions(); sh->phase = 3; sh->phaseAt = t; }
+    if(sh->phase == 2){ for(int i=0;i<sh->nf;++i) sh->f[i].until = std::min(sh->f[i].until,simNow()); sh->over = true; sh->failMeta = 0; conditions(); sh->phase = 3; sh->phaseAt = t; }
     if(sh->phase == 3){
       if(live && !sh->resume) sh->resume = (t - sh->phaseAt)/1000.0 + 0.001;
       if((live && his && whole && t > sh->phaseAt + 70000) || (clockWait && t > sh->phaseAt + 70000) || t > sh->phaseAt + 65*60000){
@@ -895,6 +947,7 @@ int main(int argc, char** argv){
   UNITY_BEGIN();
   sh = (Shared*)mmap(nullptr,sizeof *sh,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
   if(getenv("MC_MAXLOSS")) maxLossAllowed = atof(getenv("MC_MAXLOSS"));
+  if(getenv("MC_INTLOSS")) intLoss = atof(getenv("MC_INTLOSS"));
   if(getenv("MC_MAXSTOP")) maxStop = atof(getenv("MC_MAXSTOP"));
   if(getenv("MC_DEAD")) sscanf(getenv("MC_DEAD"),"%lf,%lf",&deadLog,&deadOther);
   if(getenv("MC_WAIT")) sscanf(getenv("MC_WAIT"),"%lf,%lf,%d",&waitShort,&waitLong,&shortRows);
@@ -917,14 +970,14 @@ int main(int argc, char** argv){
     return 0;
   }
   const uint32_t from = argc > 1 ? atoi(argv[1]) : 1, count = argc > 2 ? atoi(argv[2]) : 1;
-  uint64_t tot[Kinds] = {}, writes = 0, reads = 0, bad = 0, healed = 0, notes = 0, served = 0, boots = 0, rows = 0; double hours = 0, lost = 0; uint32_t longest = 0, shapes[7] = {}, evs = 0, wdts = 0;
+  uint64_t tot[Kinds] = {}, writes = 0, reads = 0, bad = 0, healed = 0, notes = 0, served = 0, boots = 0, rows = 0; double hours = 0, lost = 0; uint32_t longest = 0, shapes[7] = {}, evs = 0;
   for(uint32_t s = from; s < from + count; ++s){
     runSeed(s);
     for(int i=0;i<sh->nv;++i) printf("FAIL seed=%u %s: %s\n",s,sh->v[i].cls,sh->v[i].text);
     printf("SEED %u %s shape=%d ev=%d loss=%.0f resume=%.0f aside=%d/%d/%d rst=%d rm=%d longest=%u unsaved=%.0f hours=%.2f\n",s,cfg.family,cfg.cur,sh->nEv,sh->worst,sh->resume,sh->asides[0],sh->asides[1],sh->asides[2],sh->restarts,sh->remounts,sh->longest,sh->unsaved,sh->elapsed/3.6e6);
     for(int k=0;k<Kinds;++k){ tot[k] += sh->cnt[k]; evs += sh->cnt[k]; }
-    writes += sh->writes; reads += sh->reads; bad += sh->badReads; healed += sh->healed; notes += sh->unreadableNotes; served += sh->served; boots += sh->boots; rows += sh->rows; hours += sh->elapsed/3.6e6; ++shapes[cfg.cur]; wdts += sh->wdt; longest = std::max(longest,sh->longest); lost += sh->unsaved;
+    writes += sh->writes; reads += sh->reads; bad += sh->badReads; healed += sh->healed; notes += sh->unreadableNotes; served += sh->served; boots += sh->boots; rows += sh->rows; hours += sh->elapsed/3.6e6; ++shapes[cfg.cur]; longest = std::max(longest,sh->longest); lost += sh->unsaved;
   }
-  printf("TOTAL seeds=%u events=%u hours=%.0f boots=%llu rows=%llu writes=%llu reads=%llu badReads=%llu healed=%llu stepped=%llu served=%llu shapes=%u/%u/%u/%u/%u/%u/%u wdtResets=%u unsavedSeconds=%.0f",count,evs,hours,(unsigned long long)boots,(unsigned long long)rows,(unsigned long long)writes,(unsigned long long)reads,(unsigned long long)bad,(unsigned long long)healed,(unsigned long long)notes,(unsigned long long)served,shapes[0],shapes[1],shapes[2],shapes[3],shapes[4],shapes[5],shapes[6],wdts,lost);
+  printf("TOTAL seeds=%u events=%u hours=%.0f boots=%llu rows=%llu writes=%llu reads=%llu badReads=%llu healed=%llu stepped=%llu served=%llu shapes=%u/%u/%u/%u/%u/%u/%u unsavedSeconds=%.0f",count,evs,hours,(unsigned long long)boots,(unsigned long long)rows,(unsigned long long)writes,(unsigned long long)reads,(unsigned long long)bad,(unsigned long long)healed,(unsigned long long)notes,(unsigned long long)served,shapes[0],shapes[1],shapes[2],shapes[3],shapes[4],shapes[5],shapes[6],lost);
   for(int k=0;k<Kinds;++k) printf(" %s=%llu",kindName[k],(unsigned long long)tot[k]); puts("");
 }

@@ -14,7 +14,7 @@ H = Path(__file__).resolve().parent
 W = Path(os.environ.get('MC_WORK') or Path(tempfile.gettempdir()) / 'iotawatt-mcheck')
 D = Path(os.environ.get('MC_DEPS') or H / 'deps')
 ENV = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'MASK') and not k.startswith('MC_')}
-ORDINARY = 'cut,reset,clock,swap,pull,readonly,8MHz,nomem,readonce,refuseonce,lostack'   # everything but bad sectors and junk
+ORDINARY = 'cut,reset,clock,swap,pull,readonly,8MHz,nomem,readonce,refuseonce,lostack,dirread'   # everything but bad sectors and junk
 CXX = os.environ.get('CXX', 'g++')
 
 def die(text): print(text, file=sys.stderr, flush=True); sys.exit(2)
@@ -97,18 +97,18 @@ def sweep(exe, seeds, env, jobs, log):
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('tree'); a.add_argument('--seeds', default='1-2000'); a.add_argument('--shapes', default='', help='Current file: 0 none 1 linear 2 ring 3 padded ring 4 stock year 5 year before its first wrap 6 one hour')
-    a.add_argument('--family', default='', help='none random hidden dead heal oldback rebuild lostack edge fresh'); a.add_argument('--events', default='', help='keep only these kinds, e.g. cut,reset')
+    a.add_argument('--family', default='', help='none random hidden dead heal oldback rebuild lostack edge fresh dirread'); a.add_argument('--events', default='', help='keep only these kinds, e.g. cut,reset')
     a.add_argument('--ordinary', action='store_true', help='no bad sectors: ' + ORDINARY)
     a.add_argument('--jobs', type=int, default=0, help='processes (default: the CPUs this process may use, at most 3 on a shared machine)'); a.add_argument('--mhz', type=int, default=80)
     a.add_argument('--repo', default=str(H), help='git checkout that has the commits (default: the one this file is in)'); a.add_argument('--compare', default='', help='second tree, run on the same seeds')
-    a.add_argument('--max-loss', default='75', help='Wh (= seconds) that may be missing from the totals after a power-up'); a.add_argument('--max-stop', default='3660', help='seconds until rows return on a healthy card')
+    a.add_argument('--max-loss', default='75', help='Wh (= seconds) that may be missing from the totals after a power-up'); a.add_argument('--int-loss', default='75', help='Wh the integration may lose each time Current is set aside'); a.add_argument('--max-stop', default='3660', help='seconds until rows return on a healthy card')
     a.add_argument('--dead-minutes', default='75,120', help='with bad sectors that stay: minutes until Current goes on, and until History and the integration do')
     a.add_argument('--wait', default='600,2100,64', help='seconds, seconds, rows: a row may be given up when nobody could read it that long; the first limit needs a tail of at most that many unreadable rows')
     a.add_argument('--allow', default='', help='classes that are reported but do not fail, e.g. HALFMADE_DIR')
     a.add_argument('--plain', action='store_true', help='without address and undefined-behaviour checks: faster'); a.add_argument('--log', type=Path, help='write one line per seed here')
     a.add_argument('--no-shrink', action='store_true'); a.add_argument('--shrink', default='', help='only shrink these, e.g. LOST:51,OVERWRITE:58'); a.add_argument('--replay', type=int); a.add_argument('--mask', default=''); a.add_argument('-v', action='count', default=0)
     o = a.parse_args(); jobs = o.jobs or min(3, len(os.sched_getaffinity(0)))
-    env = dict(ENV, TMPDIR=str(W / 'tmp'), MC_MAXLOSS=o.max_loss, MC_MAXSTOP=o.max_stop, MC_WAIT=o.wait, MC_DEAD=o.dead_minutes)
+    env = dict(ENV, TMPDIR=str(W / 'tmp'), MC_MAXLOSS=o.max_loss, MC_MAXSTOP=o.max_stop, MC_WAIT=o.wait, MC_DEAD=o.dead_minutes, MC_INTLOSS=o.int_loss)
     if o.ordinary: o.events = ORDINARY
     if o.family: env['MC_FAMILY'] = o.family
     if o.events: env['MC_ONLY'] = o.events
