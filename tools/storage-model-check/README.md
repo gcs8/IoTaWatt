@@ -46,8 +46,8 @@ After the events, bad sectors stay for a while in a third of the seeds (two thir
 | `SERVED_WRONG` | A query or uploader never gets more energy than was metered |
 | `ASIDE_HEALTHY_*`, `ASIDE_EARLY_*` | A log is set aside only for more than 64 unreadable rows, after 10 minutes, or for damaged contents. `HEALTHY`: every sector could be read |
 | `ASIDE_LOOP` | No log is set aside four times |
-| `DEAD_STOPS_LOG`, `_HIS`, `_INT` | With bad sectors that stay, Current goes on within 45 minutes, History and the integration within 90 |
-| `NOT_LOGGING`, `HISTORY_STUCK`, `INTEGRATION_STUCK`, `SLOW` | On a healthy card all three are up to date within 65 minutes, and Current within 40 |
+| `DEAD_STOPS_LOG`, `_HIS`, `_INT` | With bad sectors that stay, Current goes on within 75 minutes, History and the integration within 120. The firmware may wait 35 minutes for a sector, and up to an hour for its own limit of six remounts an hour (`--dead-minutes`) |
+| `NOT_LOGGING`, `HISTORY_STUCK`, `INTEGRATION_STUCK`, `SLOW` | On a healthy card all three are up to date within 65 minutes, and Current has rows within 61, again because of the remount limit |
 | `RESTART_LOOP` | At most 3 restarts by the firmware, and fewer than 60 boots |
 | `HALFMADE_DIR` | An interrupted `mkdir` doesn't stop logging for good |
 | `WRITE_ABSENT`, `WRITE_SWAPPED`, `CRASH`, `HANG` | No write without a card or to one that wasn't identified; no crash, sanitizer report or endless loop |

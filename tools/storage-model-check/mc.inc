@@ -54,7 +54,7 @@ struct Shared {
   Row row[tableSize]; uint32_t rows;
   uint8_t epoch[2][3];
   struct Last { int32_t serial; uint32_t key; uint64_t hash; } last[2][3];
-  struct New { int32_t serial; uint32_t key; double total; } durable[2];
+  struct New { int32_t serial; uint32_t key; double total; } durable[2];   // the newest minute that ever landed
   double base, baseUp, baseTotal; // expected total minus uptime; uptime and newest total when it was set
   double loss, maxLoss; double lastTotal;
   uint32_t excuse[256]; int excuses; int wdt; bool wdtReset; uint64_t durableAt; double unsaved; uint64_t dwell, liveAt, hisAt, wholeAt;
@@ -71,7 +71,7 @@ struct Shared {
 static Shared* sh; static Disk* disks[2];
 enum : uint64_t { KeepReader = 1ull<<63, KeepNet = 1ull<<62, KeepCost = 1ull<<61, KeepSlow = 1ull<<60, KeepSize = 1ull<<59, KeepPersist = 1ull<<58 };
 static bool halfMade(bool net);
-static double maxLossAllowed = 75, maxStop = 2400, waitShort = 600, waitLong = 2100; static int shortRows = 64;
+static double maxLossAllowed = 75, maxStop = 3660, deadLog = 75, deadOther = 120, waitShort = 600, waitLong = 2100; static int shortRows = 64;
 static int verbose; static uint64_t mask = ~0ull; static uint32_t seedNo;
 
 static uint64_t rng;
@@ -317,7 +317,7 @@ static void landed(uint32_t s, const uint8_t* src, int disk){
     Row* r = find(h,disk,false); if(r){ r->landed = 1; r->sector = s; }
     const bool pend = pending.UNIXtime == m.UNIXtime && pending.accum1[0] == m.accum1[0] && pending.logHours == m.logHours;
     if(r ? r->log == 0 : pend) sh->durableAt = simNow();
-    if(!before && (r ? r->log == 0 : pend)) sh->durable[disk] = {m.serial,m.UNIXtime,m.accum1[0]};
+    if(!before && (r ? r->log == 0 : pend) && m.UNIXtime > sh->durable[disk].key) sh->durable[disk] = {m.serial,m.UNIXtime,m.accum1[0]};
   }
   for(int o=0;o<512;o+=32) if(validHead(src+o)){ const uint64_t h = hash(src+o,32); onCard(h,disk,true,s); if(Row* r = find(h,disk,false)){ r->landed = 1; r->sector = s; } }
 }
@@ -822,11 +822,11 @@ static void boot(){
     const bool clockWait = Current_log.lastKey() > now;
     const bool his = (History_log.isOpen() && History_log.lastKey() + 125 > now) || Current_log.lastKey() - Current_log.firstKey() < 130;
     const bool whole = !cfg.intl || !logOf(2) || (logOf(2)->isOpen() && logOf(2)->lastKey() + 15 > now);
-    if(sh->phase == 1){            // dead sectors stay: every log must go on, Current within 45 minutes, the others within 90
+    if(sh->phase == 1){            // dead sectors stay: every log must go on, Current within deadLog minutes, the others within deadOther
       if(live || clockWait) sh->liveAt = t; if((live && his) || clockWait) sh->hisAt = t; if((live && whole) || clockWait) sh->wholeAt = t;
-      auto stuck = [&](uint64_t at, int minutes){ return t > std::max(at,sh->phaseAt) + minutes*60000ull; };
-      const char* what = stuck(sh->liveAt,45) ? "DEAD_STOPS_LOG" : stuck(sh->hisAt,90) ? "DEAD_STOPS_HIS" : stuck(sh->wholeAt,90) ? "DEAD_STOPS_INT" : nullptr;
-      if(what) violation(halfMade(what[11] == 'I') ? "HALFMADE_DIR" : what,"dead sectors stay, and %s has no new rows for %d min",logName[what[11] == 'L' ? 0 : what[11] == 'H' ? 1 : 2],what[11] == 'L' ? 45 : 90);
+      auto stuck = [&](uint64_t at, double minutes){ return t > std::max(at,sh->phaseAt) + uint64_t(minutes*60000); };
+      const char* what = stuck(sh->liveAt,deadLog) ? "DEAD_STOPS_LOG" : stuck(sh->hisAt,deadOther) ? "DEAD_STOPS_HIS" : stuck(sh->wholeAt,deadOther) ? "DEAD_STOPS_INT" : nullptr;
+      if(what) violation(halfMade(what[11] == 'I') ? "HALFMADE_DIR" : what,"dead sectors stay, and %s has no new rows for %.0f min",logName[what[11] == 'L' ? 0 : what[11] == 'H' ? 1 : 2],what[11] == 'L' ? deadLog : deadOther);
       if(what || ((clockWait || (live && his && whole)) && t > std::max(sh->phaseAt + 60000,sh->dwell))){ sh->phase = 2; sh->phaseAt = t; }
     }
     if(sh->phase == 2){ for(int i=0;i<sh->nf;++i) sh->f[i].until = std::min(sh->f[i].until,simNow()); sh->over = true; conditions(); sh->phase = 3; sh->phaseAt = t; }
@@ -886,6 +886,7 @@ int main(int argc, char** argv){
   sh = (Shared*)mmap(nullptr,sizeof *sh,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
   if(getenv("MC_MAXLOSS")) maxLossAllowed = atof(getenv("MC_MAXLOSS"));
   if(getenv("MC_MAXSTOP")) maxStop = atof(getenv("MC_MAXSTOP"));
+  if(getenv("MC_DEAD")) sscanf(getenv("MC_DEAD"),"%lf,%lf",&deadLog,&deadOther);
   if(getenv("MC_WAIT")) sscanf(getenv("MC_WAIT"),"%lf,%lf,%d",&waitShort,&waitLong,&shortRows);
   if(getenv("MASK")) mask = strtoull(getenv("MASK"),nullptr,16);
   if(argc > 2 && !strcmp(argv[1],"-r")){

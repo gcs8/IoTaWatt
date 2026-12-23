@@ -101,13 +101,14 @@ def main():
     a.add_argument('--ordinary', action='store_true', help='no bad sectors: ' + ORDINARY)
     a.add_argument('--jobs', type=int, default=0, help='processes (default: the CPUs this process may use, at most 3 on a shared machine)'); a.add_argument('--mhz', type=int, default=80)
     a.add_argument('--repo', default=str(H), help='git checkout that has the commits (default: the one this file is in)'); a.add_argument('--compare', default='', help='second tree, run on the same seeds')
-    a.add_argument('--max-loss', default='75', help='Wh (= seconds) that may be missing from the totals after a power-up'); a.add_argument('--max-stop', default='2400', help='seconds until rows return on a healthy card')
+    a.add_argument('--max-loss', default='75', help='Wh (= seconds) that may be missing from the totals after a power-up'); a.add_argument('--max-stop', default='3660', help='seconds until rows return on a healthy card')
+    a.add_argument('--dead-minutes', default='75,120', help='with bad sectors that stay: minutes until Current goes on, and until History and the integration do')
     a.add_argument('--wait', default='600,2100,64', help='seconds, seconds, rows: a row may be given up when nobody could read it that long; the first limit needs a tail of at most that many unreadable rows')
     a.add_argument('--allow', default='', help='classes that are reported but do not fail, e.g. HALFMADE_DIR')
     a.add_argument('--plain', action='store_true', help='without address and undefined-behaviour checks: faster'); a.add_argument('--log', type=Path, help='write one line per seed here')
     a.add_argument('--no-shrink', action='store_true'); a.add_argument('--shrink', default='', help='only shrink these, e.g. LOST:51,OVERWRITE:58'); a.add_argument('--replay', type=int); a.add_argument('--mask', default=''); a.add_argument('-v', action='count', default=0)
     o = a.parse_args(); jobs = o.jobs or min(3, len(os.sched_getaffinity(0)))
-    env = dict(ENV, TMPDIR=str(W / 'tmp'), MC_MAXLOSS=o.max_loss, MC_MAXSTOP=o.max_stop, MC_WAIT=o.wait)
+    env = dict(ENV, TMPDIR=str(W / 'tmp'), MC_MAXLOSS=o.max_loss, MC_MAXSTOP=o.max_stop, MC_WAIT=o.wait, MC_DEAD=o.dead_minutes)
     if o.ordinary: o.events = ORDINARY
     if o.family: env['MC_FAMILY'] = o.family
     if o.events: env['MC_ONLY'] = o.events
