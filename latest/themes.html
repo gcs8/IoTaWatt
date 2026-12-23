@@ -250,7 +250,8 @@ named <code class="docutils literal notranslate"><span class="pre">/config+1.txt
 means the config is stale or a restart is pending. Reload rather than
 forcing a write. A 413 means the config exceeds 16 KiB. Read the result
 back before reporting success. The starter implements this locally. The
-optional client module below also keeps backups.</p>
+optional client module below also keeps backups. Official themes share the
+editors and the save path in <code class="docutils literal notranslate"><span class="pre">themes/_kit</span></code>. Its README describes them.</p>
 </section>
 <section id="client-module">
 <h2>Client module<a class="headerlink" href="#client-module" title="Link to this heading"></a></h2>
@@ -297,6 +298,7 @@ page works. Otherwise it shows links to Recovery after ten seconds.</p>
 and needs no leg selection. <code class="docutils literal notranslate"><span class="pre">split</span></code> has A, B and the 240 V pair AB.
 <code class="docutils literal notranslate"><span class="pre">three</span></code> means four-wire wye with a neutral. <code class="docutils literal notranslate"><span class="pre">three_delta</span></code> means
 three-wire delta without one. Both use A, B, C and line pairs AB, BC, CA.
+A voltage reference on delta spans two lines, so give it a pair.
 Store canonical tags, not display names. <code class="docutils literal notranslate"><span class="pre">device.phase_labels</span></code> defaults
 to L1, L1/L2 or A/B/C. Three-phase owners can use L1/L2/L3 instead.</p>
 <p>Channel 0 is the unit’s reference VT. Assign a phase to each additional
@@ -311,9 +313,10 @@ labels and unsupported tags. Ask for an explicit tag when inference fails.</p>
 <p>Store conductor tags in <code class="docutils literal notranslate"><span class="pre">phase_tag</span></code>, even when the input has no
 calibration. Firmware uses <code class="docutils literal notranslate"><span class="pre">phase</span></code> for numeric sensor calibration in
 degrees. Never change it when assigning tags. This preserves existing
-configurations and Home Assistant compatibility. Current firmware
-rejects <code class="docutils literal notranslate"><span class="pre">vphase</span></code> outside ±90 degrees. The starter blocks new shifts
-outside that range on that firmware.</p>
+configurations and Home Assistant compatibility. Firmware 26_12_00 and
+later accepts <code class="docutils literal notranslate"><span class="pre">vphase</span></code> up to ±360 degrees. Older firmware replaces a
+shift beyond ±90 degrees with 0. The starter blocks new shifts outside
+that range unless the meter reports <code class="docutils literal notranslate"><span class="pre">phases</span></code>.</p>
 </div>
 <p>An explicit tag wins. Selecting <strong>None (infer)</strong> removes <code class="docutils literal notranslate"><span class="pre">phase_tag</span></code>.
 The Apply button appears only if the tag suggests a different reference.
@@ -321,11 +324,11 @@ Review the old and new values before confirming. Without a tag, split
 <code class="docutils literal notranslate"><span class="pre">double</span></code> means AB. For other CTs, start at the selected VT’s tag P.
 Normalize the shift modulo 360 and snap to 30-degree steps within 12
 degrees. A missing VT tag, unsupported scale or unmatched shift means
-<code class="docutils literal notranslate"><span class="pre">unknown</span></code>. The starter uses an absolute scale tolerance of 0.02 after
+<code class="docutils literal notranslate"><span class="pre">unknown</span></code>. On delta every CT without a tag is <code class="docutils literal notranslate"><span class="pre">unknown</span></code>. The starter uses an absolute scale tolerance of 0.02 after
 doubling.</p>
 <ul class="simple">
 <li><p>At scale 1, split shifts of 0 and 180 select P and the opposite leg.
-On three-phase service, 0, 120 and 240 select P and the next two lines
+On three-phase wye, 0, 120 and 240 select P and the next two lines
 in cyclic order. Shifts of 180, 300 and 60 reverse sign on those same
 lines. Neither <code class="docutils literal notranslate"><span class="pre">reverse</span></code> nor automatic <code class="docutils literal notranslate"><span class="pre">reversed</span></code> changes a tag.</p></li>
 <li><p>At scale 1.732, shifts of -30, +90 and -150 select AB, BC and CA when

@@ -151,7 +151,8 @@ named ``/config+1.txt`` to ``/edit`` with the original hash header. A 409
 means the config is stale or a restart is pending. Reload rather than
 forcing a write. A 413 means the config exceeds 16 KiB. Read the result
 back before reporting success. The starter implements this locally. The
-optional client module below also keeps backups.
+optional client module below also keeps backups. Official themes share the
+editors and the save path in ``themes/_kit``. Its README describes them.
 
 Client module
 -------------
@@ -200,6 +201,7 @@ Without ``device.service`` the phase display is off. ``single`` has A only
 and needs no leg selection. ``split`` has A, B and the 240 V pair AB.
 ``three`` means four-wire wye with a neutral. ``three_delta`` means
 three-wire delta without one. Both use A, B, C and line pairs AB, BC, CA.
+A voltage reference on delta spans two lines, so give it a pair.
 Store canonical tags, not display names. ``device.phase_labels`` defaults
 to L1, L1/L2 or A/B/C. Three-phase owners can use L1/L2/L3 instead.
 
@@ -216,9 +218,10 @@ labels and unsupported tags. Ask for an explicit tag when inference fails.
    Store conductor tags in ``phase_tag``, even when the input has no
    calibration. Firmware uses ``phase`` for numeric sensor calibration in
    degrees. Never change it when assigning tags. This preserves existing
-   configurations and Home Assistant compatibility. Current firmware
-   rejects ``vphase`` outside ±90 degrees. The starter blocks new shifts
-   outside that range on that firmware.
+   configurations and Home Assistant compatibility. Firmware 26_12_00 and
+   later accepts ``vphase`` up to ±360 degrees. Older firmware replaces a
+   shift beyond ±90 degrees with 0. The starter blocks new shifts outside
+   that range unless the meter reports ``phases``.
 
 An explicit tag wins. Selecting **None (infer)** removes ``phase_tag``.
 The Apply button appears only if the tag suggests a different reference.
@@ -226,11 +229,11 @@ Review the old and new values before confirming. Without a tag, split
 ``double`` means AB. For other CTs, start at the selected VT's tag P.
 Normalize the shift modulo 360 and snap to 30-degree steps within 12
 degrees. A missing VT tag, unsupported scale or unmatched shift means
-``unknown``. The starter uses an absolute scale tolerance of 0.02 after
+``unknown``. On delta every CT without a tag is ``unknown``. The starter uses an absolute scale tolerance of 0.02 after
 doubling.
 
 * At scale 1, split shifts of 0 and 180 select P and the opposite leg.
-  On three-phase service, 0, 120 and 240 select P and the next two lines
+  On three-phase wye, 0, 120 and 240 select P and the next two lines
   in cyclic order. Shifts of 180, 300 and 60 reverse sign on those same
   lines. Neither ``reverse`` nor automatic ``reversed`` changes a tag.
 * At scale 1.732, shifts of -30, +90 and -150 select AB, BC and CA when
