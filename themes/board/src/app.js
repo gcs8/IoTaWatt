@@ -121,9 +121,10 @@ function stamp(data) {
   return {...data, t: Math.round(clock())};
 }
 // Everything that gives a row in the logs its meaning, as far as this browser
-// can read it. A viewer cannot see formulas or calibration.
+// can read it. A viewer cannot see formulas or calibration. The first row of
+// the Current log is no mark: after a year it moves on every five seconds.
 const version = data => fingerprint([device.name, data.cfg, data.meta.name, data.meta.in.map(i => [i.ch, i.n, i.t]),
-  data.meta.out, config?.mark, logs?.map(log => log.firstkey)]);
+  data.meta.out, config?.mark, logs?.find(log => log.id === 'History')?.firstkey]);
 // Live metadata names each input's phase. Older firmware needs the config.
 function named(data) {
   data = {...data, version: version(data)};

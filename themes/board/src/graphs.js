@@ -58,13 +58,14 @@ export function parse(hash, now = Infinity) {
 
 export function mount(root, ctx) {
   const note = el('p', 'Waiting for the input names…');
-  let stop, closed = false, timer;
+  let stop, closed = false, timer, turn = 0;
   // Older firmware can deliver readings before it can name them.
   async function start() {
     clearTimeout(timer);
+    const mine = ++turn;
     let frame;
     try { frame = await ctx.reader(); } catch { /* The status line of the page says why. */ }
-    if (closed) return;
+    if (closed || mine !== turn) return;
     stop?.();
     stop = undefined;
     root.replaceChildren(el('style', css), note);

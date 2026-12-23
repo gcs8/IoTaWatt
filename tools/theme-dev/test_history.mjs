@@ -302,6 +302,32 @@ test('thirty days on one page take no more memory than two', async () => {
   assert.ok(stored.at(-1) < 200000);
 });
 
+test('a full cache never drops the columns in use', async () => {
+  meter({pause: 0});
+  const log = history('full'), max = LIMITS.cells, ids = Array.from({length: 12}, (_, i) => `C${i}.watts`);
+  const day = {ids, step: 300, begin: NOW - DAY, end: NOW};
+  try {
+    await log.load(day);
+    await log.load({ids, step: 10, begin: NOW - 3600, end: NOW});
+    // The day is now the oldest. Extending it must evict the hour, not itself.
+    LIMITS.cells = 12 * 400;
+    await log.load({...day, begin: NOW - DAY - 6 * 3600});
+    for (const id of ids) assert.ok(log.view(id, 300, day.begin, NOW).every(cell => cell.v === 100), id);
+    assert.ok(log.view(ids[0], 10, NOW - 3600, NOW).every(cell => cell.v === undefined));
+  } finally { LIMITS.cells = max; }
+});
+
+test('the meter is asked for its date when only the browser changed its clock', () => from('Europe/London', () => at(Date.UTC(2026, 2, 29, 0, 55) / 1000, async () => {
+  const asked = meter();
+  const log = history('spring');
+  await log.load({ids: ['a.watts'], step: 300, begin: NOW - 3600, end: NOW});
+  NOW += 600; // London is an hour ahead from 01:00 UTC. New York is not.
+  assert.equal(log.settled(NOW), false);
+  await log.load({ids: ['a.watts'], step: 7200, begin: NOW - DAY, end: NOW});
+  assert.equal(log.offset(NOW), zone(NOW));
+  assert.ok(asked.some(({path}) => path.includes('s-5s')));
+})));
+
 test('an average counts the first and last cell by their part of the period', () => {
   // 23 hours at 100 W, then five minutes of a new day at 1200 W.
   const cells = [{t: 0, next: DAY, v: 100}, {t: DAY, next: 2 * DAY, v: 1200}];

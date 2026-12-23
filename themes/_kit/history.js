@@ -105,10 +105,10 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
     // Rows of another configuration or meter are of no use to this one.
     for (const name of Object.keys(sessionStorage)) if (name.startsWith('sf.history.') && name !== drawer) sessionStorage.removeItem(name);
     const saved = JSON.parse(sessionStorage.getItem(drawer));
-    if (saved) {
-      ({spans, seen} = saved);
+    if (Array.isArray(saved?.spans)) {
       starts = new Map(saved.starts);
       for (const [id, cells] of saved.cells) store.set(id, new Map(cells));
+      ({spans, seen} = saved);
     }
   } catch { /* No storage. Read again. */ }
 
@@ -125,8 +125,9 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
     if (!best) return zone(t);
     return distance ? best[2] + zone(t) - zone(t < best[0] ? best[0] : best[1]) : best[2];
   }
-  // True if the offset at t comes from a row close by, not from a guess.
-  const settled = t => spans.some(([from, to]) => t > from - 3 * 3600 && t < to + 3 * 3600);
+  // True if the offset at t comes from a row close by, not from a guess. It is
+  // a guess if the browser's zone changed its clock since that row.
+  const settled = t => spans.some(([from, to]) => t > from - 3 * 3600 && t < to + 3 * 3600 && zone(t) === zone(Math.min(to, Math.max(from, t))));
   function learn(utc, local) {
     const shift = local - utc;
     // A row inside a span contradicts it only after a change of the zone setting.
@@ -172,21 +173,23 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
   }
   // Keep about two screens of cells around the period in use, and forget the
   // columns that were used longest ago. A page can stay open for weeks.
-  function trim(name, from, to) {
-    const cells = store.get(name);
-    if (cells.size > LIMITS.kept) {
-      const middle = (from + to) / 2;
-      const far = [...cells.keys()].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
-      for (const slot of far.slice(0, cells.size - LIMITS.kept)) {
-        cells.delete(slot);
-        open.delete(`${name} ${slot}`);
+  function trim(names, from, to) {
+    const middle = (from + to) / 2;
+    for (const name of names) {
+      const cells = store.get(name);
+      if (cells.size > LIMITS.kept) {
+        const far = [...cells.keys()].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
+        for (const slot of far.slice(0, cells.size - LIMITS.kept)) {
+          cells.delete(slot);
+          open.delete(`${name} ${slot}`);
+        }
       }
+      store.delete(name);
+      store.set(name, cells);
     }
-    store.delete(name);
-    store.set(name, cells);
     let count = [...store.values()].reduce((sum, list) => sum + list.size, 0);
     for (const [old, list] of store) {
-      if (count <= LIMITS.cells || old === name) break;
+      if (count <= LIMITS.cells || names.includes(old)) break;
       for (const slot of list.keys()) open.delete(`${old} ${slot}`);
       count -= list.size;
       store.delete(old);
@@ -254,7 +257,7 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
       progress?.(requests.length);
       const job = requests.pop();
       if (!job) {
-        if (cells.length) for (const id of ids) trim(`${step} ${id}`, cells[0].id, cells[cells.length - 1].id);
+        if (cells.length) trim(ids.map(id => `${step} ${id}`), cells[0].id, cells[cells.length - 1].id);
         return;
       }
       const part = cells.slice(job.from, job.from + job.count);
