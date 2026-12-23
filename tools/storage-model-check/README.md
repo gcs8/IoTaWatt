@@ -64,6 +64,41 @@ Names in lower case are notes and don't fail. The allowed loss has its own: `gav
 
 Dec 23, 2026, seeds 1-1000: all nine seeded faults are caught. Of the six High findings on a84a2acf, 1, 2, 3, 4 and 6 are seen. Finding 5 (a missing rescan after a sector was repaired) is not: the state it describes comes up, but the next write puts the same row in the same place and no rule is broken.
 
+## Counts for f645a3c6 and 7d322f28 (#173)
+
+Dec 23, 2026, checker 56ea0064, seeds that fail out of 3,000 (`farm.py 7d322f28 --compare f645a3c6 --seeds 1-3000`). They replace the counts of the first version, 396ba326.
+
+| Class | f645a3c6 | 7d322f28 |
+|---|---|---|
+| `DEAD_STOPS_LOG` | 244 | 32 |
+| `NOT_LOGGING` | 0 | 4 |
+| `HISTORY_STUCK` | 1 | 1 |
+| `DEAD_STOPS_HIS` | 114 | 120 |
+| `DEAD_STOPS_INT` | 58 | 63 |
+| `RESTART_LOOP` | 7 | 0 |
+| `REWRITE` | 100 | 0 |
+| `OVERWRITE` | 43 | 0 |
+| `OVERWRITE_FAULTY` | 0 | 9 |
+| `LOST` | 41 | 1 |
+| `INT_LOST_ASIDE` | 3 | 43 |
+| `ASIDE_HEALTHY_CUR`, `_HIS` | 36, 7 | 4, 0 |
+| `ASIDE_EARLY_CUR`, `_HIS` | 35, 18 | 70, 1 |
+| `HALFMADE_DIR` | 120 | 118 |
+| `DOWN_CUR`, `_BIG_CUR`, `_HIS`, `_BIG_HIS` | 5, 1, 5, 16 | 0 |
+| `HOURS_BACK_CUR`, `_HIS` | 6, 21 | 0 |
+| `COUNTED_TWICE`, `TIME_WRONG`, `NET_SUM_OVER` | 3, 2, 2 | 0 |
+| `HIS_WRONG`, `KEYS_CUR`, `NEWER_BEYOND_CUR`, `UNREADABLE_CUR` | 1 each | 0 |
+
+With `--ordinary`: f645a3c6 `HALFMADE_DIR` 118, `LOST` 3, `ASIDE_HEALTHY_CUR` 2. 7d322f28 only `HALFMADE_DIR` 118.
+
+About 7d322f28:
+
+- `NOT_LOGGING` 318, 915, 2481, 2861 and `HISTORY_STUCK` 1965: one failed directory read while a log is renamed. The firmware reports "quarantine failed (read only)" and that log stops until the next restart.
+- `OVERWRITE_FAULTY`: the records are given up after about 555 s, not the documented 600 s. With `--wait 540,2100,64` all nine are gone.
+- `LOST` 1225: the card is remounted while the meter waits and meters in RAM. That energy (588 Wh) is dropped, as in seed 2410 below.
+- `INT_LOST_ASIDE`: mostly what was metered while the meter waited to set Current aside.
+- `ASIDE_EARLY_CUR` contains designed behaviour: #173 sets Current aside about 2.5 minutes after a repair of the next sector failed. `--allow ASIDE_EARLY_CUR` leaves it out.
+
 ## Known faults of the release f645a3c6 without a bad sector
 
 Seeds with `--ordinary`. A tree based on it that doesn't touch these places fails them too.
