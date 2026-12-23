@@ -515,6 +515,10 @@ static void draw(uint32_t seed){
       const int where = cfg.cur > 4 && oneIn(2) ? Eof : oneIn(4) ? Newest : Ahead, a = where == Ahead ? 1 + rnd(oneIn(2) ? 3 : 30) : 0, n = ns[rnd(10)];
       bad(t0,log,where,a,n,1 + rnd(3),0);
       if(!oneIn(3)) reset(t0 + later[rnd(10)]*1000); cfg.persist = !oneIn(3);
+    } else if(!strcmp(fam,"heal") && oneIn(4)){     // a repair lands but can't be checked, and the write after it is refused
+      const uint32_t d = 60000 + rnd(oneIn(2) ? 300000 : 2000000);
+      bad(t0,log,Newest,oneIn(2),1 + rnd(2),Lands,d);
+      Ev e{}; e.kind = WriteOnce; e.t = t0 + rnd(20000); e.a = rnd(4); e.n = 1; put(e); if(oneIn(2)) reset(t0 + d + later[rnd(10)]*1000);
     } else if(!strcmp(fam,"heal")){
       const int where = oneIn(2) ? Newest : Ahead, a = where == Ahead ? 1 + rnd(oneIn(2) ? 3 : 30) : 0, n = 1 + rnd(oneIn(3) ? 200 : 4);
       bad(t0,log,where,a,n,Heals,0);
