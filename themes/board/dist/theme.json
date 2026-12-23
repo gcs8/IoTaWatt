@@ -10,32 +10,59 @@
   "features": [
     "dashboard",
     "status",
-    "graphs"
+    "graphs",
+    "setup.device",
+    "setup.inputs",
+    "setup.outputs"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "e42fbeb514fec6d92b2e551c4bc08bb0855887fc053725180099f4a8eb79ffa3",
-      "size": 6936
+      "sha256": "0083e09bb4750a6d2f63553a99659702bf026a8a24ff87183e0aa334da41216c",
+      "size": 4787
     },
     {
       "gz": true,
-      "path": "chunk-y4yaswij.js",
-      "sha256": "510123574df493d0601af73426dcfb84ee9e56dd5bb141b88217409b916fb0d4",
-      "size": 15476
+      "path": "chunk-5rq5unjp.js",
+      "sha256": "550e717a87278553f8a380c70cd3c8c23d688bbe6e3a898a222b29b16aa7b18e",
+      "size": 2647
     },
     {
       "gz": true,
-      "path": "graphs-ubi6o2do.js",
-      "sha256": "82fd904fa6afcb137bffb1398871a3d119038f0179720e17409cd1bbb455cc66",
-      "size": 7772
+      "path": "chunk-fxhhlncb.js",
+      "sha256": "78488f83f0ced72c60a80fa65a63a56e404a3891af0ca1d40ffcb39a0bea41bd",
+      "size": 2604
+    },
+    {
+      "gz": true,
+      "path": "chunk-pdm6dffr.js",
+      "sha256": "87649162330c4c2227e4d12e33e44b553efa6f12fcb32951ddac32050661580c",
+      "size": 13732
+    },
+    {
+      "gz": true,
+      "path": "graphs-537m6g6h.js",
+      "sha256": "6d9da66a6a20c00c4b30f857cc37529b15955543d6b446d622e67016de15cac9",
+      "size": 7782
     },
     {
       "gz": true,
       "path": "index.htm",
       "sha256": "ccf11b88bc027c28dbe8583d9ed589a52ffcaa926392fe49ad4e05881084940d",
       "size": 1581
+    },
+    {
+      "gz": true,
+      "path": "setup-kgyvjb2m.js",
+      "sha256": "c6c4a2e6a3b0f7307c385aaafee40259bfd2c1ab3e443c8fdce677ff9a57ae0e",
+      "size": 29436
+    },
+    {
+      "gz": true,
+      "path": "setup.css",
+      "sha256": "3b8bb471dfcdf2f316dd6c1b15a65376a64e408a5ae5f2a718b87bb676f36b79",
+      "size": 3536
     },
     {
       "gz": true,
@@ -60,13 +87,16 @@
     "#/outputs",
     "#/graphs",
     "#/setup",
+    "#/setup/device",
+    "#/setup/inputs/2",
+    "#/setup/outputs/0",
     "#/tools"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 36595,
-    "raw": 89197
+    "gz": 70935,
+    "raw": 178458
   },
   "version": "0.2.0"
 }

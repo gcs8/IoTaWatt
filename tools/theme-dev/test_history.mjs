@@ -262,6 +262,31 @@ test('rows are not shown for another configuration, meter or log', async () => {
   assert.equal(history(marks[0]).size(), 0);
 });
 
+test('two pages of a theme add to one cache', async () => {
+  const asked = meter();
+  const board = history('shared'); // open all the time, like the dashboard's
+  await board.load({ids: ['Main.watts'], step: 300, begin: NOW - 12 * 3600, end: NOW});
+  board.save();
+  const hour = {ids: ['Main.watts', 'Kiln.watts'], step: 10, begin: NOW - 3600, end: NOW};
+  const graph = history('shared');
+  await graph.load(hour);
+  graph.close();
+  board.save(); // leaving the dashboard again must not drop the graph's rows
+  asked.length = 0;
+  const again = history('shared');
+  await again.load({...hour, end: NOW - 60});
+  await again.load({ids: ['Main.watts'], step: 300, begin: NOW - 12 * 3600, end: NOW - 600});
+  assert.equal(asked.length, 0, 'finished rows were read again');
+  // However often they take turns, the saved part stays within the limits.
+  for (let day = 1; day < 12; day++) {
+    const page = history('shared');
+    await page.load({ids: ['Main.watts'], step: 300, begin: NOW - (day + 1) * DAY, end: NOW - day * DAY});
+    page.close();
+  }
+  const saved = JSON.parse(sessionStorage.getItem('sf.history.shared')).cells;
+  assert.ok(saved.every(([, cells]) => cells.length <= LIMITS.kept));
+});
+
 test('after the clock is set back, time is read again when it comes', () => at(NOW + 3600, async () => {
   meter({value: (id, t) => t < NOW - 3600 ? 100 : null}); // the hour ahead has no records
   const log = history('ahead'), range = {ids: ['Main.watts'], step: 300, begin: NOW - 7200, end: NOW};

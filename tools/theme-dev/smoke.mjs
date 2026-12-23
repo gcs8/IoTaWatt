@@ -360,6 +360,7 @@ function verifyMarkers(config, overlay) {
 }
 
 async function roundTrip(browser, folder, manifest) {
+  if (manifest.id !== 'template') return setupTrip(browser, folder, manifest);
   const temp = mkdtempSync(join(tmpdir(), 'roundtrip-'));
   const record = join(temp, 'writes.jsonl');
   try {
@@ -412,11 +413,234 @@ async function roundTrip(browser, folder, manifest) {
   }
 }
 
+// The shared Setup pages, in whichever theme ships them. Real edits only: every
+// write comes from a button. The meter's file has to match key by key.
+async function setupTrip(browser, folder, manifest) {
+  const temp = mkdtempSync(join(tmpdir(), 'setup-')), record = join(temp, 'writes.jsonl');
+  const home = `/themes/${manifest.id}/`;
+  const button = (page, name) => page.getByRole('button', {name, exact: true});
+  const ending = (page, title) => page.locator('dialog h2').filter({hasText: title}).waitFor();
+  // A changed address is not a drawn page yet. Wait, or the next step would
+  // edit what the previous address showed.
+  const open = async (page, origin, route, title) => {
+    await page.goto(origin + home + route);
+    await page.locator('.su h3').filter({hasText: title}).first().waitFor();
+  };
+  const save = async (page, title = 'Saved and verified') => {
+    await button(page, 'Review and save').click();
+    await button(page, 'Save to the meter').click();
+    await ending(page, title);
+  };
+  try {
+    await preview(folder, 'mains-72', record, async origin => {
+      // The preview refuses overlapping requests with 429. The meter queues them.
+      const outside = async send => {
+        for (;;) {
+          const reply = await send();
+          if (reply.status() !== 429) return reply;
+          await delay(50);
+        }
+      };
+      const stored = async page => (await outside(() => page.request.get(origin + '/config.txt'))).text();
+      const writes = () => existsSync(record) ? read(record).trim().split('\n').filter(Boolean).map(JSON.parse).filter(w => w.target === '/config+1.txt') : [];
+      let want;
+      await boardPage(browser, origin, async page => {
+        page.on('dialog', dialog => dialog.accept());
+        const before = await stored(page), start = JSON.parse(before);
+        want = structuredClone(start);
+        await open(page, origin, '#/setup/inputs/1', start.inputs[1].name);
+        // Opening pages and changing something back writes nothing.
+        const name = page.getByLabel('Name', {exact: true});
+        await name.fill('Renamed_CT');
+        await name.fill(start.inputs[1].name);
+        await page.getByLabel(/^Reverse/).check();
+        await page.getByLabel(/^Reverse/).uncheck();
+        await page.getByRole('region', {name: 'Changes'}).waitFor({state: 'hidden'});
+        // An input: rename, options and a phase.
+        await name.fill('Renamed_CT');
+        await page.getByLabel(/^Allow negative/).check();
+        await open(page, origin, '#/setup/inputs/6', start.inputs[6].name);
+        await page.getByLabel('Phase it measures', {exact: true}).selectOption('B');
+        await button(page, 'Use a 180° shift').click();
+        Object.assign(want.inputs[1], {name: 'Renamed_CT', signed: true});
+        Object.assign(want.inputs[6], {phase_tag: 'B', vphase: 180});
+        // Outputs: order, one calculation by keyboard and keypad, one new.
+        await open(page, origin, '#/setup/outputs/7', start.outputs[7].name);
+        await page.getByRole('textbox', {name: 'Calculation'}).click();
+        await page.keyboard.type('*0.5>0');
+        want.outputs[7].script += '*#0.5>#0';
+        await button(page, `Move ${want.outputs[0].name} down`).click();
+        want.outputs.splice(0, 2, want.outputs[1], want.outputs[0]);
+        await button(page, 'Add an output').click();
+        await name.fill('Rack_and_L3');
+        await page.getByRole('button', {name: /^@3/}).click();
+        await page.getByRole('button', {name: /^@6/}).click();
+        want.outputs.push({name: 'Rack_and_L3', units: 'Watts', script: '@3+@6'});
+        // The device.
+        await open(page, origin, '#/setup/device', 'Electrical service');
+        await page.getByLabel('Time zone', {exact: true}).selectOption('America/Phoenix');
+        want.device.tz = 'America/Phoenix';
+        want.timezone = -7;
+        delete want.dstrule;
+        await button(page, 'Review and save').click();
+        await page.locator('dialog').getByText(/sensor.main_phase_1 and sensor.main_phase_1_wh keep working/).waitFor();
+        await button(page, 'Save to the meter').click();
+        await ending(page, 'Saved and verified');
+        const [write, ...more] = writes();
+        assert.deepEqual(more, []);
+        assert.ok(write.headers['X-configSHA256'], 'C7: missing precondition');
+        assert.deepEqual(write.body, want, 'C7: a key was lost or an unrelated field changed');
+        // The markers go by position, so undo the move first.
+        const [second, first, ...rest] = write.body.outputs;
+        verifyMarkers({...write.body, outputs: [first, second, ...rest]}, load(join(themes, '_fixtures/config-sentinels.json')));
+        assert.deepEqual(write.body.outputs.slice(0, 7).map(o => o.script), [1, 0, 2, 3, 4, 5, 6].map(i => start.outputs[i].script), 'VO script changed');
+        assert.deepEqual(JSON.parse(await stored(page)), want);
+        await button(page, 'Done').click();
+        await page.getByRole('region', {name: 'Changes'}).waitFor({state: 'hidden'});
+        // No credential and no configuration in the page or the browser.
+        assert.ok(!(await page.content()).includes('iotawatt_tn'), 'uploader settings in the page');
+        const kept = await page.evaluate(() => JSON.stringify([{...localStorage}, {...sessionStorage}]));
+        assert.ok(!/iotawatt_tn|script|influx|burden/.test(kept), 'configuration in browser storage');
+      });
+      // Someone else saves while the editor is open.
+      await boardPage(browser, origin, async page => {
+        page.on('dialog', dialog => dialog.accept());
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await page.getByLabel('Name', {exact: true}).fill('Mine');
+        const reply = await outside(() => page.request.get(origin + '/config.txt')), theirs = await reply.json();
+        theirs.inputs[1].name = 'Theirs';
+        await outside(() => page.request.post(origin + '/edit', {headers: {'X-IotaWatt-Request': '1', 'X-configSHA256': reply.headers()['x-configsha256']},
+          multipart: {file: {name: '/config+1.txt', mimeType: 'text/plain', buffer: Buffer.from(JSON.stringify(theirs))}}}));
+        const count = writes().length;
+        await save(page, 'Someone else changed the configuration');
+        assert.equal(writes().length, count);
+        await button(page, 'Load what the meter has now').click();
+        await page.waitForFunction(() => document.querySelector('.su-head h3')?.textContent === 'Theirs');
+      });
+      // The upload arrives but its answer does not, and the meter goes quiet.
+      await boardPage(browser, origin, async page => {
+        page.on('dialog', dialog => dialog.accept());
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await page.getByLabel('Name', {exact: true}).fill('Lost_answer');
+        let quiet = false;
+        await page.route(origin + '/config.txt', route => quiet ? route.abort('connectionreset') : route.continue());
+        await page.route(origin + '/edit', async route => {
+          await route.fetch();
+          if (!route.request().postData()?.includes('config+1')) return route.fulfill({body: 'OK'});
+          quiet = true;
+          await route.abort('connectionreset');
+        });
+        const count = writes().length;
+        page.setDefaultTimeout(30000);
+        await button(page, 'Review and save').click();
+        await button(page, 'Save to the meter').click();
+        // Leave while it runs, come back before and after the outcome.
+        const leave = async () => { await page.goto(origin + home + '#/'); await page.locator('.su').waitFor({state: 'detached'}); };
+        await leave();
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await ending(page, 'Saving');
+        await leave();
+        await delay(15000); // longer than the page keeps asking
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await ending(page, 'The meter does not answer');
+        await button(page, 'Close').click();
+        assert.equal(await button(page, 'Review and save').count(), 0);
+        await leave();
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await button(page, 'Check the last save').click();
+        quiet = false;
+        await button(page, 'Check again').click();
+        await ending(page, 'Saved and verified');
+        assert.equal(writes().length, count + 1, 'an uncertain upload was repeated');
+        assert.equal(JSON.parse(await stored(page)).inputs[1].name, 'Lost_answer');
+      });
+    });
+    // Today's firmware does not say that its configuration changed. The other
+    // pages must drop the old names anyway, also from what they ask the log.
+    if (manifest.id === 'board') await preview(folder, 'legacy-fw', null, async origin => {
+      await boardPage(browser, origin, async page => {
+        const asked = [];
+        const config = await (await page.request.get(origin + '/config.txt')).text();
+        page.on('request', request => { if (request.url().includes('/query?select')) asked.push(decodeURIComponent(request.url())); });
+        await page.goto(origin + home);
+        await page.locator('.pad b', {hasText: 'Main_Phase_1'}).waitFor();
+        await page.goto(origin + home + '#/setup/inputs/1');
+        await page.getByLabel('Name', {exact: true}).fill('Service_L1');
+        await page.getByLabel('Role', {exact: true}).selectOption('grid');
+        await save(page);
+        await button(page, 'Done').click();
+        const before = asked.length;
+        await page.goto(origin + home + '#/');
+        await page.locator('.pad b', {hasText: 'Service_L1'}).waitFor();
+        await page.locator('#chip small', {hasText: 'Grid mains'}).waitFor();
+        for (let i = 0; i < 40 && !asked.slice(before).some(q => q.includes('Service_L1.wh')); i++) await delay(250);
+        await page.goto(origin + home + '#/graphs/1');
+        await page.locator('.graphs tbody', {hasText: 'Service_L1'}).waitFor();
+        assert.ok(asked.slice(before).some(q => q.includes('Service_L1.wh')), 'no history under the new name');
+        assert.deepEqual(asked.slice(before).filter(q => q.includes('Main_Phase_1')), [], 'asked the log for the old name');
+        assert.equal(await page.getByText('Main_Phase_1', {exact: true}).count(), 0);
+        // A new input and output need a place on the board before they are
+        // drawn, whoever asks for readings first: the poll, Setup or Graphs.
+        const broken = [];
+        page.on('pageerror', error => broken.push(error.message));
+        const free = [...Array(15).keys()].filter(ch => !JSON.parse(config).inputs[ch]);
+        for (const [i, next] of ['#/graphs', '#/'].entries()) {
+          await page.goto(origin + home + '#/setup/inputs/' + free[i]);
+          await button(page, 'Add a CT').click();
+          await page.getByLabel('Name', {exact: true}).fill('Extra_' + i);
+          await page.getByLabel('Turns', {exact: true}).fill('2000');
+          await page.goto(origin + home + '#/setup/outputs');
+          await button(page, 'Add an output').click();
+          await page.getByLabel('Name', {exact: true}).fill('More_' + i);
+          await page.getByLabel('Script as stored').fill('@1*#2');
+          await button(page, 'Review and save').click();
+          // Leave in the same moment in which the save ends.
+          await page.evaluate(next => new MutationObserver((_, watch) => {
+            if (!/Saved and verified/.test(document.querySelector('dialog h2')?.textContent)) return;
+            watch.disconnect();
+            location.hash = next;
+            if (next !== '#/') setTimeout(() => { location.hash = '#/'; }, 30);
+          }).observe(document.querySelector('dialog'), {subtree: true, childList: true}), next);
+          await button(page, 'Save to the meter').click();
+          await page.locator('.pad b', {hasText: 'Extra_' + i}).waitFor();
+          await page.locator('#outputs', {hasText: 'More_' + i}).waitFor();
+          assert.equal(await page.locator('#state').textContent(), 'Live');
+          await page.goto(origin + home + '#/graphs');
+          await page.locator('.graphs', {hasText: 'Extra_' + i}).waitFor();
+          await page.goto(origin + home + '#/');
+        }
+        assert.deepEqual(broken, []);
+      });
+    });
+    // A viewer sees readings, is never asked to log in and has nothing to save with.
+    await preview(folder, 'mains-72', null, async origin => {
+      await boardPage(browser, origin, async page => {
+        const denied = [];
+        page.on('response', reply => { if (reply.status() === 401) denied.push(reply.url()); });
+        for (const route of ['#/setup/inputs/1', '#/setup/outputs/0', '#/setup/device']) {
+          await page.goto(origin + home + route);
+          await page.getByText('View only').waitFor();
+          assert.equal(await page.locator('.su input, .su select').count(), 0);
+        }
+        assert.equal(await button(page, 'Review and save').count(), 0);
+        assert.deepEqual(denied, []);
+      });
+    }, 'admin:' + randomUUID());
+    console.log(`C7 ${manifest.id}: edits, conflict, lost answer and viewer through the Setup pages`);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+}
+
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
 try {
-  await recovery(browser, preview, themes, shots, process.argv[3]);
+  // node smoke.mjs setup [theme]: only the Setup editors of one theme.
+  if (process.argv[2] === 'setup') {
+    const folder = join(themes, process.argv[3] ?? 'board');
+    await setupTrip(browser, folder, load(join(folder, 'theme.json')));
+  } else await recovery(browser, preview, themes, shots, process.argv[3]);
   // node smoke.mjs recovery [group]: skip the slower theme matrix.
-  const folders = process.argv[2] === 'recovery' ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
+  const folders = process.argv[2] ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
   assert.ok(folders.length || process.argv[2]);
   for (const folder of folders) {
     const manifest = load(join(folder, 'theme.json'));

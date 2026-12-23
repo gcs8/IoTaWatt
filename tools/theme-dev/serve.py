@@ -34,6 +34,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "img-src 'self' data:; font-src 'self'; connect-src 'self' http:; "
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CONFIG = '/config+1.txt'
+BURDEN = '/esp_spiffs/config/device/burden.txt'
 LOG = '/iotawatt/iotamsgs.txt'
 GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">'
         '<title>Theme not found</title><h1>Theme not found</h1><p><a href=/>Open the current theme</a>'
@@ -103,7 +104,7 @@ def resolve_phase(service, item, inputs):
         return 'AB', 'inferred'
     vt = inputs.get(item.get('vchan', 0), {})
     ref = 'A' if service == 'single' else phase_tag(vt)
-    lines = {'single': 'A', 'split': 'AB', 'three': 'ABC', 'three_delta': 'ABC'}.get(service, '')
+    lines = {'single': 'A', 'split': 'AB', 'three': 'ABC'}.get(service, '')
     unknown = ('unknown', 'unknown')
     if not ref or ref not in list(lines) or vt.get('type') != 'VT':
         return unknown
@@ -211,11 +212,28 @@ class Device:
                 raise ValueError('sentinels require a stored config')
             markers = json.loads((SCENARIOS.parent / 'config-sentinels.json').read_bytes())
             self.config = encode(overlay(json.loads(self.config), markers))
+        self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
             import os
             self.record = open(args.record, 'x', encoding='utf8',
                                opener=lambda path, flags: os.open(path, flags, 0o600))
+
+    def rename(self):
+        """Name the series after the saved configuration, as the meter does."""
+        config = json.loads(self.config)
+        inputs = [x for x in config.get('inputs') or [] if x and 'channel' in x]
+        outputs = config.get('outputs') or []
+        if not all('name' in x for x in inputs) or not all({'name', 'units', 'script'} <= o.keys() for o in outputs):
+            return  # a fragment from a test of the client module
+        for x in inputs:
+            self.history.add(x['channel'], x.get('type') == 'VT')
+        self.series = [dict(name=x['name'], unit='Volts' if x.get('type') == 'VT' else 'Watts') for x in inputs]
+        self.series += [dict(name=o['name'], unit=o['units']) for o in outputs]
+        self.history.names = {x['name']: x['channel'] for x in inputs}
+        for o in outputs:
+            channels = [int(ch) for ch in re.findall(r'@(\d+)', str(o['script']))]
+            self.history.names[o['name']] = [ch for ch in channels if ch in self.history.inputs] or [0]
 
     @staticmethod
     def parents(path):
@@ -479,6 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             if '/api/v1/live?meta=1' in dev.routes and dev.args.scenario != 'legacy-fw':
                 metadata(dev.routes['/api/v1/live?meta=1'][0]['body']['meta'], obj)
             dev.config = payload
+            dev.rename()
             headers['X-configSHA256'] = digest(payload)
         elif path == '/edit':
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
@@ -596,7 +615,7 @@ class Handler(BaseHTTPRequestHandler):
                           path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
         if (writing or command or password_request or legacy_admin
                 or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal')
-                or path.startswith(('/backup/', '/iotawatt/'))) and not admin:
+                or path.startswith(('/backup/', '/iotawatt/', '/esp_spiffs/'))) and not admin:
             return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
                               f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
         if path in ('/recovery/login', '/login'):
@@ -631,6 +650,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
             return self.reply(200, dev.files[path])
+        if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
+            return self.reply(200, json.loads(dev.config).get('device', {}).get('burden', []))
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)
@@ -665,6 +686,15 @@ class Handler(BaseHTTPRequestHandler):
                 body = dev.routes[keypath][0]['body']
                 if flag in ('inputs', 'outputs'):
                     merged[flag] = body[flag]
+                    if flag == 'inputs' and dev.series:
+                        rows = {row['channel']: row for row in body[flag]}
+                        merged[flag] = [rows.get(x['channel'], dict(channel=x['channel'], Vrms=120, Hz=60) if x.get('type') == 'VT'
+                                                 else dict(channel=x['channel'], Watts=0, Pf=0))
+                                        for x in json.loads(dev.config).get('inputs') or [] if x]
+                    if flag == 'outputs' and dev.series:
+                        values = {o['name']: o['value'] for o in body[flag]}
+                        merged[flag] = [dict(name=o['name'], units=o['units'], value=values.get(o['name'], 0))
+                                        for o in json.loads(dev.config).get('outputs') or []]
                 else:
                     merged.update(body)
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
@@ -678,6 +708,8 @@ class Handler(BaseHTTPRequestHandler):
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})
         lookup = unquote(self.path)
+        if lookup == '/query?show=series' and dev.series:
+            return self.reply(200, {'series': dev.series}, {'Content-Type': 'application/json'})
         if path == '/query' and 'select' in query:
             lookup = next((k for k in dev.routes if k.startswith('/query?select=')
                            and parse_qs(urlsplit(k).query) == query), '')

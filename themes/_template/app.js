@@ -1,4 +1,4 @@
-import {services, lines, tags, tag, label, reference, infer, suggestion, voltageScale} from './phases.js';
+import {services, lines, refs as places, tags, tag, label, reference, infer, suggestion, voltageScale} from './phases.js';
 
 const main = document.querySelector('main');
 const state = document.querySelector('#state');
@@ -242,7 +242,7 @@ function configFields(config, panel, update) {
     if (x.type === 'VT') {
       if (svc === 'single') group.append('Voltage reference: n/a (single phase).');
       else group.append(field(x.channel === 0 ? 'Unit voltage reference' : 'Additional voltage reference',
-        select([['', 'Not assigned'], ...options(lines(svc))], tag(x) || '', setTag)));
+        select([['', 'Not assigned'], ...options(places(svc))], tag(x) || '', setTag)));
       continue;
     }
     const channel = x.vchan ?? 0;
@@ -300,7 +300,7 @@ function validateConfig(config, original) {
     }
     if (!svc) continue;
     if (x.type === 'VT') {
-      if (!lines(svc).includes(reference(svc, x))) throw new Error(`Assign VT ${x.channel} to a line.`);
+      if (!places(svc).includes(reference(svc, x))) throw new Error(`Assign a phase to VT ${x.channel}.`);
     } else if (x.type === 'CT') {
       const vt = inputs[x.vchan ?? 0];
       if (vt?.type !== 'VT') throw new Error(`Choose a voltage reference for CT ${x.channel}.`);

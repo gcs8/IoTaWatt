@@ -19,7 +19,7 @@ licence URLs in leading JS comments. For mid-file comments and the full gate
 tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
 
-[Board](board/README.md) is a read-only preview with graphs and the planned default.
+[Board](board/README.md) is a preview with graphs and setup, and the planned default.
 Instrument, Loadcenter, Home and Classic will also be SD themes. Classic is
 optional. [Recovery](../recovery) and the optional client module live in flash.
 A small read-only `Basic` view will too.
@@ -58,8 +58,11 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
   for information only.
 - **C7:** Every setup theme must exercise the input rename and unchanged
   output save. The starter uses its raw JSON editor for both. Add an editor
-  adapter in `smoke.mjs` when introducing different controls. The server
-  records mock writes in a temporary directory, never on a device.
+  adapter in `smoke.mjs` when introducing different controls. Themes with the
+  shared Setup pages use `setupTrip`, which also covers a conflicting save, a
+  lost answer and a viewer. Run it alone with `node tools/theme-dev/smoke.mjs
+  setup board`. The server records mock writes in a temporary directory, never
+  on a device.
 - **C8(a):** In a clean Python environment, install the firmware CI tools
   with `python3 -m pip install --only-binary=:all: --require-hashes -r Firmware/requirements-ci.txt`.
   In a fresh PlatformIO home, run

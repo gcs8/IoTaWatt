@@ -52,6 +52,7 @@ let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
 let journal, skew = 0, identity;
 let mounted, stop;
+const opened = new Set(); // modules of pages with their own file
 // The dashboard needs fresh readings. Other pages only need to know that the
 // meter still answers, so leave its time to their own requests.
 const cadence = () => mounted ? 30000 : Number($('#cadence').value) * 1000;
@@ -132,6 +133,21 @@ function named(data) {
   return {...data, meta: {...data.meta, in: data.meta.in.map(i => config.inputs[i.ch]?.name === i.n ? {...i, ph: config.inputs[i.ch].ph, role: config.inputs[i.ch].role} : i)}};
 }
 
+// A page saved the configuration. Names, roles, phases and scales here, and
+// the history under the old names, belong to the one before.
+function changed() {
+  read.forget();
+  identity = undefined;
+  journal?.close(); // update() starts a new one
+  journal = undefined;
+  stop.wake();
+}
+async function current() {
+  // Again if another save ended while the names were read.
+  while (identity === undefined) await refresh();
+  return named(Date.now() - last < 5000 ? frame : stamp(await read()));
+}
+
 function unmount() {
   if (!mounted) return;
   const {cleanup} = mounted;
@@ -150,11 +166,11 @@ async function show(name) {
   stage.hidden = false;
   stage.replaceChildren(el('p', 'Loading…'));
   try {
-    const {mount} = await views[name]();
+    const module = await views[name]();
+    opened.add(module);
     if (mounted !== view) return;
     stage.replaceChildren();
-    view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
-      reader: async () => named(Date.now() - last < 5000 ? frame : stamp(await read()))});
+    view.cleanup = module.mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; }, reader: current, changed});
     if (moved) stage.focus({preventScroll: true});
   } catch {
     if (mounted !== view) return;
@@ -207,6 +223,13 @@ window.addEventListener('hashchange', route);
 route();
 
 toggle('#zoom', '12h', choice => journal?.zoom(choice === 'live'));
+
+// One at a time. The poll and a page can ask together after a save. A second
+// read would overtake the first and draw inputs that have no place yet.
+let refreshing;
+function refresh() {
+  return refreshing ||= sample().then(update).finally(() => { refreshing = undefined; });
+}
 
 // Retry optional wiring on live polls, never on a separate timer.
 let wiringAttempts = 0, wiringDue = Infinity;
@@ -308,6 +331,7 @@ function failed(error, delay, stopped) {
     access(true);
     model = frame = config = identity = null;
     unmount();
+    for (const module of opened) module.forget?.();
     $('#uploads').hidden = true;
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
@@ -328,4 +352,4 @@ function freshness() {
 }
 setInterval(freshness, 1000);
 document.addEventListener('visibilitychange', freshness);
-stop = poll(sample, cadence, update, failed);
+stop = poll(refresh, cadence, () => {}, failed);

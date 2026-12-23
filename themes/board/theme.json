@@ -20,7 +20,10 @@
   "features": [
     "dashboard",
     "status",
-    "graphs"
+    "graphs",
+    "setup.device",
+    "setup.inputs",
+    "setup.outputs"
   ],
   "entry": "index.htm",
   "routes": [
@@ -29,6 +32,9 @@
     "#/outputs",
     "#/graphs",
     "#/setup",
+    "#/setup/device",
+    "#/setup/inputs/2",
+    "#/setup/outputs/0",
     "#/tools"
   ],
   "screenshots": [],

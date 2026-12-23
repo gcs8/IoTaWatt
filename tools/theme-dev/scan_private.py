@@ -35,6 +35,10 @@ CREDENTIAL = r'(?:token|key|pass|passwd|password|secret|auth)'
 FIELD_NAME = r'(?<![\w-])(?:cacheKey|hasPassword)|(?<!\w)(?:' + '|'.join(KINDS) + ')|' + CREDENTIAL
 FIELD = re.compile(r"""(?ix)(""" + FIELD_NAME + r""")\b['"]?\s*[:=]\s*
                     (?:"([^"\n]*)"|'([^'\n]*)'|([^\s,;}&\]]+))""")
+# A minifier hands out every short name, so a variable can be called sn or lat.
+# Unquoted code after one, such as a call, is no serial number or place.
+SHORT = {'sn', 'lat', 'lon', 'lng', 'zip'}
+CODE = re.compile(r'(?![-\d])(?:[\w$]{0,3}\Z|[\w$]*[^\w$.:-]|[\w$.]+\()')
 UPLOAD = re.compile(r'(?i)\b(?:influx\w*|uploaders?|emoncms|pvoutput)\b')
 
 
@@ -127,6 +131,8 @@ def lines(text):
         for m in FIELD.finditer(line):
             value = next(v for v in m.groups()[1:] if v is not None)
             if m[1] == 'hasPassword' and m[4] in ('true', 'false'):
+                continue
+            if m[1].lower() in SHORT and m[4] and (CODE.match(m[4]) or m[4] == '0'):
                 continue
             kind = forbidden(m[1], value, context)
             if kind:
