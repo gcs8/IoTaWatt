@@ -40,8 +40,8 @@
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "eb8c06d2dc5f3d80a828eade0563252eb47dc64ff4488faac4e42196eb11fbb6",
-      "size": 4813
+      "sha256": "3bd78ac2dae074b2983b5b24cf368d50da26c34e81d0d13c94d58979567ef611",
+      "size": 4817
     }
   ],
   "id": "board",
@@ -65,8 +65,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 33788,
-    "raw": 82666
+    "gz": 33792,
+    "raw": 82711
   },
   "version": "0.2.0"
 }
