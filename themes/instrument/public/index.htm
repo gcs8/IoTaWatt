@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Instrument · Steadfast</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <svg class="mark" viewBox="0 0 18 18" aria-hidden="true"><rect width="18" height="18" rx="4"/><path d="M3 9h3l2-5 3 10 2-5h2"/></svg>
+    <h1 id="unit">Steadfast</h1>
+    <span id="feed" data-state="wait"><i></i><span>Connecting</span></span>
+    <div id="flags" role="group" aria-label="Warnings"></div>
+    <span id="spoken" class="unseen" role="status"></span>
+    <span id="vitals"></span>
+  </header>
+  <nav aria-label="Pages">
+    <h2>Live</h2>
+    <a href="#/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h4l2-6 4 12 2-6h4"/></svg>Dashboard</a>
+    <a href="#/status"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v5M10 13v1"/></svg>Health</a>
+    <h2>Data</h2>
+    <a href="#/graphs"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v14h14M6 13l3-5 3 3 4-6"/></svg>Graphs</a>
+    <h2>Meter</h2>
+    <a href="#/setup"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/></svg>Setup</a>
+    <a href="#/tools"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg>Tools</a>
+  </nav>
+  <main id="view">
+    <section class="panel note">
+      <h1>Waiting for the meter</h1>
+      <p>If this page does not start, open <a href="/recovery">Recovery</a> or the <a href="/?ui=classic">built-in UI</a>.</p>
+    </section>
+  </main>
+  <footer>
+    <label>Refresh <select id="cadence" disabled><option value="5">5 s</option><option value="10">10 s</option></select></label>
+    <label>Colors <select id="appearance"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+    <p><span id="access"></span> <button id="login" hidden>Log in as admin</button></p>
+    <p><span id="version">Instrument 0.1</span><br><a href="/recovery">Recovery</a> · <a href="/?ui=classic">Built-in UI</a></p>
+  </footer>
+</body>
+</html>

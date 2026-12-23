@@ -36,11 +36,12 @@ jobs:
           package-manager-cache: false
       - name: Install locked JS parser without lifecycle scripts
         run: npm ci --prefix tools --ignore-scripts --engine-strict --no-fund --no-audit
-      - name: Check phase, Setup and history rules and C4/C5 rejection paths
+      - name: Check phase, Setup, history and Instrument rules and C4/C5 rejection paths
         run: |
           node tools/theme-dev/test_phases.mjs
           node tools/theme-dev/test_history.mjs
           node --test tools/theme-dev/test_setup.mjs
+          node tools/theme-dev/test_instrument.mjs
           python3 -B tools/theme-dev/test_gates.py
       - name: C1 manifest, C3 size, C4 local assets, C5 private data
         shell: bash
