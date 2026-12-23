@@ -1,0 +1,12 @@
+Expect: OVERWRITE REWRITE
+After a restart a ring is taken to end one row early: the newest row is written over.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -696,6 +696,7 @@
+ 
+ 	if(integration && tailIO) return IO_ERROR;
+ 	if(_capacity && _capacity != capacity) return CORRUPT; // resync cannot change the ring
++	if(high && newest.serial % 2){ LogHeader back; if(readAt(position(newest.serial - 1, capacity), &back, sizeof back) && back.serial == newest.serial - 1) newest = back; }
+ 	uint32_t last = newest.serial;
+ 	uint32_t oldest = capacity ? last + 1 - capacity : _serialBase;
+ 	int32_t firstIO = -1;

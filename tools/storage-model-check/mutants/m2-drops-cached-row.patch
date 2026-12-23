@@ -1,0 +1,13 @@
+Expect: NEVER_LANDED
+Every 35 s a read probe throws away the cached sector, with an acknowledged row in it.
+--- a/Firmware/IotaWatt/dataLog.cpp
++++ b/Firmware/IotaWatt/dataLog.cpp
+@@ -278,7 +278,7 @@
+       pending = true;
+       return UTCtime() + Current_log.interval();
+     }
+-    pending = false;
++    pending = false; if(logRecord->UNIXtime % 35 == 0) SdMedia::probeRead();
+     // Only a sync covering this write counts, not the tail read at startup.
+     const bool durable = Current_log.durableKey() == logRecord->UNIXtime;
+ 

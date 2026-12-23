@@ -1,0 +1,12 @@
+Expect: HISTORY_STUCK
+History does not start again after a remount.
+--- a/Firmware/IotaWatt/historyLog.cpp
++++ b/Firmware/IotaWatt/historyLog.cpp
+@@ -69,6 +69,7 @@
+     logRecord = nullptr;
+     state = initialize;
+     openFailed = synchronized = false;
++    if(mount){ mount = SdMedia::generation; return 0; }
+     mount = SdMedia::generation;
+   }
+   trace(T_history,0);

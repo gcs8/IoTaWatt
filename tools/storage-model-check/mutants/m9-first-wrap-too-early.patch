@@ -1,0 +1,13 @@
+Expect: OVERWRITE
+The log wraps one hour of rows before the file is full.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -967,7 +967,7 @@
+ 
+ 	uint32_t serial = _lastSerial + 1;
+ 	uint32_t capacity = _capacity;
+-	if(!capacity && fileSize() >= _maxFileSize) capacity = serial - _serialBase;
++	if(!capacity && fileSize() + (_interval == 5 ? 16*_recordSize : 0) >= _maxFileSize) capacity = serial - _serialBase;
+ 	uint32_t pos = position(serial, capacity);
+ 
+ 	IotaLogRecord rec;

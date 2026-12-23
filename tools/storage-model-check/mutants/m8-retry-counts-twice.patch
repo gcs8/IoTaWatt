@@ -1,0 +1,12 @@
+Expect: COUNTED_TWICE TIME_WRONG
+A failed write adds the interval to the snapshot again.
+--- a/Firmware/IotaWatt/dataLog.cpp
++++ b/Firmware/IotaWatt/dataLog.cpp
+@@ -275,6 +275,7 @@
+     if(int rc = Current_log.write(logRecord)){
+       if(!pending) log("dataLog: write failed (%d), retrying", rc);
+       ++Boot::progress.logWriteErrors;
++      if(!pending) for(int i = 0; i < maxInputs; ++i) logRecord->accum1[i] += logRecord->accum1[i] - oldRecord.accum1[i];
+       pending = true;
+       return UTCtime() + Current_log.interval();
+     }

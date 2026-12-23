@@ -1,0 +1,13 @@
+Expect: NET_SUM_OVER
+A rebuilt integration log counts every 50th row twice.
+--- a/Firmware/IotaWatt/integrator.cpp
++++ b/Firmware/IotaWatt/integrator.cpp
+@@ -271,7 +271,7 @@
+         if(hours != 0) value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
+         if(value >= 0) next.sumPositive += value;
+         else next.sumNegative += value;
+-        next.sumNet += value;
++        next.sumNet += _quarantined && next.serial % 50 == 7 ? 2*value : value;
+         if(!isfinite(next.sumPositive) || !isfinite(next.sumNegative) || !isfinite(next.sumNet)){
+             if(!_gap) log("%s: invalid integration interval at %u, skipping gap", _id, next.UNIXtime);
+             _gap = true;

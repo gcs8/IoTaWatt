@@ -1,0 +1,13 @@
+Expect: LOST
+After a remount of the same card the energy metered during the outage is dropped.
+--- a/Firmware/IotaWatt/dataLog.cpp
++++ b/Firmware/IotaWatt/dataLog.cpp
+@@ -140,7 +140,7 @@
+       pending = false; // raw reopen without recovery authorization
+       return 0;
+     }
+-    if(state == logData && seedMedium == SdMedia::medium){
++    if(false && state == logData && seedMedium == SdMedia::medium){
+       // A rejected sync can still have reached disk. Re-open before
+       // replaying and never append a duplicate or roll the tail back.
+       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;

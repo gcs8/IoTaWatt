@@ -1,0 +1,13 @@
+Expect: NOT_LOGGING RESTART_LOOP SLOW LOST
+A row that landed while its reply was lost is refused for ever.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -947,7 +947,7 @@
+ 	int status = reconcile();
+ 	if(_ackRecovered && callerRecord->UNIXtime != _lastKey) _verifyAck = true;
+ 	if(status) return status;
+-	if(_ackRecovered && callerRecord->UNIXtime == _lastKey){
++	if(false && _ackRecovered && callerRecord->UNIXtime == _lastKey){
+ 		// An intervening rejected write must not cancel a genuine retry,
+ 		// or let different totals claim its acknowledgement. Only this
+ 		// delayed retry needs a read. The serial is assigned on success.

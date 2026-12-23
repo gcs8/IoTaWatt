@@ -1,0 +1,13 @@
+Expect: LOST NEVER_LANDED
+A row that makes the file grow is acknowledged without a sync, so a power cut loses the rows since the last one.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -997,7 +997,7 @@
+ 			}
+ 		}
+ 
+-		syncDue = IotaFile.fileSize() > _physicalSize || callerRecord->UNIXtime - _syncedKey >= 60;
++		syncDue = callerRecord->UNIXtime - _syncedKey >= 600;
+ 		if(_lastKey != _syncedKey) _resync = true;
+ 		if(syncDue && !LogIO::check(LogIO::Sync, IotaFile.sync())) return ioError();
+ 	}
