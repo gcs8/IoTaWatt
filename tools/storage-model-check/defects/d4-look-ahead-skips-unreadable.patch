@@ -1,3 +1,4 @@
+Run: --family oldback
 Neon 4 fixed: an unreadable sector in the look-ahead counts as an unreadable tail.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp

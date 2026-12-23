@@ -1,9 +1,11 @@
 // Randomized model check of the three IoTaWatt logs over the real SdFat.
 //
+// Built and run by mcheck.py. README.md states the contract behind every class.
 //   mc SEED [COUNT]          run seeds, print one FAIL line per class and seed
-//   MASK=hex mc -r SEED      replay one seed (V=1 firmware log, VV=1 every write)
+//   MASK=hex mc -r SEED      replay one seed with the firmware's log (VV=1 every write)
 //   mc -s SEED CLASS         shrink to a minimal event list
-//   MC_SHAPE/MC_ONLY         force a file shape / keep only some event kinds
+//   MC_SHAPE/MC_ONLY/MC_FAMILY  force a file shape / keep only some event kinds / one family
+// Random draws rely on g++'s order of evaluation: the same seeds with another compiler are other runs.
 //
 // The reference model is outside the firmware process: every boot is a fork, the
 // card is a file, and the model lives in shared memory. It learns rows from
@@ -57,7 +59,7 @@ struct Shared {
   double loss, maxLoss; double lastTotal;
   uint32_t excuse[256]; int excuses; int wdt; bool wdtReset; uint64_t durableAt; double unsaved; uint64_t dwell, liveAt, hisAt, wholeAt;
   uint64_t healthyAt; double resume;
-  int asides[3]; bool junked; int unreadableNotes;
+  int asides[3]; bool junked, lied; int unreadableNotes;
   uint32_t longest;
   Viol v[24]; int nv;
   uint32_t cnt[Kinds], writes, reads, badReads, healed, served;
@@ -367,6 +369,7 @@ static void drain(){
         for(uint32_t k=0;k<f.count;++k) if(k >= 256 || !f.healedAt[k]){ dead += 512/rowSize(id); dark = std::max(dark,(simNow() - f.since)/1000.0); } }
       for(auto& r : sh->row) if(r.used && r.log == id && r.disk == d && r.dropped && !r.landed) damage = true;
       static const char* healthy[] = {"ASIDE_HEALTHY_CUR","ASIDE_HEALTHY_HIS","ASIDE_HEALTHY_INT"}; static const char* early[] = {"ASIDE_EARLY_CUR","ASIDE_EARLY_HIS","ASIDE_EARLY_INT"}; static const char* note[] = {"aside_cur","aside_his","aside_int"};
+      if(!id && damage) sh->lied = true;
       if(damage || dead > uint32_t(shortRows) || dark >= waitShort - 10) violation(note[id],"%s",l.c_str());
       else if(!dead) violation(healthy[id],"%s set aside with every sector readable: %s",logName[id],l.c_str());
       else violation(early[id],"%s set aside for %u unreadable rows after %.0fs: %s",logName[id],dead,dark,l.c_str());
@@ -396,11 +399,12 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
   static int short_; short_ = d > maxLossAllowed && UTCtime() - rec->UNIXtime < 5 ? short_ + 1 : 0;   // one row can hold an older snapshot
   if(short_ == 3){
     double kept = -1;             // the newest total at power-up that the meter may not give up
-    for(auto& r : sh->row) if(r.used && !r.log && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(0,disk,r.serial,r.sector)) kept = r.total;
-    if(!disk && sh->hugeAt){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
+    // A card that lied about writes cost the whole log: the totals go on from History.
+    for(auto& r : sh->row) if(r.used && r.log == sh->lied && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(r.log,disk,r.serial,r.sector)) kept = r.total;
+    if(!disk && sh->hugeAt && !sh->lied){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
     const double given = kept < 0 ? 0 : sh->baseTotal - kept;
     if(d - given > maxLossAllowed) violation("LOST","Current serial %d: %.0f Wh (= s) metered since power-up are missing",rec->serial,d - given);
-    else violation("gave_up_energy","%.0f Wh were in rows that nobody could read",given);
+    else violation("gave_up_energy","%.0f Wh were in rows that nobody could read or that the card dropped",given);
   }
   sh->loss = d;
 }
@@ -804,7 +808,7 @@ static void boot(){
     if(ESP.restarts){
       ++sh->restarts; unsaved(); sh->elapsed += 5000; sh->power = false; sh->powered += hostMillis/1000.0; excuse();
       if(verbose) printf("  ** %8.1fs restart (%d)\n",simNow()/1000.0,int(Boot::ledger.intent));
-      if(sh->restarts > 3) violation("RESTART_LOOP","%d restarts",sh->restarts);
+      if(sh->restarts > 3) violation(halfMade(false) ? "HALFMADE_DIR" : "RESTART_LOOP","%d restarts",sh->restarts);
       leave(0);
     }
     // ---- phases ----
@@ -871,7 +875,7 @@ static void runSeed(uint32_t seed){
     }
     if(verbose) printf("  -- boot %d ended at %.1fs phase %d\n",before+1,sh->elapsed/1000.0,sh->phase);
   }
-  if(sh->boots >= 60) violation("RESTART_LOOP","%d boots",sh->boots);
+  if(sh->boots >= 60) violation(RawFat{a.fd}.halfMade(false) ? "HALFMADE_DIR" : "RESTART_LOOP","%d boots",sh->boots);
 }
 static bool has(const char* cls){ for(int i=0;i<sh->nv;++i) if(!strcmp(sh->v[i].cls,cls)) return true; return false; }
 }

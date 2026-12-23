@@ -1,3 +1,4 @@
+Run: --family dead
 Neon 2 fixed: an integration log that is set aside forgets its buffers and cached sums.
 --- a/Firmware/IotaWatt/integrator.cpp
 +++ b/Firmware/IotaWatt/integrator.cpp

@@ -1,3 +1,4 @@
+Run: --family hidden
 Neon 1 fixed: a record that came back below the fence is no acknowledgement, and the scan runs before lastSerial() is used.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp

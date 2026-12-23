@@ -1,3 +1,5 @@
+Run: --family dead
+Run: --family heal
 Neon 3 fixed: a search that stopped at failed reads goes on from the next sector and is an I/O error, not damage.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp

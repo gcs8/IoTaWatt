@@ -1,3 +1,5 @@
+Run: --family heal
+Run: --family lostack
 Neon 5 fixed: after avoid() wrote to the card, a later failure scans again.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp
