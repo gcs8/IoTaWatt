@@ -426,16 +426,22 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
   if(!sh->cnt[Clock] && rec->accum1[0] > most) violation("TIME_WRONG","Current serial %d key %+ld holds %.0f Wh that were metered later",rec->serial,long(rec->UNIXtime)-long(epoch),rec->accum1[0]-most+12);
   static int short_; short_ = d > maxLossAllowed && UTCtime() - rec->UNIXtime < 5 ? short_ + 1 : 0;   // one row can hold an older snapshot
   if(short_ == 3){
-    double kept = -1;             // the newest total at power-up that the meter may not give up
-    // Is the newest row itself given up? Or was it in a log set aside for a good reason? Then the totals go on from History.
+    // Is the newest row at power-up itself given up? Or was it in a log set aside for a good reason? Then the totals
+    // go on from the newest row that may not be given up, of Current or of History. Both can happen in turn.
     bool gone = false, aside = false;
     for(auto& r : sh->row) if(r.used && r.log < 2 && r.disk == disk && r.landed && fabs(r.total - sh->baseTotal) < 0.01){
-      if(!r.log && sh->reasoned[disk] && r.epoch != sh->epoch[disk][0]) aside = gone = true; else if(gaveUp(r.log,disk,r.serial,r.sector)) gone = true; }
-    if(!disk && sh->hugeAt){ IotaLogRecord m; const uint32_t slot = (sh->hugeRows + sh->turn - 1) % year; hugeRow(slot,m);
-      if(fabs(m.accum1[0] - sh->baseTotal) < 0.01){ if(sh->reasoned[0] && sh->asides[0]) aside = gone = true; else if(gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) gone = true; } }
-    for(auto& r : sh->row) if(r.used && r.log == aside && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(r.log,disk,r.serial,r.sector)) kept = r.total;
-    if(!disk && sh->hugeAt && !aside){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
-    const double given = gone && kept >= 0 ? sh->baseTotal - kept : 0;
+      if(gaveUp(r.log,disk,r.serial,r.sector)) gone = true;
+      if(!r.log && sh->reasoned[disk] && r.epoch != sh->epoch[disk][0]) aside = true; }
+    auto huge = [&](uint32_t i, IotaLogRecord& m){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); return m.UNIXtime && gaveUp(0,disk,m.serial,sh->hugeAt + slot/2); };
+    const bool big = !disk && sh->hugeAt; IotaLogRecord m;
+    if(big){ const bool dark = huge(0,m); if(fabs(m.accum1[0] - sh->baseTotal) < 0.01){ gone |= dark; aside |= sh->reasoned[0] && sh->asides[0]; } }
+    double given = 0;
+    for(int log=0;log<2;++log) if(log ? aside : gone){
+      double kept = -1;
+      for(auto& r : sh->row) if(r.used && r.log == log && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(log,disk,r.serial,r.sector)) kept = r.total;
+      if(big && !log) for(uint32_t i=0;i<500;++i){ if(huge(i,m) || !m.UNIXtime) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; }
+      if(kept >= 0) given = std::max(given,sh->baseTotal - kept);
+    }
     if(d - given > maxLossAllowed) violation("LOST","Current serial %d: %.0f Wh (= s) metered since power-up are missing",rec->serial,d - given);
     else violation("gave_up_energy","%.0f Wh were in rows that nobody could read or in a log set aside",given);
   }
