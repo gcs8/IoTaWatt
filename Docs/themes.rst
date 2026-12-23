@@ -110,8 +110,9 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
   ``wifi``, ``datalogs``, ``device``, ``passwords``, ``integrations`` and
   ``uploaders``. Mask network identifiers. Refresh uploaders only while
   visible and at most once every 30 seconds. Use ``/tables.txt`` for models.
-* Keep history queries to 300 rows and eight columns. Serialize requests
-  per origin. Stop polling hidden pages. Honor ``Retry-After`` on 503 and
+* Keep history queries to 300 rows and eight columns. Rows cost the meter
+  time, not the length of the period: use a coarser ``group`` for a longer
+  one, and ``group=all`` for a total. Serialize requests per origin. Stop polling hidden pages. Honor ``Retry-After`` on 503 and
   back off on other failures. Never retry an uncertain write automatically.
 * Send ``X-IotaWatt-Request: 1`` on same-origin requests. Theme HTML uses
   ``connect-src 'self'``. Planned cross-origin peer fetches (F6/F7) need
@@ -140,7 +141,9 @@ On a configured unit, read the whole tree and its hash. Preserve unknown keys,
 including keys inside arrays, output scripts and other themes' settings.
 Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in ``ui``. Limit
-``ui.t.<id>`` to 256 bytes and ``ui`` to 2 KiB. Store browser preferences
+``ui.t.<id>`` to 256 bytes and ``ui`` to 2 KiB. ``ui.tariff`` holds a flat
+price: ``rate`` and optionally ``export``, both numbers per kWh, and
+``currency``, a code such as ``USD``. Show no cost without a rate. Store browser preferences
 under ``sf.<id>.``. Do not put credentials there.
 
 Download a backup first. Re-read before saving. Post one multipart file

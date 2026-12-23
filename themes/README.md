@@ -19,7 +19,7 @@ licence URLs in leading JS comments. For mid-file comments and the full gate
 tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
 
-[Board](board/README.md) is a read-only preview and the planned default.
+[Board](board/README.md) is a read-only preview with graphs and the planned default.
 Instrument, Loadcenter, Home and Classic will also be SD themes. Classic is
 optional. [Recovery](../recovery) and the optional client module live in flash.
 A small read-only `Basic` view will too.
@@ -46,6 +46,8 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
   one, pass the theme and a new output filename, e.g. `themes/_template starter.zip`.
   The manifest lists the stored gzip sizes and hashes. Official themes use
   `src/app.js` bundled with esbuild, plus static assets from `public/`.
+  Code reached through `import('./page.js')` becomes a file of its own, and
+  modules that both need go into a shared one. Both get a hash in their name.
   Unpack their zip into a clean `dist/` and commit that directory. CI checks
   every output byte, not just paths Git already tracks.
 - **C6:** The smoke test opens each declared route at two viewport sizes in

@@ -50,7 +50,15 @@ accuracy or firmware compatibility. The native contract test owns response shape
   Select delta in Setup to compare it with wye.
 
 The mock combines status flags, serves the recorded graph query and replies
-404 for unknown data routes. It is not a query engine. Scenario-specific
+404 for unknown data routes. Other history queries get **synthetic** data from
+[`history.py`](../../tools/theme-dev/history.py), marked `X-Fixture: synthetic`.
+Each series ends near its recorded reading. The shapes imitate a real house:
+a cycling compressor, an office load that switches hourly, kitchen spikes, idle
+circuits with sensor noise. Two outages, 52 hours and 38 days before the
+capture, show how a theme draws gaps. The mock knows the grammar that themes
+use, not every form in the [query reference](../../Docs/query.rst), and answers
+anything else with 400. With `--smoke` it also refuses more than 300 rows or
+eight columns. Its clock runs on from the capture. Scenario-specific
 faults, login and config writes take precedence over static rows. Restart
 the preview to discard changes. Never use these configs on a real unit.
 
