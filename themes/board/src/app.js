@@ -2,6 +2,7 @@ import {get, discover, reader, poll, energy, trend} from '../../_kit/api.js';
 import {readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
 import {$, el, link, list, draw, historyTrace, showEnergy} from './board.js';
+import {views} from './views.js';
 
 function toggle(group, value, apply) {
   const buttons = document.querySelectorAll(group + ' button');
@@ -33,9 +34,13 @@ toggle('#view', 'board', view => {
 let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
 let generation = 0, today;
-const cadence = () => Number($('#cadence').value) * 1000;
+let mounted, stop;
+// The dashboard needs fresh readings. Other pages only need to know that the
+// meter still answers, so leave its time to their own requests.
+const cadence = () => mounted ? 30000 : Number($('#cadence').value) * 1000;
 const login = $('#login');
 const page = $('#page');
+const stage = $('#stage');
 const state = $('#state');
 function access(required = false) {
   login.hidden = !required && device?.admin;
@@ -92,9 +97,42 @@ function health() {
     ...(logs || []).map(l => [l.id, `${fmt(l.size / 1e6, 'MB', 1)} · ${duration(l.interval)} interval`])];
 }
 
+function unmount() {
+  if (!mounted) return;
+  const {cleanup} = mounted;
+  mounted = undefined;
+  stage.replaceChildren();
+  stage.hidden = true;
+  cleanup?.();
+  stop?.wake();
+}
+// Mount once per page. The view follows changes below its own #/name itself.
+async function show(name) {
+  if (mounted?.name === name) return;
+  unmount();
+  const view = mounted = {name};
+  stage.hidden = false;
+  stage.replaceChildren(el('p', 'Loading…'));
+  try {
+    const {mount} = await views[name]();
+    if (mounted !== view) return;
+    stage.replaceChildren();
+    view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
+      reader: () => Date.now() - last < 5000 ? Promise.resolve(frame) : read()});
+  } catch {
+    if (mounted !== view) return;
+    // Also reached after an update replaced the file this page refers to.
+    stage.replaceChildren(el('p', 'This page did not load. '), link('Reload', location.pathname + location.hash));
+    stage.querySelector('a').onclick = () => location.reload();
+  }
+}
+
 function route() {
-  const path = location.hash.split('/')[1] || '';
+  const path = /^#\/([^/?]*)/.exec(location.hash)?.[1] || '';
   const board = path === '';
+  const view = Object.prototype.hasOwnProperty.call(views, path);
+  if (view && frame) show(path);
+  else unmount();
   $('#uploads').hidden = path !== 'status' || !frame;
   for (const anchor of document.querySelectorAll('nav a, .strip a')) {
     if (anchor.hash === '#/' + path) anchor.setAttribute('aria-current', 'page');
@@ -102,7 +140,7 @@ function route() {
   }
   $('#dashboard').hidden = !model || !board;
   $('#outputs').hidden = !model || !(board || path === 'outputs');
-  page.hidden = board || path === 'outputs';
+  page.hidden = board || view || path === 'outputs';
   if (page.hidden) return;
   if (path === 'status') {
     if (frame) page.replaceChildren(el('h2', 'Device status'), el('dl', ...list(health())),
@@ -252,6 +290,7 @@ function failed(error, delay, stopped) {
     generation++;
     access(true);
     model = frame = config = null;
+    unmount();
     $('#uploads').hidden = true;
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
@@ -272,4 +311,4 @@ function freshness() {
 }
 setInterval(freshness, 1000);
 document.addEventListener('visibilitychange', freshness);
-poll(sample, cadence, update, failed);
+stop = poll(sample, cadence, update, failed);

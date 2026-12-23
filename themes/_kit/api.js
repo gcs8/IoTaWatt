@@ -162,6 +162,11 @@ export function poll(read, cadence, update, failed) {
   }
   document.addEventListener('visibilitychange', schedule);
   schedule();
+  // Read now rather than at the next interval, but never cut a backoff short.
+  stop.wake = () => {
+    if (!delay) next = 0;
+    schedule();
+  };
   return stop;
 }
 

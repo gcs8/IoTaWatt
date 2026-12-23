@@ -194,7 +194,7 @@ def measure(folder, package, base):
         seen.add(name)
         if not name.endswith(('.htm', '.js', '.mjs', '.css')):
             continue
-        for ref in re.findall(r"""(?:\b(?:src|href)\s*=|\bfrom\s*|@?import\s*|url\()\s*['"]?([^'"\s)>]+)""", files[name][0].decode()):
+        for ref in re.findall(r"""(?:\b(?:src|href)\s*=|\bfrom\s*|@?import\s*|url\()\s*['"]?([^'"\s)>{]+)""", files[name][0].decode()):
             ref = re.split('[?#]', ref)[0]
             if not ref or ref.startswith(('/', 'data:', '(')):
                 continue

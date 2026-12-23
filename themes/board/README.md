@@ -19,6 +19,46 @@ This preview is read-only. It doesn't change firmware defaults. Graphs,
 Setup and Tools point back to the built-in UI. Use Recovery on firmware
 that provides it. The browser handles login; close it to end a Digest login.
 
+## Pages
+
+The part of the address after `#/` picks the page: `#/` is the dashboard, then
+`#/graphs`, `#/setup/...` and `#/tools`. A page with its own code is one line in
+[`src/views.js`](src/views.js):
+
+```js
+setup: () => import('./setup.js'),
+```
+
+The build writes that module to a separate file, which the browser loads when
+the page is first opened. Modules it shares with the dashboard, such as the
+request queue in `_kit/api.js`, stay shared. A page without a line shows a link
+to the built-in UI. The module exports one function:
+
+```js
+export function mount(el, ctx) {
+  // Fill el, which starts empty.
+  return () => { /* Stop timers, requests and listeners outside el. */ };
+}
+```
+
+- `ctx.device` is the result of `discover()`: `{info, live, admin, name}`.
+- `ctx.reader()` resolves to the current frame, including `meta`. It asks the
+  meter only if the last reading is more than five seconds old.
+- `ctx.admin` is true if this browser may change settings.
+- `ctx.navigate('#/graphs/3')` opens another page.
+
+Board mounts a page once the first reading arrives. It does not mount it again
+when only the part below its name changes, for example from `#/setup/inputs` to
+`#/setup/outputs`, or when the configuration changes. Listen for `hashchange`
+yourself and remove the listener in the cleanup function. The cleanup function
+runs when the reader opens another page or loses access. Live polling slows to
+30 seconds while a page is mounted.
+
+A module can `import css from './name.css'` to get the text of a style sheet
+that ships inside its own file.
+
+## Dashboard
+
 - Click Table for a compact alternative. Focus a pad to inspect its wiring.
   With admin access the dashboard can also show the sensor model and output
   feeders. The configuration is not stored in browser preferences.
