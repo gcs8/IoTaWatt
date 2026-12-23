@@ -1,0 +1,11 @@
+Neon 2 fixed: an integration log that is set aside forgets its buffers and cached sums.
+--- a/Firmware/IotaWatt/integrator.cpp
++++ b/Firmware/IotaWatt/integrator.cpp
+@@ -284,6 +284,7 @@
+         if(rc == IotaLog::CLOSED){ // set aside: rebuild from Current
+             _quarantined = true;
+             _baseline = -1;
++            delete _oldRec; delete _newRec; _oldRec = _newRec = nullptr; _readRetry.reset(); _gap = _skipStart = false; _cache1 = _cache2 = intRecord();
+             _state = initialize_s;
+         }
+         // Catch-up counts its own failures. A live write hands off immediately.

@@ -1,0 +1,20 @@
+Neon 3 fixed: a search that stopped at failed reads goes on from the next sector and is an I/O error, not damage.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -485,6 +485,7 @@
+ 			if(live && ++failed == 2){
+ 				// Go on from here with the next write, unless nothing reads.
+ 				readable |= readAt(position(last, capacity), &rec, sizeof(rec));
++				s += step;
+ 				break;
+ 			}
+ 			continue;
+@@ -829,7 +830,7 @@
+ 	if(_firstPending){
+ 		LogHeader first;
+ 		if(int rc = firstValid(lowSerial, highSerial, _capacity, first, lowKey + 1, highKey, probeLimit, &_retryFirst, true)) return rc;
+-		if(!first.key) return CORRUPT;
++		if(!first.key){ if(first.serial <= _lastSerial) _firstGood = first.serial; return IO_ERROR; }
+ 		_firstPending = false;
+ 		_firstGood = lowSerial = first.serial;
+ 		_firstKey = lowKey = first.key;

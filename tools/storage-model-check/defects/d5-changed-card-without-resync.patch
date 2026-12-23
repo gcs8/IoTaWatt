@@ -1,0 +1,20 @@
+Neon 5 fixed: after avoid() wrote to the card, a later failure scans again.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -1031,7 +1031,7 @@
+ 		if(same) return OK;
+ 		// The next sector gets this record. Don't let a second copy come back.
+ 		memset(data.get() + offset, 0, _recordSize);
+-		put();
++		if(!put()){ _resync = true; return IO_ERROR; }
+ 	}
+ 	_gap += (512 - offset) / _recordSize;
+ 	if(_gap <= holeLimit && start + 512 <= IotaFile.fileSize()) return AGAIN;
+@@ -1099,6 +1099,7 @@
+ 				// Nothing reached the card, so the bounds still hold.
+ 				_resync = false;
+ 				if(int rc = avoid(rec, pos, prior)) return rc;
++				_resync = true;
+ 				written = true;
+ 			}
+ 		}

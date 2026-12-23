@@ -1,0 +1,12 @@
+Neon 1 fixed: a record that came back below the fence is no acknowledgement, and the scan runs before lastSerial() is used.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -1088,6 +1088,8 @@
+ 		if(serial < _fence){
+ 			if(readAt(pos, &old, sizeof old) && old.valid(_interval) && uint32_t(old.serial) == serial){
+ 				_resync = true;
++				if(int rc = reconcile()) return rc;
++				_ackRecovered = false;
+ 				return OUT_OF_RANGE;
+ 			}
+ 			if(!seekExact(pos)) return ioError();

@@ -1,0 +1,15 @@
+Neon 4 fixed: an unreadable sector in the look-ahead counts as an unreadable tail.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -721,9 +721,11 @@
+ 			if(i % 16 == 0) yield();
+ 			if(!readAt(i * _recordSize, &rec, sizeof(rec))){
+ 				i |= sector - 1;
++				tailIO = true;
+ 				continue;
+ 			}
+ 			if(!rec.valid(_interval) || uint32_t(rec.serial) != _serialBase + high + i) continue;
++			tailIO = false;
+ 			newest = rec;
+ 			lo = i + 1;
+ 			split = older;

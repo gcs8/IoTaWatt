@@ -1,0 +1,23 @@
+Neon 6 fixed: the ring wraps at its size also when the last sector was stepped past, and slot 0 is never restored after a step.
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -1003,9 +1003,9 @@
+ 	// At the start of a sector the rest is padding, or a ring's oldest records,
+ 	// next in line, unless the last scan couldn't see that it holds newer ones.
+ 	// Within it, what's before pos is our newest, which the caller may still have.
+-	const bool restore = prior && offset == _recordSize && prior->UNIXtime == _lastKey;
+ 	const bool hidden = serial < _fence;
+-	const bool stuck = start + 512 > IotaFile.fileSize(); // no sector to move on to
++	const bool restore = prior && !_gap && !hidden && offset == _recordSize && prior->UNIXtime == _lastKey;
++	const bool stuck = !_capacity && start + 512 > IotaFile.fileSize(); // no sector to move on to
+ 	// Give a passing fault time to clear, short of the logger's own remount.
+ 	if(!restore && (stuck || hidden) && !waited(stuck ? 2100000 : 25000)) return IO_ERROR;
+ 	// A hidden record in the last sector of History is this same minute.
+@@ -1067,6 +1067,7 @@
+ 	uint32_t serial = _lastSerial + 1 + _gap;
+ 	uint32_t capacity = _capacity;
+ 	if(!capacity && fileSize() >= _maxFileSize) capacity = _lastSerial + 1 - _serialBase;
++	else if(!capacity && position(serial, 0) >= _maxFileSize) capacity = _maxFileSize / _recordSize;
+ 	uint32_t pos = position(serial, capacity);
+ 
+ 	IotaLogRecord rec;
