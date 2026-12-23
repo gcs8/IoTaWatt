@@ -22,6 +22,8 @@ not the value of the password-set flag inside it.
   heavier than one without. A refused lighter read also holds the heavier ones. Calls during
   cooldown reject with `kind: 'busy'` and remaining `retryAfter` seconds rather
   than blocking other routes. Only a webGuard Busy response pauses the queue.
+- A 400 rejects with `kind: 'refused'`. The same request would be refused again,
+  so do not retry it.
 - `await reader(device)()` returns a frame. Reuse the reader to cache metadata.
   Rebuild derived UI when `cfg` changes, including when provisional legacy
   names resolve. Match `meta.in` entries (`ch`, `n`, `t`) by channel to `in`
@@ -65,20 +67,23 @@ Nothing is sent while the tab is hidden. Slow answers make later requests
 smaller. Do not call `/query` around it.
 
 ```js
-const history = createHistory({clock, version: frame.cfg});
+const history = createHistory({clock, version});
 const id = column('Main_Phase_1', 'Watts'); // null if no query can return it
 const step = 300, end = clock(), begin = (Math.floor(end / step) + 1 - 144) * step;
 await history.load({ids: [id], step, begin, end, signal, progress});
 const cells = history.view(id, step, begin, end); // [{t, next, v}]
-const {since, values} = await history.totals([column('Main_Phase_1', 'Wh')], 'd', 's', signal);
+const {local, values} = await history.totals([column('Main_Phase_1', 'Wh')], 'd', 's', signal);
 history.close();
 ```
 
 - `clock()` returns the meter's time in UTC seconds, for example from `t` in a
   live frame. All times here are UTC seconds. Add `history.offset(t)` for the
   wall clock of the meter, which can differ from the browser's.
-- `version` separates caches. Use `cfg`, because an output can change its
-  formula and keep its name.
+- `version` separates caches. It must change with everything that gives a row
+  its meaning: the names and units, `mark` from `wiring(config)`, which covers
+  formulas and calibration, the meter's name and the first key of its logs.
+  `fingerprint(value)` in `power.js` makes a short text of them. `cfg` alone is
+  not enough, since older firmware keeps it when a name or a formula changes.
 - `load` fills the cache and asks only for cells it lacks. It repeats the cell
   in progress after `history.patience(step)` seconds. `progress(n)` runs before
   each request with the number still to go, so a page can draw what it has.
@@ -89,10 +94,16 @@ history.close();
   recorded nothing, or `undefined` if it has not been read. Never draw a line
   across either. Use a `step` from `STEPS`, or `stepFor(seconds)`, which gives
   at most 366 cells. Steps of a day or more follow the meter's calendar.
+  Before the first cells of more than an hour, `load` may ask for the meter's
+  local time in one extra request that reads no log.
 - `totals` takes one row for up to six columns, for any period. `begin` can be
   `'d'` or `'M'` for the current day or month. Values are net Wh or `null`.
-  All belong to the period that began at `since`. Compare its date with the
-  meter's clock while you show them: after midnight they are yesterday's.
+  All belong to the period that began at `local` on the meter's wall clock.
+  Compare its date with `clock() + offset(clock())` while you show them: after
+  midnight they are yesterday's. Until `settled(clock())` is true that offset
+  is a guess, which can be an hour off on the day of a clock change.
+- The cache keeps about two screens of cells per column and drops the columns
+  used longest ago. `size()` says how much it holds.
 - Finished cells stay in `sessionStorage` for the tab. `save()` hands them to
   another page of the theme, `close()` also removes the listener.
 - `every(step)` is the text for a step, such as `5 min`. `plan` and `LIMITS`
@@ -125,8 +136,9 @@ plot.close();
 - Power axes include zero. Voltage and frequency axes do not, but cover at
   least 10 V or 0.5 Hz, so that noise looks like noise. Say so near the chart.
 - `label` is the accessible name. State the period, the lowest and the highest
-  value in it. `summary(points)` returns `{min, max, mean, last, peak}`, where
-  `peak` is the time of the highest cell.
+  value in it. `summary(points, begin, end)` returns `{min, max, mean, last, peak}`, where
+  `peak` is the time of the highest cell. The mean counts the first and last
+  cell by their part of the period.
 - `reading(value, unit)`, `moment(wall, step)` and `period(begin, end)` format
   values and wall-clock times. `paths(points, x, y, floor)` returns the `line`
   and `area` for a small graph of your own, with gaps, and `svg(tag, attrs)`

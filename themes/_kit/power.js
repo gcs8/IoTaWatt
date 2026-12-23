@@ -1,12 +1,25 @@
 import {lines, tags, label, services, infer, reference, voltageScale} from './phases.js';
 import {number, factor} from './format.js';
 
+// Tells two configurations apart without keeping either. Not a secure hash.
+export function fingerprint(value) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (const letter of JSON.stringify(value) ?? '') {
+    const code = letter.codePointAt(0);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  return ((a ^ a >>> 15) >>> 0).toString(36) + ((b ^ b >>> 13) >>> 0).toString(36);
+}
+
 // Retain only the wiring and feeder numbers. Never keep the config tree,
 // uploader settings, or the expression itself in the dashboard state.
 export function wiring(config) {
   const inputs = config.inputs || [];
   const svc = config.device?.service;
-  return {svc, labels: config.device?.phase_labels, tariff: config.ui?.tariff,
+  // Calibration, formulas and integrators decide what the logs' numbers mean.
+  const mark = fingerprint([config.device, inputs, config.outputs, config.integrations, config.integrators]);
+  return {svc, mark, labels: config.device?.phase_labels, tariff: config.ui?.tariff,
     inputs: inputs.map(i => i && ({name: i.name, vt: i.type === 'VT', role: i.role, model: i.model,
       scale: voltageScale(i), vc: i.vchan ?? i.vref ?? 0, shift: i.vphase ?? 0,
       ph: i.type === 'VT' ? reference(svc, i) : infer(svc, i, inputs[i.vchan ?? i.vref ?? 0])})),

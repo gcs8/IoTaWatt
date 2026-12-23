@@ -85,6 +85,7 @@ export function moment(wall, step = 60) {
   if (step >= DAY) return `${weekday(wall)}, ${year(wall)}`;
   return `${weekday(wall)}, ${(step < 60 ? second : minute)(wall)}`;
 }
+export const timeOfDay = wall => minute(wall);
 export function period(begin, end) {
   if (Math.floor(begin / DAY) === Math.floor(end / DAY)) return `${weekday(begin)}, ${minute(begin)} to ${minute(end)}`;
   if (end - begin > 60 * DAY) return `${full(begin)} to ${full(end)}`;
@@ -160,17 +161,20 @@ export function stacked(list) {
   })}));
 }
 
-export function summary(points) {
+// The first and last cell can reach outside the period. For the mean, each
+// counts with the part inside.
+export function summary(points, begin = -Infinity, end = Infinity) {
   let min = Infinity, max = -Infinity, sum = 0, time = 0, last = null, peak;
   for (const {t, next, v} of points) {
     if (!Number.isFinite(v)) continue;
     if (v > max) { max = v; peak = t; }
     min = Math.min(min, v);
-    sum += v * (next - t);
-    time += next - t;
+    const part = Math.max(0, Math.min(next, end) - Math.max(t, begin));
+    sum += v * part;
+    time += part;
     last = v;
   }
-  return time ? {min, max, mean: sum / time, last, peak} : {min: null, max: null, mean: null, last: null};
+  return last !== null ? {min, max, mean: time ? sum / time : last, last, peak} : {min: null, max: null, mean: null, last: null};
 }
 
 let charts = 0;
@@ -189,7 +193,7 @@ export function chart(host) {
   host.setAttribute('role', 'group');
   host.setAttribute('aria-roledescription', 'chart');
   host.replaceChildren(picture, tip);
-  let data, frame, cursor = null, drag = null;
+  let data, frame, cursor = null, shown = '', drag = null;
 
   function render() {
     const width = host.clientWidth, height = host.clientHeight;
@@ -252,21 +256,27 @@ export function chart(host) {
     picture.replaceChildren(defs, grid, marks, text, hover);
     frame = {left, right, top, bottom, width, x, xt, axes, series, hover, size,
       time: spot => begin + (end - begin) * Math.min(1, Math.max(0, (spot - left) / (right - left)))};
-    if (cursor !== null) show(cursor, false);
+    // Stay on the moment being read while the period moves on.
+    if (cursor !== null) {
+      const index = series[0]?.points.findIndex(p => p.t === cursor) ?? -1;
+      if (index < 0) hide(); else show(index, false);
+    }
   }
 
   // The readout is the same for the pointer, touch and the keyboard.
   function show(index, move = true) {
     const points = frame?.series[0]?.points;
     if (!points?.length) return hide();
-    cursor = Math.max(0, Math.min(points.length - 1, index));
-    const {t, next} = points[cursor];
-    const spot = frame.x(points[cursor]);
+    const place = Math.max(0, Math.min(points.length - 1, index));
+    const {t} = points[place];
+    if (move && t === cursor) return;
+    cursor = t;
+    const spot = frame.x(points[place]);
     frame.hover.replaceChildren(svg('line', {x1: spot, x2: spot, y1: frame.top, y2: frame.bottom}));
     const title = document.createElement('b');
     title.textContent = moment(t + data.offset(t), data.step);
     const rows = frame.series.map(s => {
-      const p = s.points[cursor];
+      const p = s.points[place];
       const raw = p.raw === undefined ? p.v : p.raw;
       if (Number.isFinite(p.v)) frame.hover.append(svg('circle', {cx: spot, cy: frame.axes[s.side || 'L'].y(p.v), r: frame.size * 0.3, fill: s.color}));
       const row = document.createElement('span');
@@ -277,14 +287,21 @@ export function chart(host) {
       row.append(swatch, frame.series.length > 1 || s.name ? s.name + ' ' : '', value);
       return row;
     });
-    const pile = data.stack ? frame.series.filter(s => s.pile).map(s => s.points[cursor]) : [];
+    const pile = data.stack ? frame.series.filter(s => s.pile).map(s => s.points[place]) : [];
     if (pile.length > 1 && pile.every(p => Number.isFinite(p.v))) {
       const sum = document.createElement('span'), value = document.createElement('strong');
       value.textContent = reading(pile.reduce((total, p) => total + p.raw, 0), frame.series.find(s => s.pile).unit);
       sum.append('Total ', value);
       rows.push(sum);
     }
-    if (move) tip.replaceChildren(title, ...rows);
+    const said = [title, ...rows].map(node => node.textContent).join('\n');
+    if (said !== shown) {
+      // Announce what the reader asked for. A live value also changes, but
+      // hearing it every few seconds would drown out everything else.
+      tip.setAttribute('aria-live', move ? 'polite' : 'off');
+      tip.replaceChildren(title, ...rows);
+      shown = said;
+    }
     tip.classList.add('on');
     const wide = tip.offsetWidth;
     const beside = spot + 14 + wide > frame.width ? spot - 14 - wide : spot + 14;
@@ -292,6 +309,7 @@ export function chart(host) {
   }
   function hide() {
     cursor = null;
+    shown = '';
     frame?.hover.replaceChildren();
     tip.classList.remove('on');
   }
@@ -314,6 +332,7 @@ export function chart(host) {
     if (!frame) return;
     const spot = near(event);
     show(spot.index);
+    frame.hover.querySelector('.range')?.remove();
     if (drag && Math.abs(spot.spot - drag.spot) > 6) {
       const [a, b] = [drag.t, spot.t].sort((p, q) => p - q).map(frame.xt);
       frame.hover.append(svg('rect', {x: a, y: frame.top, width: b - a, height: frame.bottom - frame.top, class: 'range'}));
@@ -335,7 +354,8 @@ export function chart(host) {
   host.addEventListener('keydown', event => {
     if (!frame || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const count = frame.series[0]?.points.length || 0;
-    const now = cursor ?? count;
+    const here = frame.series[0]?.points.findIndex(p => p.t === cursor) ?? -1;
+    const now = cursor === null || here < 0 ? count : here;
     const next = {ArrowLeft: now - 1, ArrowRight: now + 1, PageUp: now - 12, PageDown: now + 12, Home: 0, End: count - 1}[event.key];
     if (next === undefined && event.key !== 'Escape') return;
     event.preventDefault();

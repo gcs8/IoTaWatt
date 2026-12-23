@@ -50,7 +50,10 @@ export function mount(el, ctx) {
 Board mounts a page once the first reading arrives. It does not mount it again
 when only the part below its name changes, for example from `#/setup/inputs` to
 `#/setup/outputs`, or when the configuration changes. Listen for `hashchange`
-yourself and remove the listener in the cleanup function. The cleanup function
+yourself and remove the listener in the cleanup function. `boardconfig` on
+`window` reports other names, units, formulas or calibration: call `ctx.reader()`
+again if they matter to the page. `version` in the frame changes with them, with
+the meter and with the start of its log. The cleanup function
 runs when the reader opens another page or loses access. Live polling slows to
 30 seconds while a page is mounted.
 
@@ -84,7 +87,8 @@ and + and - zoom. Each axis holds one unit. The first series on a phase has the
 colour that the phase has on the board. The address always describes the
 view, so copy it to share or bookmark the graph. CSV contains the rows on screen.
 Lowest, highest and average refer to the averages drawn, so a shorter period
-shows higher peaks. Net energy comes from the meter's own totals.
+shows higher peaks. Net energy comes from the meter's own totals. Power and energy series can be
+stacked, voltages and frequencies cannot.
 
 ## What Board asks of the meter
 
@@ -97,7 +101,7 @@ row on the bench, not measured on a device with this many columns.
 | Open the dashboard | 3 totals, 2 of rows | 3 + 288 | 16 KB | about 0.5 s, at most 0.25 s at once |
 | Each hour open | 28 totals, 8 of rows | 28 + 32 | 5 KB | about 0.1 s |
 | Graph of one day, one series | 1 total, 2 of rows | 1 + 288 | 9 KB | about 0.5 s |
-| Graph of one year, one series | 1 total, 3 of rows | 1 + 366 | 12 KB | about 0.6 s |
+| Graph of one year, one series | 1 total, 3 of rows, 1 for the date | 1 + 366 | 12 KB | about 0.6 s |
 | Nine circuits, one day | 2 totals, 4 of rows | 2 + 576 | 25 KB | about 1 s |
 
 Live polling comes on top: `/status?inputs&outputs` every 5 seconds, about

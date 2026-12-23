@@ -4,25 +4,41 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const page = Object.assign(new EventTarget(), {hidden: false});
-const drawer = new Map();
+// Like the browser's: entries are properties, methods are not.
+const drawer = Object.create({getItem(name) { return this[name] ?? null; }, setItem(name, value) { this[name] = value; },
+  removeItem(name) { delete this[name]; }});
 Object.assign(globalThis, {document: page, location: {origin: 'http://meter.test'},
   addEventListener() {}, removeEventListener() {},
-  sessionStorage: {getItem: name => drawer.get(name) ?? null, setItem: (name, value) => drawer.set(name, value)}});
+  sessionStorage: drawer});
 const {LIMITS, column, createHistory, plan, stepFor} = await import('../../themes/_kit/history.js');
 const {cost, tariff} = await import('../../themes/_kit/energy.js');
 const {follow} = await import('../../themes/board/src/logs.js');
+const {wiring} = await import('../../themes/_kit/power.js');
 const {energy, reader} = await import('../../themes/_kit/api.js');
 const {pieces, scale, stacked, summary} = await import('../../themes/_kit/plot.js');
 LIMITS.pause = 0;
 
 const DAY = 86400;
 let NOW = Date.UTC(2026, 11, 18, 17) / 1000; // noon in New York
-const zone = t => -60 * new Date(t * 1000).getTimezoneOffset();
-const local = text => text.length === 10 && !text.includes('-') ? Number(text)
-  : (([y, m, d]) => new Date(y, m - 1, d).getTime() / 1000)(text.split('-').map(Number));
+// The meter keeps New York time, whatever the zone of the browser.
+const wall = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', timeZoneName: 'longOffset'});
+const known = new Map();
+function zone(t) {
+  const hour = Math.floor(t / 3600);
+  if (!known.has(hour)) known.set(hour, 3600 * Number(/GMT([+-]\d\d)/.exec(wall.format(hour * 3600000))[1]));
+  return known.get(hour);
+}
+const utc = local => local - zone(local - zone(local));
+const instant = text => /^\d{10}$/.test(text) ? Number(text) : text === 's' ? Math.floor(NOW / 5) * 5 : text === 's-5s' ? Math.floor(NOW / 5) * 5 - 5
+  : text === 'd' ? utc(Math.floor((NOW + zone(NOW)) / DAY) * DAY)
+  : text === 'M' ? utc(Date.parse(new Date((NOW + zone(NOW)) * 1000).toISOString().slice(0, 7) + '-01') / 1000) : utc(Date.parse(text) / 1000);
+async function from(browser, job) {
+  process.env.TZ = browser;
+  try { return await job(); } finally { process.env.TZ = 'America/New_York'; }
+}
 
 // Answers like the firmware: one row per group, null where nothing was logged.
-function meter({value = () => 100, stop = Infinity} = {}) {
+function meter({value = () => 100, stop = Infinity, pause = 2} = {}) {
   const asked = [];
   let busy = 0;
   globalThis.fetch = async (url, {signal} = {}) => {
@@ -30,9 +46,8 @@ function meter({value = () => 100, stop = Infinity} = {}) {
     const q = url.searchParams;
     const ids = q.get('select').slice(1, -1).split(',');
     const [, count, unit] = /^(\d+)([sd])$/.exec(q.get('group')) || [0, 0, 'all'];
-    const begin = q.get('begin') === 'd' ? new Date(NOW * 1000).setHours(0, 0, 0, 0) / 1000
-      : q.get('begin') === 'M' ? new Date(2026, new Date(NOW * 1000).getMonth(), 1) / 1000 : local(q.get('begin'));
-    const end = q.get('end') === 's' ? Math.floor(NOW / 5) * 5 : local(q.get('end'));
+    const begin = instant(q.get('begin')), end = instant(q.get('end'));
+    if (end < begin) { busy--; return new Response('{}', {status: 400}); }
     const rows = [];
     let t = begin;
     while (t < end && rows.length < Number(q.get('limit') || 1e9) && rows.length < stop) {
@@ -44,7 +59,7 @@ function meter({value = () => 100, stop = Infinity} = {}) {
       t = Math.min(next, end);
     }
     asked.push({ids, rows: rows.length, begin, end, path: url.search});
-    await new Promise(resolve => setTimeout(resolve, 2));
+    await new Promise(resolve => pause ? setTimeout(resolve, pause) : resolve());
     busy--;
     signal?.throwIfAborted();
     const body = q.get('header') ? {range: [begin, end], data: rows, ...t < end && {limit: t}} : rows;
@@ -75,6 +90,8 @@ test('no period, however long, makes a request larger', async () => {
     asked.length = 0;
     const range = {ids, step, begin: NOW - span, end: NOW};
     await log.load(range);
+    // The first question about days asks for the meter's date, without a log.
+    if (step > 3600) assert.equal(asked.shift().path.includes('[time.local.unix]'), true);
     assert.ok(asked.length <= (span > 365 * DAY ? 7 : 3), `${asked.length} requests for ${span} s`);
     for (const {rows, ids: columns, begin, end} of asked) {
       assert.ok(rows <= 144 && columns.length <= 8 && end - begin <= 371 * DAY);
@@ -127,7 +144,7 @@ test('days follow the calendar of the meter across a clock change', async () => 
   const log = history('days');
   const [begin, end] = [new Date(2026, 9, 30), new Date(2026, 10, 4)].map(d => d / 1000);
   await log.load({ids: ['Main.watts'], step: DAY, begin, end});
-  assert.match(asked[0].path, /begin=2026-10-30&end=2026-11-04&group=1d/);
+  assert.match(asked[1].path, /begin=2026-10-30&end=2026-11-04&group=1d/);
   assert.deepEqual(log.view('Main.watts', DAY, begin, end).map(cell => (cell.next - cell.t) / 3600), [24, 24, 25, 24, 24]);
 });
 
@@ -156,7 +173,8 @@ async function at(time, job) {
 test('a day that has just begun is zero, not a failure', () => at(midnight + 3, async () => {
   meter();
   const day = await history('new day').totals(['Main.wh', 'Solar.wh'], 'd', 's');
-  assert.deepEqual(day, {since: midnight + 3, values: [0, 0]});
+  assert.deepEqual(day.values, [0, 0]);
+  assert.equal(day.since, midnight + 3);
   assert.deepEqual(await energy(['Main', 'Solar'], 'day'), [0, 0]);
 }));
 
@@ -184,6 +202,113 @@ test('yesterday\'s energy does not stay up as today\'s', t => at(midnight - 600,
   log.live([{ch: 1, value: 100}]);
   assert.deepEqual([shown.day, shown.month, shown.today.has(1)], [null, null, false]);
 }));
+
+test('a clock change does not wipe today for a browser in another zone', () => from('UTC', () => at(Date.UTC(2026, 10, 1, 15) / 1000, async () => {
+  meter({value: () => 5000}); // 10 AM on the day New York leaves summer time
+  let shown;
+  const inputs = [{ch: 1, name: 'Main'}];
+  const log = follow({clock: () => NOW, version: 'dst', inputs, selected: inputs, update: next => { shown = next; }});
+  try {
+    log.active(true);
+    for (let i = 0; i < 100 && shown?.month == null; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    for (let i = 0; i < 5; i++) {
+      log.live([{ch: 1, value: 100}]);
+      assert.deepEqual([shown.day, shown.month], [5, 5]);
+    }
+  } finally { log.close(); }
+})));
+
+test('a remote browser never asks for the day after the meter\'s', () => from('UTC', () => at(Date.UTC(2026, 11, 19, 2) / 1000, async () => {
+  const asked = meter(); // 9 PM on the 18th at the meter
+  const range = {ids: ['Main.watts'], step: DAY, begin: NOW - 365 * DAY, end: NOW};
+  const log = history('remote');
+  await log.load(range); // the fake answers a reversed period with 400
+  assert.ok(asked.length <= 4 && asked.every(({begin, end}) => begin <= end));
+  assert.equal(log.view('Main.watts', DAY, NOW - DAY, NOW).at(-1).v, 100);
+  log.close();
+  asked.length = 0;
+  await history('remote').load(range); // the same after a reload
+  assert.ok(asked.length <= 1); // the current day at most
+  // Two-hour cells sit on the meter's even hours from the start.
+  asked.length = 0;
+  await history('hours').load({...range, step: 7200, begin: NOW - 30 * DAY});
+  assert.ok(asked.reduce((sum, {rows}) => sum + rows, 0) <= 363);
+})));
+
+test('a year cut short leaves days unread, not empty', () => from('UTC', async () => {
+  const stop = new AbortController();
+  const asked = meter({stop: 50});
+  const log = history('cut'), begin = NOW - 200 * DAY;
+  await assert.rejects(log.load({ids: ['Main.watts'], step: DAY, begin, end: NOW, signal: stop.signal,
+    progress: () => { if (asked.length > 2) stop.abort(); }}));
+  const values = new Set(log.view('Main.watts', DAY, begin, NOW).map(cell => cell.v));
+  assert.deepEqual(values, new Set([undefined, 100]));
+}));
+
+test('rows are not shown for another configuration, meter or log', async () => {
+  const range = {ids: ['Total.watts'], step: 300, begin: NOW - 3600, end: NOW};
+  const config = {device: {name: 'A'}, inputs: [{name: 'Main', cal: 10}], outputs: [{name: 'Total', script: '@0'}]};
+  const marks = [config, {...config, outputs: [{name: 'Total', script: '@0*2'}]}, {...config, inputs: [{name: 'Main', cal: 20}]},
+    {...config, device: {name: 'B'}}].map(tree => wiring(tree).mark);
+  assert.equal(new Set(marks).size, 4);
+  assert.equal(wiring(structuredClone(config)).mark, marks[0]);
+  meter();
+  const log = history(marks[0]);
+  await log.load(range);
+  log.close();
+  assert.ok(history(marks[0]).view('Total.watts', 300, NOW - 3600, NOW - 300).every(cell => cell.v === 100));
+  assert.ok(history(marks[1]).view('Total.watts', 300, NOW - 3600, NOW - 300).every(cell => cell.v === undefined));
+  // The other version also cleared what the first had stored.
+  assert.equal(history(marks[0]).size(), 0);
+});
+
+test('after the clock is set back, time is read again when it comes', () => at(NOW + 3600, async () => {
+  meter({value: (id, t) => t < NOW - 3600 ? 100 : null}); // the hour ahead has no records
+  const log = history('ahead'), range = {ids: ['Main.watts'], step: 300, begin: NOW - 7200, end: NOW};
+  await log.load(range);
+  NOW -= 3600;
+  assert.ok(log.view('Main.watts', 300, NOW - 3600, NOW).every(cell => cell.v !== null));
+  NOW += 3600;
+  meter();
+  await log.load(range);
+  assert.ok(log.view('Main.watts', 300, NOW - 7200, NOW).every(cell => cell.v === 100));
+}));
+
+test('thirty days on one page take no more memory than two', async () => {
+  const noon = NOW;
+  meter({pause: 0});
+  const inputs = [1, 2, 3].map(ch => ({ch, name: 'CT' + ch})), ids = inputs.map(i => i.name + '.watts');
+  const board = follow({clock: () => NOW, version: 'month', inputs, selected: inputs, update() {}});
+  const log = history('month'), stored = [], held = [];
+  try {
+    for (let quarter = 0; quarter < 30 * 96; quarter++) {
+      NOW += 900;
+      // The computer sleeps from midnight to six, which skips cells.
+      const asleep = quarter % 96 < 24;
+      for (let i = 0; i < 3 && !asleep; i++) board.live(inputs.map(({ch}) => ({ch, value: 100 + i})));
+      await log.load({ids, step: 300, begin: NOW - 43200, end: NOW});
+      if (quarter % 4 === 0) await log.load({ids, step: 10, begin: NOW - 3600, end: NOW});
+      if (quarter % 96 === 95) {
+        log.save();
+        stored.push(drawer['sf.history.month'].length);
+        held.push(log.size() + board.size());
+      }
+    }
+  } finally {
+    board.close();
+    NOW = noon;
+  }
+  for (const list of [stored, held]) assert.ok(Math.max(...list.slice(2)) <= 1.05 * Math.max(...list.slice(0, 5)), `${list}`);
+  assert.ok(stored.at(-1) < 200000);
+});
+
+test('an average counts the first and last cell by their part of the period', () => {
+  // 23 hours at 100 W, then five minutes of a new day at 1200 W.
+  const cells = [{t: 0, next: DAY, v: 100}, {t: DAY, next: 2 * DAY, v: 1200}];
+  const {mean, max} = summary(cells, 3600, DAY + 300);
+  assert.equal(mean, (23 * 3600 * 100 + 300 * 1200) / (23 * 3600 + 300));
+  assert.equal(max, 1200);
+});
 
 test('older firmware says that the card is gone', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({inputs: [], outputs: [], stats: {sd_ok: false}}));

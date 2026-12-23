@@ -12,7 +12,7 @@ function lanes(url) {
   const heavy = url.pathname === '/query' ? !has('show') : url.pathname === '/status' && (!url.search || has('stats'));
   return heavy ? [url.pathname, url.pathname + ' heavy'] : [url.pathname];
 }
-const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
+const kinds = {400: 'refused', 401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 const failure = (kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(kind), {kind, status, retryAfter});
 
@@ -27,6 +27,7 @@ export function get(path, signal) {
     while (guardUntil > Date.now()) {
       await new Promise(resolve => setTimeout(resolve, guardUntil - Date.now()));
     }
+    if (signal?.aborted) throw failure('cancelled');
     // Never sleep in the shared queue for a route-specific refusal. A history
     // request during recovery must leave the live and status routes usable.
     const held = lanes(url);

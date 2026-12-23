@@ -1,7 +1,7 @@
 import {fmt, watts} from '../../_kit/format.js';
 import {cost, tariff} from '../../_kit/energy.js';
 import {every} from '../../_kit/history.js';
-import {chart, moment, paths, period, reading, summary, svg} from '../../_kit/plot.js';
+import {chart, paths, period, reading, summary, svg, timeOfDay} from '../../_kit/plot.js';
 import {HOURS} from './logs.js';
 
 export const $ = query => document.querySelector(query);
@@ -212,7 +212,7 @@ function phases() {
   box.replaceChildren(el('h2', service[model.svc]), el('small', model.scope));
   const maximum = Math.max(1, ...rows.map(row => Math.abs(row.watts)));
   for (const row of rows) {
-    const item = el('div', el('b', row.name), el('strong', (row.approx ? '≈ ' : '') + watts(row.watts)),
+    const item = el('div', el('b', row.name), el('strong', (row.approx && row.watts !== null ? '≈ ' : '') + watts(row.watts)),
       el('span', row.volts == null ? 'Not measured' : fmt(row.volts, 'V', 1) + (row.measured ? ' measured' : ' assumed')));
     item.dataset.tone = row.tag;
     item.style.setProperty('--load', 100 * Math.abs(row.watts) / maximum + '%');
@@ -232,7 +232,7 @@ export function showLogs(next) {
   logs = next;
   const note = next?.note || '';
   const reads = next && [...next.trends.values()].some(cells => cells.some(cell => Number.isFinite(cell.v)));
-  $('#span').textContent = reads ? `Small graphs: last ${HOURS} hours, each on its own scale` : note;
+  $('#span').textContent = note || (reads ? `Small graphs: last ${HOURS} hours, each on its own scale` : '');
   for (const [ch, pad] of pads) {
     const row = model.inputs.find(i => i.ch === ch);
     pad.graph.replaceChildren(...spark(row, next?.trends.get(ch)).nodes);
@@ -243,7 +243,7 @@ export function showLogs(next) {
     }
   }
   const day = next?.day ?? null, month = next?.month ?? null;
-  $('#energy .tiles').replaceChildren(tile('Today', fmt(day, 'kWh', 2), paid(day)), tile('This month', fmt(month, 'kWh', month >= 1000 ? 0 : 1), paid(month)));
+  $('#energy .tiles').replaceChildren(tile('Today', fmt(day, 'kWh', 2), paid(day)), tile('This month', fmt(month, 'kWh', Math.abs(month) >= 1000 ? 0 : 1), paid(month)));
   $('#energy p').textContent = [model.scope, note || 'Net, from the meter\'s logs', !note && price && `${price.text} per kWh`].filter(Boolean).join(' · ');
   if (ledger) ledger.textContent = fmt(day, 'kWh', 2);
 
@@ -253,11 +253,11 @@ export function showLogs(next) {
   const local = t => t + offset(t);
   $('#trend .scope').textContent = `${model.scope} · ${period(local(begin), local(end))} · ${every(step)} averages`;
   const now = tile('Now', watts(model.total));
-  $('#trend .tiles').replaceChildren(now, tile('Lowest', watts(min)), tile('Highest', watts(max), peak ? moment(local(peak)).replace(/^.*\d, /, '') : ''));
+  $('#trend .tiles').replaceChildren(now, tile('Lowest', watts(min)), tile('Highest', watts(max), peak ? timeOfDay(local(peak)) : ''));
   const box = $('#trend .plot'), message = $('#trend .none');
   message.hidden = last !== null;
   box.hidden = !message.hidden;
-  message.textContent = note || 'The meter has no history for this period yet.';
+  message.textContent = note || (model.selected.length ? 'The meter has no history for this period yet.' : 'There is no current input to add up.');
   if (box.hidden) return;
   trend ||= chart(box);
   trend.draw({begin, end, step, offset, series: [{name: '', unit: 'W', color: 'var(--a)', points: total}],

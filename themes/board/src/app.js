@@ -1,5 +1,5 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
-import {readings, wiring} from '../../_kit/power.js';
+import {fingerprint, readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
 import {$, el, link, list, draw, showLogs} from './board.js';
 import {follow} from './logs.js';
@@ -50,7 +50,7 @@ showFlow();
 
 let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
-let journal, skew = 0;
+let journal, skew = 0, identity;
 let mounted, stop;
 // The dashboard needs fresh readings. Other pages only need to know that the
 // meter still answers, so leave its time to their own requests.
@@ -120,8 +120,13 @@ function stamp(data) {
   if (data.t) skew = data.t - Date.now() / 1000;
   return {...data, t: Math.round(clock())};
 }
+// Everything that gives a row in the logs its meaning, as far as this browser
+// can read it. A viewer cannot see formulas or calibration.
+const version = data => fingerprint([device.name, data.cfg, data.meta.name, data.meta.in.map(i => [i.ch, i.n, i.t]),
+  data.meta.out, config?.mark, logs?.map(log => log.firstkey)]);
 // Live metadata names each input's phase. Older firmware needs the config.
 function named(data) {
+  data = {...data, version: version(data)};
   if (!data.legacy || !config) return data;
   return {...data, meta: {...data.meta, in: data.meta.in.map(i => config.inputs[i.ch]?.name === i.n ? {...i, ph: config.inputs[i.ch].ph, role: config.inputs[i.ch].role} : i)}};
 }
@@ -215,7 +220,10 @@ async function sample() {
   }
   const data = await read();
   const received = Date.now();
-  let reset = !frame || frame.cfg !== data.cfg;
+  // Older firmware keeps `cfg` when only a name changes.
+  const names = JSON.stringify([data.cfg, data.meta.in, data.meta.out]);
+  let reset = !frame || identity !== names;
+  identity = names;
   if (reset) {
     config = undefined;
     wiringAttempts = 0;
@@ -281,10 +289,11 @@ function update({data, reset, received}) {
   if (reset && model.inputs.length) {
     if (pending || restricted) showLogs({...empty, note: pending ? 'Waiting for the input names' : 'No history during a restricted boot'});
     else {
-      journal = follow({clock, version: data.cfg, inputs: model.inputs, selected: model.selected, update: showLogs});
+      journal = follow({clock, version: version(data), inputs: model.inputs, selected: model.selected, update: showLogs});
       journal.zoom($('#zoom button[value=live]').getAttribute('aria-pressed') === 'true');
     }
   }
+  if (reset && mounted) dispatchEvent(new Event('boardconfig'));
   if (reset || location.hash === '#/status') route();
   journal?.live(model.inputs);
   loaded();
@@ -296,7 +305,7 @@ function failed(error, delay, stopped) {
     journal?.close();
     journal = undefined;
     access(true);
-    model = frame = config = null;
+    model = frame = config = identity = null;
     unmount();
     $('#uploads').hidden = true;
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;

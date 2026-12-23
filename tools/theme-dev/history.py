@@ -56,6 +56,8 @@ def instant(text, now):
         t -= timedelta(days=(t.weekday() + 1) % 7 if base == 'w' else 0)
     elif base in 'hm':
         t = t.replace(second=0, minute=0 if base == 'h' else t.minute)
+    else:
+        t = t.replace(second=t.second // 5 * 5)
     for sign, count, unit in re.findall(r'([+-])(\d*)([yMwdhms])', match[2]):
         n = int(sign + (count or '1'))
         if unit in 'yM':
