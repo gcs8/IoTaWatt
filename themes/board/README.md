@@ -80,7 +80,8 @@ that ships inside its own file.
 
 Choose up to twelve series and a period. Drag across the chart to zoom. With the
 chart focused, the arrow keys read values, Shift with an arrow moves the period,
-and + and - zoom. Each axis holds one unit. The address always describes the
+and + and - zoom. Each axis holds one unit. The first series on a phase has the
+colour that the phase has on the board. The address always describes the
 view, so copy it to share or bookmark the graph. CSV contains the rows on screen.
 Lowest, highest and average refer to the averages drawn, so a shorter period
 shows higher peaks. Net energy comes from the meter's own totals.

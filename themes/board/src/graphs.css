@@ -1,5 +1,5 @@
-:root {--s0:#56b4e9;--s1:#ff8243;--s2:#36d5bd;--s3:#f0d55b;--s4:#c084fc;--s5:#ff9ecb;--s6:#a3d977;--s7:#c3c9d1}
-:root[data-theme=light] {--s0:#005a92;--s1:#a43b09;--s2:#006652;--s3:#785800;--s4:#6e349e;--s5:#a3266b;--s6:#3d6b12;--s7:#4a4f57}
+:root {--s0:#36d5bd;--s1:#ff9ecb;--s2:#a3d977;--s3:#c3c9d1;--s4:#c49a6c;--s5:#7d8ff0}
+:root[data-theme=light] {--s0:#006652;--s1:#a3266b;--s2:#3d6b12;--s3:#4a4f57;--s4:#8a5a44;--s5:#3a3fa8}
 #stage>h2 {margin:1rem 0 0;font-size:1.05rem}
 .graphs {display:grid;grid-template-columns:17.5rem minmax(0,1fr);gap:0 .875rem;align-items:start}
 .graphs .main {padding:0 1rem 1rem}

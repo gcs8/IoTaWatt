@@ -107,7 +107,7 @@ function highlight(channels) {
     pins.get(ch).group.classList.toggle('lit', channels.includes(ch));
   }
 }
-function build() {
+function build(card) {
   observer.disconnect();
   pads.clear();
   pins.clear();
@@ -171,7 +171,6 @@ function build() {
   const tall = Math.max(...rows, 1);
   $('#pcb').style.setProperty('--rows', tall);
   $('#pcb').classList.toggle('roomy', tall < 4);
-  $('#setup-inputs').hidden = inputs.length > 0;
   $('#view').hidden = $('#flow').hidden = !inputs.length;
   const table = $('#pcb').classList.contains('compact');
   $('table').hidden = !inputs.length || !table;
@@ -200,7 +199,7 @@ function build() {
     bank.append(card);
     outputs.push(value);
   }
-  if (!outputs.length) bank.append(el('p', 'No virtual outputs configured. ', link('About outputs', '#/setup')));
+  if (!outputs.length) bank.append(card ? el('p', 'No virtual outputs configured. ', link('About outputs', '#/setup')) : el('p', 'Outputs are unavailable without the SD card.'));
 }
 
 function phases() {
@@ -282,10 +281,15 @@ function flow(row, trace) {
   point(trace);
 }
 
-export function draw(next, reset, data, setting) {
+export function draw(next, reset, data, setting, card = true) {
   model = next;
+  // Without its card the meter cannot read the configuration. Do not send
+  // someone to set up inputs that are only out of reach.
+  const empty = !next.inputs.length;
+  $('#setup-inputs').hidden = !empty || !card;
+  $('#no-card').hidden = !empty || card;
   if (reset) {
-    build();
+    build(card);
     price = tariff(setting);
   }
   const {ref, total, scope, va, amps, inputs} = model;
@@ -294,8 +298,8 @@ export function draw(next, reset, data, setting) {
   $('#unit').textContent = name;
   $('#supply').textContent = [ref?.phaseName && 'VT ' + ref.phaseName, volts, hz].filter(part => part && part !== '—').join(' · ');
   ledger = el('span', fmt(logs?.day, 'kWh', 2));
-  $('#chip').replaceChildren(el('b', name), el('small', 'U1 · ' + (inputs.length ? scope : 'Awaiting setup')),
-    el('strong', watts(total)), el('span', [fmt(va, 'VA'), fmt(amps, 'A', 1)].filter(s => s !== '—').join(' · ')),
+  $('#chip').replaceChildren(el('b', name), el('small', 'U1 · ' + (inputs.length ? scope : card ? 'Awaiting setup' : 'SD card fault')),
+    el('strong', watts(total)), el('span', (model.approx && va !== null ? '≈ ' : '') + [fmt(va, 'VA'), fmt(amps, 'A', 1)].filter(s => s !== '—').join(' · ')),
     el('dl', ...list([['Voltage', volts], ['Frequency', hz], ['VT reference', ref?.phaseName || '—'], ['Today', ledger]])));
   for (const row of inputs) {
     const {node, value, facts} = pads.get(row.ch), cells = lines.get(row.ch);

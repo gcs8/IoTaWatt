@@ -20,7 +20,7 @@ export function follow({clock, version, inputs, selected, update}) {
   const read = {[WIDE]: 0, [FINE]: 0}; // when the log was last read, by the meter's clock
   const averages = new Map(); // "step ch cell" -> [sum, count] of live readings
   const today = new Map();
-  let month = null, since, timer, abort, delay = 0, note = "Reading the meter's logs…", close = false;
+  let month = null, since, monthSince, running = false, timer, abort, delay = 0, note = "Reading the meter's logs…", close = false;
 
   function window(step) {
     const end = clock(), cells = step === WIDE ? HOURS * 3600 / WIDE : NEAR / FINE;
@@ -44,7 +44,31 @@ export function follow({clock, version, inputs, selected, update}) {
       return {...cell, v};
     }) : [];
   }
+  // Totals belong to the day and month in which they began on the meter's
+  // clock. After midnight they are yesterday's, so drop them and read again.
+  function turn() {
+    const date = t => new Date((t + history.offset(t)) * 1000).toISOString();
+    const now = date(clock());
+    let moved = false;
+    // The clock here can be ahead of the meter's. Do not ask every second.
+    const soon = last => { moved = true; return Math.max(0, last + MINUTE); };
+    if (since !== undefined && date(since).slice(0, 10) !== now.slice(0, 10)) {
+      today.clear();
+      since = undefined;
+      next.day = soon(next.day - due.day);
+    }
+    if (monthSince !== undefined && date(monthSince).slice(0, 7) !== now.slice(0, 7)) {
+      month = null;
+      monthSince = undefined;
+      next.month = soon(next.month - due.month);
+    }
+    if (moved && abort && !running && !delay) {
+      clearTimeout(timer);
+      timer = setTimeout(run, Math.max(6000, next.day - Date.now()));
+    }
+  }
   function publish() {
+    turn();
     const step = close ? FINE : WIDE;
     const [begin, end] = window(step);
     const day = selected.map(i => today.get(i.ch));
@@ -68,7 +92,8 @@ export function follow({clock, version, inputs, selected, update}) {
     trend: signal => fill(WIDE, power.values(), signal),
     async month(signal) {
       if (!wanted.length || !wanted.every(Boolean)) return;
-      const {values} = await history.totals(wanted, 'M', 's', signal);
+      const {since: start, values} = await history.totals(wanted, 'M', 's', signal);
+      monthSince = start;
       month = values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) / 1000 : null;
     },
     // Only on request, and only if live readings have left holes.
@@ -80,6 +105,7 @@ export function follow({clock, version, inputs, selected, update}) {
   };
   async function run() {
     const {signal} = abort = new AbortController();
+    running = true;
     try {
       for (const task of Object.keys(tasks)) {
         if (next[task] > Date.now()) continue;
@@ -94,18 +120,21 @@ export function follow({clock, version, inputs, selected, update}) {
       if (signal.aborted) return;
       if (['auth', 'forbidden'].includes(error.kind)) {
         note = 'Log in to see energy and history.';
+        running = false;
         return publish();
       }
       delay = Math.min(15 * MINUTE, Math.max(2 * delay, MINUTE, 1000 * (error.retryAfter || 0)));
       note = `${error.kind === 'busy' ? 'The meter is too busy to read its logs' : 'The logs could not be read'}. Next try in ${Math.round(delay / MINUTE)} min.`;
       publish();
     }
+    running = false;
     timer = setTimeout(run, delay || Math.max(1000, Math.min(...Object.values(next)) - Date.now()));
   }
   function pause() {
     clearTimeout(timer);
     abort?.abort();
     abort = undefined;
+    running = false;
   }
   return {
     // Only the visible dashboard reads logs. Leaving it cancels the request

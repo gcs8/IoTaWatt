@@ -210,11 +210,16 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
     let since;
     for (let i = 0; i < ids.length; i += LIMITS.columns - 2) {
       const part = ids.slice(i, i + LIMITS.columns - 2);
-      const row = (await ask(`/query?select=[time.utc.unix,time.local.unix,${part.map(id => encodeURIComponent(id)).join(',')}]` +
-        `&begin=${begin}&end=${end}&group=all`, signal))?.[0];
+      // Later parts repeat the start of the first in UTC. Midnight may pass in
+      // between, and one day must not be added to another.
+      const reply = await ask(`/query?select=[time.utc.unix,time.local.unix,${part.map(id => encodeURIComponent(id)).join(',')}]` +
+        `&begin=${since ?? begin}&end=${end}&group=all`, signal);
+      // No row means that the period began less than five seconds ago.
+      if (Array.isArray(reply) && !reply.length && since === undefined) return {since: Math.floor(clock()), values: ids.map(() => 0)};
+      const row = reply?.[0];
       if (row?.length !== part.length + 2) throw invalid();
       learn(row[0], row[1]);
-      since = row[0];
+      since ??= row[0];
       values.push(...row.slice(2).map(v => Number.isFinite(v) ? v : null));
     }
     return {since, values};

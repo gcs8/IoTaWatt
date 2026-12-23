@@ -10,11 +10,13 @@ Object.assign(globalThis, {document: page, location: {origin: 'http://meter.test
   sessionStorage: {getItem: name => drawer.get(name) ?? null, setItem: (name, value) => drawer.set(name, value)}});
 const {LIMITS, column, createHistory, plan, stepFor} = await import('../../themes/_kit/history.js');
 const {cost, tariff} = await import('../../themes/_kit/energy.js');
+const {follow} = await import('../../themes/board/src/logs.js');
+const {energy, reader} = await import('../../themes/_kit/api.js');
 const {pieces, scale, stacked, summary} = await import('../../themes/_kit/plot.js');
 LIMITS.pause = 0;
 
 const DAY = 86400;
-const NOW = Date.UTC(2026, 11, 18, 17) / 1000; // noon in New York
+let NOW = Date.UTC(2026, 11, 18, 17) / 1000; // noon in New York
 const zone = t => -60 * new Date(t * 1000).getTimezoneOffset();
 const local = text => text.length === 10 && !text.includes('-') ? Number(text)
   : (([y, m, d]) => new Date(y, m - 1, d).getTime() / 1000)(text.split('-').map(Number));
@@ -28,14 +30,17 @@ function meter({value = () => 100, stop = Infinity} = {}) {
     const q = url.searchParams;
     const ids = q.get('select').slice(1, -1).split(',');
     const [, count, unit] = /^(\d+)([sd])$/.exec(q.get('group')) || [0, 0, 'all'];
-    const begin = q.get('begin') === 'd' ? NOW - DAY / 2 : local(q.get('begin'));
-    const end = q.get('end') === 's' ? NOW : local(q.get('end'));
+    const begin = q.get('begin') === 'd' ? new Date(NOW * 1000).setHours(0, 0, 0, 0) / 1000
+      : q.get('begin') === 'M' ? new Date(2026, new Date(NOW * 1000).getMonth(), 1) / 1000 : local(q.get('begin'));
+    const end = q.get('end') === 's' ? Math.floor(NOW / 5) * 5 : local(q.get('end'));
     const rows = [];
     let t = begin;
     while (t < end && rows.length < Number(q.get('limit') || 1e9) && rows.length < stop) {
       let next = unit === 'all' ? end : t + count * (unit === 'd' ? DAY : 1);
       if (unit === 'd') next += zone(t) - zone(next);
-      rows.push([t, t + zone(t), ...ids.slice(2).map(id => value(id, t))]);
+      const at = t;
+      rows.push(ids.map(id => id === 'time.utc.unix' ? at : id === 'time.local.unix' ? at + zone(at)
+        : id === 'time.iso' ? new Date((at + zone(at)) * 1000).toISOString().slice(0, 19) : value(id, at)));
       t = Math.min(next, end);
     }
     asked.push({ids, rows: rows.length, begin, end, path: url.search});
@@ -137,6 +142,52 @@ test('totals keep zero, sign and missing apart', async () => {
   assert.equal(cost(null, price), null);
   assert.equal(cost(-10, tariff({rate: 0.2, export: 0.05, currency: 'USD'})), -0.5);
   for (const setting of [undefined, {}, {rate: '0.2', currency: 'USD'}, {rate: 0.2}]) assert.equal(tariff(setting), null);
+});
+
+// Midnight, New York, on the first of a month.
+const midnight = Date.UTC(2027, 0, 1, 5) / 1000;
+const many = Array.from({length: 8}, (_, i) => `CT${i}`);
+async function at(time, job) {
+  const noon = NOW;
+  NOW = time;
+  try { return await job(); } finally { NOW = noon; }
+}
+
+test('a day that has just begun is zero, not a failure', () => at(midnight + 3, async () => {
+  meter();
+  const day = await history('new day').totals(['Main.wh', 'Solar.wh'], 'd', 's');
+  assert.deepEqual(day, {since: midnight + 3, values: [0, 0]});
+  assert.deepEqual(await energy(['Main', 'Solar'], 'day'), [0, 0]);
+}));
+
+test('totals never add one day to another', () => at(midnight - 10, async () => {
+  // Midnight passes while the first part is answered.
+  const value = (id, t) => { NOW = midnight + 60; return t < midnight ? 5000 : 7; };
+  meter({value});
+  const {since, values} = await history('turn').totals(many.map(name => name + '.wh'), 'd', 's');
+  assert.equal(since, midnight - DAY);
+  assert.deepEqual(new Set(values), new Set([5000]));
+  NOW = midnight - 10;
+  assert.deepEqual(await energy(many, 'day'), many.map(() => 0.007));
+}));
+
+test('yesterday\'s energy does not stay up as today\'s', t => at(midnight - 600, async () => {
+  meter({value: () => 5000});
+  let shown;
+  const inputs = [{ch: 1, name: 'Main'}];
+  const log = follow({clock: () => NOW, version: 'board', inputs, selected: inputs, update: next => { shown = next; }});
+  t.after(() => log.close()); // or its timer would keep a failed run alive
+  log.active(true);
+  for (let i = 0; i < 100 && shown?.month == null; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual([shown.day, shown.month, shown.today.get(1)], [5, 5, 5]);
+  NOW = midnight + 2;
+  log.live([{ch: 1, value: 100}]);
+  assert.deepEqual([shown.day, shown.month, shown.today.has(1)], [null, null, false]);
+}));
+
+test('older firmware says that the card is gone', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({inputs: [], outputs: [], stats: {sd_ok: false}}));
+  assert.equal((await reader({live: false})()).stats.sd_ok, false);
 });
 
 test('a column asks for the unit it shows', () => {

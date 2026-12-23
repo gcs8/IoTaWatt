@@ -10,7 +10,10 @@ const RANGES = [['1h', HOUR, '1 h'], ['6h', 6 * HOUR, '6 h'], ['12h', 12 * HOUR,
 const MOST = 12, SHORTEST = 300, LONGEST = 366 * STEPS[STEPS.length - 1];
 const headings = {Watts: 'Power', Volts: 'Voltage', Amps: 'Current', VA: 'Apparent power', VAR: 'Reactive power',
   Hz: 'Frequency', PF: 'Power factor', Wh: 'Energy', VARh: 'Reactive energy'};
-const color = index => `var(--s${index % 8})`;
+// The first series on a phase gets the colour the phase has on the board. The
+// rest get others, so that blue always means L2 and never just "the third".
+const phases = {A: 'var(--a)', B: 'var(--b)', C: 'var(--c)', AB: 'var(--pair)', BC: 'var(--pair)', CA: 'var(--pair)'};
+const others = Array.from({length: MOST}, (_, i) => ({color: `var(--s${i % 6})`, dash: i < 6 ? '' : '2 4'}));
 
 function button(text, onclick, label) {
   const node = Object.assign(el('button', text), {type: 'button', onclick});
@@ -77,7 +80,7 @@ function page(root, frame) {
   const clock = () => Date.now() / 1000 + skew;
   const history = createHistory({clock, version: frame.cfg});
   const catalog = [
-    ...frame.meta.in.map(i => ({name: i.n, ch: i.ch, role: i.role, units: i.t === 'V' ? ['Volts', 'Hz'] : ['Watts', 'Amps', 'VA', 'VAR', 'PF']})),
+    ...frame.meta.in.map(i => ({name: i.n, ch: i.ch, role: i.role, phase: phases[i.ph], units: i.t === 'V' ? ['Volts', 'Hz'] : ['Watts', 'Amps', 'VA', 'VAR', 'PF']})),
     ...frame.meta.out.map(o => ({name: o.n, output: true, units: [o.u]}))
   ].filter((item, i, all) => column(item.name, item.units[0]) && all.findIndex(other => other.name === item.name) === i);
   const known = name => catalog.find(item => item.name === name);
@@ -90,8 +93,8 @@ function page(root, frame) {
     for (const name of colors.keys()) if (!series.some(s => s.name === name)) colors.delete(name);
     for (const {name} of series) {
       if (colors.has(name)) continue;
-      const used = [...colors.values()];
-      colors.set(name, [...Array(MOST).keys()].find(i => !used.includes(i)));
+      const used = [...colors.values()], phase = known(name).phase;
+      colors.set(name, phase && !used.some(style => style.color === phase) ? {color: phase, dash: ''} : others.find(style => !used.includes(style)));
     }
   }
 
@@ -285,7 +288,7 @@ function page(root, frame) {
     paint(series);
     const size = step();
     const local = t => t + history.offset(t);
-    const data = series.map(s => ({...s, color: color(colors.get(s.name)), dash: s.side === 'R' ? '6 4' : colors.get(s.name) > 7 ? '2 4' : '',
+    const data = series.map(s => ({...s, ...colors.get(s.name), ...s.side === 'R' && {dash: '6 4'},
       pile: piled && s.side === 'L', points: points(s)}));
     const text = period(local(begin), local(Math.min(end, clock())));
     const all = data.flatMap(s => s.points.map(p => p.v));
@@ -364,7 +367,7 @@ function page(root, frame) {
         const box = Object.assign(el('input'), {type: 'checkbox', value: item.name, checked: index >= 0});
         box.onchange = () => index >= 0 ? change({series: state.series.filter((_, i) => i !== index)}) : add(item);
         const swatch = el('i');
-        if (index >= 0) swatch.style.background = color(colors.get(item.name));
+        if (index >= 0) swatch.style.background = colors.get(item.name).color;
         return el('label', box, swatch, el('span', item.name), ...item.output ? [el('small', 'output')] : []);
       }));
     }), ...groups.size ? [] : [el('p', catalog.length ? 'No series with that name.' : 'No inputs or outputs to show. ', catalog.length ? '' : link('Return to Board', '#/'))]);

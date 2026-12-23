@@ -17,7 +17,9 @@ not the value of the password-set flag inside it.
 - `poll(read, cadence, update, failed)` uses a cadence in milliseconds, pauses
   while hidden, backs off on failure and returns a stop function. Use 5 or 10
   seconds for legacy status. Only `device.live` supports a 2 second interval.
-- A 429 or 503 cools down that pathname for up to 300 seconds. Calls during
+- A 429 or 503 cools down that kind of request for up to 300 seconds. History
+  queries are one kind and `show=series` another. A `/status` with `stats` is
+  heavier than one without. A refused lighter read also holds the heavier ones. Calls during
   cooldown reject with `kind: 'busy'` and remaining `retryAfter` seconds rather
   than blocking other routes. Only a webGuard Busy response pauses the queue.
 - `await reader(device)()` returns a frame. Reuse the reader to cache metadata.
@@ -25,7 +27,8 @@ not the value of the password-set flag inside it.
   names resolve. Match `meta.in` entries (`ch`, `n`, `t`) by channel to `in`
   rows `[ch, value, hz|va, fault, pf]`. Voltage rows carry volts and Hz;
   power rows carry signed watts and VA. Legacy power rows supply PF instead
-  of VA. Fault and PF may be absent. `meta.out` names and units correspond
+  of VA. Fault and PF may be absent. `stats` is there if older firmware sent it
+  unasked, which means that the SD card is gone: check `stats.sd_ok`. `meta.out` names and units correspond
   to `out` values by position. Active channels need not be contiguous.
 
 ## Build a view model
@@ -41,9 +44,15 @@ only the wiring projection, not the full configuration.
 - `outputs` has `name`, `unit`, `value` and optional `feeds` channel numbers.
 - `selected` is the set of grid CTs, or circuit CTs if no grid is identified.
   `scope` labels the `total` (watts), `va` and `amps` sums. Empty or incomplete
-  sums are null. A legacy CT sum without roles can double-count loads.
+  sums are null. Older firmware reports 0 W and PF 0 for any load under 2 W.
+  Such a channel has `idle: true` and counts as zero VA and amps, and `approx`
+  marks the sums. A legacy CT sum without roles can double-count loads.
 - `balance` is null without a known service, otherwise it holds per-phase
-  `rows`, a `missing` count and optional imbalance and neutral estimates.
+  `rows`, a `missing` count and optional imbalance and neutral estimates. One
+  unread CT makes the `watts` and `amps` of its phase null. `approx` marks watts
+  that include half of a line-to-line load, `ampsApprox` amps that include an
+  idle channel or such a load. On three phases those add as vectors, assuming
+  that the current lags.
 
 ## Read history
 
@@ -82,6 +91,8 @@ history.close();
   at most 366 cells. Steps of a day or more follow the meter's calendar.
 - `totals` takes one row for up to six columns, for any period. `begin` can be
   `'d'` or `'M'` for the current day or month. Values are net Wh or `null`.
+  All belong to the period that began at `since`. Compare its date with the
+  meter's clock while you show them: after midnight they are yesterday's.
 - Finished cells stay in `sessionStorage` for the tab. `save()` hands them to
   another page of the theme, `close()` also removes the listener.
 - `every(step)` is the text for a step, such as `5 min`. `plan` and `LIMITS`

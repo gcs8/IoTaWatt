@@ -3,6 +3,15 @@
 let tail = Promise.resolve();
 let guardUntil = 0;
 const cooldown = new Map();
+// The meter admits light and heavy work separately: a reply with `stats` needs
+// more memory than live readings, and a list of names needs no log. A refusal
+// of light work also holds the heavy work on that path. The rest of the query
+// does not matter, so a refused read cannot return with other arguments.
+function lanes(url) {
+  const has = name => url.searchParams.has(name);
+  const heavy = url.pathname === '/query' ? !has('show') : url.pathname === '/status' && (!url.search || has('stats'));
+  return heavy ? [url.pathname, url.pathname + ' heavy'] : [url.pathname];
+}
 const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 const failure = (kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(kind), {kind, status, retryAfter});
@@ -20,11 +29,12 @@ export function get(path, signal) {
     }
     // Never sleep in the shared queue for a route-specific refusal. A history
     // request during recovery must leave the live and status routes usable.
-    const blocked = cooldown.get(url.pathname);
-    if (blocked?.until > Date.now()) {
+    const held = lanes(url);
+    const blocked = held.map(lane => cooldown.get(lane)).find(entry => entry?.until > Date.now());
+    if (blocked) {
       throw failure('busy', blocked.status, Math.ceil((blocked.until - Date.now()) / 1000));
     }
-    cooldown.delete(url.pathname);
+    for (const lane of held) cooldown.delete(lane);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), url.pathname === '/query' ? 20000 : 15000);
     const cancel = () => controller.abort();
@@ -47,7 +57,7 @@ export function get(path, signal) {
           const until = Date.now() + 1000 * retryAfter;
           // webGuard declines all traffic.
           if (status === 503 && ['Busy', 'Busy, try again shortly'].includes(text.trim())) guardUntil = until;
-          else cooldown.set(url.pathname, {status, until});
+          else cooldown.set(held[held.length - 1], {status, until});
         }
         throw failure(kinds[status] || 'http', status, retryAfter);
       }
@@ -133,6 +143,7 @@ export function reader(device) {
     // phase legend and totals, even when the channel numbers haven't changed.
     return {legacy: true, cfg: shape ?? 'pending:' + signature, meta: {name: device.name, in: inputs,
       out: outputs.map(o => ({n: o.name, u: o.units}))}, out: outputs.map(o => o.value),
+      ...data.stats && {stats: data.stats}, // sent unasked while the SD card is gone
       in: data.inputs.map(i => [i.channel, 'Vrms' in i ? i.Vrms : i.Watts, i.Hz, i.sample_fault, i.Pf])};
   };
 }
@@ -186,13 +197,21 @@ export async function trend(name) {
   return result.data.slice(0, 300).map(row => row[1]);
 }
 
-export async function energy(names, period) {
+export async function energy(names, period, again = true) {
   if (!names.length || !names.every(n => /^[a-zA-Z0-9_-]{1,100}$/.test(n))) throw failure('invalid');
   const values = [];
+  let since;
   for (let i = 0; i < names.length; i += 7) {
     const columns = names.slice(i, i + 7).map(n => n + '.wh');
     const row = (await get(`/query?select=[time.iso,${columns.join(',')}]&begin=${period === 'month' ? 'M' : 'd'}&end=s&group=all`))[0];
-    if (row?.length !== columns.length + 1 || !row.slice(1).every(Number.isFinite)) throw failure('invalid');
+    // No row means that the period began less than five seconds ago.
+    if (!row) return names.map(() => 0);
+    // Midnight passed between two parts. Do not add one day to another.
+    if (row[0] !== (since ??= row[0])) {
+      if (again) return energy(names, period, false);
+      throw failure('invalid');
+    }
+    if (row.length !== columns.length + 1 || !row.slice(1).every(Number.isFinite)) throw failure('invalid');
     values.push(...row.slice(1).map(wh => wh / 1000));
   }
   return values;

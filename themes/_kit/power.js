@@ -29,28 +29,38 @@ export function readings(data, config) {
   const display = tag => label(tag, labels?.length === phases.length ? labels : services[svc]);
   const samples = new Map(data.in.map(row => [row[0], row]));
   let hasRoles = false;
-  const inputs = meta.in.map(({ch, n, t, ph, ph_src, role, vc, f}) => {
+  const known = tag => tags(svc).includes(tag) ? tag : null;
+  const extras = ch => config?.inputs[ch]?.name === meta.in.find(i => i.ch === ch)?.n ? config.inputs[ch] : null;
+  const phaseOf = ch => known(legacy ? extras(ch)?.ph : meta.in.find(i => i.ch === ch)?.ph);
+  const inputs = meta.in.map(({ch, n, t, ph_src, role, vc, f}) => {
     const sample = samples.get(ch);
     const fault = sample?.[3];
     const value = fault ? null : number(sample?.[1]);
-    const extra = config?.inputs[ch]?.name === n ? config.inputs[ch] : null;
-    const tag = legacy ? extra?.ph : ph;
-    const phase = tags(svc).includes(tag) ? tag : null;
+    const extra = extras(ch);
+    const phase = phaseOf(ch);
     const row = {ch, name: n, vt: t === 'V', value, phase, fault, model: extra?.model,
       phaseName: phase ? display(phase) : phases.length ? 'Unknown' : '', source: ph_src};
     if (row.vt) return {...row, hz: fault ? null : number(sample?.[2])};
     if (extra?.role) hasRoles = true;
     const pf = number(sample?.[4]);
     let va = value === null ? null : number(sample?.[2]);
-    if (legacy) va = pf && value ? Math.abs(value / pf) : null;
+    // Older firmware reports 0 W and PF 0 for anything under 2 W, whatever its
+    // VA. That channel is idle, not missing. Its share of a sum is about zero.
+    const idle = Boolean(legacy) && value === 0 && pf === 0;
+    if (legacy) va = idle ? 0 : pf && value ? Math.abs(value / pf) : null;
     const ref = legacy ? extra?.vc : vc;
     const vt = samples.get(ref);
-    const scale = extra?.scale ?? (f & 1 ? 2 : phase?.length === 2 && phases.length === 3 ? Math.sqrt(3) : 1);
-    const voltage = !vt?.[3] && number(vt?.[1]) * Math.abs(scale);
-    const amps = voltage > 0 && va !== null ? va / voltage : null;
+    // Without the config, assume that a line-to-line load reads its voltage
+    // from a VT on one line. If the VT itself spans two, or its wiring is
+    // unknown, the scale is unknown too.
+    const pair = phase?.length === 2 && phases.length === 3;
+    const spanned = phases.length === 3 && phaseOf(ref)?.length === 2;
+    const scale = extra?.scale ?? (f & 1 ? 2 : spanned || pair && !phaseOf(ref) ? null : pair ? Math.sqrt(3) : 1);
+    const voltage = !vt?.[3] && scale !== null && number(vt?.[1]) * Math.abs(scale);
+    const amps = idle ? 0 : voltage > 0 && va !== null ? va / voltage : null;
     const reactive = va === null ? null : Math.sqrt(Math.max(0, va ** 2 - value ** 2));
     return {...row, role: (legacy ? extra?.role : role) || 'circuit', vc: ref, shift: extra?.shift,
-      va, amps, reactive, pf: factor(value, va)};
+      va, amps, reactive, idle, pf: factor(value, va)};
   });
   const outputs = meta.out.map(({n, u}, i) => ({name: n, unit: u, value: number(data.out?.[i]),
     feeds: config?.feeds.get(n)}));
@@ -66,19 +76,41 @@ export function readings(data, config) {
   const amps = sum(selected, 'amps');
   const scope = unknown ? 'CT sum · roles unknown' : grid.length ? 'Grid mains' : 'Circuits only';
   const balance = rollup(svc, phases, display, inputs, selected);
-  return {svc, inputs, outputs, scope, selected, total, va, amps, balance, ref: inputs.find(i => i.vt && i.ch === 0)};
+  // Sums of VA and amps are approximate if they count idle channels as zero.
+  const approx = selected.some(i => i.idle);
+  return {svc, inputs, outputs, scope, selected, total, va, amps, approx, balance, ref: inputs.find(i => i.vt && i.ch === 0)};
+}
+
+// Current on one line of a three-phase service. Currents in different phases
+// add as vectors: a load between A and B draws A's current and returns it on B.
+// PF gives the size of the angle but not lead or lag, so assume lag.
+const angles = {A: 0, B: -120, C: 120, AB: 30, BC: -90, CA: 150};
+function lineAmps(line, group) {
+  let x = 0, y = 0;
+  for (const {phase, value, va, amps} of group) {
+    if (value === null || amps === null) return null;
+    const lag = va > 0 ? Math.acos(Math.min(1, Math.abs(value) / va)) : 0;
+    const angle = angles[phase] * Math.PI / 180 - lag;
+    const size = amps * (value < 0 ? -1 : 1) * (phase[0] === line ? 1 : -1);
+    x += size * Math.cos(angle);
+    y += size * Math.sin(angle);
+  }
+  return Math.hypot(x, y);
 }
 
 function rollup(svc, phases, display, inputs, selected) {
   if (!phases.length) return null;
   const missing = selected.filter(i => !i.phase || i.value === null).length;
   const rows = phases.map(tag => {
-    const group = selected.filter(i => i.phase?.includes(tag) && i.value !== null);
+    // One missing reading withholds the phase. A partial sum would look whole.
+    const group = selected.filter(i => i.phase?.includes(tag));
     const vt = inputs.find(i => i.vt && i.phase === tag && i.value !== null);
     const assumed = group.map(i => inputs.find(v => v.vt && v.ch === i.vc)).find(v => v?.value != null);
-    const parts = group.map(i => ({w: i.value / i.phase.length, amps: i.amps}));
-    return {tag, name: display(tag), watts: sum(parts, 'w'), amps: sum(parts, 'amps'),
-      approx: group.some(i => i.phase.length === 2), volts: vt?.value ?? assumed?.value, measured: !!vt};
+    const pairs = group.some(i => i.phase.length === 2);
+    const parts = group.map(i => ({w: i.value === null ? null : i.value / i.phase.length, amps: i.amps}));
+    return {tag, name: display(tag), watts: sum(parts, 'w'),
+      amps: pairs && phases.length === 3 ? lineAmps(tag, group) : sum(parts, 'amps'),
+      approx: pairs, ampsApprox: pairs || group.some(i => i.idle), volts: vt?.value ?? assumed?.value, measured: !!vt};
   });
   let imbalance, neutral;
   if (!missing && rows.length > 1 && rows.every(r => r.watts > 50)) {

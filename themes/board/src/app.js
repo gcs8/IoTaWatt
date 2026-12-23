@@ -102,7 +102,7 @@ function health() {
   if (model.inputs.some(i => i.fault)) warnings.push('Input sampling fault');
   if (frame.trunc) warnings.push('Output list truncated by the meter');
   if (frame.legacy) warnings.push(model.balance ? 'Legacy firmware' : 'Legacy firmware · Phase labels require configured wiring');
-  if (model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
+  if (model.inputs.length && model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
   if (!stats) warnings.push('Device statistics unavailable');
   if (device.info.theme?.reason === 'missing') warnings.push('Preferred theme not found. Choose another in Recovery.');
   $('#alerts').textContent = warnings.join(' · ');
@@ -119,6 +119,11 @@ const clock = () => Date.now() / 1000 + skew;
 function stamp(data) {
   if (data.t) skew = data.t - Date.now() / 1000;
   return {...data, t: Math.round(clock())};
+}
+// Live metadata names each input's phase. Older firmware needs the config.
+function named(data) {
+  if (!data.legacy || !config) return data;
+  return {...data, meta: {...data.meta, in: data.meta.in.map(i => config.inputs[i.ch]?.name === i.n ? {...i, ph: config.inputs[i.ch].ph, role: config.inputs[i.ch].role} : i)}};
 }
 
 function unmount() {
@@ -143,7 +148,7 @@ async function show(name) {
     if (mounted !== view) return;
     stage.replaceChildren();
     view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
-      reader: async () => Date.now() - last < 5000 ? frame : stamp(await read())});
+      reader: async () => named(Date.now() - last < 5000 ? frame : stamp(await read()))});
     if (moved) stage.focus({preventScroll: true});
   } catch {
     if (mounted !== view) return;
@@ -255,6 +260,7 @@ function loaded() {
   }
 }
 function update({data, reset, received}) {
+  if (data.stats) stats = data.stats;
   model = readings(data, config);
   frame = data;
   if (reset) {
@@ -268,7 +274,7 @@ function update({data, reset, received}) {
   freshness();
   if (location.hash !== '#/status') health();
   $('#summaries').hidden = !model.inputs.length;
-  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff);
+  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff, stats?.sd_ok !== false);
   // Provisional names would be refused. A restricted boot has no logs.
   const pending = data.legacy && data.cfg.startsWith('pending:');
   const restricted = device.info.tier || data.h?.tier || stats?.tier || stats?.safe_mode;

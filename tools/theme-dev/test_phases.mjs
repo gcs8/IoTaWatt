@@ -31,6 +31,58 @@ test('one unmatched role is enough to give up on a service total (#135)', () => 
   assert.equal(read(['Input 0', 'Main A', 'Main B', 'Branch']).scope, 'Grid mains');
 });
 
+// Watts, PF as older firmware reports them: 0 and 0 for anything under 2 W.
+function legacy(service, rows, wire = {}) {
+  const names = ['Volts', ...rows.map((_, i) => 'CT ' + (i + 1))];
+  const config = wiring({device: {service}, inputs: [{name: 'Volts', type: 'VT', phase_tag: 'A', ...wire},
+    ...rows.map(({tag, vmult}, i) => ({name: names[i + 1], role: 'circuit', phase_tag: tag, vmult}))]});
+  return readings({legacy: true, meta: {in: names.map((n, ch) => ({ch, n, t: ch ? 'P' : 'V'})), out: []},
+    in: [[0, 120, 60], ...rows.map(({w, pf, fault}, i) => [i + 1, w, undefined, fault, pf])]}, config);
+}
+const near = (actual, wanted) => assert.ok(Math.abs(actual - wanted) < 1e-6, `${actual}, not ${wanted}`);
+
+test('an idle channel counts as zero in a sum, a faulted or missing one withholds it', () => {
+  const idle = legacy('split', [{tag: 'A', w: '1200', pf: 1}, {tag: 'B', w: ' 0', pf: 0}]);
+  assert.deepEqual([idle.va, idle.amps, idle.approx], [1200, 10, true]);
+  assert.deepEqual(idle.balance.rows.map(row => [row.amps, row.ampsApprox]), [[10, false], [0, true]]);
+  assert.equal(idle.balance.neutral, 10);
+  assert.equal(idle.inputs[2].pf, null);
+  assert.equal(legacy('split', [{tag: 'A', w: '1200', pf: 1}, {tag: 'B', w: '600', pf: 1}]).approx, false);
+  for (const bad of [{w: ' 0', pf: 0, fault: 2}, {w: null, pf: 0}, {w: ' 0'}, {w: '600', pf: 0}]) {
+    const {amps, va} = legacy('split', [{tag: 'A', w: '1200', pf: 1}, {tag: 'B', ...bad}]);
+    assert.deepEqual([amps, va], [null, null]);
+  }
+});
+
+test('a phase with one unread CT shows no partial sum', () => {
+  const {rows, missing} = legacy('split', [{tag: 'A', w: '1200', pf: 1}, {tag: 'A', w: '900', pf: 1, fault: 3}, {tag: 'B', w: '600', pf: 1}]).balance;
+  assert.deepEqual(rows.map(row => [row.watts, row.amps]), [[null, null], [600, 5]]);
+  assert.equal(missing, 1);
+});
+
+test('line-to-line currents add as vectors on three phases', () => {
+  const delta = ['AB', 'BC', 'CA'].map(tag => ({tag, w: '2400', pf: 0.8, vmult: 1.732}));
+  const each = 2400 / 0.8 / (120 * 1.732);
+  for (const row of legacy('three', delta).balance.rows) {
+    near(row.amps, each * Math.sqrt(3)); // not twice the current of one load
+    assert.ok(row.ampsApprox);
+  }
+  // A resistive load on A leads or trails the pairs by 30 degrees.
+  const {rows} = legacy('three', [{tag: 'A', w: '1200', pf: 1}, {tag: 'AB', w: '2078.4', pf: 1, vmult: 1.732}]).balance;
+  near(rows[0].amps, Math.hypot(10 + 10 * Math.cos(Math.PI / 6), 10 * Math.sin(Math.PI / 6)));
+  near(rows[1].amps, 10);
+  // On split phase both legs share one axis.
+  assert.deepEqual(legacy('split', [{tag: 'A', w: '1200', pf: 1}, {tag: 'AB', w: '2400', pf: 1, vmult: 2}]).balance.rows.map(row => row.amps), [20, 10]);
+});
+
+test('without the config, a VT across two lines leaves the scale unknown', () => {
+  const amps = vt => readings({meta: {svc: 'three', in: [{ch: 0, n: 'V', t: 'V', ph: vt}, {ch: 1, n: 'L', t: 'P', ph: 'AB', vc: 0}], out: []},
+    in: [[0, 120, 60], [1, 2078.46, 2078.46]]}).inputs[1].amps;
+  assert.ok(Math.abs(amps('A') - 10) < 0.001);
+  assert.equal(amps('AB'), null);
+  assert.equal(amps('unknown'), null);
+});
+
 const vt = {type: 'VT', phase_tag: 'A'};
 const pair = {phase: 0.1, double: true};
 assert.equal(suggestion('split', pair, vt), null);

@@ -118,9 +118,9 @@ header {min-height:4.25rem;padding:.625rem 0}
 #chip>span {display:block;color:var(--muted);margin-top:.3125rem;font-size:.75rem}
 #chip dl {margin-top:1.125rem;text-align:left;border-top:1px solid #374050;padding-top:.9375rem}
 #pads {display:contents}
-#setup-inputs {display:grid;justify-items:center;text-align:center;gap:.5rem;padding:1.125rem;border-top:1px dashed var(--line)}
-#setup-inputs p {color:var(--muted)}
-#setup-inputs a {display:inline-grid;align-items:center;min-height:2.75rem;padding:0 .875rem;border:1px solid;border-radius:3px}
+#setup-inputs,#no-card {display:grid;justify-items:center;text-align:center;gap:.5rem;padding:1.125rem;border-top:1px dashed var(--line)}
+#setup-inputs p,#no-card p {color:var(--muted)}
+#setup-inputs a,#no-card a {display:inline-grid;align-items:center;min-height:2.75rem;padding:0 .875rem;border:1px solid;border-radius:3px}
 .pad {grid-column:var(--side);grid-row:var(--row);position:relative;margin:.25rem 0;padding:.5rem .75rem;color:var(--ink);background:var(--panel);
   border:1px solid var(--line);border-left:3px solid var(--tone);border-radius:3px;font:.8125rem/1.35 var(--mono);text-decoration:none;container-type:inline-size}
 .pad.vt {border-style:dashed}
