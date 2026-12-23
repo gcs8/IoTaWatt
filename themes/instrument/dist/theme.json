@@ -15,8 +15,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "15d3e2065ddbe73c41cc083c6ffec1814421300e47c6abd098d07617497b8570",
-      "size": 13009
+      "sha256": "8aed20734ea9a3f1a8abf51bf7187a3f4549ee6b87eab50f0ae57c767dff96ea",
+      "size": 13061
     },
     {
       "gz": true,
@@ -38,9 +38,9 @@
     },
     {
       "gz": true,
-      "path": "trends-imladwvz.js",
-      "sha256": "1aac31da0459e899796c30a6f91d259e043b0040e7d44e369bab75760b680496",
-      "size": 11099
+      "path": "trends-iev6v4e3.js",
+      "sha256": "5a6ad5cc521db9bbff31500c036e68a874fadea5e574fc0c2f0af0d74dd3c27a",
+      "size": 11097
     }
   ],
   "id": "instrument",
@@ -63,8 +63,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 31811,
-    "raw": 73225
+    "gz": 31861,
+    "raw": 73324
   },
   "version": "0.1.0"
 }

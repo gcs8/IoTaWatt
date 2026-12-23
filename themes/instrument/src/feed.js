@@ -17,7 +17,7 @@ export function createFeed(cadence) {
     // Everything that gives a row in the logs its meaning, as far as this
     // browser can read it. A viewer cannot see formulas or calibration. The
     // Current log is no mark: once full, its first row moves every 5 seconds.
-    version: () => fingerprint([feed.device.name, identity, feed.frame.meta.name, config?.mark, feed.logs?.find(log => log.id === 'History')?.firstkey]),
+    version: () => fingerprint([feed.device.name, identity, feed.frame.meta.name, config?.mark, first()]),
     // A shorter interval counts from the next reading on.
     stale: () => Boolean(feed.frame) && Date.now() - feed.last > Math.max(pace, cadence()) + 5000,
     watch(fn) {
@@ -30,8 +30,9 @@ export function createFeed(cadence) {
     }
   };
   const watchers = new Set();
+  const first = () => feed.logs?.find(log => log.id === 'History')?.firstkey;
   let read, config, identity, attempts = 0, due = Infinity, skew = 0, old = false;
-  let statsDue = 0, statsDelay = 0, uptime, pace = 0;
+  let statsDue = 0, statsDelay = 0, uptime, pace = 0, began;
 
   function tell(reset) {
     old = feed.stale();
@@ -118,8 +119,18 @@ export function createFeed(cadence) {
 
   function update({data, reset, received}) {
     Object.assign(feed, {frame: data, model: readings(data, config), last: received, error: null});
-    // Or the log was deleted, or is another meter's. Unread is not a change.
-    if (reset || feed.log && feed.logs && feed.log.version !== feed.version()) forget();
+    // Or the log was deleted, or is another meter's. To learn where it starts
+    // is not a change, and neither is the first row of a new one.
+    const start = first() ?? began;
+    if (reset) forget();
+    if (began && start !== began) {
+      forget();
+      // Closing stored the old rows. They belong to no log any more.
+      try {
+        for (const name of Object.keys(sessionStorage)) if (name.startsWith('sf.history.')) sessionStorage.removeItem(name);
+      } catch { /* No storage. */ }
+    }
+    began = start;
     pace = cadence();
     tell(reset);
     feed.log?.live(feed.model.inputs);

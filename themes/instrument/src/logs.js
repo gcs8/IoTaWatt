@@ -89,7 +89,7 @@ export function follow({clock, version, inputs, selected}) {
   }
 
   const log = {
-    show: null, version,
+    show: null,
     // Only the visible dashboard reads logs. Leaving it cancels the request.
     active(on) {
       if (!on) {

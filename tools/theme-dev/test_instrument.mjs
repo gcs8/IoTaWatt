@@ -259,7 +259,8 @@ test('history follows a new name even if cfg stays, and the start of the log', s
   seen.add(feed.version());
   assert.equal(resets, 1);
   let closed = 0;
-  feed.log = {version: feed.version(), live() {}, close() { closed++; }};
+  const drawer = globalThis.sessionStorage = Object.create({setItem(id, value) { this[id] = value; }, removeItem(id) { delete this[id]; }});
+  feed.log = {live() {}, close() { closed++; drawer.setItem('sf.history.x', 'rows'); }};
   await pass(310);
   seen.add(feed.version());
   assert.equal(seen.size, 1); // The Current log has moved on.
@@ -267,12 +268,31 @@ test('history follows a new name even if cfg stays, and the start of the log', s
   began = 2;
   await pass(310);
   seen.add(feed.version());
-  assert.deepEqual([feed.log, closed], [null, 1]); // Its rows are gone.
+  assert.deepEqual([feed.log, closed, Object.keys(drawer)], [null, 1, []]); // Its rows are gone.
+  delete globalThis.sessionStorage;
   feed.frame.meta.in[0].n = name = 'B';
   await pass(10);
   assert.equal(resets, 2);
   seen.add(feed.version());
   assert.equal(seen.size, 3);
+  feed.stop();
+  await pass(10);
+}));
+
+test('a log list that comes late does not cost the rows', start('2026-01-20T17:00:00Z', async () => {
+  let late = true;
+  answer = path => path === '/api/v1/info' ? {api: 1, api_min: 1, caps: ['live', 'meta'], level: 'user'}
+    : path.startsWith('/api/v1/live') ? {t: Date.now() / 1000, up: 9, cfg: 'a', in: [[1, 5]], out: [], h: {}, meta: {in: [{ch: 1, n: 'A', t: 'CT'}], out: []}}
+    : path.startsWith('/status?device') ? {} : late ? 503 : path === '/status?stats' ? {stats: {sd_ok: true}} : {datalogs: [Object.fromEntries([['id', 'History'], ['firstkey', 1]])]};
+  const feed = createFeed(() => 2000);
+  let closed = 0;
+  feed.start();
+  await pass(10);
+  assert.ok(feed.frame && !feed.logs);
+  feed.log = {live() {}, close() { closed++; }};
+  late = false;
+  await pass(310);
+  assert.ok(feed.logs && feed.log && !closed);
   feed.stop();
   await pass(10);
 }));
