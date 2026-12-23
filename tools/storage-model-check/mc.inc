@@ -32,7 +32,7 @@ static const char* whereName[] = {"ahead","newest","oldest","slot0","eof","clust
 enum OnWrite : uint8_t { Heals, Lands, Drops, Refuses };
 static const char* onWriteName[] = {"heals","lands-unreadable","dropped","refused"};
 struct Ev { uint8_t kind, log, where, onWrite; int32_t a, n; uint32_t t, dur; };
-struct Fault { uint32_t from, count; uint8_t disk, onWrite; int32_t left; uint64_t since, until; uint64_t healedAt[256]; };
+struct Fault { uint32_t from, count; uint8_t disk, onWrite, log; int32_t left; uint64_t since, until; uint64_t healedAt[256]; };
 struct Row { uint64_t hash; int32_t serial; uint32_t key; uint8_t used, log, disk, epoch, landed, dropped; double total; uint32_t ackAt, sector; };
 struct Viol { char cls[24], text[220]; };
 static constexpr uint32_t tableSize = 1u << 16;
@@ -361,10 +361,15 @@ static void drain(){
     if(l.find("damaged log saved") != l.npos){
       const int id = l.find("iotalog") != l.npos ? 0 : l.find("histlog") != l.npos ? 1 : 2, d = curDisk(rd->fat.image);
       if(++sh->asides[id] == 4) violation("ASIDE_LOOP","%s set aside for the fourth time",logName[id]); ++sh->epoch[d][id]; sh->last[d][id] = {-1,0,0}; 
-      // Were its sectors readable by now?
-      bool faults = false; for(int i=0;i<sh->nf;++i) if(sh->f[i].disk == d && simNow() < sh->f[i].until && sh->f[i].left) faults = true;
-      if(!faults && !(sh->junked && id == 2)) violation(id==0?"ASIDE_HEALTHY_CUR":id==1?"ASIDE_HEALTHY_HIS":"ASIDE_HEALTHY_INT","%s set aside with every sector readable: %s",logName[id],l.c_str());
-      else violation(id==0?"aside_cur":id==1?"aside_his":"aside_int","%s",l.c_str());
+      // Allowed: over 64 dead rows, ten minutes of an unreadable sector, or damage (dropped writes, junk).
+      double dark = 0; uint32_t dead = 0; bool damage = sh->junked && id == 2;
+      for(int i=0;i<sh->nf;++i){ const Fault& f = sh->f[i]; if(f.disk != d || f.log != id || simNow() >= f.until) continue;
+        for(uint32_t k=0;k<f.count;++k) if(k >= 256 || !f.healedAt[k]){ dead += 512/rowSize(id); dark = std::max(dark,(simNow() - f.since)/1000.0); } }
+      for(auto& r : sh->row) if(r.used && r.log == id && r.disk == d && r.dropped && !r.landed) damage = true;
+      static const char* healthy[] = {"ASIDE_HEALTHY_CUR","ASIDE_HEALTHY_HIS","ASIDE_HEALTHY_INT"}; static const char* early[] = {"ASIDE_EARLY_CUR","ASIDE_EARLY_HIS","ASIDE_EARLY_INT"}; static const char* note[] = {"aside_cur","aside_his","aside_int"};
+      if(damage || dead > uint32_t(shortRows) || dark >= waitShort - 10) violation(note[id],"%s",l.c_str());
+      else if(!dead) violation(healthy[id],"%s set aside with every sector readable: %s",logName[id],l.c_str());
+      else violation(early[id],"%s set aside for %u unreadable rows after %.0fs: %s",logName[id],dead,dark,l.c_str());
     }
   }
 }
@@ -582,7 +587,7 @@ static void fire(const Ev& e){
   switch(e.kind){
     case Bad: {
       RawFat fat{disks[disk]->fd}; uint32_t size = 0;
-      Fault f{}; f.disk = disk; f.onWrite = e.onWrite; f.left = -1; f.since = simNow(); f.until = e.dur ? simNow() + e.dur : ~0ull; f.count = e.n;
+      Fault f{}; f.disk = disk; f.log = e.log; f.onWrite = e.onWrite; f.left = -1; f.since = simNow(); f.until = e.dur ? simNow() + e.dur : ~0ull; f.count = e.n;
       IotaLog* l = logOf(e.log); const uint32_t rs = rowSize(e.log);
       std::vector<uint32_t> s; uint32_t secs = 0;
       const bool huge = !disk && !e.log && sh->hugeAt && !sh->asides[0];
@@ -805,7 +810,7 @@ static void boot(){
     // ---- phases ----
     const uint64_t t = simNow(); const uint32_t now = UTCtime();
     if(sh->phase == 0 && sh->next == sh->nEv){
-      uint64_t quietAt = 0; for(int i=0;i<sh->nEv;++i) quietAt = std::max<uint64_t>(quietAt,uint64_t(sh->ev[i].t) + (sh->ev[i].kind == Bad ? 0 : sh->ev[i].dur));
+      uint64_t quietAt = 0; for(int i=0;i<sh->nEv;++i) quietAt = std::max<uint64_t>(quietAt,uint64_t(sh->ev[i].t) + sh->ev[i].dur);   // a bad sector without a duration stays to the end
       if(t >= quietAt + 1000 && (sh->cutSkip < 0 || t > quietAt + 200000)){ sh->cutSkip = -1; sh->failReads = sh->refuse = sh->lose = 0; sh->phase = cfg.persist ? 1 : 2; sh->phaseAt = t; if(verbose) printf("  == %8.1fs events done, sectors %s\n",t/1000.0,cfg.persist?"stay bad":"clear"); }
       else if(t > quietAt + 200000 && sh->cutSkip < 0) {}
     }

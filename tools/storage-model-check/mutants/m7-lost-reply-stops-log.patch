@@ -1,4 +1,4 @@
-Expect: NOT_LOGGING RESTART_LOOP SLOW LOST
+Expect: NOT_LOGGING LOST INTEGRATION_STUCK
 A row that landed while its reply was lost is refused for ever.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp
