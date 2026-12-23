@@ -1,7 +1,10 @@
-import {get, discover, reader, poll, energy, trend} from '../../_kit/api.js';
-import {readings, wiring} from '../../_kit/power.js';
+import {get, discover, reader, poll} from '../../_kit/api.js';
+import {fingerprint, readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
-import {$, el, link, list, draw, historyTrace, showEnergy} from './board.js';
+import {$, el, link, list, draw, showLogs} from './board.js';
+import {follow} from './logs.js';
+import plotStyle from '../../_kit/plot.css';
+import {views} from './views.js';
 
 function toggle(group, value, apply) {
   const buttons = document.querySelectorAll(group + ' button');
@@ -12,6 +15,7 @@ function toggle(group, value, apply) {
   for (const button of buttons) button.onclick = () => choose(button);
   choose([...buttons].find(button => button.value === value) || buttons[0]);
 }
+document.head.append(el('style', plotStyle));
 let mode;
 try { mode = localStorage.getItem('sf.board.appearance'); } catch {}
 const system = matchMedia('(prefers-color-scheme: light)');
@@ -29,13 +33,31 @@ toggle('#view', 'board', view => {
   $('#pcb').classList.toggle('compact', view === 'table');
   $('#probe').hidden = view === 'table';
 });
+// People who ask for less motion start without it, but can turn it on.
+let moving = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+try { moving = JSON.parse(localStorage.getItem('sf.board.flow')) ?? moving; } catch {}
+const flow = $('#flow');
+flow.onclick = () => {
+  moving = !moving;
+  try { localStorage.setItem('sf.board.flow', moving); } catch {}
+  showFlow();
+};
+function showFlow() {
+  flow.setAttribute('aria-pressed', String(moving));
+  $('#pcb').classList.toggle('moving', moving);
+}
+showFlow();
 
 let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
-let generation = 0, today;
-const cadence = () => Number($('#cadence').value) * 1000;
+let journal, skew = 0, identity;
+let mounted, stop;
+// The dashboard needs fresh readings. Other pages only need to know that the
+// meter still answers, so leave its time to their own requests.
+const cadence = () => mounted ? 30000 : Number($('#cadence').value) * 1000;
 const login = $('#login');
 const page = $('#page');
+const stage = $('#stage');
 const state = $('#state');
 function access(required = false) {
   login.hidden = !required && device?.admin;
@@ -80,7 +102,7 @@ function health() {
   if (model.inputs.some(i => i.fault)) warnings.push('Input sampling fault');
   if (frame.trunc) warnings.push('Output list truncated by the meter');
   if (frame.legacy) warnings.push(model.balance ? 'Legacy firmware' : 'Legacy firmware · Phase labels require configured wiring');
-  if (model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
+  if (model.inputs.length && model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
   if (!stats) warnings.push('Device statistics unavailable');
   if (device.info.theme?.reason === 'missing') warnings.push('Preferred theme not found. Choose another in Recovery.');
   $('#alerts').textContent = warnings.join(' · ');
@@ -92,9 +114,62 @@ function health() {
     ...(logs || []).map(l => [l.id, `${fmt(l.size / 1e6, 'MB', 1)} · ${duration(l.interval)} interval`])];
 }
 
+// Seconds since 1970 by the meter's clock, which stamps the logs.
+const clock = () => Date.now() / 1000 + skew;
+function stamp(data) {
+  if (data.t) skew = data.t - Date.now() / 1000;
+  return {...data, t: Math.round(clock())};
+}
+// Everything that gives a row in the logs its meaning, as far as this browser
+// can read it. A viewer cannot see formulas or calibration. The first row of
+// the Current log is no mark: after a year it moves on every five seconds.
+const version = data => fingerprint([device.name, data.cfg, data.meta.name, data.meta.in.map(i => [i.ch, i.n, i.t]),
+  data.meta.out, config?.mark, logs?.find(log => log.id === 'History')?.firstkey]);
+// Live metadata names each input's phase. Older firmware needs the config.
+function named(data) {
+  data = {...data, version: version(data)};
+  if (!data.legacy || !config) return data;
+  return {...data, meta: {...data.meta, in: data.meta.in.map(i => config.inputs[i.ch]?.name === i.n ? {...i, ph: config.inputs[i.ch].ph, role: config.inputs[i.ch].role} : i)}};
+}
+
+function unmount() {
+  if (!mounted) return;
+  const {cleanup} = mounted;
+  mounted = undefined;
+  stage.replaceChildren();
+  stage.hidden = true;
+  cleanup?.();
+  stop?.wake();
+}
+// Mount once per page. The view follows changes below its own #/name itself.
+async function show(name) {
+  if (mounted?.name === name) return;
+  const moved = ready;
+  unmount();
+  const view = mounted = {name};
+  stage.hidden = false;
+  stage.replaceChildren(el('p', 'Loading…'));
+  try {
+    const {mount} = await views[name]();
+    if (mounted !== view) return;
+    stage.replaceChildren();
+    view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
+      reader: async () => named(Date.now() - last < 5000 ? frame : stamp(await read()))});
+    if (moved) stage.focus({preventScroll: true});
+  } catch {
+    if (mounted !== view) return;
+    // Also reached after an update replaced the file this page refers to.
+    stage.replaceChildren(el('p', 'This page did not load. '), link('Reload', location.pathname + location.hash));
+    stage.querySelector('a').onclick = () => location.reload();
+  }
+}
+
 function route() {
-  const path = location.hash.split('/')[1] || '';
+  const path = /^#\/([^/?]*)/.exec(location.hash)?.[1] || '';
   const board = path === '';
+  const view = Object.prototype.hasOwnProperty.call(views, path);
+  if (view && frame) show(path);
+  else unmount();
   $('#uploads').hidden = path !== 'status' || !frame;
   for (const anchor of document.querySelectorAll('nav a, .strip a')) {
     if (anchor.hash === '#/' + path) anchor.setAttribute('aria-current', 'page');
@@ -102,17 +177,17 @@ function route() {
   }
   $('#dashboard').hidden = !model || !board;
   $('#outputs').hidden = !model || !(board || path === 'outputs');
-  page.hidden = board || path === 'outputs';
+  journal?.active(board);
+  page.hidden = board || view || path === 'outputs';
   if (page.hidden) return;
   if (path === 'status') {
     if (frame) page.replaceChildren(el('h2', 'Device status'), el('dl', ...list(health())),
       el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
     return;
   }
-  const titles = {graphs: 'Graphs', tools: 'Tools and logs', setup: 'Setup'};
-  const input = path === 'graphs' && model?.inputs.find(i => String(i.ch) === location.hash.split('/')[2]);
+  const titles = {tools: 'Tools and logs', setup: 'Setup'};
   const title = Object.prototype.hasOwnProperty.call(titles, path) ? titles[path] : 'Page unavailable';
-  page.replaceChildren(el('h2', title, input ? ' · ' + input.name : ''),
+  page.replaceChildren(el('h2', title),
     el('p', 'This Board preview is read-only. ', title, ' is not included yet.'),
     link('Open the built-in UI', '/?ui=classic'), ' · ', link('Return to Board', '#/'));
 }
@@ -131,39 +206,7 @@ check.onclick = async () => {
 window.addEventListener('hashchange', route);
 route();
 
-// Explicit history reads only. Older meters may not have either period;
-// don't substitute instantaneous power or extrapolate from a short trace.
-const load = $('#energy button');
-load.onclick = async () => {
-  const current = generation;
-  const circuits = model.inputs.filter(row => !row.vt);
-  const names = model.selected.map(row => row.name);
-  load.disabled = true;
-  $('#energy p').textContent = 'Reading the meter logs…';
-  today = null;
-  showEnergy(new Map());
-  let energyText;
-  try {
-    const daily = await energy(circuits.map(row => row.name), 'day');
-    if (current !== generation) return;
-    const totals = new Map(circuits.map(({ch}, i) => [ch, daily[i]]));
-    today = model.selected.reduce((sum, row) => sum + totals.get(row.ch), 0);
-    showEnergy(totals);
-    const monthly = await energy(names, 'month');
-    if (current !== generation) return;
-    energyText = `Snapshot · Today ${fmt(today, 'kWh', 2)} · Month ${fmt(monthly.reduce((a, b) => a + b), 'kWh', 2)}`;
-  } catch (error) {
-    if (current !== generation) return;
-    if (error.kind === 'busy') energyText = 'History busy or restricted. Try again later.';
-    else energyText = today == null ? 'No energy history available.' : `Today ${fmt(today, 'kWh', 2)} · Month unavailable`;
-  } finally {
-    if (current === generation) {
-      $('#energy p').textContent = energyText;
-      $('#chip dd:last-child').textContent = fmt(today, 'kWh', 2);
-      load.disabled = false;
-    }
-  }
-};
+toggle('#zoom', '12h', choice => journal?.zoom(choice === 'live'));
 
 // Retry optional wiring on live polls, never on a separate timer.
 let wiringAttempts = 0, wiringDue = Infinity;
@@ -178,7 +221,10 @@ async function sample() {
   }
   const data = await read();
   const received = Date.now();
-  let reset = !frame || frame.cfg !== data.cfg;
+  // Older firmware keeps `cfg` when only a name changes.
+  const names = JSON.stringify([data.cfg, data.meta.in, data.meta.out]);
+  let reset = !frame || identity !== names;
+  identity = names;
   if (reset) {
     config = undefined;
     wiringAttempts = 0;
@@ -202,15 +248,20 @@ async function sample() {
   }
   if (!statsRequested) {
     statsRequested = true;
-    try { stats = (await get('/status?stats')).stats; } catch { /* Never poll stats. */ }
+    try {
+      stats = (await get('/status?stats')).stats;
+      // Older firmware puts no time in its readings.
+      if (!data.t && stats?.currenttime) skew = stats.currenttime - Date.now() / 1000;
+    } catch { /* Never poll stats. */ }
     try {
       const status = await get('/status?wifi&datalogs');
       signal = status.wifi?.RSSI;
       logs = status.datalogs;
     } catch { /* Optional on older devices. */ }
   }
-  return {data, reset, received};
+  return {data: stamp(data), reset, received};
 }
+const empty = {note: '', step: 300, begin: 0, end: 1, offset: () => 0, total: [], trends: new Map(), today: new Map(), day: null, month: null};
 function loaded() {
   if (!ready) {
     ready = true;
@@ -218,21 +269,12 @@ function loaded() {
   }
 }
 function update({data, reset, received}) {
+  if (data.stats) stats = data.stats;
   model = readings(data, config);
   frame = data;
   if (reset) {
-    generation++;
-    const current = generation;
-    const first = model.inputs.find(i => !i.vt);
-    $('#history').hidden = true;
-    if (first && (!location.hash || location.hash === '#/') && !device.info.tier && !data.h?.tier && !stats?.tier && !stats?.safe_mode) {
-      trend(first.name).then(points => {
-        if (generation === current) historyTrace(first.name, points);
-      }).catch(() => { /* The live ring doesn't need a working log. */ });
-    }
-    today = null;
-    load.disabled = !model.selected.length;
-    $('#energy p').textContent = load.disabled ? 'No metered circuits.' : model.scope + ' · Read on demand';
+    journal?.close();
+    journal = undefined;
   }
   $('#start').hidden = true;
   state.textContent = 'Live';
@@ -240,18 +282,32 @@ function update({data, reset, received}) {
   last = received;
   freshness();
   if (location.hash !== '#/status') health();
-  if (reset || location.hash === '#/status') route();
   $('#summaries').hidden = !model.inputs.length;
-  draw(model, reset, data, today);
+  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff, stats?.sd_ok !== false);
+  // Provisional names would be refused. A restricted boot has no logs.
+  const pending = data.legacy && data.cfg.startsWith('pending:');
+  const restricted = device.info.tier || data.h?.tier || stats?.tier || stats?.safe_mode;
+  if (reset && model.inputs.length) {
+    if (pending || restricted) showLogs({...empty, note: pending ? 'Waiting for the input names' : 'No history during a restricted boot'});
+    else {
+      journal = follow({clock, version: version(data), inputs: model.inputs, selected: model.selected, update: showLogs});
+      journal.zoom($('#zoom button[value=live]').getAttribute('aria-pressed') === 'true');
+    }
+  }
+  if (reset && mounted) dispatchEvent(new Event('boardconfig'));
+  if (reset || location.hash === '#/status') route();
+  journal?.live(model.inputs);
   loaded();
 }
 function failed(error, delay, stopped) {
   state.className = '';
   const denied = ['auth', 'forbidden'].includes(error.kind);
   if (denied) {
-    generation++;
+    journal?.close();
+    journal = undefined;
     access(true);
-    model = frame = config = null;
+    model = frame = config = identity = null;
+    unmount();
     $('#uploads').hidden = true;
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
@@ -272,4 +328,4 @@ function freshness() {
 }
 setInterval(freshness, 1000);
 document.addEventListener('visibilitychange', freshness);
-poll(sample, cadence, update, failed);
+stop = poll(sample, cadence, update, failed);

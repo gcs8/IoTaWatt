@@ -16,6 +16,7 @@ from scan_private import scan
 
 OFFICIAL = {'board', 'instrument', 'home', 'loadcenter'}
 ESBUILD = Path(__file__).resolve().parents[1] / 'node_modules/.bin/esbuild'
+RESERVED = Path(__file__).with_name('reserved.js')
 
 
 def build(folder, target):
@@ -29,9 +30,24 @@ def build(folder, target):
         raw = {p.relative_to(public).as_posix(): p.read_bytes()
                for p in public.rglob('*') if p.is_file()}
         require('app.js' not in raw and 'theme.json' not in raw, 'reserved output name')
-        raw['app.js'] = subprocess.check_output([
-            ESBUILD, 'src/app.js', '--bundle', '--format=esm', '--target=es2020', '--minify',
-        ], cwd=folder)
+        # A view reached through import('./name.js') becomes its own file, and
+        # modules both need become a shared chunk. Hashes are uppercase
+        # base32, which the SD path rules exclude.
+        with TemporaryDirectory() as out:
+            subprocess.run([
+                ESBUILD, 'src/app.js', '--bundle', '--format=esm', '--target=es2020', '--minify',
+                '--splitting', '--chunk-names=[name]-[hash]', '--loader:.css=text',
+                f'--inject:{RESERVED}', '--log-level=warning', '--outdir=' + out,
+            ], cwd=folder, check=True)
+            built = {p.name: p.read_text() for p in Path(out).iterdir()}
+        for name in [n for n in raw if n.endswith('.css')]:
+            raw[name] = subprocess.run([ESBUILD, '--loader=css', '--minify', '--target=es2020'],
+                                       input=raw[name], stdout=subprocess.PIPE, check=True).stdout
+        for name, code in built.items():
+            for other in built:
+                code = code.replace('./' + other, './' + other.lower())
+            require(name.lower() not in raw, 'reserved output name')
+            raw[name.lower()] = code.encode()
     else:
         assets = measure(folder, False, None)
         assets.pop('theme.json')

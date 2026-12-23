@@ -2,10 +2,10 @@
   "schema": 1,
   "id": "board",
   "name": "Board",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "IoTaWatt contributors",
   "licence": "GPL-3.0-or-later",
-  "description": "Live inputs, phase balance, virtual outputs and device health on a circuit board.",
+  "description": "Live inputs, energy, phase balance, virtual outputs and graphs on a circuit board.",
   "api": {
     "min": 0,
     "max": 1
@@ -19,7 +19,8 @@
   "complete": false,
   "features": [
     "dashboard",
-    "status"
+    "status",
+    "graphs"
   ],
   "entry": "index.htm",
   "routes": [

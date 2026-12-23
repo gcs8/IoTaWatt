@@ -11,7 +11,7 @@
 </head>
 <body>
   <aside>
-    <div class="brand"><i></i><div>STEADFAST<small id="firmware">BOARD · 0.1</small></div></div>
+    <div class="brand"><i></i><div>STEADFAST<small id="firmware">BOARD · 0.2</small></div></div>
     <nav aria-label="Pages">
       <a href="#/">Board</a><a href="#/graphs">Graphs</a>
       <a href="#/outputs">Outputs <b id="count"></b></a>
@@ -41,12 +41,14 @@
       <section class="panel">
         <div class="toolbar"><h2>Circuit board · U1</h2><span id="population"></span>
           <span id="legend"></span>
+          <button id="flow" title="Show which way power flows">Flow</button>
           <div id="view" class="switch" role="group" aria-label="Input layout">
             <button value="board">Board</button><button value="table">Table</button>
           </div>
         </div>
-        <div id="probe"></div>
+        <div id="probe"><b></b></div>
         <div id="pcb">
+          <div id="span"></div>
           <svg id="traces" aria-hidden="true"></svg>
           <div id="chip"></div>
           <div id="pads"></div>
@@ -56,15 +58,28 @@
           <p>Start with a voltage reference, then add current transformers.</p>
           <a href="/?ui=classic">Open the built-in UI</a>
         </div>
+        <div id="no-card" hidden>
+          <h2>SD card fault</h2>
+          <p>The meter cannot read its card, so it has no inputs, names or logs. Check the card, then restart the meter.</p>
+          <a href="/recovery">Open Recovery</a>
+        </div>
         <table hidden><caption>Input readings</caption>
-          <thead><tr><th>CH</th><th>Input</th><th>Phase</th><th>Reading</th><th>Amps</th><th>PF / Hz</th></tr></thead>
+          <thead><tr><th>CH</th><th>Input</th><th>Phase</th><th>Reading</th><th>Amps</th><th>Today</th><th>PF / Hz</th></tr></thead>
           <tbody></tbody>
         </table>
       </section>
       <div id="summaries">
         <section id="phases" class="panel" hidden></section>
-        <section class="panel" id="trend"><h2>Power trend</h2><div></div><div id="history" hidden></div></section>
-        <section class="panel" id="energy"><h2>Net energy</h2><p></p><button>Read today and month</button></section>
+        <section class="panel" id="energy"><h2>Energy</h2><p></p><div class="tiles"></div></section>
+        <section class="panel" id="trend">
+          <div class="toolbar"><h2>Power trend</h2>
+            <div id="zoom" class="switch" role="group" aria-label="Trend period">
+              <button value="12h">12 hours</button><button value="live">10 minutes</button>
+            </div>
+          </div>
+          <small class="scope"></small><div class="tiles"></div>
+          <div class="plot" hidden></div><p class="none"></p>
+        </section>
       </div>
     </div>
     <section id="outputs" class="panel" hidden>
@@ -72,10 +87,11 @@
       <div id="bank"></div>
     </section>
     <section class="panel" id="page" hidden></section>
+    <div id="stage" tabindex="-1" hidden></div>
     <section class="panel" id="uploads" hidden>
       <h2>Uploaders</h2><p>Check the meter for uploader status.</p><button>Check uploaders</button>
     </section>
-    <footer>Steadfast · Board 0.1 <a href="/?ui=classic">Built-in UI ↗</a></footer>
+    <footer>Steadfast · Board 0.2 <a href="/?ui=classic">Built-in UI ↗</a></footer>
   </main>
 </body>
 </html>

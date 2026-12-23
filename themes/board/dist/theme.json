@@ -5,30 +5,43 @@
   },
   "author": "IoTaWatt contributors",
   "complete": false,
-  "description": "Live inputs, phase balance, virtual outputs and device health on a circuit board.",
+  "description": "Live inputs, energy, phase balance, virtual outputs and graphs on a circuit board.",
   "entry": "index.htm",
   "features": [
     "dashboard",
-    "status"
+    "status",
+    "graphs"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "d01320440e90af25c1c2e87d265bd452fbefa41db381b7e8e565b4cf0835fd1b",
-      "size": 10168
+      "sha256": "e42fbeb514fec6d92b2e551c4bc08bb0855887fc053725180099f4a8eb79ffa3",
+      "size": 6936
+    },
+    {
+      "gz": true,
+      "path": "chunk-y4yaswij.js",
+      "sha256": "510123574df493d0601af73426dcfb84ee9e56dd5bb141b88217409b916fb0d4",
+      "size": 15476
+    },
+    {
+      "gz": true,
+      "path": "graphs-ubi6o2do.js",
+      "sha256": "82fd904fa6afcb137bffb1398871a3d119038f0179720e17409cd1bbb455cc66",
+      "size": 7772
     },
     {
       "gz": true,
       "path": "index.htm",
-      "sha256": "f7d5518202bd10c6b9c4d396c2db24af6d396762b4703b1ac496202af15f20f3",
-      "size": 1369
+      "sha256": "ccf11b88bc027c28dbe8583d9ed589a52ffcaa926392fe49ad4e05881084940d",
+      "size": 1581
     },
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "500c45007562b98bfaffcb42592ee479142f0fd7c6839c1d1c2e67004cf69b45",
-      "size": 4055
+      "sha256": "1453b65e3b4488d3294cc5948fc45c8e85e8453521acca68022c33901f2530b6",
+      "size": 4830
     }
   ],
   "id": "board",
@@ -52,8 +65,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 15592,
-    "raw": 39809
+    "gz": 36595,
+    "raw": 89197
   },
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

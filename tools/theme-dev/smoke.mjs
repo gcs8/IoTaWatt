@@ -8,6 +8,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync} f
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {recovery} from './recovery.mjs';
 
@@ -313,6 +314,42 @@ async function boardWiring(browser, folder) {
   console.log('C6 board: Admin and grid wiring recovered after dropped access request');
 }
 
+// A pad opens its own graph. A busy meter is asked again after the time it
+// names, not before, and leaving the page ends the questions.
+async function boardGraphs(browser, folder) {
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      const queries = [];
+      await page.clock.install();
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state.live').waitFor();
+      page.on('request', request => { if (request.url().startsWith(origin + '/query')) queries.push(new URL(request.url()).searchParams); });
+      let refuse = true;
+      await page.route(origin + '/query?*', route => refuse
+        ? route.fulfill({status: 503, headers: {'Retry-After': '30'}, body: 'Unavailable'}) : route.continue());
+      await page.click('a[href="#/graphs/5"]');
+      const note = page.locator('.graphs .note');
+      const advance = async ms => { await page.clock.fastForward(ms); await delay(50); };
+      for (let i = 0; i < 20 && !/Trying again/.test(await note.textContent().catch(() => '')); i++) await advance(500);
+      assert.match(await note.textContent(), /busy\. Trying again in 30 s/);
+      refuse = false;
+      const refused = queries.length;
+      await advance(20000);
+      assert.equal(queries.length, refused, 'asked again too early');
+      for (let i = 0; i < 40 && !/kWh/.test(await page.innerText('.graphs tbody')); i++) await advance(1000);
+      assert.match(await page.innerText('.graphs tbody'), /HVAC_Compresser[^]* W[^]* kWh/);
+      const asked = queries.slice(refused);
+      assert.ok(asked.length <= 3, `${asked.length} queries for one day`);
+      assert.ok(asked.every(q => q.get('select').split(',').length <= 8 && Number(q.get('limit') || 1) <= 144));
+      await page.click('nav a[href="#/setup"]');
+      const left = queries.length;
+      await advance(600000);
+      assert.equal(queries.length, left, 'history was read for a page nobody sees');
+    });
+  });
+  console.log('C6 board: a pad opens a bounded graph, waits out a 503 and stops when left');
+}
+
 function verifyMarkers(config, overlay) {
   if (overlay === null) return;
   if (typeof overlay !== 'object') {
@@ -387,6 +424,7 @@ try {
       await boardLogin(browser, folder, randomUUID());
       await boardRecovery(browser, folder);
       await boardWiring(browser, folder);
+      await boardGraphs(browser, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
