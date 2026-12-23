@@ -7,8 +7,12 @@ const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large',
 const failure = (kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(kind), {kind, status, retryAfter});
 
-export function get(path) {
+// Pass an AbortSignal for a read the user can leave behind. The meter stops
+// a query when the connection closes. A queued read is never sent.
+export function get(path, signal) {
+  let sent = false;
   const job = tail.then(async () => {
+    if (signal?.aborted) throw failure('cancelled');
     const url = new URL(path, location.origin);
     if (url.origin !== location.origin || url.username || url.password) throw failure('forbidden');
     while (guardUntil > Date.now()) {
@@ -23,7 +27,10 @@ export function get(path) {
     cooldown.delete(url.pathname);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), url.pathname === '/query' ? 20000 : 15000);
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel);
     try {
+      sent = true;
       const response = await fetch(url, {
         mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
         signal: controller.signal, headers: {'X-IotaWatt-Request': '1'}
@@ -49,12 +56,15 @@ export function get(path) {
       return JSON.parse(text);
     } catch (error) {
       if (error.kind) throw error;
+      if (signal?.aborted) throw failure('cancelled');
       throw failure(error instanceof SyntaxError ? 'invalid' : 'offline');
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
   });
-  tail = job.catch(() => {});
+  // The meter needs a moment to notice that a connection has closed.
+  tail = job.catch(error => sent && error.kind === 'cancelled' ? new Promise(resolve => setTimeout(resolve, 250)) : undefined);
   return job;
 }
 

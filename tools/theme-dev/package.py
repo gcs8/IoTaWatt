@@ -16,6 +16,7 @@ from scan_private import scan
 
 OFFICIAL = {'board', 'instrument', 'home', 'loadcenter'}
 ESBUILD = Path(__file__).resolve().parents[1] / 'node_modules/.bin/esbuild'
+RESERVED = Path(__file__).with_name('reserved.js')
 
 
 def build(folder, target):
@@ -36,9 +37,12 @@ def build(folder, target):
             subprocess.run([
                 ESBUILD, 'src/app.js', '--bundle', '--format=esm', '--target=es2020', '--minify',
                 '--splitting', '--chunk-names=[name]-[hash]', '--loader:.css=text',
-                '--log-level=warning', '--outdir=' + out,
+                f'--inject:{RESERVED}', '--log-level=warning', '--outdir=' + out,
             ], cwd=folder, check=True)
             built = {p.name: p.read_text() for p in Path(out).iterdir()}
+        for name in [n for n in raw if n.endswith('.css')]:
+            raw[name] = subprocess.run([ESBUILD, '--loader=css', '--minify', '--target=es2020'],
+                                       input=raw[name], stdout=subprocess.PIPE, check=True).stdout
         for name, code in built.items():
             for other in built:
                 code = code.replace('./' + other, './' + other.lower())

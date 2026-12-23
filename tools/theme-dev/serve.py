@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
 sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
+from history import History
 
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
 ID = re.compile('[a-z][a-z0-9-]{1,22}')
@@ -166,6 +167,7 @@ class Device:
         for line in (SCENARIOS / args.scenario / 'routes.jsonl').read_text().splitlines():
             row = json.loads(line)
             self.routes.setdefault(row['path'], []).append(row)
+        self.history = History(self.routes)
         self.files = {LOG: b'12/22/26 07:00:00z ** Restart **\n12/22/26 07:00:04z <b>Mock</b> log\n'}
         self.removed = set()
         self.update_mode = 'signed'
@@ -190,7 +192,7 @@ class Device:
         self.dirs = {folder for path in self.files for folder in self.parents(path)}
         self.restarted = False
         self.polls = 0
-        self.started = time.monotonic()
+        self.started = self.booted = time.monotonic()
         self.tokens = 10
         self.last = self.started
         self.nonce = secrets.token_hex(16)
@@ -266,6 +268,10 @@ class Device:
             if path.startswith(prefix):
                 entries[path[len(prefix):].partition('/')[0]] = 'dir'
         return [dict(type=kind, name=name) for name, kind in sorted(entries.items())]
+
+    def now(self):
+        """The meter's clock runs on from the moment of the capture."""
+        return int(self.history.captured + time.monotonic() - self.booted)
 
     def restart(self):
         self.restarted = True
@@ -612,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
         if starved and path == '/status' and query.keys() == {'stats'}:
             return self.reply(200, LOW_MEMORY, {'Content-Type': 'application/json'})
         if not args.fast:
-            delay = 1.3 if path == '/query' and 'select' in query else .09
+            delay = .09
             if delay >= self.remaining():
                 raise TimeoutError
             time.sleep(delay)
@@ -676,6 +682,12 @@ class Handler(BaseHTTPRequestHandler):
             lookup = next((k for k in dev.routes if k.startswith('/query?select=')
                            and parse_qs(urlsplit(k).query) == query), '')
         rows = dev.routes.get(lookup)
+        if not rows and path == '/query' and 'select' in query and dev.history.names:
+            now = dev.now()
+            body = dev.history.answer(query, now, args.smoke)
+            if not args.fast:  # 720 rows took 1.2 s on the bench harness
+                time.sleep(min(.0016 * len(body['data'] if isinstance(body, dict) else body), self.remaining()))
+            return self.reply(200, body, {'Content-Type': 'application/json', 'X-Fixture': 'synthetic'})
         if not rows:
             return self.reply(404)
         row = rows[0]
@@ -695,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
             frames = dev.routes[path]
             if len(frames) > 3:
                 body = dict(body, **frames[int((time.monotonic() - dev.started) / 5) % len(frames)]['body'])
-            body = dict(body, cfg=digest(dev.config or b'')[:8])
+            body = dict(body, t=dev.now(), cfg=digest(dev.config or b'')[:8])
             if dev.restricted:
                 body.update(out=[None] * len(body['out']), h=dict(body['h'], tier=1))
             if 'meta' in body and dev.config:

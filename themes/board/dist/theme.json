@@ -15,20 +15,20 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "cb5cddae2d7b932ace30af44baf85e47a9a93050b7c2a340bab0bb5bc1dcf29a",
-      "size": 10466
+      "sha256": "41c7b6d85c78c099e13606fef333dcd41a84c9d2488f79b86562c51e57096a15",
+      "size": 18517
     },
     {
       "gz": true,
       "path": "index.htm",
-      "sha256": "3a8b6e48892de19ae7a6bff32cac6a4c8cf21262c92aaad5f9032b09431a2471",
-      "size": 1386
+      "sha256": "6d33b4d5ab1d2e9eb46f947cb2f46cc0f31c16ea64d36488a881467815a68d0f",
+      "size": 1502
     },
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "500c45007562b98bfaffcb42592ee479142f0fd7c6839c1d1c2e67004cf69b45",
-      "size": 4055
+      "sha256": "4c66d922186365fdbd9f75a1cab0e391fc6e85cff45f1a7f7b94c03e86546795",
+      "size": 5065
     }
   ],
   "id": "board",
@@ -52,8 +52,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 15907,
-    "raw": 40596
+    "gz": 25084,
+    "raw": 64270
   },
   "version": "0.1.0"
 }

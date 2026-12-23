@@ -1,7 +1,8 @@
-import {get, discover, reader, poll, energy, trend} from '../../_kit/api.js';
+import {get, discover, reader, poll} from '../../_kit/api.js';
 import {readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
-import {$, el, link, list, draw, historyTrace, showEnergy} from './board.js';
+import {$, el, link, list, draw, showLogs} from './board.js';
+import {follow} from './logs.js';
 import {views} from './views.js';
 
 function toggle(group, value, apply) {
@@ -30,10 +31,24 @@ toggle('#view', 'board', view => {
   $('#pcb').classList.toggle('compact', view === 'table');
   $('#probe').hidden = view === 'table';
 });
+// People who ask for less motion start without it, but can turn it on.
+let moving = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+try { moving = JSON.parse(localStorage.getItem('sf.board.flow')) ?? moving; } catch {}
+const flow = $('#flow');
+flow.onclick = () => {
+  moving = !moving;
+  try { localStorage.setItem('sf.board.flow', moving); } catch {}
+  showFlow();
+};
+function showFlow() {
+  flow.setAttribute('aria-pressed', String(moving));
+  $('#pcb').classList.toggle('moving', moving);
+}
+showFlow();
 
 let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
-let generation = 0, today;
+let journal, skew = 0;
 let mounted, stop;
 // The dashboard needs fresh readings. Other pages only need to know that the
 // meter still answers, so leave its time to their own requests.
@@ -97,6 +112,13 @@ function health() {
     ...(logs || []).map(l => [l.id, `${fmt(l.size / 1e6, 'MB', 1)} · ${duration(l.interval)} interval`])];
 }
 
+// Seconds since 1970 by the meter's clock, which stamps the logs.
+const clock = () => Date.now() / 1000 + skew;
+function stamp(data) {
+  if (data.t) skew = data.t - Date.now() / 1000;
+  return {...data, t: Math.round(clock())};
+}
+
 function unmount() {
   if (!mounted) return;
   const {cleanup} = mounted;
@@ -118,7 +140,7 @@ async function show(name) {
     if (mounted !== view) return;
     stage.replaceChildren();
     view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
-      reader: () => Date.now() - last < 5000 ? Promise.resolve(frame) : read()});
+      reader: async () => Date.now() - last < 5000 ? frame : stamp(await read())});
   } catch {
     if (mounted !== view) return;
     // Also reached after an update replaced the file this page refers to.
@@ -140,6 +162,7 @@ function route() {
   }
   $('#dashboard').hidden = !model || !board;
   $('#outputs').hidden = !model || !(board || path === 'outputs');
+  journal?.active(board);
   page.hidden = board || view || path === 'outputs';
   if (page.hidden) return;
   if (path === 'status') {
@@ -169,39 +192,7 @@ check.onclick = async () => {
 window.addEventListener('hashchange', route);
 route();
 
-// Explicit history reads only. Older meters may not have either period;
-// don't substitute instantaneous power or extrapolate from a short trace.
-const load = $('#energy button');
-load.onclick = async () => {
-  const current = generation;
-  const circuits = model.inputs.filter(row => !row.vt);
-  const names = model.selected.map(row => row.name);
-  load.disabled = true;
-  $('#energy p').textContent = 'Reading the meter logs…';
-  today = null;
-  showEnergy(new Map());
-  let energyText;
-  try {
-    const daily = await energy(circuits.map(row => row.name), 'day');
-    if (current !== generation) return;
-    const totals = new Map(circuits.map(({ch}, i) => [ch, daily[i]]));
-    today = model.selected.reduce((sum, row) => sum + totals.get(row.ch), 0);
-    showEnergy(totals);
-    const monthly = await energy(names, 'month');
-    if (current !== generation) return;
-    energyText = `Snapshot · Today ${fmt(today, 'kWh', 2)} · Month ${fmt(monthly.reduce((a, b) => a + b), 'kWh', 2)}`;
-  } catch (error) {
-    if (current !== generation) return;
-    if (error.kind === 'busy') energyText = 'History busy or restricted. Try again later.';
-    else energyText = today == null ? 'No energy history available.' : `Today ${fmt(today, 'kWh', 2)} · Month unavailable`;
-  } finally {
-    if (current === generation) {
-      $('#energy p').textContent = energyText;
-      $('#chip dd:last-child').textContent = fmt(today, 'kWh', 2);
-      load.disabled = false;
-    }
-  }
-};
+toggle('#zoom', '12h', choice => journal?.zoom(choice === 'live'));
 
 // Retry optional wiring on live polls, never on a separate timer.
 let wiringAttempts = 0, wiringDue = Infinity;
@@ -240,15 +231,20 @@ async function sample() {
   }
   if (!statsRequested) {
     statsRequested = true;
-    try { stats = (await get('/status?stats')).stats; } catch { /* Never poll stats. */ }
+    try {
+      stats = (await get('/status?stats')).stats;
+      // Older firmware puts no time in its readings.
+      if (!data.t && stats?.currenttime) skew = stats.currenttime - Date.now() / 1000;
+    } catch { /* Never poll stats. */ }
     try {
       const status = await get('/status?wifi&datalogs');
       signal = status.wifi?.RSSI;
       logs = status.datalogs;
     } catch { /* Optional on older devices. */ }
   }
-  return {data, reset, received};
+  return {data: stamp(data), reset, received};
 }
+const empty = {note: '', step: 300, begin: 0, end: 1, offset: () => 0, total: [], trends: new Map(), today: new Map(), day: null, month: null};
 function loaded() {
   if (!ready) {
     ready = true;
@@ -259,18 +255,8 @@ function update({data, reset, received}) {
   model = readings(data, config);
   frame = data;
   if (reset) {
-    generation++;
-    const current = generation;
-    const first = model.inputs.find(i => !i.vt);
-    $('#history').hidden = true;
-    if (first && (!location.hash || location.hash === '#/') && !device.info.tier && !data.h?.tier && !stats?.tier && !stats?.safe_mode) {
-      trend(first.name).then(points => {
-        if (generation === current) historyTrace(first.name, points);
-      }).catch(() => { /* The live ring doesn't need a working log. */ });
-    }
-    today = null;
-    load.disabled = !model.selected.length;
-    $('#energy p').textContent = load.disabled ? 'No metered circuits.' : model.scope + ' · Read on demand';
+    journal?.close();
+    journal = undefined;
   }
   $('#start').hidden = true;
   state.textContent = 'Live';
@@ -278,16 +264,28 @@ function update({data, reset, received}) {
   last = received;
   freshness();
   if (location.hash !== '#/status') health();
-  if (reset || location.hash === '#/status') route();
   $('#summaries').hidden = !model.inputs.length;
-  draw(model, reset, data, today);
+  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff);
+  // Provisional names would be refused. A restricted boot has no logs.
+  const pending = data.legacy && data.cfg.startsWith('pending:');
+  const restricted = device.info.tier || data.h?.tier || stats?.tier || stats?.safe_mode;
+  if (reset && model.inputs.length) {
+    if (pending || restricted) showLogs({...empty, note: pending ? 'Waiting for the input names' : 'No history during a restricted boot'});
+    else {
+      journal = follow({clock, version: data.cfg, inputs: model.inputs, selected: model.selected, update: showLogs});
+      journal.zoom($('#zoom button[value=live]').getAttribute('aria-pressed') === 'true');
+    }
+  }
+  if (reset || location.hash === '#/status') route();
+  journal?.live(model.inputs);
   loaded();
 }
 function failed(error, delay, stopped) {
   state.className = '';
   const denied = ['auth', 'forbidden'].includes(error.kind);
   if (denied) {
-    generation++;
+    journal?.close();
+    journal = undefined;
     access(true);
     model = frame = config = null;
     unmount();

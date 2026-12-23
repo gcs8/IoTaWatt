@@ -6,8 +6,8 @@ import {number, factor} from './format.js';
 export function wiring(config) {
   const inputs = config.inputs || [];
   const svc = config.device?.service;
-  return {svc, labels: config.device?.phase_labels,
-    inputs: inputs.map(i => i && ({name: i.name, role: i.role, model: i.model,
+  return {svc, labels: config.device?.phase_labels, tariff: config.ui?.tariff,
+    inputs: inputs.map(i => i && ({name: i.name, vt: i.type === 'VT', role: i.role, model: i.model,
       scale: voltageScale(i), vc: i.vchan ?? i.vref ?? 0, shift: i.vphase ?? 0,
       ph: i.type === 'VT' ? reference(svc, i) : infer(svc, i, inputs[i.vchan ?? i.vref ?? 0])})),
     feeds: new Map((config.outputs || []).filter(Boolean).map(o => [o.name,
@@ -56,11 +56,15 @@ export function readings(data, config) {
     feeds: config?.feeds.get(n)}));
   const cts = inputs.filter(i => !i.vt);
   const grid = cts.filter(i => i.role === 'grid');
-  const selected = grid.length ? grid : cts.filter(i => i.role === 'circuit');
+  // A role applies only if the configured input is the one being read. If any
+  // did not match, a main may be missing from the total, so claim nothing.
+  const lost = legacy && config?.inputs.some((c, ch) => c?.role && !c.vt && !meta.in.some(i => i.ch === ch && i.n === c.name));
+  const unknown = legacy && (!hasRoles || lost);
+  const selected = unknown ? cts : grid.length ? grid : cts.filter(i => i.role === 'circuit');
   const total = sum(selected, 'value');
   const va = sum(selected, 'va');
   const amps = sum(selected, 'amps');
-  const scope = grid.length ? 'Grid mains' : legacy && !hasRoles ? 'CT sum · roles unknown' : 'Circuits only';
+  const scope = unknown ? 'CT sum · roles unknown' : grid.length ? 'Grid mains' : 'Circuits only';
   const balance = rollup(svc, phases, display, inputs, selected);
   return {svc, inputs, outputs, scope, selected, total, va, amps, balance, ref: inputs.find(i => i.vt && i.ch === 0)};
 }
