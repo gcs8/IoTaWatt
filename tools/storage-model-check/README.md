@@ -33,7 +33,7 @@ After the events, bad sectors stay for a while in a third of the seeds (two thir
 
 | Class | Contract that was broken |
 |---|---|
-| `LOST` | From the third row after a power-up on, Current's total is at least the newest landed total plus what was metered since, less 75 Wh (one History minute and three rows; 1 Wh a second is metered) |
+| `LOST` | From the third row after a power-up on, Current's total is at least the newest landed total (a row that wasn't acknowledged counts once the file reaches it) plus what was metered since, less 75 Wh (one History minute and three rows; 1 Wh a second is metered) |
 | `COUNTED_TWICE` | and at most 7 Wh above it |
 | `TIME_WRONG` | A row doesn't hold energy that was metered more than 12 s after its time (not checked with clock steps) |
 | `OVERWRITE`, `REWRITE` | An acknowledged row is replaced only by its own ring's next lap. `REWRITE`: by another version of the same minute. `_FAULTY`: its sector was unreadable at that moment |
@@ -60,6 +60,22 @@ Names in lower case are notes and don't fail. The allowed loss has its own: `gav
 
 - `validate.py` runs the seeded faults in `mutants/` on f645a3c6 and says which are caught.
 - `defects.py` runs the rejected design a84a2acf with one review finding repaired at a time (`defects/`). Seeds that pass only with the repair show that finding.
+
+Dec 23, 2026, seeds 1-1000: all nine seeded faults are caught. Of the six High findings on a84a2acf, 1, 2, 3, 4 and 6 are seen. Finding 5 (a missing rescan after a sector was repaired) is not: the state it describes comes up, but the next write puts the same row in the same place and no rule is broken.
+
+## Known faults of the release f645a3c6 without a bad sector
+
+Seeds with `--ordinary`. A tree based on it that doesn't touch these places fails them too.
+
+| Seed | Class | Cause |
+|---|---|---|
+| 157 | `HALFMADE_DIR` | The first write of a new card's `/iotawatt` directory lands and a later one doesn't (cut, refused write, failed read). An empty file of that name stays, and no later boot can log |
+| 6516 | `REWRITE` | One failed read of the newest row at boot. The log is taken to end before it, and it is written again with an older total |
+| 810 | `ASIDE_HEALTHY_CUR` | Three failed reads in a row among the newest 64 rows at boot or after a remount count as damage: the whole log is set aside. The totals go on from History, less what it lags |
+| 3214 | `LOST`, `ASIDE_HEALTHY_HIS` | The same for History while no Current log exists: the totals start again from 0 |
+| 2410 | `LOST` | The card is remounted before the first baseline was read. The energy metered until then is dropped |
+
+`farm.py COMMIT --allow HALFMADE_DIR` keeps the first out of the result.
 
 ## What it can't see
 

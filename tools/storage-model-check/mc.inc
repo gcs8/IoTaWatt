@@ -54,7 +54,7 @@ struct Shared {
   Row row[tableSize]; uint32_t rows;
   uint8_t epoch[2][3];
   struct Last { int32_t serial; uint32_t key; uint64_t hash; } last[2][3];
-  struct New { int32_t serial; uint32_t key; double total; } durable[2];   // the newest minute that ever landed
+  struct New { int32_t serial; uint32_t key; double total; uint32_t sector; bool acked; } durable[2], sure[2];   // the newest minute that ever landed; the same, acknowledged
   double base, baseUp, baseTotal; // expected total minus uptime; uptime and newest total when it was set
   double loss, maxLoss; double lastTotal;
   uint32_t excuse[256]; int excuses; int wdt; bool wdtReset; uint64_t durableAt; double unsaved; uint64_t dwell, liveAt, hisAt, wholeAt;
@@ -317,7 +317,7 @@ static void landed(uint32_t s, const uint8_t* src, int disk){
     Row* r = find(h,disk,false); if(r){ r->landed = 1; r->sector = s; }
     const bool pend = pending.UNIXtime == m.UNIXtime && pending.accum1[0] == m.accum1[0] && pending.logHours == m.logHours;
     if(r ? r->log == 0 : pend) sh->durableAt = simNow();
-    if(!before && (r ? r->log == 0 : pend) && m.UNIXtime > sh->durable[disk].key) sh->durable[disk] = {m.serial,m.UNIXtime,m.accum1[0]};
+    if(!before && (r ? r->log == 0 : pend) && m.UNIXtime > sh->durable[disk].key) { sh->durable[disk] = {m.serial,m.UNIXtime,m.accum1[0],s,r != nullptr}; if(r) sh->sure[disk] = sh->durable[disk]; }
   }
   for(int o=0;o<512;o+=32) if(validHead(src+o)){ const uint64_t h = hash(src+o,32); onCard(h,disk,true,s); if(Row* r = find(h,disk,false)){ r->landed = 1; r->sector = s; } }
 }
@@ -352,7 +352,9 @@ static int mcWrite(uint32_t s, const uint8_t* src){
 
 // ---- acknowledgements ----
 static void baseline(){           // what the totals must go on from
-  const int disk = curDisk(rd->fat.image); const auto& d = sh->durable[disk];
+  const int disk = curDisk(rd->fat.image); auto& d = sh->durable[disk];
+  // A row that landed while the file grew counts only if it was acknowledged or the file reached it.
+  if(d.sector && !d.acked && !(!disk && sh->hugeAt && d.sector - sh->hugeAt < sh->hugeSec)){ const auto v = RawFat{rd->fat.image}.sectors(0); if(std::find(v.begin(),v.end(),d.sector) == v.end()) d = sh->sure[disk]; }
   sh->baseUp = sh->powered + hostMillis/1000.0; sh->baseTotal = d.total; sh->base = d.total - sh->baseUp;
 }
 static size_t logs; static uint32_t medium;
@@ -388,7 +390,7 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
   if(rec->serial == last.serial && rec->UNIXtime == last.key){ addRow(rec,rowSize(id),id,disk,false); return; }
   if(last.key && rec->UNIXtime <= last.key && rec->serial > last.serial && (!last.hash || onCard(last.hash,disk,false))) violation(id==0?"KEY_ORDER_CUR":id==1?"KEY_ORDER_HIS":"KEY_ORDER_INT","%s acknowledged key %+ld serial %d after key %+ld serial %d",logName[id],long(rec->UNIXtime)-long(epoch),rec->serial,long(last.key)-long(epoch),last.serial);
   last = {rec->serial,rec->UNIXtime,hash(rec,rowSize(id))};
-  addRow(rec,rowSize(id),id,disk,false);
+  { Row* r = addRow(rec,rowSize(id),id,disk,false); auto& n = sh->durable[disk]; if(!id && r && r->landed && n.key == rec->UNIXtime && !n.acked){ n.acked = true; sh->sure[disk] = n; } }
   if(id || sh->tableFull) return;
   const double up = sh->powered + hostMillis/1000.0, expect = sh->base + up, d = expect - rec->accum1[0];
   if(d < -7) violation("COUNTED_TWICE","Current serial %d holds %.0f Wh more than was metered",rec->serial,-d);
@@ -402,7 +404,11 @@ static void acknowledged(IotaLog* log, const IotaLogRecord* rec){
     // A card that lied about writes cost the whole log: the totals go on from History.
     for(auto& r : sh->row) if(r.used && r.log == sh->lied && r.disk == disk && r.landed && r.total <= sh->baseTotal && r.total > kept && !gaveUp(r.log,disk,r.serial,r.sector)) kept = r.total;
     if(!disk && sh->hugeAt && !sh->lied){ IotaLogRecord m; for(uint32_t i=0;i<500;++i){ const uint32_t slot = (sh->hugeRows + sh->turn - 1 - i) % year; hugeRow(slot,m); if(!m.UNIXtime || gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) continue; if(m.accum1[0] <= sh->baseTotal) kept = std::max(kept,m.accum1[0]); break; } }
-    const double given = kept < 0 ? 0 : sh->baseTotal - kept;
+    // Only if the newest row itself is one of those.
+    bool gone = false;
+    for(auto& r : sh->row) if(r.used && r.log < 2 && r.disk == disk && r.landed && fabs(r.total - sh->baseTotal) < 0.01 && ((!r.log && sh->lied) || gaveUp(r.log,disk,r.serial,r.sector))) gone = true;
+    if(!disk && sh->hugeAt){ IotaLogRecord m; const uint32_t slot = (sh->hugeRows + sh->turn - 1) % year; hugeRow(slot,m); if(fabs(m.accum1[0] - sh->baseTotal) < 0.01 && gaveUp(0,disk,m.serial,sh->hugeAt + slot/2)) gone = true; }
+    const double given = gone && kept >= 0 ? sh->baseTotal - kept : 0;
     if(d - given > maxLossAllowed) violation("LOST","Current serial %d: %.0f Wh (= s) metered since power-up are missing",rec->serial,d - given);
     else violation("gave_up_energy","%.0f Wh were in rows that nobody could read or that the card dropped",given);
   }
@@ -428,7 +434,7 @@ static void makeFile(const char* path, int id, int disk, const std::vector<IotaL
   const auto at = RawFat{disks[disk]->fd}.sectors(id);
   for(auto& r : rows) if(r.UNIXtime){ const size_t k = (&r - rows.data())*rs/512; addRow(&r,rs,id,disk,true,k < at.size() ? at[k] : 0); if(r.serial > top){ top = r.serial; key = r.UNIXtime; tot = r.accum1[0]; } }
   sh->last[disk][id] = {top,key,0};
-  if(!id) sh->durable[disk] = {top,key,tot};
+  if(!id) sh->sure[disk] = sh->durable[disk] = {top,key,tot,0,true};
 }
 static void build(int disk){
   const double base = disk ? 7e6 : total0;
@@ -440,7 +446,7 @@ static void build(int disk){
     TEST_ASSERT_TRUE(rd->fat.preallocate(f,sh->hugeSec*512u) && rd->fat.sync(f));
     sh->hugeAt = rd->fat.firstSector(f); sh->turn = cfg.cur == 4 ? cfg.turn : 0;
     IotaLogRecord m; hugeRow(sh->turn ? sh->turn-1 : sh->hugeRows-1,m);
-    sh->last[0][0] = {m.serial,m.UNIXtime,0}; sh->durable[0] = {m.serial,m.UNIXtime,m.accum1[0]};
+    sh->last[0][0] = {m.serial,m.UNIXtime,0}; sh->sure[0] = sh->durable[0] = {m.serial,m.UNIXtime,m.accum1[0],0,true};
   } else if(cur){
     const int shape = disk ? 1 : cfg.cur; const uint32_t n = disk ? 900 : cfg.curRows;
     std::vector<IotaLogRecord> rows;
@@ -463,7 +469,7 @@ static void build(int disk){
     TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt/integrations"));
     makeFile("/iotawatt/integrations/Net.log",2,disk,rows,cap ? cap : n + cfg.netPad);
   }
-  if(!cur && his) sh->durable[disk] = {-1,sh->last[disk][1].key,base + (double(sh->last[disk][1].key) - epoch)};
+  if(!cur && his) sh->sure[disk] = sh->durable[disk] = {-1,sh->last[disk][1].key,base + (double(sh->last[disk][1].key) - epoch),0,true};
 }
 
 static void draw(uint32_t seed){

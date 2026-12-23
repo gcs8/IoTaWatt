@@ -1,5 +1,4 @@
 Run: --family dead --shapes 6
-Run: --family dead --shapes 5
 Neon 6 fixed: the ring wraps at its size also when the last sector was stepped past, and slot 0 is never restored after a step.
 --- a/Firmware/IotaWatt/IotaLog.cpp
 +++ b/Firmware/IotaWatt/IotaLog.cpp
