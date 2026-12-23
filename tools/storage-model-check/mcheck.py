@@ -39,6 +39,9 @@ def libraries(shim):
 
 def fetch(repo, commit, into):
     """Firmware/ and SD/ of a commit; a full SHA that is missing locally comes from origin."""
+    top = run('git', '-C', repo, 'rev-parse', '--show-toplevel', stdout=subprocess.PIPE)
+    if top.returncode: die(f'{commit} is no folder with Firmware/, and {repo} is no git checkout: use --repo')
+    repo = top.stdout.decode().strip()
     if run('git', '-C', repo, 'cat-file', '-e', commit + '^{commit}').returncode:
         r = run('git', '-C', repo, 'fetch', '-q', '--depth=1', '--no-tags', 'origin', commit)
         if r.returncode: die(f'{commit}: neither a folder with Firmware/ nor a commit of {repo}: {r.stderr.decode(errors="replace")}')
