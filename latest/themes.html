@@ -211,8 +211,9 @@ Request <code class="docutils literal notranslate"><span class="pre">/status?sta
 <code class="docutils literal notranslate"><span class="pre">wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">datalogs</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">passwords</span></code>, <code class="docutils literal notranslate"><span class="pre">integrations</span></code> and
 <code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Mask network identifiers. Refresh uploaders only while
 visible and at most once every 30 seconds. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
-<li><p>Keep history queries to 300 rows and eight columns. Serialize requests
-per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
+<li><p>Keep history queries to 300 rows and eight columns. Rows cost the meter
+time, not the length of the period: use a coarser <code class="docutils literal notranslate"><span class="pre">group</span></code> for a longer
+one, and <code class="docutils literal notranslate"><span class="pre">group=all</span></code> for a total. Serialize requests per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
 back off on other failures. Never retry an uncertain write automatically.</p></li>
 <li><p>Send <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> on same-origin requests. Theme HTML uses
 <code class="docutils literal notranslate"><span class="pre">connect-src</span> <span class="pre">'self'</span></code>. Planned cross-origin peer fetches (F6/F7) need
@@ -240,7 +241,9 @@ On a configured unit, read the whole tree and its hash. Preserve unknown keys,
 including keys inside arrays, output scripts and other themes’ settings.
 Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in <code class="docutils literal notranslate"><span class="pre">ui</span></code>. Limit
-<code class="docutils literal notranslate"><span class="pre">ui.t.&lt;id&gt;</span></code> to 256 bytes and <code class="docutils literal notranslate"><span class="pre">ui</span></code> to 2 KiB. Store browser preferences
+<code class="docutils literal notranslate"><span class="pre">ui.t.&lt;id&gt;</span></code> to 256 bytes and <code class="docutils literal notranslate"><span class="pre">ui</span></code> to 2 KiB. <code class="docutils literal notranslate"><span class="pre">ui.tariff</span></code> holds a flat
+price: <code class="docutils literal notranslate"><span class="pre">rate</span></code> and optionally <code class="docutils literal notranslate"><span class="pre">export</span></code>, both numbers per kWh, and
+<code class="docutils literal notranslate"><span class="pre">currency</span></code>, a code such as <code class="docutils literal notranslate"><span class="pre">USD</span></code>. Show no cost without a rate. Store browser preferences
 under <code class="docutils literal notranslate"><span class="pre">sf.&lt;id&gt;.</span></code>. Do not put credentials there.</p>
 <p>Download a backup first. Re-read before saving. Post one multipart file
 named <code class="docutils literal notranslate"><span class="pre">/config+1.txt</span></code> to <code class="docutils literal notranslate"><span class="pre">/edit</span></code> with the original hash header. A 409
