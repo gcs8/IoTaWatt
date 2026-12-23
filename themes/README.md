@@ -20,7 +20,8 @@ tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
 
 [Board](board/README.md) is a preview with graphs and setup, and the planned default.
-Instrument, Loadcenter, Home and Classic will also be SD themes. Classic is
+[Instrument](instrument/README.md) is a read-only preview, built around a
+channel table. Loadcenter, Home and Classic will also be SD themes. Classic is
 optional. [Recovery](../recovery) and the optional client module live in flash.
 A small read-only `Basic` view will too.
 

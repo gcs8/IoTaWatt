@@ -1,0 +1,70 @@
+{
+  "api": {
+    "max": 1,
+    "min": 0
+  },
+  "author": "IoTaWatt contributors",
+  "complete": false,
+  "description": "An instrument panel: a warning bar, a sortable channel table and phase balance.",
+  "entry": "index.htm",
+  "features": [
+    "dashboard",
+    "status"
+  ],
+  "files": [
+    {
+      "gz": true,
+      "path": "app.js",
+      "sha256": "15d3e2065ddbe73c41cc083c6ffec1814421300e47c6abd098d07617497b8570",
+      "size": 13009
+    },
+    {
+      "gz": true,
+      "path": "chunk-ierb2ldh.js",
+      "sha256": "01bc84f88cbe493e9ef06705b6801573ab3a5bd53114230bc3d9f419a1f425d7",
+      "size": 3128
+    },
+    {
+      "gz": true,
+      "path": "index.htm",
+      "sha256": "8adad1c6ff848e975625d4bc6f78ba819103bd13902d7ed5955bf81f8629ce24",
+      "size": 1012
+    },
+    {
+      "gz": true,
+      "path": "style.css",
+      "sha256": "38b5739f69c01c8117df510a8e1b5e781f46584fef1a5acc11ab67baacad4aa3",
+      "size": 3563
+    },
+    {
+      "gz": true,
+      "path": "trends-imladwvz.js",
+      "sha256": "1aac31da0459e899796c30a6f91d259e043b0040e7d44e369bab75760b680496",
+      "size": 11099
+    }
+  ],
+  "id": "instrument",
+  "licence": "GPL-3.0-or-later",
+  "min_browsers": "es2020",
+  "name": "Instrument",
+  "optional_caps": [
+    "live",
+    "meta",
+    "phases"
+  ],
+  "requires_caps": [],
+  "routes": [
+    "#/",
+    "#/status",
+    "#/graphs",
+    "#/setup",
+    "#/tools"
+  ],
+  "schema": 1,
+  "screenshots": [],
+  "size": {
+    "gz": 31811,
+    "raw": 73225
+  },
+  "version": "0.1.0"
+}

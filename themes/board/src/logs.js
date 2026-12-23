@@ -20,7 +20,7 @@ export function follow({clock, version, inputs, selected, update}) {
   const read = {[WIDE]: 0, [FINE]: 0}; // when the log was last read, by the meter's clock
   const averages = {[WIDE]: new Map(), [FINE]: new Map()}; // step -> "ch cell" -> {sum, count, from, to} of live readings
   const today = new Map();
-  let month = null, dayStart, monthStart, running = false, timer, abort, delay = 0, retry = 0, refused = false, note = "Reading the meter's logs…", close = false;
+  let month = null, dayStart, monthStart, running = false, timer, abort, delay = 0, retry = 0, asked = false, refused = false, note = "Reading the meter's logs…", close = false;
 
   function window(step) {
     const end = clock(), cells = step === WIDE ? HOURS * 3600 / WIDE : NEAR / FINE;
@@ -46,6 +46,7 @@ export function follow({clock, version, inputs, selected, update}) {
       return {...cell, v};
     }) : [];
   }
+  const waiting = () => retry > Date.now();
   // Totals belong to the day and month in which they began on the meter's
   // clock. After midnight they are yesterday's, so drop them and read again.
   function turn() {
@@ -67,7 +68,7 @@ export function follow({clock, version, inputs, selected, update}) {
       monthStart = undefined;
       next.month = soon(next.month - due.month);
     }
-    if (moved && abort && !running && !delay && !refused) {
+    if (moved && abort && !running && !waiting() && !refused) {
       clearTimeout(timer);
       timer = setTimeout(run, Math.max(6000, next.day - Date.now()));
     }
@@ -84,20 +85,21 @@ export function follow({clock, version, inputs, selected, update}) {
   async function fill(step, ids, signal) {
     const [begin, end] = window(step);
     const at = clock();
-    await history.load({ids: [...new Set(ids)], step, begin, end, signal, progress: publish});
+    await history.load({ids: [...new Set(ids)], step, begin, end, signal, progress: left => { asked ||= left > 0; publish(); }});
     read[step] = at;
   }
 
   const tasks = {
     async day(signal) {
       const result = await history.totals(circuits.map(i => i.id), 'd', 's', signal);
-      if (circuits.length) dayStart = result.local;
+      if (circuits.length) { asked = true; dayStart = result.local; }
       result.values.forEach((wh, i) => today.set(circuits[i].ch, wh === null ? null : wh / 1000));
     },
     trend: signal => fill(WIDE, power.values(), signal),
     async month(signal) {
       if (!wanted.length || !wanted.every(Boolean)) return;
       const {local, values} = await history.totals(wanted, 'M', 's', signal);
+      asked = true;
       monthStart = local;
       month = values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) / 1000 : null;
     },
@@ -114,11 +116,12 @@ export function follow({clock, version, inputs, selected, update}) {
     try {
       for (const task of Object.keys(tasks)) {
         if (next[task] > Date.now()) continue;
+        asked = false;
         await tasks[task](signal);
         if (signal.aborted) return;
         next[task] = Date.now() + due[task];
-        delay = retry = 0;
-        note = '';
+        // Only an answer ends a backoff. Some tasks have nothing to ask.
+        if (asked) { delay = retry = 0; note = ''; }
         publish();
       }
     } catch (error) {
@@ -141,7 +144,7 @@ export function follow({clock, version, inputs, selected, update}) {
       publish();
     }
     running = false;
-    timer = setTimeout(run, delay || Math.max(1000, Math.min(...Object.values(next)) - Date.now()));
+    timer = setTimeout(run, Math.max(1000, retry - Date.now(), Math.min(...Object.values(next)) - Date.now()));
   }
   function pause() {
     clearTimeout(timer);
@@ -190,7 +193,7 @@ export function follow({clock, version, inputs, selected, update}) {
       close = on;
       publish();
       // A backoff applies to every kind of read.
-      if (on && !delay && !refused && abort) { pause(); next.close = 0; run(); }
+      if (on && !waiting() && !refused && abort) { pause(); next.close = 0; run(); }
     },
     size: () => history.size() + averages[WIDE].size + averages[FINE].size,
     close() { pause(); history.close(); }

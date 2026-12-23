@@ -92,8 +92,10 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
         }).catch(() => failures.push('invalid query response')));
       }
     });
-    if (manifest.id === 'board') {
-      await page.addInitScript(scheme => localStorage.setItem('sf.board.appearance', scheme), colorScheme);
+    // These start dark whatever the browser prefers.
+    const own = ['board', 'instrument'].includes(manifest.id);
+    if (own) {
+      await page.addInitScript(([id, scheme]) => localStorage.setItem(`sf.${id}.appearance`, scheme), [manifest.id, colorScheme]);
     }
     await page.addInitScript(() => {
       window.sf = {ready() { window.readyAt ??= performance.now(); }};
@@ -109,7 +111,7 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
     assert.ok(state.ready <= 5000, 'late sf.ready()');
     assert.ok(!state.overflow, 'horizontal overflow');
     assert.ok(await page.locator('a[href="/recovery"]').first().isVisible(), 'missing recovery link');
-    if (manifest.id === 'board') {
+    if (own) {
       assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
     }
     if (manifest.id === 'template') {
