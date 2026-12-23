@@ -14,7 +14,7 @@ EVENTS = 'cut,reset,clock,swap,pull,readonly,8MHz,nomem,readonce,refuseonce,lost
 
 def classes(tree):
     with tempfile.NamedTemporaryFile('r') as log:
-        r = subprocess.run([sys.executable, H / 'mcheck.py', tree, '--seeds', o.seeds, '--events', EVENTS, '--no-shrink', '--log', log.name, *rest], stdout=subprocess.PIPE, text=True)
+        r = subprocess.run([sys.executable, H / 'mcheck.py', tree, '--seeds', o.seeds, '--events', EVENTS, '--no-shrink', '--plain', '--log', log.name, *rest], stdout=subprocess.PIPE, text=True)
         if r.returncode not in (0, 1): sys.exit(2)
         found = collections.defaultdict(set)
         for seed, name in re.findall(r'^FAIL seed=(\d+) ([A-Z]\S*):', log.read(), re.M): found[name].add(int(seed))

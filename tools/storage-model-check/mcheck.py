@@ -105,7 +105,7 @@ def main():
     a.add_argument('--wait', default='600,2100,64', help='seconds, seconds, rows: a row may be given up when nobody could read it that long; the first limit needs a tail of at most that many unreadable rows')
     a.add_argument('--allow', default='', help='classes that are reported but do not fail, e.g. HALFMADE_DIR')
     a.add_argument('--plain', action='store_true', help='without address and undefined-behaviour checks: faster'); a.add_argument('--log', type=Path, help='write one line per seed here')
-    a.add_argument('--no-shrink', action='store_true'); a.add_argument('--replay', type=int); a.add_argument('--mask', default=''); a.add_argument('-v', action='count', default=0)
+    a.add_argument('--no-shrink', action='store_true'); a.add_argument('--shrink', default='', help='only shrink these, e.g. LOST:51,OVERWRITE:58'); a.add_argument('--replay', type=int); a.add_argument('--mask', default=''); a.add_argument('-v', action='count', default=0)
     o = a.parse_args(); jobs = o.jobs or min(3, len(os.sched_getaffinity(0)))
     env = dict(ENV, TMPDIR=str(W / 'tmp'), MC_MAXLOSS=o.max_loss, MC_MAXSTOP=o.max_stop, MC_WAIT=o.wait)
     if o.ordinary: o.events = ORDINARY
@@ -118,6 +118,14 @@ def main():
     if o.replay is not None:
         if o.v: env['VV'] = '1'
         return subprocess.run([exe, '-r', str(o.replay)], env=env).returncode
+    def shrink(k, seeds, e):    # the shortest
+        r = [subprocess.run([exe, '-s', str(s), k], stdout=subprocess.PIPE, text=True, errors='replace', env=e).stdout for s in seeds]
+        return min((x for x in r if x.startswith('MIN')), key=lambda x: x.count('\n'), default=f'MIN {k}: not reproduced\n')
+    if o.shrink:
+        want = collections.defaultdict(list)
+        for x in o.shrink.split(','): want[x.split(':')[0]].append(x.split(':')[1])
+        with ThreadPoolExecutor(jobs) as p: print('Minimal sequences:\n' + '\n'.join(p.map(lambda k: shrink(k, want[k], env), want)))
+        print('RESULT: only shrunk'); return 0
     lo, _, hi = o.seeds.partition('-'); seeds = list(range(int(lo), int(hi or lo) + 1)); bad = 0
     log = o.log.open('w') if o.log else None
     for shape in shapes:
@@ -132,10 +140,7 @@ def main():
         for k in sorted(set(base) - set(found)): print(f'     {k:20}     0 seeds, {len(base[k])} on {o.compare}')
         sys.stdout.flush()
         if fails and not o.no_shrink:
-            def shrink(k):          # the shorter of the first two seeds
-                r = [subprocess.run([exe, '-s', str(s), k], stdout=subprocess.PIPE, text=True, errors='replace', env=e).stdout for s, _ in found[k][:2]]
-                return min((x for x in r if x.startswith('MIN')), key=lambda x: x.count('\n'), default=f'MIN {k}: not reproduced\n')
-            with ThreadPoolExecutor(jobs) as p: print('\nMinimal sequences:\n' + '\n'.join(p.map(shrink, fails)))
+            with ThreadPoolExecutor(jobs) as p: print('\nMinimal sequences:\n' + '\n'.join(p.map(lambda k: shrink(k, [s for s, _ in found[k][:2]], e), fails)))
         bad |= bool(fails)
     print('RESULT: ' + ('FAIL' if bad else 'PASS')); return int(bad)
 sys.exit(main())

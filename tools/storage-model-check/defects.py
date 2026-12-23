@@ -12,7 +12,7 @@ o, rest = a.parse_known_args()
 
 def failures(tree):
     with tempfile.NamedTemporaryFile('r') as log:
-        r = subprocess.run([sys.executable, H / 'mcheck.py', tree, '--seeds', o.seeds, '--no-shrink', '--log', log.name, *rest], stdout=subprocess.PIPE, text=True)
+        r = subprocess.run([sys.executable, H / 'mcheck.py', tree, '--seeds', o.seeds, '--no-shrink', '--plain', '--log', log.name, *rest], stdout=subprocess.PIPE, text=True)
         if r.returncode not in (0, 1): sys.exit(2)
         found = collections.defaultdict(set)
         for seed, name in re.findall(r'^FAIL seed=(\d+) ([A-Z]\S*):', log.read(), re.M): found[int(seed)].add(name)
