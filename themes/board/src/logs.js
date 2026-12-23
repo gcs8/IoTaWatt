@@ -108,9 +108,13 @@ export function follow({clock, version, inputs, selected, update}) {
     abort = undefined;
   }
   return {
-    // Only the visible dashboard reads logs. Leaving it cancels the request.
+    // Only the visible dashboard reads logs. Leaving it cancels the request
+    // and hands the rows to Graphs, which uses the same five minute cells.
     active(on) {
-      if (!on) pause();
+      if (!on) {
+        pause();
+        history.save();
+      }
       else if (!abort && circuits.length) run();
     },
     live(rows) {

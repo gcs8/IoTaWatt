@@ -82,7 +82,7 @@ function point({arrow, direction = 0, ch}) {
   arrow.setAttribute('transform', `${arrow.dataset.at || ''} rotate(${right ? 0 : 180})`);
 }
 
-const hint = 'Hover or focus a pad for its details. Select it to open its graph.';
+const hint = 'Hover or focus a pad for its details. Select it to open its graph. Arrows show which way power flows. A thicker trace carries more.';
 function inspect(ch) {
   inspected = ch;
   highlight(ch === undefined ? [] : [ch]);
@@ -245,7 +245,7 @@ export function showLogs(next) {
   }
   const day = next?.day ?? null, month = next?.month ?? null;
   $('#energy .tiles').replaceChildren(tile('Today', fmt(day, 'kWh', 2), paid(day)), tile('This month', fmt(month, 'kWh', month >= 1000 ? 0 : 1), paid(month)));
-  $('#energy p').textContent = [model.scope, note || 'Net, from the meter\'s logs', !note && price && `${price.money(price.rate)} per kWh`].filter(Boolean).join(' · ');
+  $('#energy p').textContent = [model.scope, note || 'Net, from the meter\'s logs', !note && price && `${price.text} per kWh`].filter(Boolean).join(' · ');
   if (ledger) ledger.textContent = fmt(day, 'kWh', 2);
 
   if (!next) return;

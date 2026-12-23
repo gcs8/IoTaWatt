@@ -1,0 +1,20 @@
+/* What plot.js draws. A theme sets the height of .plot, its font size and
+   these colours: --ink, --muted, --line, --panel and --mono (a font list). */
+.plot {position:relative;font-size:.75rem;touch-action:pan-y;cursor:crosshair;border-radius:3px}
+.plot svg {display:block;width:100%;height:100%;overflow:visible}
+.plot .grid line {stroke:var(--line);stroke-width:1;opacity:.55}
+.plot .grid .zero {stroke:var(--muted);opacity:.9}
+.plot .grid .day {opacity:1;stroke-dasharray:3 3}
+.plot text {fill:var(--muted);font:1em var(--mono)}
+.plot text.day {fill:var(--ink)}
+.plot .line {fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.plot .flat {opacity:.55}
+.plot .hover line {stroke:var(--ink);stroke-dasharray:2 3}
+.plot .hover circle {stroke:var(--panel);stroke-width:1.5}
+.plot .range {fill:var(--ink);opacity:.15}
+.tip {position:absolute;top:0;left:0;max-width:min(100%,21.25rem);visibility:hidden;pointer-events:none;background:var(--panel);border:1px solid var(--muted);border-radius:3px;padding:.4375rem .625rem;font-size:.75rem;box-shadow:0 .25rem .875rem #0005;z-index:3}
+.tip.on {visibility:visible}
+.tip b,.tip span {display:block}
+.tip span {display:flex;gap:.5rem;align-items:baseline}
+.tip i {width:.5rem;height:.5rem;flex:none}
+.tip strong {margin-left:auto;padding-left:.625rem;white-space:nowrap}

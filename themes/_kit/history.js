@@ -26,7 +26,7 @@ const date = day => { const d = new Date(day * DAY * 1000); return `${d.getUTCFu
 
 // Split what is missing into requests. `missing` maps a column to the indexes
 // it still needs. Columns that need the same rows share a request. The last
-// entry holds the newest rows.
+// entry holds the newest rows of the first columns.
 export function plan(missing, rows = LIMITS.rows, columns = LIMITS.columns - 2) {
   const groups = new Map();
   for (const [id, indexes] of missing) {
@@ -42,7 +42,7 @@ export function plan(missing, rows = LIMITS.rows, columns = LIMITS.columns - 2) 
   return [...groups.values()].sort((a, b) => a.from - b.from || a.count - b.count)
     .flatMap(({from, count, ids}) => {
       const parts = [];
-      for (let i = 0; i < ids.length; i += columns) parts.push({from, count, ids: ids.slice(i, i + columns)});
+      for (let i = 0; i < ids.length; i += columns) parts.unshift({from, count, ids: ids.slice(i, i + columns)});
       return parts;
     });
 }
@@ -228,5 +228,5 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
   }
   addEventListener('pagehide', save);
 
-  return {clock, offset, view, load, totals, patience, close() { save(); removeEventListener('pagehide', save); }};
+  return {clock, offset, view, load, totals, patience, save, close() { save(); removeEventListener('pagehide', save); }};
 }

@@ -3,6 +3,7 @@ import {readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
 import {$, el, link, list, draw, showLogs} from './board.js';
 import {follow} from './logs.js';
+import plotStyle from '../../_kit/plot.css';
 import {views} from './views.js';
 
 function toggle(group, value, apply) {
@@ -14,6 +15,7 @@ function toggle(group, value, apply) {
   for (const button of buttons) button.onclick = () => choose(button);
   choose([...buttons].find(button => button.value === value) || buttons[0]);
 }
+document.head.append(el('style', plotStyle));
 let mode;
 try { mode = localStorage.getItem('sf.board.appearance'); } catch {}
 const system = matchMedia('(prefers-color-scheme: light)');
@@ -131,6 +133,7 @@ function unmount() {
 // Mount once per page. The view follows changes below its own #/name itself.
 async function show(name) {
   if (mounted?.name === name) return;
+  const moved = ready;
   unmount();
   const view = mounted = {name};
   stage.hidden = false;
@@ -141,6 +144,7 @@ async function show(name) {
     stage.replaceChildren();
     view.cleanup = mount(stage, {device, admin: device.admin, navigate: hash => { location.hash = hash; },
       reader: async () => Date.now() - last < 5000 ? frame : stamp(await read())});
+    if (moved) stage.focus({preventScroll: true});
   } catch {
     if (mounted !== view) return;
     // Also reached after an update replaced the file this page refers to.
@@ -170,10 +174,9 @@ function route() {
       el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
     return;
   }
-  const titles = {graphs: 'Graphs', tools: 'Tools and logs', setup: 'Setup'};
-  const input = path === 'graphs' && model?.inputs.find(i => String(i.ch) === location.hash.split('/')[2]);
+  const titles = {tools: 'Tools and logs', setup: 'Setup'};
   const title = Object.prototype.hasOwnProperty.call(titles, path) ? titles[path] : 'Page unavailable';
-  page.replaceChildren(el('h2', title, input ? ' · ' + input.name : ''),
+  page.replaceChildren(el('h2', title),
     el('p', 'This Board preview is read-only. ', title, ' is not included yet.'),
     link('Open the built-in UI', '/?ui=classic'), ' · ', link('Return to Board', '#/'));
 }

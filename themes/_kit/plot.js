@@ -22,7 +22,8 @@ const digits = {W: 0, VA: 0, VAR: 0, A: 1, V: 1, Hz: 2, PF: 2};
 
 export function reading(value, unit) {
   const name = symbol(unit);
-  return fmt(value, name === 'PF' ? '' : name, digits[name] ?? 1);
+  const fine = !digits[name] && value && Math.abs(value) < 10 ? 1 : 0;
+  return fmt(value, name === 'PF' ? '' : name, fine || (digits[name] ?? 1));
 }
 
 export function ticks(low, high, count) {
@@ -33,9 +34,19 @@ export function ticks(low, high, count) {
   return Array.from({length: to - from + 1}, (_, i) => Number(((from + i) * step).toPrecision(12)));
 }
 
+// The same number of steps as the other axis, so that both share the grid.
+function matched(low, high, steps) {
+  for (let power = 10 ** Math.floor(Math.log10((high - low) / steps)); ; power *= 10) {
+    for (const n of [1, 2, 2.5, 5]) {
+      const size = n * power, from = Math.floor(low / size + 1e-9);
+      if ((from + steps) * size >= high - size * 1e-9) return Array.from({length: steps + 1}, (_, i) => Number(((from + i) * size).toPrecision(12)));
+    }
+  }
+}
+
 // Round limits around the values. Voltage and frequency float around their
 // nominal value, so callers must say where such an axis begins.
-export function scale(values, unit, count = 4) {
+export function scale(values, unit, count = 4, steps = 0) {
   const name = symbol(unit);
   const known = values.filter(Number.isFinite);
   let low = known.length ? Math.min(...known) : 0, high = known.length ? Math.max(...known) : 0;
@@ -51,7 +62,7 @@ export function scale(values, unit, count = 4) {
       if (high > 0 || !low) high = low + minimum; else low = high - minimum;
     }
   }
-  const marks = ticks(low, high, count);
+  const marks = steps ? matched(low, high, steps) : ticks(low, high, count);
   const kilo = ['W', 'VA', 'VAR'].includes(name) && Math.max(Math.abs(marks[0]), marks[marks.length - 1]) >= 2000;
   const step = (marks[1] - marks[0]) / (kilo ? 1000 : 1);
   const places = Math.min(3, [0, 1, 2, 3].find(d => Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-6) ?? 3);
@@ -194,7 +205,7 @@ export function chart(host) {
     const axes = {};
     for (const side of ['L', 'R']) {
       const own = series.filter(s => (s.side || 'L') === side);
-      if (own.length) axes[side] = {...scale(own.flatMap(s => s.points.map(p => p.v)), own[0].unit, Math.max(2, Math.min(8, (bottom - top) / (size * 3.6)))), own};
+      if (own.length) axes[side] = {...scale(own.flatMap(s => s.points.map(p => p.v)), own[0].unit, Math.max(2, Math.min(8, (bottom - top) / (size * 3.6))), (axes.L?.marks.length || 1) - 1), own};
     }
     const room = axis => axis ? Math.max(...axis.marks.map(m => axis.label(m).length)) * size * 0.62 + size : size * 0.6;
     const left = room(axes.L), right = width - room(axes.R);
@@ -266,6 +277,13 @@ export function chart(host) {
       row.append(swatch, frame.series.length > 1 || s.name ? s.name + ' ' : '', value);
       return row;
     });
+    const pile = data.stack ? frame.series.filter(s => s.pile).map(s => s.points[cursor]) : [];
+    if (pile.length > 1 && pile.every(p => Number.isFinite(p.v))) {
+      const sum = document.createElement('span'), value = document.createElement('strong');
+      value.textContent = reading(pile.reduce((total, p) => total + p.raw, 0), frame.series.find(s => s.pile).unit);
+      sum.append('Total ', value);
+      rows.push(sum);
+    }
     if (move) tip.replaceChildren(title, ...rows);
     tip.classList.add('on');
     const wide = tip.offsetWidth;

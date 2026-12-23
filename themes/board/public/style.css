@@ -73,7 +73,7 @@ header {min-height:4.25rem;padding:.625rem 0}
 #legend span:before {content:'■';margin-right:.3125rem;color:var(--tone)}
 #flow:before {content:'→ '}
 #probe {background:var(--inset);border-block:1px solid var(--line);padding:.4375rem .9375rem}
-#probe b {font-weight:400}
+#probe b {display:block;font-weight:400;min-height:3em}
 #span {position:absolute;top:.625rem;left:12rem;right:12rem;text-align:center}
 [data-tone=A] {--tone:var(--a)}
 [data-tone=B] {--tone:var(--b)}
@@ -159,7 +159,8 @@ caption,th,td {padding:.5625rem;border-top:1px solid var(--line)}
 th:nth-child(2) {text-align:left}
 th a {color:inherit}
 #summaries {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.1fr);grid-template-rows:auto 1fr;gap:.875rem}
-#trend {grid-column:2;grid-row:1 / 3}
+#trend {grid-column:2;grid-row:1 / 3;display:flex;flex-direction:column}
+#trend .plot {flex:1 0 auto;height:13.125rem;margin-top:.625rem}
 #phases[hidden]+#energy {grid-row:1 / 3}
 #phases[hidden]+#energy .tiles {flex-direction:column}
 #summaries .panel {margin:0}
@@ -174,28 +175,11 @@ th a {color:inherit}
 .tiles {display:flex;flex-wrap:wrap;gap:.5625rem;margin-top:.625rem}
 .tiles div {flex:1 1 7.375rem;background:var(--inset);border:1px solid var(--line);border-radius:3px;padding:.5rem .6875rem}
 .tiles span {display:block;font-size:.75rem;color:var(--muted)}
+.tiles small {white-space:nowrap}
 .tiles strong {font-size:1.125rem;letter-spacing:-.03em;margin-right:.5rem;white-space:nowrap}
 #trend .tiles div {display:flex;flex-wrap:wrap;align-items:baseline;gap:0 .5rem;padding:.3125rem .6875rem}
 #trend .tiles strong {font-size:.9375rem;margin:0}
 #trend .none {display:grid;place-items:center;height:11.875rem;margin-top:.625rem;background:var(--inset);color:var(--muted);text-align:center}
-.plot {position:relative;height:13.125rem;margin-top:.625rem;font-size:.75rem;touch-action:pan-y;cursor:crosshair;border-radius:3px}
-.plot svg {display:block;width:100%;height:100%;overflow:visible}
-.plot .grid line {stroke:var(--line);stroke-width:1;opacity:.55}
-.plot .grid .zero {stroke:var(--muted);opacity:.9}
-.plot .grid .day {opacity:1;stroke-dasharray:3 3}
-.plot text {fill:var(--muted);font:1em var(--mono)}
-.plot text.day {fill:var(--ink)}
-.plot .line {fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
-.plot .flat {opacity:.55}
-.plot .hover line {stroke:var(--ink);stroke-dasharray:2 3}
-.plot .hover circle {stroke:var(--panel);stroke-width:1.5}
-.plot .range {fill:var(--b);opacity:.22}
-.tip {position:absolute;top:0;left:0;max-width:min(100%,21.25rem);visibility:hidden;pointer-events:none;background:var(--panel);border:1px solid var(--muted);border-radius:3px;padding:.4375rem .625rem;font-size:.75rem;box-shadow:0 .25rem .875rem #0005;z-index:3}
-.tip.on {visibility:visible}
-.tip b,.tip span {display:block}
-.tip span {display:flex;gap:.5rem;align-items:baseline}
-.tip i {width:.5rem;height:.5rem;flex:none}
-.tip strong {margin-left:auto;padding-left:.625rem;white-space:nowrap}
 #uploads p,#energy p,#bank>p {font-size:.75rem;color:var(--muted)}
 #uploads p {margin:.625rem 0 .9375rem}
 #energy p {margin-top:.375rem}
@@ -213,8 +197,9 @@ footer a:first-child {margin-left:auto}
   .pad {padding:.5625rem .9375rem;font-size:.875rem}
   .pad .head strong {font-size:1.1875rem}
   .pad span,.strip,#probe,#span {font-size:.8125rem}
+  #probe b {min-height:0}
   .pad .spark {height:2.3125rem}
-  .plot {height:15.625rem}
+  #trend .plot {height:15.625rem}
 }
 /* A very wide screen shows everything at once: the board, and beside it what
    a smaller one puts below. */
@@ -228,7 +213,7 @@ footer a:first-child {margin-left:auto}
   #summaries {grid-template:none / minmax(0,1fr)}
   #trend {order:-1}
   #trend,#phases[hidden]+#energy {grid-area:auto}
-  .plot {height:clamp(18.75rem,17vw,38.75rem)}
+  #trend .plot {height:clamp(18.75rem,17vw,38.75rem)}
 }
 @media (min-width:3000px) {
   html {font-size:137.5%}

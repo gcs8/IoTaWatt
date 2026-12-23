@@ -75,8 +75,9 @@ class History:
             row = routes.get(path, [{}])[0]
             return row['body'] if row.get('status') == 200 else {}
         series = body('/query?show=series').get('series', [])
-        live = body('/api/v1/live?meta=1') or {'in': [], 'out': [], 'meta': {'in': []}}
-        scripts = {o['name']: o['script'] for o in (body('/config.txt') or {}).get('outputs', [])}
+        config = body('/config.txt') or {}
+        live = body('/api/v1/live?meta=1') or self.legacy(body('/status?inputs&outputs').get('inputs', []), config)
+        scripts = {o['name']: o['script'] for o in config.get('outputs', [])}
         self.captured = body('/status?stats').get('stats', {}).get('currenttime', 0)
         self.first = min((log['firstkey'] for log in body('/status?datalogs').get('datalogs', [])), default=0)
         self.names = {}
@@ -99,6 +100,18 @@ class History:
             main['rest'] = rest if main['loads'] else main['value']
         self.watts = lru_cache(400000)(self.watts)
         self.mean = lru_cache(400000)(self.mean)
+
+    @staticmethod
+    def legacy(rows, config):
+        """Older firmware has no live route. Status and the config say enough."""
+        live = {'in': [], 'meta': {'in': []}}
+        for row in rows:
+            item = config.get('inputs', [])[row['channel']]
+            watts = float(row.get('Watts', 0))
+            live['in'].append([row['channel'], row.get('Vrms', watts), watts / (row.get('Pf') or 1)])
+            live['meta']['in'].append(dict(t='V' if 'Vrms' in row else 'P', role=item.get('role', 'circuit'),
+                                           ph=item.get('phase_tag', 'AB' if item.get('double') else 'A')))
+        return live
 
     def logged(self, t):
         return t >= self.first and not any(
@@ -180,7 +193,8 @@ class History:
             if self.logged(bucket * BUCKET):
                 total += self.watts(ch, bucket) * length
                 hours += length
-        wobble = 1 + .03 * (chance(ch, start) - .5) if end - start < BUCKET else 1
+        size = .003 if self.inputs[ch]['volts'] else .03
+        wobble = 1 + size * (chance(ch, start) - .5) if end - start < BUCKET else 1
         return (total / hours * wobble, hours) if hours else (0, 0)
 
     def value(self, ch, method, start, end):

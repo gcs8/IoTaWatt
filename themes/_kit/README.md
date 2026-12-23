@@ -45,6 +45,82 @@ only the wiring projection, not the full configuration.
 - `balance` is null without a known service, otherwise it holds per-phase
   `rows`, a `missing` count and optional imbalance and neutral estimates.
 
+## Read history
+
+`history.js` keeps the meter free to sample. It loses samples while it answers
+a query, for about 1.6 ms per row however long the period is (720 rows took
+1.18 s on the bench). A request has at most 144 rows, eight columns and 370 days.
+Requests run one at a time, with a pause of at least 250 ms and at least as
+long as the answer took, so that sampling and Home Assistant get their turn.
+Nothing is sent while the tab is hidden. Slow answers make later requests
+smaller. Do not call `/query` around it.
+
+```js
+const history = createHistory({clock, version: frame.cfg});
+const id = column('Main_Phase_1', 'Watts'); // null if no query can return it
+const step = 300, end = clock(), begin = (Math.floor(end / step) + 1 - 144) * step;
+await history.load({ids: [id], step, begin, end, signal, progress});
+const cells = history.view(id, step, begin, end); // [{t, next, v}]
+const {since, values} = await history.totals([column('Main_Phase_1', 'Wh')], 'd', 's', signal);
+history.close();
+```
+
+- `clock()` returns the meter's time in UTC seconds, for example from `t` in a
+  live frame. All times here are UTC seconds. Add `history.offset(t)` for the
+  wall clock of the meter, which can differ from the browser's.
+- `version` separates caches. Use `cfg`, because an output can change its
+  formula and keep its name.
+- `load` fills the cache and asks only for cells it lacks. It repeats the cell
+  in progress after `history.patience(step)` seconds. `progress(n)` runs before
+  each request with the number still to go, so a page can draw what it has.
+  Aborting `signal` closes the connection and rejects with `kind: 'cancelled'`.
+  A refusal rejects with `kind: 'busy'` and `retryAfter`. Wait at least that
+  long and keep the cells: the next `load` continues.
+- `view` never asks the meter. In a cell `v` is a number, `null` if the meter
+  recorded nothing, or `undefined` if it has not been read. Never draw a line
+  across either. Use a `step` from `STEPS`, or `stepFor(seconds)`, which gives
+  at most 366 cells. Steps of a day or more follow the meter's calendar.
+- `totals` takes one row for up to six columns, for any period. `begin` can be
+  `'d'` or `'M'` for the current day or month. Values are net Wh or `null`.
+- Finished cells stay in `sessionStorage` for the tab. `save()` hands them to
+  another page of the theme, `close()` also removes the listener.
+- `every(step)` is the text for a step, such as `5 min`. `plan` and `LIMITS`
+  are there for tests.
+
+`energy.js` has `tariff(setting)` for `ui.tariff` and `cost(kwh, price)`. Both
+return null rather than guess. `price.money(amount)` formats an amount and
+`price.text` is the rate.
+
+## Draw a chart
+
+`plot.js` draws time charts as SVG, with axes, gridlines and a readout for the
+pointer, touch and the arrow keys. Ship `plot.css` too, for example with
+`import css from '../../_kit/plot.css'`, which gives its text. It contains no
+theme colours. It reads `--ink`, `--muted`, `--line`, `--panel` and `--mono`.
+Set the height and font size of the element yourself.
+
+```js
+const plot = chart(element);
+plot.draw({begin, end, step, offset: history.offset, label: 'Mains, last 12 hours',
+  series: [{name: 'Main_Phase_1', unit: 'W', color: 'var(--a)', points: cells}]});
+plot.close();
+```
+
+- A series can have `side: 'R'` for the right axis and `dash`, an SVG dash
+  pattern. An axis takes the unit of its first series, so do not mix units.
+- `stack: true` piles up the series that have `pile: true`. A stack has a gap
+  wherever one of its parts does.
+- With `zoom(begin, end)` a mouse can select a period by dragging.
+- Power axes include zero. Voltage and frequency axes do not, but cover at
+  least 10 V or 0.5 Hz, so that noise looks like noise. Say so near the chart.
+- `label` is the accessible name. State the period, the lowest and the highest
+  value in it. `summary(points)` returns `{min, max, mean, last, peak}`, where
+  `peak` is the time of the highest cell.
+- `reading(value, unit)`, `moment(wall, step)` and `period(begin, end)` format
+  values and wall-clock times. `paths(points, x, y, floor)` returns the `line`
+  and `area` for a small graph of your own, with gaps, and `svg(tag, attrs)`
+  creates elements.
+
 `format.js` handles units, signs, low-power PF suppression and missing values.
 `phases.js` matches the starter's canonical tags, labels, reference inference
 and suggestions. Numeric calibration is separate from `phase_tag`.

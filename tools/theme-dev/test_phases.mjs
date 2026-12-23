@@ -17,6 +17,20 @@ test('legacy grid roles need matching series names before the CT sum is classifi
   assert.equal(resolved.total, 6261);
 });
 
+test('one unmatched role is enough to give up on a service total (#135)', () => {
+  const config = wiring({device: {service: 'split'}, inputs: [{name: 'Volts', type: 'VT', role: 'grid'},
+    {name: 'Main A', role: 'grid'}, {name: 'Main B', role: 'grid'}, {name: 'Branch', role: 'circuit'}]});
+  const read = names => readings({legacy: true, in: [[0, 120], [1, 3250], [2, 3011], [3, 3382]],
+    meta: {in: names.map((n, ch) => ({ch, n, t: ch ? 'P' : 'V'})), out: []}}, config);
+  for (const names of [['Volts', 'Main A', 'Input 2', 'Branch'], ['Volts', 'Input 1', 'Input 2', 'Branch']]) {
+    assert.equal(read(names).scope, 'CT sum · roles unknown');
+    assert.equal(read(names).total, 9643);
+  }
+  assert.equal(read(['Volts', 'Main A', 'Main B', 'Branch']).total, 6261);
+  // A role on a VT adds nothing to a total and must not hide one.
+  assert.equal(read(['Input 0', 'Main A', 'Main B', 'Branch']).scope, 'Grid mains');
+});
+
 const vt = {type: 'VT', phase_tag: 'A'};
 const pair = {phase: 0.1, double: true};
 assert.equal(suggestion('split', pair, vt), null);
