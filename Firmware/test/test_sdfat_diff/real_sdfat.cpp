@@ -82,6 +82,12 @@ struct Device : BlockDeviceInterface {
   bool isBusy() override { return false; }
   bool readSector(uint32_t s, uint8_t* dst) override {
     if(card->gate && !card->gate(false)) return false;
+    if(s - card->badFrom < card->badCount && !card->healed.count(s)){
+      if(card->badRead) card->badRead();
+      card->trace.push_back({'E', s});
+      return false;
+    }
+    if(card->synth && !card->written.count(s) && card->synth(s,dst)) return true;
     card->trace.push_back({'R', s});
     if(card->image >= 0) return s < count && pread(card->image, dst, 512, off_t(s)*512) == 512;
     auto it = card->media->sectors.find(s);
@@ -96,7 +102,8 @@ struct Device : BlockDeviceInterface {
   bool syncDevice() override { return true; }
   bool writeSector(uint32_t s, const uint8_t* src) override {
     if(card->gate && !card->gate(true)) return false;
-    if (card->readOnly || card->failWriteAfter == 0 || (card->rejectFrom && s >= card->rejectFrom)) {
+    if (card->readOnly || card->failWriteAfter == 0 || (card->rejectFrom && s >= card->rejectFrom) ||
+        (card->refuses && s - card->badFrom < card->badCount)) {
       card->failWriteAfter = -1; card->trace.push_back({'X', s});
       if(card->rejected) card->rejected();
       return false;
@@ -104,6 +111,11 @@ struct Device : BlockDeviceInterface {
     if (card->failWriteAfter > 0) card->failWriteAfter--;
     card->trace.push_back({'W', s});
     if(card->ignoreWrites) return true;
+    if(s - card->badFrom < card->badCount){
+      if(card->drops) return true;
+      if(card->heals) card->healed.insert(s);
+    }
+    if(card->synth) card->written.insert(s);
     if(card->image >= 0) return s < count && pwrite(card->image, src, 512, off_t(s)*512) == 512;
     memcpy(card->media->sectors[s].data(), src, 512);
     return true;
@@ -208,6 +220,7 @@ int Card::sdOpen(const char* path, bool write) {
 size_t Card::write(int h, const void* b, size_t n) { auto f = _i->at(h); return f ? f->write(b, n) : 0; }
 int Card::read(int h, void* b, size_t n) { auto f = _i->at(h); return f ? f->read(b, n) : -1; }
 bool Card::seekSet(int h, uint32_t pos) { auto f = _i->at(h); return f && f->seekSet(pos); }
+bool Card::preallocate(int h, uint32_t n) { auto f = _i->at(h); return f && f->preAllocate(n); }
 bool Card::sync(int h) { auto f = _i->at(h); return f && f->sync(); }
 bool Card::close(int h) { auto f = _i->at(h); return f && f->close(); }
 uint32_t Card::fileSize(int h) { auto f = _i->at(h); return f ? f->fileSize() : 0; }

@@ -1,5 +1,6 @@
 // IotaLog: the fixed-record, keyed, wrapping log behind the current/history datalogs and integrations.
 // Every test checks the real IotaLog against an independent model of what was written.
+#include <random>
 #include <unity.h>
 #include "host_iotawatt.h"
 #include "IotaLog.cpp"
@@ -14,6 +15,18 @@ struct ModelRec { uint32_t key; int32_t serial; };
 static int put(IotaLog& log, uint32_t key){
   IotaLogRecord r; r.UNIXtime = key; r.logHours = key / 5.0;
   return log.write(&r);
+}
+
+// begin() on a file with unreadable sectors that matter, scans 55 s apart.
+static int waitOpen(IotaLog& log, const char* path, int scans){
+  for(int i = 1; i < scans; ++i){
+    TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.begin(path));
+    TEST_ASSERT_FALSE(log.isOpen());
+    hostMillis += 54999;
+    if(i > 1) TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.begin(path)); // doesn't count
+    ++hostMillis;
+  }
+  return log.begin(path);
 }
 
 // readKey and check it against the model: the record with the largest key <= k (or the first record),
@@ -243,7 +256,7 @@ static void test_unreadable_head_sector(void){
     log.end();
     auto d = SD.data(PATH);
     d->badSectors.insert((n - 1) % 720 / 2);
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    TEST_ASSERT_EQUAL_INT(0, waitOpen(log, PATH, 14));
     TEST_ASSERT_EQUAL_INT(n - 3, log.lastSerial());
     TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
     log.end();
@@ -763,6 +776,36 @@ static void test_history_retries_unreadable_oldest(){
   TEST_ASSERT_EQUAL_INT(1, r.serial);
 }
 
+// Random unreadable runs in linear logs and rings. The log never opens before
+// records that can be read, or without more than the last 64.
+static void test_unreadable_runs_never_hide_records(){
+  std::mt19937 any(77);
+  for(int k = 0; k < 700; ++k){
+    SD.reset();
+    IotaLog log(256, 5, 0, any() % 2 ? 32 : 0);    // wraps after 720 slots
+    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    const int n = 1 + any() % (any() % 3 ? 2500 : 700);
+    for(int i = 0; i < n; ++i) put(log, T0 + 5 * i);
+    log.end();
+    auto file = SD.data(PATH);
+    const int slots = file->size / 256, ring = n > 720 ? 720 : slots;
+    char where[120];
+    int w = snprintf(where, sizeof where, "n=%d slots=%d", n, slots);
+    for(int runs = 1 + any() % 3; runs; --runs){
+      const int len = 1 + any() % (any() % 2 ? 4 : any() % 2 ? 40 : 200), last = (n - 1) % ring / 2;
+      const int at = any() % 4 ? any() % 2 ? last - int(any() % (len + 3)) : last + int(any() % 4) : any() % 2 ? 0 : slots / 2 - len;
+      w += snprintf(where + w, sizeof where - w, " %d+%d", at, len);
+      for(int i = std::max(at, 0); i < at + len && i <= slots / 2; ++i) file->badSectors.insert(i);
+    }
+    int scans = 1;
+    while(log.begin(PATH) && scans < 40){ ++scans; hostMillis += 55000; }
+    if(SD.data(PATH) != file) continue;            // set aside, whole
+    TEST_ASSERT_TRUE_MESSAGE(log.isOpen(), where);
+    TEST_ASSERT_TRUE_MESSAGE(log.lastSerial() == n - 1 || (scans > 13 && log.lastSerial() < n - 1 && log.lastSerial() >= n - 65), where);
+    for(int i = log.lastSerial() + 1; i < n; ++i) TEST_ASSERT_TRUE_MESSAGE(file->badSectors.count(i % ring / 2), where);
+  }
+}
+
 static void test_datalog_quarantine_resumes_logging(){
   for(char probe : {'a', 'b', 'c', 'd'}){
     SD.reset();
@@ -779,7 +822,15 @@ static void test_datalog_quarantine_resumes_logging(){
     if(probe == 'b') file->badSectors = {90, 91};
     if(probe == 'c') file->badSectors = {99};
     if(probe == 'd') file->badSectors = {30, 31}; // writer at slot 80
-    TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+    log.end();
+    if(probe != 'c'){ // the newest record can be read: holes, not damage
+      TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+      TEST_ASSERT_TRUE(SD.data(PATH) == file);
+      TEST_ASSERT_EQUAL_INT(n - 1, log.lastSerial());
+      TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
+      continue;
+    }
+    TEST_ASSERT_EQUAL_INT(0, waitOpen(log, PATH, 36));
     TEST_ASSERT_TRUE(SD.data((std::string(PATH) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
     TEST_ASSERT_EQUAL_INT(-1, log.lastSerial());
     TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
@@ -808,13 +859,11 @@ static void test_integration_excess_holes_need_readable_evidence(){
   log.end();
   auto file = SD.data(PATH);
   file->badSectors = {9, 10}; // 32 unreadable slots, but serial 199 is readable
-  TEST_ASSERT_EQUAL_INT(IotaLog::IO_ERROR, log.begin(PATH));
-  TEST_ASSERT_FALSE(log.isOpen());
-  TEST_ASSERT_TRUE(SD.data(PATH) == file);
-  file->badSectors.clear();
   TEST_ASSERT_EQUAL_INT(0, log.begin(PATH));
+  TEST_ASSERT_TRUE(SD.data(PATH) == file);
   TEST_ASSERT_EQUAL_INT(199, log.lastSerial());
   log.end();
+  file->badSectors.clear();
   // The same slots with readable, invalid bytes still warrant quarantine.
   uint8_t zeros[1024] = {};
   file->writeAt(9 * 512, zeros, sizeof zeros);
@@ -1474,7 +1523,7 @@ static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
     if(copies.count(slot)) actual = copies.at(slot);
     if(actual == s) good.push_back(s);
     auto r = actual < 0 ? IotaLogRecord() : sample(actual);
-    if(s == last - 64 && priorKey >= 0) r.UNIXtime = sample(priorKey).UNIXtime;
+    if(s == last - 66 && priorKey >= 0) r.UNIXtime = sample(priorKey).UNIXtime;
     file->writeAt(slot * 256, (uint8_t*)&r, sizeof r);
   }
   auto before = file->pages;
@@ -1583,10 +1632,10 @@ static void test_foreign_tail_limit(){
 
 static void test_foreign_tail_boundary(){
   for(int key : {1,9000})
-    foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}}, true, 1024, 813, key);
-  // last - 63 plus a torn sector. Never assume an unseen neighbour is good.
-  foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}});
-  foreignCurrent({}, {{748, -1}, {749, 7500}, {780, -1}, {781, -1}}, true);
+    foreignCurrent({}, {{747, 7500}, {780, -1}, {781, -1}}, true, 1024, 813, key);
+  // last - 65 plus a torn sector. Never assume an unseen neighbour is good.
+  foreignCurrent({}, {{747, 7500}, {780, -1}, {781, -1}});
+  foreignCurrent({}, {{746, -1}, {747, 7500}, {780, -1}, {781, -1}}, true);
 }
 
 static void test_foreign_copies_and_lost_originals(){
@@ -1732,6 +1781,7 @@ int main(int, char**){
   RUN_TEST(test_transient_oldest_probe);
   RUN_TEST(test_fat_seek_budget);
   RUN_TEST(test_checkpoint_lifetime);
+  RUN_TEST(test_unreadable_runs_never_hide_records);
   RUN_TEST(test_datalog_quarantine_resumes_logging);
   RUN_TEST(test_linear_integration_prefix_cannot_hide_a_wrap);
   RUN_TEST(test_history_retries_unreadable_oldest);

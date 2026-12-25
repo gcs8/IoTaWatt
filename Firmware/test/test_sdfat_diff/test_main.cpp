@@ -539,6 +539,15 @@ int main(int, char**){
   RUN_TEST(test_reset_transport);
   RUN_TEST(test_intermittent_bus);
   RUN_TEST(test_rolling_remount_limit);
+  RUN_TEST(test_bad_sector_ahead);
+  RUN_TEST(test_bad_sector_hides_newest);
+  RUN_TEST(test_bad_sector_power_cut);
+  RUN_TEST(test_bad_sector_with_card_fault);
+  RUN_TEST(test_bad_sector_stock_ring);
+  RUN_TEST(test_bad_sector_newest);
+  RUN_TEST(test_bad_sector_unreadable_current);
+  RUN_TEST(test_bad_sector_integration);
+  RUN_TEST(test_bad_sector_history);
   RUN_TEST(test_io_threshold);
   RUN_TEST(test_stuck_and_slow);
   RUN_TEST(test_ordinary_use);
