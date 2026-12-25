@@ -176,8 +176,8 @@ A theme with its own forms can use the parts:
 - `config.js` is the only way to write. `openConfig()` returns a document, or
   null on a blank card. Edit `doc.tree` in place, so moved and renamed entries
   keep their identity. `save(doc)` checks for a conflict, copies the old file
-  to `/backup/` on the card, uploads, reads back and compares. It never
-  throws. Handle all five states it can return: `saved`, `conflict`,
+  to `/backup/` on the card, uploads, reads back, compares and only then
+  removes copies beyond the newest five. It never throws. Handle all five states it can return: `saved`, `conflict`,
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.

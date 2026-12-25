@@ -1,15 +1,15 @@
 /api/v1/info legacy-fw*1
   legacy: only the old preview lacks discovery
   fixture 404 content-type string
-  native 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[3*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  native 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[4*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
 /api/v1/info big*1 busy*1 fresh*1 locked*1 main-73*1 mains-72*1 no-sd*1 peers*1 restricted*1 single*1 three-direct*1 three-wye*1
-  match 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[3*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  match 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[4*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
 /api/v1/info (admin) locked*1
-  match 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[3*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  match 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[4*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
 /api/v1/info (locked viewer) legacy-fw*1
   legacy: only the old preview lacks discovery
   fixture 404 content-type string
-  native 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[3*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
+  native 200 cache-control content-type {"api"~number,"api_min"~number,"build"~string,"caps"~[4*string],"deprecated"~[],"fw"~string,"level"~string,"name"~string,"product"~string,"theme"~{"default"~string,"override"~null,"reason"~string,"selected"~string,"served"~string},"tier"~number}
 /api/v1/live fresh*1
   mock-only: v1 not implemented by the native router
   fixture 200 content-type {"cfg"~empty-string,"h"~{"blk"~number,"heap"~number,"log_age"~number,"ntp"~number,"pd"~number,"rssi"~number,"tier"~number},"hz"~number,"in"~[],"out"~[],"t"~number,"up"~number,"v"~number}

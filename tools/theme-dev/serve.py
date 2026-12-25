@@ -420,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
     def proxy(self, path, writing):
         args = self.dev.args
         if writing:
-            if not args.allow_writes or path not in ('/command', '/edit', '/auth', CONFIG):
+            if not args.allow_writes or path not in ('/command', '/edit', '/api/v1/remove', '/auth', CONFIG):
                 return self.reply(403)
         elif self.command != 'GET' or not (path in ('/query', '/status', '/tables.txt')
                 or re.fullmatch('/api/v1/[a-z0-9-]+', path)
@@ -451,6 +451,7 @@ class Handler(BaseHTTPRequestHandler):
         dev = self.dev
         payload = self.body
         target = path
+        removing = path == '/api/v1/remove' and self.command == 'POST' and dev.args.scenario != 'legacy-fw'
         if path == '/edit' and self.command == 'POST':
             prefix = 'Content-Type: ' + self.headers.get('Content-Type', '') + '\r\n\r\n'
             message = BytesParser(policy=default).parsebytes(prefix.encode() + payload)
@@ -461,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = parts[0].get_payload(decode=True)
             if not isinstance(payload, bytes):
                 return self.reply(400)
-        elif path == '/edit':
+        elif path == '/edit' or removing:
             target = self.query.get('path', [''])[0]
         elif path in ('/update/mode', '/update/upload'):
             if not dev.locked or self.headers.get('X-IotaWatt-Update') != '1':
@@ -499,10 +500,10 @@ class Handler(BaseHTTPRequestHandler):
             dev.config = payload
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
-        elif path == '/edit':
+        elif path == '/edit' or removing:
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
                 return self.reply(403)
-            if self.command == 'DELETE':
+            if removing or self.command == 'DELETE':
                 gone = [k for k in (*dev.files, *dev.dirs) if (k + '/').lower().startswith(target.lower() + '/')]
                 for key in gone:
                     dev.files.pop(key, None)

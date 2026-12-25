@@ -83,9 +83,12 @@ export async function upload(path, blob, {unsafe, ...init} = {}) {
   body.append('file', new Blob([blob]), path);
   return send('/edit', {method: 'POST', timeout: 60000, ...init, body});
 }
-export async function remove(path, {unsafe} = {}) {
+// Some intrusion protection answers an HTTP DELETE by cutting this computer off
+// for minutes, so use POST where the firmware takes it.
+export async function remove(path, {unsafe, ...init} = {}) {
   writable(path, unsafe);
-  return send('/edit?path=' + encodeURIComponent(path), {method: 'DELETE', timeout: 60000});
+  const [route, method] = (await info()).caps.includes('remove') ? ['/api/v1/remove', 'POST'] : ['/edit', 'DELETE'];
+  return send(`${route}?path=${encodeURIComponent(path)}`, {timeout: 60000, ...init, method});
 }
 export const list = dir => get('/list?dir=' + encodeURIComponent(dir));
 
@@ -128,12 +131,19 @@ async function backup({text, sha}) {
     .map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
   const path = `/backup/config-${time}-${hex}.txt`;
   await upload(path, text);
+  return path;
+}
+// Never before the new config is stored and read back: a removal can cut this
+// computer off. It is never a failure either. The next save tries again. One
+// file the meter won't remove must not keep the others.
+async function prune(newest) {
   try {
     const old = (await list('/backup')).filter(f => f.type === 'file' && /^config-\d{14}-[\da-f]{8}\.txt$/.test(f.name))
-      .map(f => '/backup/' + f.name).filter(p => p !== path).sort();
-    for (const name of old.slice(0, -4)) await remove(name);
-  } catch { /* the new copy is safe, an old one can wait */ }
-  return path;
+      .map(f => '/backup/' + f.name).filter(p => p !== newest).sort();
+    for (const name of old.slice(0, -4)) {
+      await remove(name, {timeout: 15000}).catch(error => { if (!/^(?:http|conflict)$/.test(error.kind)) throw error; });
+    }
+  } catch { /* no answer or no login: nothing else would work now */ }
 }
 
 // next is an object (merged) or a string (stored exactly). prevSha is the hash
@@ -159,6 +169,7 @@ export async function saveConfig(next, {prevSha, backup: keep = true} = {}) {
     done.saved = true;
     const result = await loadConfig();
     if (result.text !== next) throw failure('http', 'Saved, but the read-back differs');
+    if (done.backup) await prune(done.backup);
     return {...result, backup: done.backup};
   } catch (error) { throw Object.assign(error, done); }
 }

@@ -88,7 +88,7 @@ def classify(scenario, row, actual):
         viewer = (scenario == 'locked' and not row.get('asAdmin')) or row.get('lockedViewer')
         if (actual['status'] != 200 or not isinstance(info, dict)
                 or info.get('api') != 1 or info.get('api_min') != 1
-                or info.get('caps') != ['themes', 'gz', 'etag']
+                or info.get('caps') != ['themes', 'gz', 'etag', 'remove']
                 or info.get('level') != ('user' if viewer else 'admin')):
             return None
         if scenario == 'legacy-fw' and row['status'] == 404:
