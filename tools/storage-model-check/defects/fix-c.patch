@@ -1,0 +1,27 @@
+--- a/Firmware/IotaWatt/IotaLog.cpp
++++ b/Firmware/IotaWatt/IotaLog.cpp
+@@ -862,13 +862,18 @@
+ 		// A record older than the one before it had been given up, and can be read
+ 		// again before the writer got there. The log ends where the writer was.
+ 		if(givenUp || (prev && rec.key <= prev)){
+-			if(rec.key > prev) return CORRUPT;
+-			if(gap && !givenUp){
+-				if(strict) return IO_ERROR;
+-				doubt = true;
++			if(rec.key < prev && rec.hours < good.hours){
++				if(gap && !givenUp){
++					if(strict) return IO_ERROR;
++					doubt = true;
++				}
++				givenUp = true;
++				prevHours = rec.hours;
++				continue;
+ 			}
+-			givenUp = true;
+-			continue;
++			// The log went on after these: the one in front of them is a stray.
++			givenUp = false;
++			holes++;
+ 		}
+ 		if(rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
+ 		gap = false;
