@@ -8,7 +8,7 @@
 144 dynamic framework/libraries/ESP8266WiFi/src/ESP8266WiFiMulti.cpp: wl_status_t ESP8266WiFiMulti::connectWiFiMulti(uint32_t)
 32 dynamic framework/libraries/ESP8266WiFi/src/WiFiClientSecureBearSSL.cpp: void BearSSL::br_ssl_client_base_init(br_ssl_client_context*, const uint16_t*, int)
 32 dynamic framework/libraries/ESP8266WiFi/src/WiFiClientSecureBearSSL.cpp: void BearSSL::br_ssl_server_base_init(br_ssl_server_context*, const uint16_t*, int)
-624 static IotaWatt/IotaLog.cpp: int IotaLog::write(IotaLogRecord*)
+624 static IotaWatt/IotaLog.cpp: int IotaLog::write(IotaLogRecord*, const IotaLogRecord*)
 944 static IotaWatt/setConfig.cpp: bool activate(int, bool, bool)
 928 static IotaWatt/updateImage.h: int OTA::install(SdMedia::Stream&, Boot::UpdateIntent::Source, bool, OTA::Intent&, String&)
 864 static IotaWatt/webServer.cpp: bool loadFromSdCard(String)

@@ -82,7 +82,7 @@ class IotaLog
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
       :_degraded(false), _resync(false), _partial(false), _ackRecovered(false), _verifyAck(false)
-      ,_firstPending(false), _upstream(false)
+      ,_firstPending(false), _upstream(false), _tailLost(false), _waiting(false), _ring(false), _unread(false)
       ,_path(0)
       ,_interval(interval)
       ,_recordSize(recordSize)
@@ -112,9 +112,15 @@ class IotaLog
     delete[] _cacheSerial;
   }
 	      
-    int begin(const char* path, bool* quarantined = nullptr);
-    int begin (const __FlashStringHelper* /* filepath */);
-    int write (IotaLogRecord* /* pointer to record to be written*/);
+    // keep: nothing else has this log's totals. Never set it aside because of
+    // sectors that can't be read.
+    int begin(const char* path, bool* quarantined = nullptr, bool keep = false);
+    int begin (const __FlashStringHelper* /* filepath */, bool* quarantined = nullptr, bool keep = false);
+    // prior: the record written before, to repair a sector they share. CLOSED:
+    // the sector can't be read or repaired. begin() decides what to do.
+    int write (IotaLogRecord* /* pointer to record to be written*/, const IotaLogRecord* prior = nullptr);
+    bool closed() const { return !IotaFile; }       // by write(), or never opened
+    bool waiting() const { return _waiting; }       // begin() counts scans of a file it can't read
     int readKey (IotaLogRecord* /* pointer to caller's buffer */);
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
@@ -141,10 +147,11 @@ class IotaLog
       _index = nullptr;
       _degraded = _resync = _partial = _ackRecovered = _verifyAck = _firstPending = false;
       _firstKey = _firstSerial = _firstGood = _lastKey = _syncedKey = 0;
+      if(_capacity) _ring = true;
       _serialBase = _capacity = _physicalSize = 0;
       _lastSerial = _retryFirst = -1;
       if(replacement){
-        _upstream = false;
+        _upstream = _ring = _waiting = false;
         _openFailures = 0;
         setDays(_interval == 5 ? 365 : 3652);
       }
@@ -209,9 +216,14 @@ class IotaLog
     bool     _verifyAck : 1;            // A different write intervened before the retry
     bool     _firstPending : 1;         // Writer is still crossing a leading gap
     bool     _upstream : 1;             // One boot, consumed by begin()
+    bool     _tailLost : 1;             // A thorough scan may give up unreadable newest records
+    bool     _waiting : 1;
+    bool     _ring : 1;                 // This file has wrapped, as far as this boot knows
+    bool     _unread : 1;               // A read failed since the last recover()
 
     uint8_t  _cacheWrap = 0;
-    uint8_t  _openFailures = 0;             // Failed integration or upstream handoff scans
+    uint8_t  _openFailures = 0;             // Failed scans of a file on a working card
+    uint16_t _tailAt = 0;                   // Where the last thorough one ended: serial, low half
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
@@ -242,6 +254,8 @@ class IotaLog
                    bool live = false);
     void retryFirst();
     int recover();
+    int scan();
+    int rewrite(const IotaLogRecord& rec, uint32_t pos, const IotaLogRecord* prior);
     int openCurrent();
     int importCurrent(int ordinary);
     int readThrough(IotaLogRecord* rec, int32_t serial, int step);
