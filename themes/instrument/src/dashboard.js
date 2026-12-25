@@ -1,7 +1,7 @@
 import {el, text, reading, panel, badge, mark, link, channel} from './dom.js';
 import {channelTable} from './table.js';
-import {blamed, fault} from './health.js';
-import {fmt} from '../../_kit/format.js';
+import {blamed} from './health.js';
+import {fmt, fault} from '../../_kit/format.js';
 import {sum} from '../../_kit/power.js';
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;

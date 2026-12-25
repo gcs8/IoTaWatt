@@ -19,32 +19,32 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "16e7a3ce19f065c2d60721b18cc4375d014d74caced027a6e7450e150c58b49e",
-      "size": 4786
+      "sha256": "f020f929054ac334e08b01a7f296484703d2557122f16c8803612ce60e3a7d60",
+      "size": 4849
     },
     {
       "gz": true,
-      "path": "chunk-5rq5unjp.js",
-      "sha256": "550e717a87278553f8a380c70cd3c8c23d688bbe6e3a898a222b29b16aa7b18e",
-      "size": 2647
+      "path": "chunk-5b63h62r.js",
+      "sha256": "af7784e1ad6bae09073dfb898e5e5bced06ffe254394cbccab2e9f0404471e1c",
+      "size": 13850
     },
     {
       "gz": true,
-      "path": "chunk-c5jameiw.js",
-      "sha256": "f2b7aaa5cf5103e170f654b8c388860f10a606cea43a452e1002e2797a7c0cb5",
-      "size": 13788
+      "path": "chunk-ib4grgg2.js",
+      "sha256": "8067769ba2c9f6260011d61bcbb8d108cc33d29dc5dd2125243d8ed6da5b81dd",
+      "size": 2646
     },
     {
       "gz": true,
-      "path": "chunk-fxhhlncb.js",
-      "sha256": "78488f83f0ced72c60a80fa65a63a56e404a3891af0ca1d40ffcb39a0bea41bd",
-      "size": 2604
+      "path": "chunk-sqmaxmko.js",
+      "sha256": "503b01d435eef4cfc72189078592fd524e404061fd6d7886e622634cb849f910",
+      "size": 2838
     },
     {
       "gz": true,
-      "path": "graphs-ea7alqm7.js",
-      "sha256": "413557d21a973d376c62cc90e3a957dd01d4a4fdf7ed375c1ca957bef55a668a",
-      "size": 7781
+      "path": "graphs-i65oploq.js",
+      "sha256": "78b7e5a4060651316baa876926b8a414b83ab2a5183ec5bd66a02375ec403ffb",
+      "size": 7779
     },
     {
       "gz": true,
@@ -54,9 +54,9 @@
     },
     {
       "gz": true,
-      "path": "setup-cpxe3q45.js",
-      "sha256": "4cd4d99ddf3579621eff23f485efe088a8d3218522b95a72f546ea01f3e2c4a1",
-      "size": 29598
+      "path": "setup-tib3lvjq.js",
+      "sha256": "47a70ce5160db208673bc42d8a732b399b5b89fd2548c9b9778f83ad2efb13b5",
+      "size": 29637
     },
     {
       "gz": true,
@@ -95,8 +95,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 71151,
-    "raw": 178905
+    "gz": 71546,
+    "raw": 179815
   },
   "version": "0.2.0"
 }

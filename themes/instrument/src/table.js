@@ -1,6 +1,5 @@
 import {el, text, reading, sync, channel, badge, mark, link} from './dom.js';
-import {fault} from './health.js';
-import {fmt} from '../../_kit/format.js';
+import {fmt, fault} from '../../_kit/format.js';
 
 const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
 const phaseOrder = ['A', 'B', 'C', 'AB', 'BC', 'CA'];

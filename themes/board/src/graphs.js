@@ -338,7 +338,7 @@ function page(root, frame) {
       from.value = wall(begin);
       to.value = wall(Math.min(end, clock()));
     }
-    const axes = ['L', 'R'].map(side => data.find(s => s.side === side)).filter(s => s && ['Volts', 'Hz'].includes(s.unit));
+    const axes = ['L', 'R'].map(side => data.find(s => s.side === side)).filter(s => s && !plot.zero(s.side));
     const gaps = all.filter(v => v === null).length;
     const heap = data.filter(s => s.pile).map(s => known(s.name));
     const lines = [`${text} · ${kinds}`,

@@ -78,7 +78,7 @@ function download(name, text) {
 
 const reasons = {
   forced_recovery: 'Recovery was requested.',
-  missing: 'The selected theme is missing or incomplete, so another one is shown.',
+  missing: 'The selected theme is missing or damaged, so another one is shown. Install it again under Themes.',
   boot_tier: 'The device is in safe mode. It shows the built-in UI until it leaves safe mode.',
   no_sd: 'The SD card is missing or not ready. Repairs need the card. Reload this page to check again.',
 };
@@ -231,8 +231,7 @@ async function setDevice(patch) {
   if (!json) throw failure('input', 'config.txt is empty or not valid JSON. Repair it under Configuration first');
   await saveConfig({device: patch}, {prevSha: sha});
 }
-async function useDefault(id, complete) {
-  if (!complete && !confirm(`${id} says it is incomplete. Some pages may be missing. Make it the default anyway?`)) return;
+async function useDefault(id) {
   say('Saving…');
   await setDevice({theme: id});
   await sleep(1500); // the meter applies the new settings in its main loop
@@ -248,7 +247,7 @@ async function themes(fresh) {
   $('picked').replaceChildren(`Default: ${standard}. Shown now: ${served}. `,
     ...(override ? [`This browser prefers ${override}. `, el('a', {href: '/?theme='}, 'Use the default instead')] : []));
   const rows = [el('li', {}, el('span', {}, 'classic · Built-in UI'),
-    button('Make default', 'classic', () => useDefault('classic', true), configRisk),
+    button('Make default', 'classic', () => useDefault('classic'), configRisk),
     link('Use in this browser', 'classic', '/?theme=classic'))];
   for (const {name: id, type} of await listThemes('/themes')) {
     if (type !== 'dir') continue;
@@ -259,8 +258,8 @@ async function themes(fresh) {
       try {
         m = manifest((await raw(folder(id) + 'theme.json')).text);
         if (m.id !== id) throw failure('input', 'theme.json: names another theme');
-        about += ` · ${plain(m.name)} ${plain(m.version)}`;
-        actions.push(button('Make default', id, () => useDefault(id, m.complete === true), configRisk),
+        about += ` · ${plain(m.name)} ${plain(m.version)}${m.complete === true ? '' : ' · Some pages are only in the built-in UI'}`;
+        actions.push(button('Make default', id, () => useDefault(id), configRisk),
           link('Use in this browser', id, '/?theme=' + id),
           button('Verify', id, async () => say(`${id}: all ${await verify(id)} files are intact.`)));
       } catch (error) {

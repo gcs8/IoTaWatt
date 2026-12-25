@@ -1,6 +1,6 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
 import {fingerprint, readings, wiring} from '../../_kit/power.js';
-import {fmt, duration} from '../../_kit/format.js';
+import {fmt, duration, fault} from '../../_kit/format.js';
 import {$, el, link, list, draw, showLogs} from './board.js';
 import {follow} from './logs.js';
 import plotStyle from '../../_kit/plot.css';
@@ -100,9 +100,12 @@ function health() {
   if (stats?.pressure_degraded || h.pd) warnings.push('Memory pressure');
   if (stats?.lowbat) warnings.push('Low clock battery');
   if (h.ntp === 0) warnings.push('Time not synchronized');
-  if (model.inputs.some(i => i.fault)) warnings.push('Input sampling fault');
+  const faults = new Set(model.inputs.filter(i => i.fault).map(i => fault(i.fault)));
+  if (faults.size) warnings.push('Input fault: ' + [...faults].join(', '));
   if (frame.trunc) warnings.push('Output list truncated by the meter');
-  if (frame.legacy) warnings.push(model.balance ? 'Legacy firmware' : 'Legacy firmware · Phase labels require configured wiring');
+  // Readings without the live route say nothing about the firmware's age.
+  if (!device.info.api) warnings.push('Older firmware');
+  if (frame.legacy && !model.balance) warnings.push('Phase labels require configured wiring');
   if (model.inputs.length && model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
   if (!stats) warnings.push('Device statistics unavailable');
   if (device.info.theme?.reason === 'missing') warnings.push('Preferred theme not found. Choose another in Recovery.');
@@ -201,11 +204,10 @@ function route() {
       el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
     return;
   }
-  const titles = {tools: 'Tools and logs', setup: 'Setup'};
-  const title = Object.prototype.hasOwnProperty.call(titles, path) ? titles[path] : 'Page unavailable';
-  page.replaceChildren(el('h2', title),
-    el('p', 'This Board preview is read-only. ', title, ' is not included yet.'),
-    link('Open the built-in UI', '/?ui=classic'), ' · ', link('Return to Board', '#/'));
+  page.replaceChildren(...path === 'tools' ? [el('h2', 'Tools'),
+    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Messages, Wi-Fi, uploaders, integrators and passwords are in the built-in UI.'),
+    link('Open Recovery', '/recovery'), ' · ', link('Open the built-in UI', '/?ui=classic'), ' · '] : [el('h2', 'Page not found')],
+  link('Return to Board', '#/'));
 }
 // The uploader document is relatively expensive. Only read it on demand.
 const check = $('#uploads button');

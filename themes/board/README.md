@@ -16,8 +16,7 @@ Use a new archive name and remove obsolete files from `dist/` before committing.
 C2 checks the entire committed directory against a fresh build.
 
 This preview doesn't change firmware defaults. Setup changes the device, the
-inputs and the virtual outputs. Tools points back to the built-in UI. Use
-Recovery on firmware that provides it. The browser handles login; close it to
+inputs and the virtual outputs. Tools points to Recovery and the built-in UI. The browser handles login; close it to
 end a Digest login.
 
 ## Pages
@@ -122,6 +121,6 @@ row on the bench, not measured on a device with this many columns.
 | Nine circuits, one day | 2 totals, 4 of rows | 2 + 576 | 25 KB | about 1 s |
 
 Live polling comes on top: `/status?inputs&outputs` every 5 seconds, about
-1.3 KB each. It slows to 30 seconds while another page is open. The small
+1.3 KB each. Once a minute the list of names follows. It slows to 30 seconds while another page is open. The small
 graphs use five minute averages. Ten minutes would need half the rows, but a
 kettle that runs for four minutes would lose more than half its height.

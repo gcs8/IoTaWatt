@@ -120,10 +120,21 @@ export async function discover() {
 // read.forget() drops the cached names. Call it after a configuration change
 // made here: older firmware sends no version, so a new name, phase or script
 // would go unnoticed. The next frame has a new `cfg`, also after a reload of
-// the tab, whose saved history belongs to the old one.
+// the tab, whose saved history belongs to the old one. Other tabs of this
+// browser hear of it at once. For a change made elsewhere, older firmware is
+// asked for its names again once a minute.
 export function reader(device) {
-  let meta, cfg, series, shape, round = '', renamed = false;
+  let meta, cfg, series, shape, round = '', renamed = false, asked = 0;
   try { round = sessionStorage.getItem('sf.round') || ''; } catch { /* No storage, no saved history. */ }
+  const drop = next => {
+    meta = cfg = series = shape = undefined;
+    round = next;
+    renamed = true;
+    try { sessionStorage.setItem('sf.round', round); } catch { /* This page still knows. */ }
+  };
+  globalThis.addEventListener?.('storage', ({newValue}) => {
+    if (newValue && newValue === localStorage.getItem('sf.round')) drop(newValue);
+  });
   const fetchFrame = async () => {
     if (device.live) {
       let data = await get(meta ? '/api/v1/live' : '/api/v1/live?meta=1');
@@ -144,17 +155,23 @@ export function reader(device) {
     const outputs = data.outputs || [];
     const signature = JSON.stringify([data.inputs.map(i => [i.channel, 'Vrms' in i]),
       outputs.map(o => [o.name, o.units])]);
-    if (signature !== shape) {
-      series = shape = undefined;
+    const again = signature === shape;
+    if (!again || Date.now() - asked > 60000) {
+      if (!again) series = shape = undefined;
+      asked = Date.now();
       try {
         const result = await get('/query?show=series');
-        if (Array.isArray(result?.series) && data.inputs.every((_, i) => result.series[i]?.name)) {
+        if (again) {
+          // read() starts over with the new names.
+          if (Array.isArray(result?.series) && JSON.stringify(result.series) !== JSON.stringify(series)) drop(' ' + asked);
+        } else if (Array.isArray(result?.series) && data.inputs.every((_, i) => result.series[i]?.name)) {
           series = result.series;
           shape = signature;
         }
       } catch (error) {
         // A blank card or restricted boot can deny history but still serve live data.
-        if (error.status !== 404 && error.kind !== 'busy') throw error;
+        // Known names stay good enough if they can't be read again.
+        if (!again && error.status !== 404 && error.kind !== 'busy') throw error;
       }
     }
     const inputs = data.inputs.map((i, index) => ({ch: i.channel, t: 'Vrms' in i ? 'V' : 'P',
@@ -174,10 +191,8 @@ export function reader(device) {
     return read();
   };
   read.forget = () => {
-    meta = cfg = series = shape = undefined;
-    round = ' ' + Date.now();
-    renamed = true;
-    try { sessionStorage.setItem('sf.round', round); } catch { /* This page still knows. */ }
+    drop(' ' + Date.now());
+    try { localStorage.setItem('sf.round', round); } catch { /* Other tabs find out within a minute. */ }
   };
   return read;
 }

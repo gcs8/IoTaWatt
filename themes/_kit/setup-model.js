@@ -133,9 +133,9 @@ function priceProblems({tree, base}) {
   if (!plain(price) || !flat(base) || equal(price, base.ui?.tariff)) return found;
   const bad = x => !(typeof x === 'number' && Number.isFinite(x) && x >= 0);
   if (price.rate === undefined) return found;
-  if (bad(price.rate)) found.push('Enter the price as a number, 0 or more.');
+  if (bad(price.rate)) found.push('Enter the price as a number, 0 or more, with a point for decimals.');
   if (!/^[A-Z]{3}$/.test(price.currency ?? '')) found.push('Choose the currency of the price.');
-  if (price.export !== undefined && bad(price.export)) found.push('Enter the export rate as a number, 0 or more.');
+  if (price.export !== undefined && bad(price.export)) found.push('Enter the export rate as a number, 0 or more, with a point for decimals.');
   return found;
 }
 

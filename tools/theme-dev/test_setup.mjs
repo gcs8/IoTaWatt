@@ -29,6 +29,7 @@ const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
 const session = await import(kit + 'setup-session.js');
+const {parsed} = await import(kit + 'setup-ui.js');
 const {reader} = await import(kit + 'api.js');
 const {readings, wiring: seen} = await import(kit + 'power.js');
 
@@ -810,6 +811,65 @@ test('forget() makes a reader fetch the names again, with a new version', async 
   const next = await read();
   assert.equal(next.meta.in[0].n, 'New');
   assert.notEqual(next.cfg, first.cfg);
+});
+
+test('a change made elsewhere reaches a reader: another tab at once, another computer within a minute', async () => {
+  const {now} = Date, {fetch} = globalThis;
+  let name = 'Old', time = 1e12, asked = 0, broken = false, heard;
+  globalThis.fetch = async url => {
+    const {pathname, search} = new URL(url);
+    if (pathname === '/status') return Response.json(search === '?device' ? {device: {name: 'M'}} : {inputs: [{channel: 0, Vrms: 120, Hz: 60}], outputs: []});
+    asked++;
+    return broken ? new Response('Unavailable', {status: 500}) : Response.json({series: [{name}]});
+  };
+  Date.now = () => time;
+  const store = new Map();
+  globalThis.localStorage = {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v)};
+  globalThis.addEventListener = (type, fn) => { if (type === 'storage') heard = fn; };
+  try {
+    const read = reader({live: false, name: 'M'}), names = async () => (await read()).meta.in[0].n;
+    const {cfg} = await read();
+    name = 'New';
+    time += 59000;
+    assert.equal(await names(), 'Old');
+    assert.equal(asked, 1);
+    time += 2000;
+    const next = await read();
+    assert.equal(next.meta.in[0].n, 'New');
+    assert.notEqual(next.cfg, cfg, 'derived names and history belong to the old one');
+    // Unchanged, then unreadable: one request a minute and nothing starts over.
+    time += 61000;
+    asked = 0;
+    assert.equal((await read()).cfg, next.cfg);
+    broken = true;
+    time += 61000;
+    assert.equal((await read()).cfg, next.cfg);
+    assert.equal(await names(), 'New');
+    assert.equal(asked, 2);
+    broken = false;
+    // Another tab saved.
+    name = 'Newer';
+    heard({newValue: 'light'}); // some other setting
+    assert.equal(await names(), 'New');
+    localStorage.setItem('sf.round', ' 5');
+    heard({newValue: ' 5'});
+    assert.equal(await names(), 'Newer');
+    // And this one tells the others.
+    read.forget();
+    assert.notEqual(localStorage.getItem('sf.round'), ' 5');
+  } finally {
+    Date.now = now;
+    globalThis.fetch = fetch;
+    delete globalThis.localStorage;
+    delete globalThis.addEventListener;
+  }
+});
+
+test('typed numbers: a comma can be a decimal point, but 1,500 is not guessed', () => {
+  for (const [raw, value] of [['', undefined], ['0,15', .15], ['0,150', .15], ['1,5', 1.5], ['1,50', 1.5], [' −120 ', -120], ['1500', 1500], ['1.500', 1.5], ['2000,5', 2000.5]]) {
+    assert.equal(parsed(raw), value, raw);
+  }
+  for (const raw of ['1,500', '-12,000', '1,500,000', '1,500.5', 'abc']) assert.ok(Number.isNaN(parsed(raw)), raw);
 });
 
 test('time zones: the stored settings are recognised, and choosing one stores what the built-in UI stores', () => {

@@ -39,7 +39,12 @@ export function field(label, control, {help, error, focus} = {}) {
 export const text = (value, oninput, props) => el('input', {type: 'text', autocomplete: 'off', spellcheck: false, value: value ?? '', oninput: e => oninput(e.target.value), ...props});
 // Empty means "not set". Anything else that is no number becomes NaN, which
 // the checks report and the save refuses.
-export const number = (value, oninput, props) => text(value ?? '', raw => oninput(raw.trim() === '' ? undefined : Number(raw.trim().replace(',', '.').replace('−', '-'))), {inputMode: 'decimal', ...props});
+// So does 1,500: a thousand and a half to some readers, one and a half to others.
+export function parsed(raw) {
+  raw = raw.trim().replace('−', '-');
+  return !raw ? undefined : /^-?[1-9]\d{0,2}(,\d{3})+$/.test(raw) ? NaN : Number(raw.replace(',', '.'));
+}
+export const number = (value, oninput, props) => text(value ?? '', raw => oninput(parsed(raw)), {inputMode: 'decimal', ...props});
 export function select(options, value, onchange, props) {
   const box = el('select', {onchange: e => onchange(e.target.value), ...props});
   for (const [id, name] of options) box.add(new Option(name, id));

@@ -243,6 +243,8 @@ async function configuration(browser, preview, theme, themes) {
         const before = JSON.parse(await read());
         await page.getByRole('button', {name: 'Make default: board'}).click();
         await note(page, 'board is now the default theme');
+        assert.ok(!asked.some(q => /incomplete/.test(q)), asked.join('|'));
+        assert.match(await page.locator('#installed li', {hasText: 'board'}).innerText(), /Some pages are only in the built-in UI/);
         before.device.theme = 'board';
         assert.deepEqual(JSON.parse(await read()), before);
         const sentinels = JSON.stringify(JSON.parse(readFileSync(join(themes, '_fixtures/config-sentinels.json'))));
