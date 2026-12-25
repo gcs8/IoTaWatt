@@ -354,6 +354,35 @@ static void test_history_seed_preserves_only_baseline(){
     at(35000);
     at(40000);
     TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+    // An hour later there is nothing left to wait for.
+    for(int t = 45000; t <= 3900000; t += 5000) at(t);
+    TEST_ASSERT_EQUAL_DOUBLE(3900, latest(base + 3900).accum1[0]);
+    TEST_ASSERT_EQUAL(0, ESP.restarts);
+  });
+}
+
+static void test_failed_rename_is_retried(){
+  isolated([]{
+    step(base);
+    SD.create(IOTA_HISTORY_LOG_PATH)->size = 1;
+    SD.failRename = true;
+    installLogger();
+    for(int t = 0; t <= 4000000; t += 5000) at(t);
+    TEST_ASSERT_EQUAL_UINT32(0, Current_log.fileSize());
+    TEST_ASSERT_TRUE(SD.exists(IOTA_HISTORY_LOG_PATH));
+    SD.failRename = false;
+    for(int t = 4005000; t <= 7600000; t += 5000) at(t);
+    latest(base + 7600);
+  });
+  // Current can't be moved either: final, as before. Don't report a hold.
+  isolated([]{
+    step(base);
+    SD.create(IOTA_CURRENT_LOG_PATH)->size = 1;
+    SD.failRename = true;
+    installLogger();
+    at(0);
+    TEST_ASSERT_TRUE(logFailed);
+    TEST_ASSERT_FALSE(Boot::progress.logHeld);
   });
 }
 
@@ -797,6 +826,7 @@ int main(){
   RUN_TEST(test_storage_held_notice);
   RUN_TEST(test_history_seed_repaired_in_place);
   RUN_TEST(test_history_seed_preserves_only_baseline);
+  RUN_TEST(test_failed_rename_is_retried);
   RUN_TEST(test_history_seed_retry);
   RUN_TEST(test_next_visit_rechecks_card);
   RUN_TEST(test_mount_fallback_diagnostic);

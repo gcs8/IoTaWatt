@@ -538,7 +538,17 @@ int main(int, char**){
   RUN_TEST(test_private_expiry);
   RUN_TEST(test_reset_transport);
   RUN_TEST(test_intermittent_bus);
+  RUN_TEST(test_rate_needs_a_streak);
   RUN_TEST(test_rolling_remount_limit);
+  RUN_TEST(test_history_hold_ends);
+  RUN_TEST(test_history_hold_recovers);
+  RUN_TEST(test_history_hold_needs_a_working_card);
+  RUN_TEST(test_history_hold_power_cut);
+  RUN_TEST(test_history_hold_refused);
+  RUN_TEST(test_unreadable_current_falls_back);
+  RUN_TEST(test_health_check_keeps_dirty_data);
+  RUN_TEST(test_seed_tail_lost_after_open);
+  RUN_TEST(test_unreadable_start_is_bounded);
   RUN_TEST(test_io_threshold);
   RUN_TEST(test_stuck_and_slow);
   RUN_TEST(test_ordinary_use);

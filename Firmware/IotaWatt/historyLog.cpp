@@ -56,6 +56,27 @@ static int historySource(IotaLogRecord* record){
   return rc;
 }
 
+// For /status. Ask the card, not RAM: totals may be repaired months later.
+static uint32_t findDamaged(){
+  static const char prefix[] PROGMEM = "histlog.log.damaged-";
+  constexpr size_t n = sizeof prefix - 1;
+  char name[40];
+  strcpy_P(name, reinterpret_cast<PGM_P>(LIVE_HISTORY_F));
+  *strrchr(name, '/') = 0;
+  SdSlice::Budget budget(16000);
+  SdMedia::Fat dir, entry;
+  uint32_t newest = 0;
+  if(!dir.open(name, O_RDONLY)) return 0;
+  while(entry.openNext(&dir)){
+    // An interrupted rename can leave an empty entry behind.
+    if(entry.fileSize() && entry.getName(name, sizeof name) && !strncmp_P(name, prefix, n))
+      newest = max(newest, uint32_t(strtoul(name + n, nullptr, 10)));
+    entry.close();
+  }
+  dir.close();
+  return newest;
+}
+
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
@@ -95,6 +116,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       
       openFailed = false;
       log("historyLog: service started.");
+      IotaLog::damagedHistory = findDamaged();
 
         // If it's not a new log, get the last entry.
      

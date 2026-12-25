@@ -45,30 +45,60 @@ void dataLogWDTFeed(){
   p.logWatch = now;
 }
 
+// Current may be missing or unreadable and History the only copy of the totals.
+// Leave both in place while a scan can still succeed. Only an hour of failed
+// scans on one working card shows that the file itself is gone (#165). Metering
+// continues in RAM, so don't restart for it.
+static constexpr uint32_t HoldLimit = 3600000;
+static struct { const IotaLog* file; uint32_t medium, mount, at, ms; } hold;
+
 // Read the exact tail. A failed read is never evidence of an empty log.
 static int seedCurrent(IotaLogRecord* record){
-  if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
   // Keep the hold across same-card recovery, not a new CID or selector.
-  static uint32_t heldMedium;
-  if(Current_log.fileSize()){
-    if(int rc = Current_log.readSerial(record, Current_log.lastSerial())) return rc;
-  } else {
-    const bool held = heldMedium == SdMedia::medium;
-    int rc = History_log.begin(LIVE_HISTORY_F, nullptr, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
-    if(!rc && History_log.fileSize()) rc = History_log.readSerial(record, History_log.lastSerial());
-    else if(!rc && held){
+  if(hold.medium != SdMedia::medium) hold = {};
+  const bool expired = hold.ms >= HoldLimit && SdMedia::healthy();
+  const bool held = hold.file == &History_log;
+  auto tail = [record](IotaLog& file){
+    const int rc = file.readSerial(record, file.lastSerial());
+    // An open handle would keep the bounds of the scan that found this tail.
+    if(rc) file.end();
+    return rc ? IotaLog::IO_ERROR : IotaLog::OK;
+  };
+  const IotaLog* file = &Current_log;
+  int rc = Current_log.begin(LIVE_CURRENT_F, nullptr, expired && !held ? IotaLog::SetAside : IotaLog::Repair);
+  if(rc == IotaLog::CORRUPT) return rc;
+  if(!rc && Current_log.fileSize()) rc = tail(Current_log);
+  else if(!rc){
+    file = &History_log;
+    rc = History_log.begin(LIVE_HISTORY_F, nullptr, !held ? IotaLog::PreserveBaseline :
+                           expired ? IotaLog::SetAside : IotaLog::RequireTail);
+    if(!rc && History_log.fileSize()) rc = tail(History_log);
+    else if(!rc && held && !expired){
       History_log.end(); // re-open on retry, never accept a newly empty file
       rc = IotaLog::CORRUPT;
     }
-    if(rc){
-      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())){
-        heldMedium = SdMedia::medium;
-        log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
-      }
-      return rc;
-    }
   }
-  heldMedium = 0;
+  Boot::progress.logHeld = false;
+  if(rc){
+    // No stored bytes to protect: a failed create, or already set aside.
+    if(rc != IotaLog::CORRUPT && !file->hasStoredBytes()) return rc;
+    if(hold.file != file){
+      hold = {file, SdMedia::medium, 0, 0, 0};
+      if(file == &History_log) log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
+    }
+    if(expired) hold.ms = 0; // the rename failed: keep the file for another hour
+    // Count only scans of a working card, and time since the last one on this mount.
+    const uint32_t now = millis();
+    if(SdMedia::healthy()){
+      if(hold.mount == SdMedia::generation) hold.ms += min(now - hold.at, 60000u);
+      hold.mount = SdMedia::generation;
+      hold.at = now;
+      Boot::progress.logHeld = true;
+      Boot::progress.watch(monotonicMillis());
+    }
+    return rc;
+  }
+  hold = {};
   if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
   if(!Current_log.fileSize()) log("dataLog: New current log created.");
   Boot::progress.logSeeded = true;

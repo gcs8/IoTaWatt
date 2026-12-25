@@ -157,12 +157,13 @@ int IotaLog::begin(const __FlashStringHelper* path, bool* quarantined, OpenPolic
 	return begin(buf, quarantined, policy);
 }
 
-bool IotaLog::saveDamaged(const char* path, bool operatorReset){
+bool IotaLog::saveDamaged(const char* path, SaveReason reason){
 	char suffix[21];
 	snprintf_P(suffix, sizeof suffix, PSTR(".damaged-%u"), unsigned(localTime()));
 	String backup;
 	if(!backup.concat(path) || !backup.concat(suffix) || !quarantine(path, backup.c_str())) return false;
-	if(operatorReset) log("Integration reset by admin: saved as %s", backup.c_str());
+	if(reason == OperatorReset) log("Integration reset by admin: saved as %s", backup.c_str());
+	else if(reason == TotalsRestart) log("dataLog: History unreadable for an hour, kept as %s. Energy totals restart from zero.", backup.c_str());
 	else log("IotaLog: damaged log saved as %s", backup.c_str());
 	return true;
 }
@@ -428,12 +429,13 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		if(end() != OK) return IO_ERROR;
 		// A replacement History cannot tell an empty Current where to start.
 		// Leave the original closed and retryable, even if rename would work.
-		if(SdMedia::blocked || policy != Repair) return rc;
+		if(SdMedia::blocked || policy == PreserveBaseline || policy == RequireTail) return rc;
 		// Share the integration scan limit with the pending upstream handoff.
 		// Ordinary Current and History I/O failures still retry as before.
-		if(rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;
+		if(policy != SetAside && rc == IO_ERROR && ((_recordSize != 32 && !_upstream) || ++_openFailures < 40)) return IO_ERROR;
 		_upstream = false;
-		if(!saveDamaged(_path)){
+		if(!saveDamaged(_path, policy == SetAside && !current ? TotalsRestart : Damaged)){
+			if(policy == SetAside) return rc; // the caller decides when to try again
 			_degraded = true;
 			bool opened = LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDONLY));
 			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
@@ -442,10 +444,10 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		}
 		// Latch the move even if creating the replacement needs another tick.
 		if(quarantined) *quarantined = true;
+		_physicalSize = 0;
 		if(current && !retireCurrent()) return IO_ERROR;
 		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
-		_physicalSize = 0;
 	}
 	_openFailures = 0;
 	_lastRetryMs = millis();
@@ -576,7 +578,9 @@ int IotaLog::recover(){
 		}
 		if(i == head && i < tail && stop == slots){
 			if(seen) i = tail;
-			else if(!readable) return IO_ERROR;
+			// Bound the slow failures. Look past an unreadable start only if
+			// the other end answers, and then as for any other damage.
+			else if(!readable && (integration || head > 96 || !readAt((slots - 1) * _recordSize, &rec, sizeof rec))) return IO_ERROR;
 			else if(head >= probeLimit) return CORRUPT;
 			else head = min(probeLimit, head * 2);
 		}

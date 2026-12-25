@@ -194,6 +194,15 @@ inline bool writable(uint32_t owner){
   // Even a cache-only partial write must not acknowledge a missing card.
   return check(card);
 }
+// The mounted card reads past the cache (which checks its CID) and hasn't refused a write.
+// probeRead() drops the cache: write a dirty line first and ask again later.
+inline bool healthy(){
+  if(!canWrite() || ioFault) return false;
+#ifdef IOTAWATT_HOST_TEST
+  if(!hostCard || !hostCard->sectorGuard) return true;
+#endif
+  return !flushed() && probeRead();
+}
 inline bool begin(){
   if(phase != Offline) return false;
   advanceGeneration();

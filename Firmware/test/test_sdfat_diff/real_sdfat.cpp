@@ -82,6 +82,7 @@ struct Device : BlockDeviceInterface {
   bool isBusy() override { return false; }
   bool readSector(uint32_t s, uint8_t* dst) override {
     if(card->gate && !card->gate(false)) return false;
+    if(s - card->badFrom < card->badCount) return false;
     card->trace.push_back({'R', s});
     if(card->image >= 0) return s < count && pread(card->image, dst, 512, off_t(s)*512) == 512;
     auto it = card->media->sectors.find(s);

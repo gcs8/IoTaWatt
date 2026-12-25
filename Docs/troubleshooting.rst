@@ -58,19 +58,44 @@ cannot establish valid bounds at boot or during recovery, the firmware
 normally renames the file aside and starts a fresh log. A failed rename
 stops writes to that log. You can inspect quarantined files on a computer.
 
-There is one exception. When Current is empty, History may hold the only
-copy of the cumulative totals. ``Current held: History baseline unreadable``
-means the meter left History in place rather than starting those totals at
-zero. It retries at increasing intervals, up to one minute apart during
-normal logging. A readable tail lets logging resume. Merely restoring write
-access, removing the file or replacing it with an empty one on the same
-mount does not recover the totals. If the hold persists, preserve the card
-and restore the matching logs from backup. Unwritten samples are lost on a
-restart.
+There is one exception. When Current is missing or empty, History may hold the
+only copy of the cumulative totals. ``Current held: History baseline
+unreadable`` means the meter left History in place rather than starting those
+totals at zero. It scans again at least once a minute and logs as soon as it
+finds a readable tail. Until then nothing is recorded, live queries return 503
+and ``storage_state`` is 2 (stalled). Metering continues in RAM and the meter
+doesn't restart for this, so the first record after the hold includes the
+energy metered during it. A restart or power cut during the hold loses that
+energy.
 
-Disabling every input while waiting for the baseline pauses the logging
-watchdog. Sampling starts a fresh five-minute deadline when inputs return.
-After two DataStall restarts without a durable Current write, the meter
+The hold ends after an hour of failed scans. Only time on the same card counts,
+and only while it answers, reads other data and hasn't refused a write.
+A pulled, unresponsive or read-only card pauses the count. A different card or
+a restart begins a new hour. The meter then:
+
+* renames the file to ``histlog.log.damaged-<time>``. It never deletes it
+* logs ``History unreadable for an hour, kept as ... Energy totals restart from
+  zero`` and starts new logs
+* reports ``history_damaged`` in ``/status?stats``. The value is the time in
+  the file name. It stays there after restarts, for as long as the card has
+  a set-aside History
+
+Copy the ``.damaged-*`` file before trying to repair it. If power failed during
+the rename, two names can share the same data. Don't delete either one on the
+meter's card. Copy the data off first.
+
+Home Assistant shows the meter as unavailable during the hold. Its daily energy
+sensor then starts again near zero, so its statistics subtract that day's
+earlier energy once. The next day is normal. InfluxDB shows a gap and no wrong
+values.
+
+If Current exists but can't be read at all, the same hour applies. The meter
+then sets Current aside and continues the totals from History.
+
+Disabling every input during a hold also pauses the count, and pauses the
+logging watchdog. Sampling starts a fresh five-minute deadline when inputs
+return. If the card itself stops working, the watchdog still applies. After two
+DataStall restarts without a durable Current write, the meter
 logs ``StorageHeld`` once per boot. It keeps retrying but suppresses further
 DataStall restarts until a Current write reaches the card.
 
