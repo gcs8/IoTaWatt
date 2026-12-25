@@ -45,7 +45,8 @@ def fetch(repo, commit, into):
     if run('git', '-C', repo, 'cat-file', '-e', commit + '^{commit}').returncode:
         r = run('git', '-C', repo, 'fetch', '-q', '--depth=1', '--no-tags', 'origin', commit)
         if r.returncode: die(f'{commit}: neither a folder with Firmware/ nor a commit of {repo}: {r.stderr.decode(errors="replace")}')
-    tar = run('git', '-C', repo, 'archive', commit, 'Firmware', 'SD', stdout=subprocess.PIPE)
+    extra = run('git', '-C', repo, 'ls-tree', '--name-only', commit, 'recovery', stdout=subprocess.PIPE).stdout.decode().split()    # main's fallback page
+    tar = run('git', '-C', repo, 'archive', commit, 'Firmware', 'SD', *extra, stdout=subprocess.PIPE)
     if tar.returncode or run('tar', 'x', '-C', into, input=tar.stdout).returncode: die(f'cannot unpack {commit}: {tar.stderr.decode(errors="replace")}')
 
 def build(what, repo, mhz, plain):
@@ -55,7 +56,7 @@ def build(what, repo, mhz, plain):
     tag = re.sub(r'\W+', '_', what)[-80:]; out = W / f'{tag}-{mhz}{"-plain" if plain else ""}'; tmp = W / (out.name + '.src')
     shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir()
     if (src / 'Firmware').is_dir():
-        for d in ('Firmware', 'SD'): shutil.copytree(src / d, tmp / d, ignore=shutil.ignore_patterns('.pio', '.git', 'node_modules', '__pycache__'))
+        for d in ('Firmware', 'SD', *(['recovery'] if (src / 'recovery').is_dir() else [])): shutil.copytree(src / d, tmp / d, ignore=shutil.ignore_patterns('.pio', '.git', 'node_modules', '__pycache__'))
     else: fetch(repo, name, tmp)
     for p in patches:
         r = run('patch', '-p1', '-s', '-d', tmp, '-i', Path(p).resolve(), stdout=subprocess.PIPE)

@@ -9,6 +9,7 @@ SDK = os.environ['MC_SDFAT']
 shutil.rmtree(out, ignore_errors=True)
 shutil.copytree(src, T, ignore=shutil.ignore_patterns('.pio', '.git', 'node_modules', '__pycache__'))
 shutil.copytree(src.parent / 'SD', out / 'SD')          # the web UI, embedded at build time
+if (src.parent / 'recovery').is_dir(): shutil.copytree(src.parent / 'recovery', out / 'recovery')
 def sub(text, old, new):
     assert old in text, 'setup.py: anchor not found, adapt it: ' + old
     return text.replace(old, new, 1)
