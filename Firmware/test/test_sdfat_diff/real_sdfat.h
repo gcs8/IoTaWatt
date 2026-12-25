@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -30,6 +31,14 @@ class Card {
   // Device
   std::vector<Op> trace;
   bool readOnly = false;
+  uint32_t badFrom = 0, badCount = 0;            // sectors that fail every read
+  bool heals = false;                            // until written: the card remaps them
+  bool drops = false;                            // writes to them are lost, too
+  bool refuses = false;                          // or refused
+  std::set<uint32_t> healed;
+  void (*badRead)() = nullptr;                   // the time a failed read takes
+  bool (*synth)(uint32_t sector, uint8_t* data) = nullptr;   // content of a huge file, until written
+  std::set<uint32_t> written;
   uint32_t rejectFrom = 0;
   bool ignoreWrites = false;
   // Optional T3b backing. File descriptors live across simulated reboots.
@@ -69,6 +78,7 @@ class Card {
   int read(int h, void* buf, size_t n);
   bool seekSet(int h, uint32_t pos);
   bool sync(int h);
+  bool preallocate(int h, uint32_t bytes);
   bool close(int h);
   uint32_t fileSize(int h);
   uint32_t curPosition(int h);
