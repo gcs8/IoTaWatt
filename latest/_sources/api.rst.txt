@@ -101,7 +101,7 @@ and ``user`` for a user login or public read access.
   is the browser's valid theme cookie, or ``null``. ``selected`` is the
   override if present, otherwise the default.
 * ``served`` is the theme the device would use. ``reason`` is ``ok`` for
-  the selected theme, ``missing`` for a missing or incomplete installation,
+  the selected theme, ``missing`` for a missing, incomplete or damaged installation,
   ``no_sd`` while the card is absent or mounting, or ``boot_tier`` when
   recovery rules take priority. A read-only card can still serve themes.
 
@@ -129,8 +129,14 @@ replaces or redirects the first two.
   copy. The embedded list answers only when the card or the file is missing.
 * ``/?ui=classic`` opens the built-in UI. ``/?ui=embedded`` now goes to
   ``/recovery``. Before Recovery existed it opened the built-in UI.
+* ``/`` checks the entry page of the theme before it redirects there. A
+  compressed page needs a gzip signature and a plausible length at its end.
+  This finds a cut or overwritten file, not every changed byte. **Verify** in
+  Recovery reads and compares all files. If no chosen theme passes, ``/`` leads
+  to ``/?ui=classic&fallback=missing:<id>``, where the built-in UI says so.
 * ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
-  theme is missing. Other missing files keep the plain 404.
+  theme is missing or its entry page is damaged. Other missing files keep the
+  plain 404.
 
 Deleting files
 ^^^^^^^^^^^^^^

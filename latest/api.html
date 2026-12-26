@@ -205,7 +205,7 @@ and <code class="docutils literal notranslate"><span class="pre">user</span></co
 is the browser’s valid theme cookie, or <code class="docutils literal notranslate"><span class="pre">null</span></code>. <code class="docutils literal notranslate"><span class="pre">selected</span></code> is the
 override if present, otherwise the default.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">served</span></code> is the theme the device would use. <code class="docutils literal notranslate"><span class="pre">reason</span></code> is <code class="docutils literal notranslate"><span class="pre">ok</span></code> for
-the selected theme, <code class="docutils literal notranslate"><span class="pre">missing</span></code> for a missing or incomplete installation,
+the selected theme, <code class="docutils literal notranslate"><span class="pre">missing</span></code> for a missing, incomplete or damaged installation,
 <code class="docutils literal notranslate"><span class="pre">no_sd</span></code> while the card is absent or mounting, or <code class="docutils literal notranslate"><span class="pre">boot_tier</span></code> when
 recovery rules take priority. A read-only card can still serve themes.</p></li>
 </ul>
@@ -233,8 +233,14 @@ there is one, because the firmware reads its phase corrections from that
 copy. The embedded list answers only when the card or the file is missing.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/?ui=classic</span></code> opens the built-in UI. <code class="docutils literal notranslate"><span class="pre">/?ui=embedded</span></code> now goes to
 <code class="docutils literal notranslate"><span class="pre">/recovery</span></code>. Before Recovery existed it opened the built-in UI.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/</span></code> checks the entry page of the theme before it redirects there. A
+compressed page needs a gzip signature and a plausible length at its end.
+This finds a cut or overwritten file, not every changed byte. <strong>Verify</strong> in
+Recovery reads and compares all files. If no chosen theme passes, <code class="docutils literal notranslate"><span class="pre">/</span></code> leads
+to <code class="docutils literal notranslate"><span class="pre">/?ui=classic&amp;fallback=missing:&lt;id&gt;</span></code>, where the built-in UI says so.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> returns 404 with links to <code class="docutils literal notranslate"><span class="pre">/</span></code> and <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> when that
-theme is missing. Other missing files keep the plain 404.</p></li>
+theme is missing or its entry page is damaged. Other missing files keep the
+plain 404.</p></li>
 </ul>
 </section>
 <section id="deleting-files">
