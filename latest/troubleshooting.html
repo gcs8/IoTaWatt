@@ -197,6 +197,7 @@ NTP (<code class="docutils literal notranslate"><span class="pre">ntp2</span></c
 quarantine-rotates History, configured integration logs, and Current using a
 <code class="docutils literal notranslate"><span class="pre">.ahead-&lt;utc&gt;</span></code> suffix and restarts.</p>
 <p>An authenticated admin can rotate earlier with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?rotatelogs=yes</span></code>.
+A browser asks you to confirm it.
 No log files are deleted.</p>
 </section>
 <section id="safe-mode-after-recurring-resets">
@@ -249,7 +250,8 @@ Re-enables uploaders for a 10-minute trial before returning to tier 0.</p></li>
 </ul>
 <p>If a trial crashes, the unit returns to Restricted mode and backs off the next
 wait (30, 60, 120, 240, then 360 minutes). An authenticated admin can advance
-one trial immediately with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?safemode=exit</span></code>. Inspect
+one trial immediately with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?safemode=exit</span></code>. A browser asks you
+to confirm it. Inspect
 <code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code>, <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>, <code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>,
 and <code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> in <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>.</p>
 </section>

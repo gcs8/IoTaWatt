@@ -85,6 +85,7 @@ quarantine-rotates History, configured integration logs, and Current using a
 ``.ahead-<utc>`` suffix and restarts.
 
 An authenticated admin can rotate earlier with ``GET /command?rotatelogs=yes``.
+A browser asks you to confirm it.
 No log files are deleted.
 
 Safe mode after recurring resets
@@ -141,7 +142,8 @@ fresh budget. These limits do not disable the supervisor or watchdogs.
 
 If a trial crashes, the unit returns to Restricted mode and backs off the next
 wait (30, 60, 120, 240, then 360 minutes). An authenticated admin can advance
-one trial immediately with ``GET /command?safemode=exit``. Inspect
+one trial immediately with ``GET /command?safemode=exit``. A browser asks you
+to confirm it. Inspect
 ``safe_mode``, ``tier``, ``crash_streak``, ``reset_reason``, ``restart_tag``,
 and ``previous_boot`` in ``/status?stats``.
 

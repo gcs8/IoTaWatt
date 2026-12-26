@@ -202,16 +202,23 @@ something, the meter answers with HTTP 403:</p>
 other sites can’t send. Marked requests are accepted.</p></li>
 <li><p>Without the mark, <code class="docutils literal notranslate"><span class="pre">Origin</span></code> must name the address you use for the meter. If
 there is no <code class="docutils literal notranslate"><span class="pre">Origin</span></code>, the same goes for <code class="docutils literal notranslate"><span class="pre">Referer</span></code>.</p></li>
-<li><p>Scripts, curl and addresses you type have neither header and work as before.</p></li>
+<li><p>Some commands work as a plain address: restart, forget the Wi-Fi network,
+delete or rotate the logs, reset an integration and leave safe mode. If a
+browser asks for one without the mark and names no other site, it gets a page
+with a button. Nothing happens until you click <strong>Send</strong>. This includes
+addresses you type, because the meter can’t tell them from a page that hides
+where it comes from. Such a page needs no click from you: an invisible image
+or a script in it is enough.</p></li>
+<li><p>Scripts and curl work as before. A script whose <code class="docutils literal notranslate"><span class="pre">User-Agent</span></code> starts with
+<code class="docutils literal notranslate"><span class="pre">Mozilla/</span></code>, as in Windows PowerShell, gets HTTP 403 and the page for these
+commands. Add the header <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> to it.</p></li>
 </ul>
-<p><strong>What this doesn’t stop.</strong> A page can hide its address when it opens a link,
-and pages on HTTPS sites do so by default when they link to the meter. The
-meter can’t tell that from an address you typed. So another site can still
-trigger the commands that work as a plain address: restart, forget the Wi-Fi
-network, delete or rotate the logs, reset an integration and leave safe mode.
-It can’t change passwords, settings, Wi-Fi credentials, files or firmware this
-way. With an admin password set, this works only while your browser still
-remembers the login. Close the browser after you’ve used the admin login.</p>
+<p><strong>Set an admin password.</strong> Without one, DNS rebinding gets past all of this. A
+web site can make its own name point to your meter. Your browser then takes the
+meter for a part of that site and lets it send the mark too. The site can then
+change everything that needs no password: settings, files, Wi-Fi and the
+passwords themselves. An admin password stops this, because your browser
+doesn’t send the login it saved for the meter to another name.</p>
 </section>
 <section id="setting-and-changing-passwords">
 <h2>Setting and changing passwords<a class="headerlink" href="#setting-and-changing-passwords" title="Link to this heading"></a></h2>
