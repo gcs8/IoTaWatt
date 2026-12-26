@@ -177,7 +177,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       pending = false; // raw reopen without recovery authorization
       return 0;
     }
-    if(state == logData && seedMedium == SdMedia::medium){
+    // Seeded read-only without any totals: seed again, the first row is still missing.
+    if(state == logData && seedMedium == SdMedia::medium && logRecord->UNIXtime > Current_log.interval()){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
@@ -263,7 +264,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     const uint32_t held = (monotonicMillis() - msThen) / 1000;
     if(!logRecord->UNIXtime && held > GapFill){
       logRecord->UNIXtime = (UTCtime() - held) / Current_log.interval() * Current_log.interval();
-      if(Current_log.write(logRecord)) return UTCtime() + 5;
+      if(Current_log.write(logRecord)){ logRecord->UNIXtime = 0; return UTCtime() + 5; }
     }
     for(int i = 0; carry && i < maxInputs; ++i){
       logRecord->accum1[i] += oldRecord.accum1[i];

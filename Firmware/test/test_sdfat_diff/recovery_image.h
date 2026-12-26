@@ -1691,7 +1691,8 @@ static void kept(){
   TEST_ASSERT_LESS_OR_EQUAL(3,longScans);
   // Served read-only in between, it still waits in the 10 minutes to the next scan.
   SdMedia::blocked = true;
-  if(!b.log->begin(shape->path)) b.log->end();
+  b.log->begin(shape->path);
+  b.log->detachMedia(false);                       // as recovery does
   SdMedia::blocked = false;
   advance(5000);
   TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path,nullptr,IotaLog::PreserveBaseline));
@@ -3002,6 +3003,63 @@ static void fromZero(double lost = 0){
   Meter::monotonic(Current_log,0);
   Meter::monotonic(History_log,0);
   TEST_ASSERT_UINT32_WITHIN(7200,localTime(),IotaLog::damagedHistory);
+  // The zero row in front, from when metering began: what counts from row to row needs it.
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,0));
+  TEST_ASSERT_EQUAL_DOUBLE(0,row.accum1[0]);
+  TEST_ASSERT_EQUAL_DOUBLE(0,row.logHours);
+  TEST_ASSERT_UINT32_WITHIN(15,epoch,row.UNIXtime);
+}
+// The first write of the zero row fails once, without a refusal: the card isn't
+// remounted, and the logger tries again. clears 0: the cut-th sector written. 1: the
+// sync. 2: the cut-th is refused.
+static void zeroRowFails(){
+  static Reader r;
+  static Meter m(r,false);
+  damage(r);
+  m.boot();
+  auto net = withNet();
+  m.run(3500); stillHeld();
+  static auto gate = r.fat.gate;
+  static bool failed;
+  r.fat.gate = [](bool write){
+    if(write && !failed && Meter::logged("New current log created") && !cut--){
+      failed = true;
+      if(clears == 1) r.loseAck = true;
+      else if(clears == 2) r.fat.failWriteAfter = 0;
+      else return false;
+    }
+    return gate(write);
+  };
+  m.run(600);
+  TEST_ASSERT_TRUE(failed);
+  TEST_ASSERT_EQUAL(0,Meter::logged("Last log entry"));
+  fromZero();
+  IotaLogRecord row, sum;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&sum,net->get_log()->lastSerial()));
+  TEST_ASSERT_DOUBLE_WITHIN(0.01,row.accum1[0],sum.Export);
+}
+// 32 sectors of History can't be read, which opens read-only but not for writing. The card
+// is read-only for a while, and the logger can't seed until the real recovery is through:
+// no input is active, or (staged) the clock isn't valid. It still waits then.
+static void readOnlyWait(){
+  static Reader r;
+  static Meter m(r,false);
+  r.fat.badFrom = historyAt + 101 - 32; r.fat.badCount = 32;
+  m.boot();
+  m.run(3000);
+  r.fat.readOnly = true; SdMedia::rejected();
+  if(staged) timeValid = false; else inputChannel[0]->active(false);
+  m.run(badSlot);
+  TEST_ASSERT_EQUAL(badSlot > 310,History_log.isOpen()); // 10 minutes after its last scan
+  r.fat.readOnly = false;
+  m.run(60);
+  timeValid = true; inputChannel[0]->active(true);
+  m.run(1500);
+  TEST_ASSERT_EQUAL(1,SdMedia::remounts);
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  TEST_ASSERT_TRUE(History_log.waiting());
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
 }
 static void endsAfterAnHour(){
   static Reader r;
@@ -3108,10 +3166,12 @@ static void inTheHour(){
       memcpy(both,image,sizeof both);
       TEST_ASSERT_EQUAL(sizeof both,pwrite(other.disk.fd,both,sizeof both,off_t(historyAt)*512));
       hostLog.clear();
+      IotaLog::damagedHistory = 1700000000;        // on the first card
       SdMedia::quiesce();
       r.fat.image = other.disk.fd;
       m.run(60);
       TEST_ASSERT_TRUE(hasSD);
+      TEST_ASSERT_EQUAL_UINT32(0,IotaLog::damagedHistory);
       inputChannel[0]->active(true); inputChannel[0]->_type = channelTypePower;
       m.run(3000); stillHeld();
       damage(r,true);                              // then its History is repaired
@@ -3249,6 +3309,9 @@ static void test_damaged_history(){
   for(int at : {0,20}){ clears = 1; badSlot = at; EACH(inTheHour) }
   for(uint32_t c : {0,2,3,4,5,8}){ clears = c; EACH(inTheHour) }
   for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
+  for(uint32_t c : {0,1,2}) for(int n = 0; n < 6; ++n){ clears = c; cut = n; EACH(zeroRowFails) }
+  for(bool c : {false,true}) for(int t : {200,320,340,400}){ staged = c; badSlot = t; EACH(readOnlyWait) }
+  staged = false;
   for(int c = 0; c < 14; ++c){ clears = 7; cut = c; EACH(inTheHour) }
   for(int c = -1; c < 14; ++c){                    // -1: only a restart
     staged = c >= 0; cut = c;

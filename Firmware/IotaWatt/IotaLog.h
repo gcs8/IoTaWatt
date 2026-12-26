@@ -152,7 +152,7 @@ class IotaLog
       _lastSerial = _retryFirst = -1;
       if(replacement){
         _upstream = _ring = _waiting = false;
-        _openFailures = _damaged = 0;
+        _openFailures = _damaged = damagedHistory = 0;
         setDays(_interval == 5 ? 365 : 3652);
       }
     }

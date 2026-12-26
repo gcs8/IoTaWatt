@@ -400,7 +400,7 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 	const bool paced = _recordSize != 32 && !_upstream;
 	const bool keep = policy != Repair;
 	if(paced && _openFailures > 1 && millis() - _lastRetryMs < (_openFailures > deadScan && _interval == 60 ? 600000 : 55000)){
-		if(_physicalSize && (keep || _openFailures < lastScan)) _waiting = true; // also after a failed repair, before its first scan
+		if(_physicalSize && _openFailures < lastScan) _waiting = true; // also after a failed repair, before its first scan
 		return IO_ERROR;
 	}
 	_waiting = false;
@@ -487,8 +487,7 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
 	}
-	if(!SdMedia::blocked) _openFailures = _damaged = 0; // serving a read-only card proves nothing
-	_lastRetryMs = millis();
+	if(!SdMedia::blocked) _openFailures = _damaged = 0, _lastRetryMs = millis(); // serving a read-only card proves nothing
 	_syncedKey = _lastKey;
 	for(uint32_t i=0; i<_cacheSize; i++){
 		_cacheKey[i] = _firstKey;
