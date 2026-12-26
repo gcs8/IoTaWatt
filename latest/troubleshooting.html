@@ -78,7 +78,10 @@
 <li class="toctree-l3"><a class="reference internal" href="#red-only-error-flash-codes">Red-only error flash codes</a></li>
 </ul>
 </li>
-<li class="toctree-l2"><a class="reference internal" href="#data-log-damage-and-recovery">Data log damage and recovery</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#data-log-damage-and-recovery">Data log damage and recovery</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#sectors-that-can-t-be-read">Sectors that can’t be read</a></li>
+</ul>
+</li>
 <li class="toctree-l2"><a class="reference internal" href="#clock-ahead-of-logs-log-ahead">Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#safe-mode-after-recurring-resets">Safe mode after recurring resets</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#locked-credentials-recovery">Locked credentials recovery</a></li>
@@ -176,17 +179,47 @@ stops writes to that log. You can inspect quarantined files on a computer.</p>
 <p>There is one exception. When Current is empty, History may hold the only
 copy of the cumulative totals. <code class="docutils literal notranslate"><span class="pre">Current</span> <span class="pre">held:</span> <span class="pre">History</span> <span class="pre">baseline</span> <span class="pre">unreadable</span></code>
 means the meter left History in place rather than starting those totals at
-zero. It retries at increasing intervals, up to one minute apart during
-normal logging. A readable tail lets logging resume. Merely restoring write
-access, removing the file or replacing it with an empty one on the same
-mount does not recover the totals. If the hold persists, preserve the card
-and restore the matching logs from backup. Unwritten samples are lost on a
-restart.</p>
+zero. It keeps retrying, and a readable tail lets logging resume. Merely
+restoring write access, removing the file or replacing it with an empty one on
+the same mount does not recover the totals. If the hold persists, preserve the
+card and restore the matching logs from backup. Unwritten samples are lost on a
+restart. The meter doesn’t restart itself while sectors can’t be read (see
+below), but it does if the contents of History are damaged.</p>
 <p>Disabling every input while waiting for the baseline pauses the logging
 watchdog. Sampling starts a fresh five-minute deadline when inputs return.
 After two DataStall restarts without a durable Current write, the meter
 logs <code class="docutils literal notranslate"><span class="pre">StorageHeld</span></code> once per boot. It keeps retrying but suppresses further
 DataStall restarts until a Current write reaches the card.</p>
+<section id="sectors-that-can-t-be-read">
+<h3>Sectors that can’t be read<a class="headerlink" href="#sectors-that-can-t-be-read" title="Link to this heading"></a></h3>
+<p>One unreadable sector doesn’t stop logging. If the next record belongs in one and
+the card otherwise works, the meter writes the whole sector and reads it back.
+That usually makes the card repair it. The message log shows <code class="docutils literal notranslate"><span class="pre">IotaLog:</span> <span class="pre">rewriting</span>
+<span class="pre">an</span> <span class="pre">unreadable</span> <span class="pre">sector</span> <span class="pre">of</span> <span class="pre">...</span></code> once after each restart. If the sector stays dead,
+the meter keeps the 5-second log as <code class="docutils literal notranslate"><span class="pre">.damaged-&lt;time&gt;</span></code>, starts a new one and
+continues the totals. A dead sector in the history log stops only that log, until
+the sector can be read again or the card is replaced.</p>
+<p>At a restart, unreadable sectors are gaps in a log, as long as its newest record
+can be read. If they may hide newer records, the meter scans again for 11 minutes.
+Then it gives up at most 32 sectors at the end: up to 5 minutes 20 seconds of
+5-second records, or 64 minutes of the history log. Before the next record it writes
+zeros over them, so that old records can’t turn up behind new ones later. They can’t
+be recovered from the card after that. A sector that can be read again by then is
+kept. The message log shows <code class="docutils literal notranslate"><span class="pre">IotaLog:</span> <span class="pre">gave</span> <span class="pre">up</span> <span class="pre">unreadable</span> <span class="pre">records</span> <span class="pre">of</span> <span class="pre">...</span></code>. If one of
+the sectors doesn’t take the zeros, it counts as dead, as above.</p>
+<p>Don’t install older firmware within about an hour after the message “gave up
+unreadable records”. The original firmware would delete a log that has wrapped.</p>
+<p>If more than 32 sectors can’t be read, the meter sets the history log aside after
+half an hour and rebuilds it from the 5-second log, or sets the 5-second log aside
+after 35 minutes and continues from the history log. If neither can be read, it
+waits. It meters in RAM meanwhile. A power cut or restart during that time loses that
+energy.</p>
+<p>Some cards don’t answer for a moment after a sector they can’t read. The meter waits
+up to 1.2 seconds for them. A card that is silent for longer after each of these
+sectors can keep a log from opening. Replace it.</p>
+<p>Set-aside files are never deleted, and a full 5-second log takes 1.6 GB. Copy them
+to a computer and delete them. Logging stops when the card is full.</p>
+</section>
 </section>
 <section id="clock-ahead-of-logs-log-ahead">
 <h2>Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)<a class="headerlink" href="#clock-ahead-of-logs-log-ahead" title="Link to this heading"></a></h2>

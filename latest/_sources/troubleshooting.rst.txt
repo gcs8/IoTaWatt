@@ -61,18 +61,54 @@ stops writes to that log. You can inspect quarantined files on a computer.
 There is one exception. When Current is empty, History may hold the only
 copy of the cumulative totals. ``Current held: History baseline unreadable``
 means the meter left History in place rather than starting those totals at
-zero. It retries at increasing intervals, up to one minute apart during
-normal logging. A readable tail lets logging resume. Merely restoring write
-access, removing the file or replacing it with an empty one on the same
-mount does not recover the totals. If the hold persists, preserve the card
-and restore the matching logs from backup. Unwritten samples are lost on a
-restart.
+zero. It keeps retrying, and a readable tail lets logging resume. Merely
+restoring write access, removing the file or replacing it with an empty one on
+the same mount does not recover the totals. If the hold persists, preserve the
+card and restore the matching logs from backup. Unwritten samples are lost on a
+restart. The meter doesn't restart itself while sectors can't be read (see
+below), but it does if the contents of History are damaged.
 
 Disabling every input while waiting for the baseline pauses the logging
 watchdog. Sampling starts a fresh five-minute deadline when inputs return.
 After two DataStall restarts without a durable Current write, the meter
 logs ``StorageHeld`` once per boot. It keeps retrying but suppresses further
 DataStall restarts until a Current write reaches the card.
+
+Sectors that can't be read
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+One unreadable sector doesn't stop logging. If the next record belongs in one and
+the card otherwise works, the meter writes the whole sector and reads it back.
+That usually makes the card repair it. The message log shows ``IotaLog: rewriting
+an unreadable sector of ...`` once after each restart. If the sector stays dead,
+the meter keeps the 5-second log as ``.damaged-<time>``, starts a new one and
+continues the totals. A dead sector in the history log stops only that log, until
+the sector can be read again or the card is replaced.
+
+At a restart, unreadable sectors are gaps in a log, as long as its newest record
+can be read. If they may hide newer records, the meter scans again for 11 minutes.
+Then it gives up at most 32 sectors at the end: up to 5 minutes 20 seconds of
+5-second records, or 64 minutes of the history log. Before the next record it writes
+zeros over them, so that old records can't turn up behind new ones later. They can't
+be recovered from the card after that. A sector that can be read again by then is
+kept. The message log shows ``IotaLog: gave up unreadable records of ...``. If one of
+the sectors doesn't take the zeros, it counts as dead, as above.
+
+Don't install older firmware within about an hour after the message "gave up
+unreadable records". The original firmware would delete a log that has wrapped.
+
+If more than 32 sectors can't be read, the meter sets the history log aside after
+half an hour and rebuilds it from the 5-second log, or sets the 5-second log aside
+after 35 minutes and continues from the history log. If neither can be read, it
+waits. It meters in RAM meanwhile. A power cut or restart during that time loses that
+energy.
+
+Some cards don't answer for a moment after a sector they can't read. The meter waits
+up to 1.2 seconds for them. A card that is silent for longer after each of these
+sectors can keep a log from opening. Replace it.
+
+Set-aside files are never deleted, and a full 5-second log takes 1.6 GB. Copy them
+to a computer and delete them. Logging stops when the card is full.
 
 Clock ahead of logs (``log_ahead``)
 -----------------------------------
