@@ -13,7 +13,7 @@ const start = {format: 2, timezone: 0, device: {name: 'Fixture', channels: 15, b
   influxdb: {type: 'influxdb', revision: 3, postInterval: 10, bulksend: 1, url: 'http://192.0.2.10:8086', database: 'iotawatt',
     tagset: [], outputs: [{name: 'Mains', units: 'Watts', script: '@1'}]}};
 
-async function open(browser, access, visit) {
+async function open(browser, access, visit, burden = Promise.resolve()) {
   const page = await browser.newPage(), asked = [], sent = [], faults = [];
   let config = structuredClone(start);
   const saves = [];
@@ -24,7 +24,7 @@ async function open(browser, access, visit) {
     const request = route.request(), {pathname} = new URL(request.url());
     if (new URL(request.url()).origin !== origin) { faults.push('external request'); return route.abort(); }
     if (pathname === '/config.txt') return route.fulfill({json: config, headers: {'X-configSHA256': 'x'}});
-    if (pathname === '/esp_spiffs/config/device/burden.txt') return route.fulfill({json: start.device.burden});
+    if (pathname === '/esp_spiffs/config/device/burden.txt') return burden.then(() => route.fulfill({json: [0, ...Array(14).fill(24)]}));
     if (pathname === '/status') return route.fulfill({json: {passwords: access, inputs: [], outputs: [], stats: {version: '26_12_00', runseconds: 9, stack: 20000, cyclerate: 600, chanrate: 30, frequency: 60}}});
     if (pathname === '/auth') { sent.push(JSON.parse(Buffer.from(request.postData(), 'base64'))); return route.fulfill({body: 'Passwords reset.'}); }
     if (pathname === '/edit') {
@@ -126,7 +126,28 @@ try {
     await page.locator('#calcSave').click();
     assert.deepEqual(saves.at(-1).outputs.map(o => o.name), ['Imported', 'Whole']);
     assert.equal(saves.at(-1).influxdb.database, 'iotawatt');
-    assert.deepEqual(saves.at(-1).device.burden, start.device.burden);
+    await menu('Setup', 'Integrators');
+    await page.locator('#integratorsTable').getByRole('button', {name: 'add'}).click();
+    await page.locator('#calcName').fill('Net');
+    await page.keyboard.press('Tab');
+    await page.locator('#calcSave').click();
+    assert.equal(saves.at(-1).integrators[0].units, 'Wh');
   });
+  // The burden values arrive while a form is open: only they join what is kept.
+  let arrive;
+  await open(browser, {admin: false}, async ({page, menu, saves}) => {
+    await menu('Setup', 'Data uploaders');
+    await page.locator('#serverType').selectOption('InfluxDB_v1');
+    await page.locator('#serverURL').fill('http://203.0.113.9:8086');
+    const answer = page.waitForResponse(/burden/);
+    arrive();
+    await (await answer).finished();
+    await page.waitForFunction(() => config.device.burden[1] === 24);
+    await menu('Setup', 'Outputs');
+    await page.locator('#outputTable tr', {hasText: 'Total'}).getByRole('button').click();
+    await page.locator('#calcSave').click();
+    assert.deepEqual(saves.at(-1).influxdb, start.influxdb, 'a discarded change was saved');
+    assert.equal(saves.at(-1).device.burden[1], 24);
+  }, new Promise(done => { arrive = done; }));
   console.log('Classic forms: discarded changes stay discarded and a Wh output stays Wh');
 } finally { await browser.close(); }

@@ -2193,7 +2193,7 @@
               EbyId("calcTable").innerHTML = "";
               EbyId("calcTitle").innerHTML = "Configure " + (scriptEdit.title === undefined ? "Output" : scriptEdit.title);
               buildNames("");
-              buildUnitsList("watts");
+              buildUnitsList("");                   // the first one: Watts, or Wh for an integrator
               tokens = ["#0"];
               EbyId("calcDelete").style.display = "none";
               scriptEdit.index = scriptEdit.set.length;
@@ -3586,7 +3586,9 @@
             var rewrite = false;
             readFile(burdenFileURL, function(response) {
                 config.device.burden = JSON.parse(response);
-                keptConfig = JSON.stringify(config);
+                var kept = JSON.parse(keptConfig);      // a form may be open by now: keep only this
+                kept.device.burden = config.device.burden;
+                keptConfig = JSON.stringify(kept);
             });
             if (config.device.channels === undefined) {
                 config.device.channels = 15;
