@@ -4,9 +4,9 @@ Then run the unchanged accept.py with the same options and --work WORK: it reads
 import subprocess,sys,tempfile,argparse,shutil
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-a=argparse.ArgumentParser(); a.add_argument('commit'); a.add_argument('work',type=Path); a.add_argument('--random',default=''); a.add_argument('--pods',type=int,default=5); a.add_argument('--groups',type=int,default=0); o,rest=a.parse_known_args()
+a=argparse.ArgumentParser(); a.add_argument('commit'); a.add_argument('work',type=Path); a.add_argument('--random',default=''); a.add_argument('--pods',type=int,default=5); a.add_argument('--groups',type=int,default=0); a.add_argument('--only-parts',default='',help='comma list, one pod each'); o,rest=a.parse_known_args()
 H=Path(__file__).resolve().parent; tool=subprocess.run(['git','-C',H,'rev-parse','HEAD'],capture_output=True,text=True,check=True).stdout.strip()
-n=24 if o.random else 14; g=o.groups or o.pods; parts=[','.join(map(str,range(i,n,g))) for i in range(g)]; d='tools/accept/random' if o.random else 'tools/accept'
+n=24 if o.random else 14; g=o.groups or o.pods; parts=[','.join(map(str,range(i,n,g))) for i in range(g)]; parts=o.only_parts.split(',') if o.only_parts else parts; d='tools/accept/random' if o.random else 'tools/accept'
 (o.work/'cache').mkdir(parents=True,exist_ok=True)
 def pod(p):
     for t in range(2):
