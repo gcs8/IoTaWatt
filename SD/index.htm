@@ -563,6 +563,7 @@
         var emoncmsAlias = "emoncms"; // Json object where Emoncms config is found (will be deprecated in future release)
 
         var config; // configuration as Js Object
+        var keptConfig; // config (JSON) as last loaded or saved: forms edit config itself, so discarding needs it
         var serverConfig;
         var tables; // tables as Js Object
         var editing = false;
@@ -828,7 +829,7 @@
          * ************************************************************************************************/
         var authReq = {};
 
-        var deviceLocalAccess = false;             // the device's "unrestricted LAN access", from /status
+        var pwdSettings = {};                      // the device's password settings, from /status
 
         function setPasswords() {
             editing = true;
@@ -848,7 +849,7 @@
                     // The dedicated request challenges if an admin password exists.
                     // First-time setup gets no private status section.
                     var settings = response.passwords || {};
-                    deviceLocalAccess = settings.localAccess === true;
+                    pwdSettings = settings;
                     if (settings.admin) {
                         EbyId("pwdTable").innerHTML = "";
                         var oldAdmin = addTableRow(pwdTable, "Current Admin password", "oldAdminPwd", "input", 16);
@@ -891,16 +892,21 @@
             EbyId("pwdCheck").style.display = "none";
             var newPwd = addTableRow(pwdTable, "new Admin password", "newAdminPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
-            newPwd.title = "1-16 characters, blank to reset";
+            newPwd.title = "1-16 characters, blank for no change";
             newPwd.setAttribute("oninput", "pwdCheck();");
             newPwd = addTableRow(pwdTable, "new User password", "newUserPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
-            newPwd.title = "1-16 characters, blank to reset";
+            newPwd.title = "1-16 characters, blank for no change";
             newPwd.setAttribute("oninput", "pwdCheck();");
             localAccess = addTableRow(pwdTable, "Unrestricted LAN access", "localAccess", "input");
             localAccess.setAttribute("type", "checkbox");
             localAccess.title = "Devices on this subnet can read without a password; changes still need the admin password.";
-            localAccess.checked = deviceLocalAccess;
+            localAccess.checked = pwdSettings.localAccess === true;
+            if (pwdSettings.admin) {
+                var remove = addTableRow(pwdTable, "Remove both passwords", "pwdRemove", "input");
+                remove.setAttribute("type", "checkbox");
+                remove.setAttribute("onchange", "EbyId('newAdminPwd').disabled = EbyId('newUserPwd').disabled = this.checked;");
+            }
             pwdCheck();
         }
 
@@ -916,7 +922,32 @@
             currentBodyPop();
         }
 
+        // The device takes an empty newadmin as "remove both passwords" and drops the user password
+        // when newadmin comes without newuser. So send only what changed.
+        function pwdRequest() {
+            var admin = EbyId("newAdminPwd").value, user = EbyId("newUserPwd").value;
+            var lan = EbyId("localAccess").checked, set = pwdSettings.admin === true;
+            var request = set ? { oldadmin: authReq.oldadmin } : {};
+            if (set && EbyId("pwdRemove").checked) {
+                if (!confirm("Remove both passwords? Anyone on your network can then change this IoTaWatt.")) return null;
+                request.newuser = request.newadmin = "";
+            } else if (admin || user) {
+                if (!admin && !set) {
+                    alert("Set an admin password too. A user password alone protects nothing.");
+                    return null;
+                }
+                if (!user && pwdSettings.user &&
+                    !confirm("The user password will be removed. To keep a user login, cancel and enter a user password too.")) return null;
+                request.newadmin = admin || authReq.oldadmin;
+                request.newuser = user;
+            }
+            if (lan !== (pwdSettings.localAccess === true)) request.readMode = lan ? "lan" : "login";
+            return request;
+        }
+
         function pwdSave() {
+            var request = pwdRequest();
+            if (!request) return;
             var xmlHttp = new XMLHttpRequest();
             xmlHttp.onreadystatechange = function() {
                 if (this.readyState == 4) {
@@ -930,10 +961,7 @@
                 }
             }
             xmlHttp.open("POST", "/auth");
-            authReq.newadmin = EbyId("newAdminPwd").value;
-            authReq.newuser = EbyId("newUserPwd").value;
-            authReq.localAccess = EbyId("localAccess").checked;
-            xmlHttp.send(btoa(JSON.stringify(authReq)));
+            xmlHttp.send(btoa(JSON.stringify(request)));
         }
 
         /***************************************************************************************************
@@ -2145,12 +2173,15 @@
               var calcTable = EbyId("calcTable");
               var calcUnits = addTableRow(calcTable, "Units:", "calcUnits", "select", 1);
               calcUnits.style = "width: 80px;";
-              for (i in scriptEdit.units) {
+              var same = function(u) { return u.toLowerCase() == String(units || "").toLowerCase(); };
+              // Keep a stored unit that isn't offered here, such as Wh: without it the first one was saved.
+              var list = !units || scriptEdit.units.some(same) ? scriptEdit.units : scriptEdit.units.concat(units);
+              for (i in list) {
                   var option = document.createElement("option");
-                  option.value = scriptEdit.units[i];
-                  option.textContent = scriptEdit.units[i];
+                  option.value = list[i];
+                  option.textContent = list[i];
                   calcUnits.add(option);
-                  if (option.value == units) {
+                  if (same(option.value)) {
                       option.selected = true;
                   }
               }
@@ -3555,6 +3586,7 @@
             var rewrite = false;
             readFile(burdenFileURL, function(response) {
                 config.device.burden = JSON.parse(response);
+                keptConfig = JSON.stringify(config);
             });
             if (config.device.channels === undefined) {
                 config.device.channels = 15;
@@ -3662,6 +3694,7 @@
                 if (!confirm("The form that is open hasn't been saved. Leave it, and discard any changes?")) return false;
                 editing = false;
                 editingScript = false;
+                if (keptConfig) config = JSON.parse(keptConfig);
             }
             currentBodyPop();
             resetDisplay();
@@ -3728,6 +3761,7 @@
                     }
                     noConfig = false;
                     checkConfig();
+                    keptConfig = JSON.stringify(config);
                     iotanav.setName(config.device.name);
                     if (callback !== undefined) callback();
                     iotanav.configLoaded();
@@ -3787,6 +3821,7 @@
         // reloads the device's configuration.
         function uploadConfig(done, quiet) {
             if (noConfig) return;
+            keptConfig = JSON.stringify(config);
             writeFile(JSON.stringify(config, null, "\t"), configNewURL, done, quiet ? undefined : function(status) {
                 alert("The configuration was not saved" + (status ? " (the IoTaWatt answered " + status + ")" :
                       " (no answer from the IoTaWatt)") + ".\nReloading the configuration as it is on the device.");
