@@ -83,8 +83,8 @@ Ask once when a theme starts. This uses the same read permission as
 
 ``api_min`` and ``api`` are the lowest and highest supported API versions.
 Both are 1. Check ``caps`` before using an optional feature. This firmware
-supports theme selection (``themes``), gzip files (``gz``) and cache
-validators (``etag``). It does not offer ``live`` or ``meta``. Keep using
+supports theme selection (``themes``), gzip files (``gz``), cache
+validators (``etag``) and deleting files with POST (``remove``). It does not offer ``live`` or ``meta``. Keep using
 ``/status?inputs&outputs`` and ``/query?show=series`` for readings and names.
 On older firmware a 404 means use the old routes. On 503 wait for
 ``Retry-After`` and try again.
@@ -131,6 +131,26 @@ replaces or redirects the first two.
   ``/recovery``. Before Recovery existed it opened the built-in UI.
 * ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
   theme is missing. Other missing files keep the plain 404.
+
+Deleting files
+^^^^^^^^^^^^^^
+
+``POST /api/v1/remove?path=/user/old.txt`` deletes a file, or a folder with
+everything in it. It needs the admin login and ``X-IotaWatt-Request: 1``, and
+takes no body::
+
+    curl --digest --user admin -X POST -H 'X-IotaWatt-Request: 1' \
+      'http://iotawatt.local/api/v1/remove?path=/user/old.txt'
+
+``DELETE /edit?path=...`` does the same with the same rules. Prefer POST if
+``caps`` has ``remove``: some network intrusion protection takes any HTTP
+DELETE for an attack and then blocks the computer that sent it for minutes.
+Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.
+
+* ``400``: no such file, no ``path``, a path the meter doesn't accept, or a body.
+* ``403``: a protected file, such as ``config.txt`` or the logs, or the header
+  is missing.
+* ``409``: the card's file table looks damaged there, so nothing more was deleted.
 
 ``/metrics``
 ^^^^^^^^^^^^

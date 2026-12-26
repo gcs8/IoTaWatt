@@ -220,7 +220,7 @@ back off on other failures. Never retry an uncertain write automatically.</p></l
 their own policy. Only <code class="docutils literal notranslate"><span class="pre">/api/v1/summary</span></code> is planned for peer reads,
 without credentials or custom headers. Discover peers through
 <code class="docutils literal notranslate"><span class="pre">/api/v1/peers</span></code> if advertised.</p></li>
-<li><p>Admin routes include <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">/edit</span></code>, <code class="docutils literal notranslate"><span class="pre">/list</span></code>, <code class="docutils literal notranslate"><span class="pre">/command</span></code>,
+<li><p>Admin routes include <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">/edit</span></code>, <code class="docutils literal notranslate"><span class="pre">/api/v1/remove</span></code>, <code class="docutils literal notranslate"><span class="pre">/list</span></code>, <code class="docutils literal notranslate"><span class="pre">/command</span></code>,
 <code class="docutils literal notranslate"><span class="pre">/vcal</span></code>, <code class="docutils literal notranslate"><span class="pre">/auth</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi/scan</span></code> and the three update
 routes <code class="docutils literal notranslate"><span class="pre">/update/upload</span></code>, <code class="docutils literal notranslate"><span class="pre">/update/mode</span></code> and <code class="docutils literal notranslate"><span class="pre">/update/sd</span></code>. Limit
 message reads to <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt?textpos=-10000</span></code>. Burden data
@@ -279,15 +279,16 @@ from the legacy routes. Legacy frames have <code class="docutils literal notrans
 <li><p><code class="docutils literal notranslate"><span class="pre">loadConfig()</span></code> returns <code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">sha</span></code>. <code class="docutils literal notranslate"><span class="pre">json</span></code> is <code class="docutils literal notranslate"><span class="pre">null</span></code> on
 a blank card and <code class="docutils literal notranslate"><span class="pre">undefined</span></code> if the text does not parse.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">saveConfig(next,</span> <span class="pre">{prevSha})</span></code> checks for a conflict, copies the old config
-to <code class="docutils literal notranslate"><span class="pre">/backup/</span></code> on the card, saves and reads back. It keeps the five newest
-copies and none in the browser. An object is merged: keys you leave out
+to <code class="docutils literal notranslate"><span class="pre">/backup/</span></code> on the card, saves and reads back. Then it removes all but the
+five newest copies. If that fails the save still counts, and the next one
+tries again. No copy stays in the browser. An object is merged: keys you leave out
 stay, and a key set to <code class="docutils literal notranslate"><span class="pre">undefined</span></code> is removed. List members pair by
 <code class="docutils literal notranslate"><span class="pre">channel</span></code>, then <code class="docutils literal notranslate"><span class="pre">name</span></code>, then position if the length is unchanged. Each
 stored member is used once. A string is stored exactly.
 A failure carries <code class="docutils literal notranslate"><span class="pre">backup</span></code> and <code class="docutils literal notranslate"><span class="pre">saved</span></code> once those steps are done.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">upload(path,</span> <span class="pre">blob)</span></code>, <code class="docutils literal notranslate"><span class="pre">remove(path)</span></code> and <code class="docutils literal notranslate"><span class="pre">list(dir)</span></code> manage files under
 <code class="docutils literal notranslate"><span class="pre">/themes/</span></code>, <code class="docutils literal notranslate"><span class="pre">/backup/</span></code> and <code class="docutils literal notranslate"><span class="pre">/user/</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">{unsafe:</span> <span class="pre">true}</span></code> to write
-elsewhere.</p></li>
+elsewhere. <code class="docutils literal notranslate"><span class="pre">remove</span></code> sends POST if <code class="docutils literal notranslate"><span class="pre">caps</span></code> has <code class="docutils literal notranslate"><span class="pre">remove</span></code>, otherwise DELETE.</p></li>
 </ul>
 <p>Importing the module starts a watchdog. Call <code class="docutils literal notranslate"><span class="pre">window.sf.ready()</span></code> once the
 page works. Otherwise it shows links to Recovery after ten seconds.</p>

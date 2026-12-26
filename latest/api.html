@@ -74,6 +74,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-endpoints">Data plane endpoints</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#api-v1-info"><code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#recovery-and-theme-files">Recovery and theme files</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#deleting-files">Deleting files</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#metrics"><code class="docutils literal notranslate"><span class="pre">/metrics</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#status"><code class="docutils literal notranslate"><span class="pre">/status</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#query"><code class="docutils literal notranslate"><span class="pre">/query</span></code></a></li>
@@ -188,8 +189,8 @@ the unit locks and retries instead of using the previous settings.</p>
 <code class="docutils literal notranslate"><span class="pre">/status</span></code>. It does not ask a viewer to log in as an admin.</p>
 <p><code class="docutils literal notranslate"><span class="pre">api_min</span></code> and <code class="docutils literal notranslate"><span class="pre">api</span></code> are the lowest and highest supported API versions.
 Both are 1. Check <code class="docutils literal notranslate"><span class="pre">caps</span></code> before using an optional feature. This firmware
-supports theme selection (<code class="docutils literal notranslate"><span class="pre">themes</span></code>), gzip files (<code class="docutils literal notranslate"><span class="pre">gz</span></code>) and cache
-validators (<code class="docutils literal notranslate"><span class="pre">etag</span></code>). It does not offer <code class="docutils literal notranslate"><span class="pre">live</span></code> or <code class="docutils literal notranslate"><span class="pre">meta</span></code>. Keep using
+supports theme selection (<code class="docutils literal notranslate"><span class="pre">themes</span></code>), gzip files (<code class="docutils literal notranslate"><span class="pre">gz</span></code>), cache
+validators (<code class="docutils literal notranslate"><span class="pre">etag</span></code>) and deleting files with POST (<code class="docutils literal notranslate"><span class="pre">remove</span></code>). It does not offer <code class="docutils literal notranslate"><span class="pre">live</span></code> or <code class="docutils literal notranslate"><span class="pre">meta</span></code>. Keep using
 <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code> and <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> for readings and names.
 On older firmware a 404 means use the old routes. On 503 wait for
 <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> and try again.</p>
@@ -234,6 +235,26 @@ copy. The embedded list answers only when the card or the file is missing.</p></
 <code class="docutils literal notranslate"><span class="pre">/recovery</span></code>. Before Recovery existed it opened the built-in UI.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> returns 404 with links to <code class="docutils literal notranslate"><span class="pre">/</span></code> and <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> when that
 theme is missing. Other missing files keep the plain 404.</p></li>
+</ul>
+</section>
+<section id="deleting-files">
+<h3>Deleting files<a class="headerlink" href="#deleting-files" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v1/remove?path=/user/old.txt</span></code> deletes a file, or a folder with
+everything in it. It needs the admin login and <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code>, and
+takes no body:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">curl</span> <span class="o">--</span><span class="n">digest</span> <span class="o">--</span><span class="n">user</span> <span class="n">admin</span> <span class="o">-</span><span class="n">X</span> <span class="n">POST</span> <span class="o">-</span><span class="n">H</span> <span class="s1">'X-IotaWatt-Request: 1'</span> \
+  <span class="s1">'http://iotawatt.local/api/v1/remove?path=/user/old.txt'</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">DELETE</span> <span class="pre">/edit?path=...</span></code> does the same with the same rules. Prefer POST if
+<code class="docutils literal notranslate"><span class="pre">caps</span></code> has <code class="docutils literal notranslate"><span class="pre">remove</span></code>: some network intrusion protection takes any HTTP
+DELETE for an attack and then blocks the computer that sent it for minutes.
+Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>: no such file, no <code class="docutils literal notranslate"><span class="pre">path</span></code>, a path the meter doesn’t accept, or a body.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">403</span></code>: a protected file, such as <code class="docutils literal notranslate"><span class="pre">config.txt</span></code> or the logs, or the header
+is missing.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">409</span></code>: the card’s file table looks damaged there, so nothing more was deleted.</p></li>
 </ul>
 </section>
 <section id="metrics">
