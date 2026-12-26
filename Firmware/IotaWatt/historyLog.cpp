@@ -66,6 +66,19 @@ static int historySource(IotaLogRecord* record){
   return rc;
 }
 
+// For /status, also after a restart: when the newest damaged History was set aside.
+static uint32_t findDamaged(){
+  uint32_t newest = 0;
+  char name[40];
+  strcpy_P(name, reinterpret_cast<PGM_P>(LIVE_HISTORY_F));
+  *strrchr(name, '/') = 0;
+  SdMedia::Fat dir, entry;
+  for(dir.open(name, O_RDONLY); entry.openNext(&dir); entry.close()) // a cut rename leaves an empty one
+    if(entry.fileSize() && entry.getName(name, sizeof name) && !strncmp_P(name, PSTR("histlog.log.damaged-"), 20))
+      newest = max(newest, uint32_t(strtoul(name + 20, nullptr, 10)));
+  return newest;
+}
+
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
@@ -106,6 +119,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       
       openFailed = false;
       log("historyLog: service started.");
+      IotaLog::damagedHistory = findDamaged();
 
         // If it's not a new log, get the last entry.
      
