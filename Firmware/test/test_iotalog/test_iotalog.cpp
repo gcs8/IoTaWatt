@@ -258,8 +258,9 @@ static void test_unreadable_head_sector(void){
     d->badSectors.insert((n - 1) % 720 / 2);
     TEST_ASSERT_EQUAL_INT(0, waitOpen(log, PATH, 14));
     TEST_ASSERT_EQUAL_INT(n - 3, log.lastSerial());
-    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
-    log.end();
+    TEST_ASSERT_EQUAL_INT(IotaLog::CLOSED, put(log, T0 + 5 * n)); // it stays dead here
+    TEST_ASSERT_EQUAL_INT(3, log.begin(PATH));
+    d->badSectors.clear();
     hostReadFail = true;
     int rc = log.begin(PATH);
     hostReadFail = false;
@@ -1523,7 +1524,7 @@ static void foreignCurrent(std::vector<int> stale, std::map<int,int> copies,
     if(copies.count(slot)) actual = copies.at(slot);
     if(actual == s) good.push_back(s);
     auto r = actual < 0 ? IotaLogRecord() : sample(actual);
-    if(s == last - 66 && priorKey >= 0) r.UNIXtime = sample(priorKey).UNIXtime;
+    if(s == last - 64 && priorKey >= 0) r.UNIXtime = sample(priorKey).UNIXtime;
     file->writeAt(slot * 256, (uint8_t*)&r, sizeof r);
   }
   auto before = file->pages;
@@ -1632,10 +1633,10 @@ static void test_foreign_tail_limit(){
 
 static void test_foreign_tail_boundary(){
   for(int key : {1,9000})
-    foreignCurrent({}, {{747, 7500}, {780, -1}, {781, -1}}, true, 1024, 813, key);
-  // last - 65 plus a torn sector. Never assume an unseen neighbour is good.
-  foreignCurrent({}, {{747, 7500}, {780, -1}, {781, -1}});
-  foreignCurrent({}, {{746, -1}, {747, 7500}, {780, -1}, {781, -1}}, true);
+    foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}}, true, 1024, 813, key);
+  // last - 63 plus a torn sector. Never assume an unseen neighbour is good.
+  foreignCurrent({}, {{749, 7500}, {780, -1}, {781, -1}});
+  foreignCurrent({}, {{748, -1}, {749, 7500}, {780, -1}, {781, -1}}, true);
 }
 
 static void test_foreign_copies_and_lost_originals(){
