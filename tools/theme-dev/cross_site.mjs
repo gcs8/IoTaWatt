@@ -93,7 +93,7 @@ function command(request, response) {
     return response.end();
   }
   if (request.headers['x-iotawatt-request'] !== '1') {
-    response.writeHead(403, {'Content-Type': 'text/html', 'X-Frame-Options': 'DENY', Connection: 'close'});
+    response.writeHead(428, {'Content-Type': 'text/html', 'X-Frame-Options': 'DENY', Connection: 'close'});
     return response.end(confirmPage);
   }
   commands.push(request.url);
@@ -117,7 +117,7 @@ async function confirmation() {
     locked = login !== 'none';
     const address = login === 'in the address' ? own.replace('//', '//admin:fixture' + '@') : own;
     const {context, tab, reply, send, says} = await open(address + path, login === 'asked for' ? {httpCredentials: Object.fromEntries([['username', 'admin'], ['password', 'fixture']])} : {});
-    assert.equal(reply.status(), 403);
+    assert.equal(reply.status(), 428);
     await says('Nothing done yet');
     assert.ok(await send.isDisabled(), 'a double click on another page could go through');
     assert.ok((await tab.innerText('body')).includes(path.slice(8)));
