@@ -25,7 +25,7 @@
 # First-party frames over 512: no growth without revisiting these callers.
 # IotaLog::write keeps retry readback and staged record copies off the heap.
 # Split the readback helper before growing records or write state.
-624 static IotaWatt/IotaLog.cpp: int IotaLog::write(IotaLogRecord*)
+624 static IotaWatt/IotaLog.cpp: int IotaLog::write(IotaLogRecord*, const IotaLogRecord*)
 # activate owns ConfigFile plus inlined migration/mirror scratch. Move
 # copying out of line before enlarging buffers (shared with parser chain).
 928 static IotaWatt/setConfig.cpp: bool activate(int, bool, bool)

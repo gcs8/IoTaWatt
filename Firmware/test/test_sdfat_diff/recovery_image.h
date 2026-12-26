@@ -68,7 +68,7 @@ struct Reader : HostCardHooks {
       auto& r = *static_cast<Reader*>(hostCard);
       if(r.latency) advance(r.latency);
       if(write && r.swapOnWrite >= 0) r.fat.image = r.swapOnWrite;
-      return write ? r.sectorGuard(true) : SdMedia::readable(&r);
+      return (write ? r.sectorGuard(true) : SdMedia::readable(&r)) && !r.silent();
     };
     SDFS.onBegin = [](SDFSConfig config){
       auto& r = *static_cast<Reader*>(hostCard);
@@ -82,11 +82,13 @@ struct Reader : HostCardHooks {
   ~Reader(){ hostCard = nullptr; SDFS.onBegin = nullptr; }
   bool absent = false;
   unsigned cidCost = 0;
-  bool readCID(uint32_t* cid) override { advance(cidCost); *cid = fat.image; return !absent; }
+  uint64_t silentUntil = 0;                        // until then it answers no command
+  bool silent(){ return monotonicMillis() < silentUntil && (advance(5),true); }
+  bool readCID(uint32_t* cid) override { advance(cidCost); *cid = fat.image; return !absent && !silent(); }
   void discardCache() override { fat.discardCache(); }
   bool flushed() override { return fat.flushed(); }
   bool readFailed = false;
-  bool probeRead() override { return !readFailed && fat.probeRead(); }
+  bool probeRead() override { fat.discardCache(); return !readFailed && fat.probeRead(); }
   bool open(HostHandle& h,const std::string& p,int flags,bool& made,HostHandle* parent) override {
     // The shim normalizes even directory-relative names with a leading slash.
     int n = parent ? fat.openAt(parent->index,p.c_str() + (p.front() == '/'),flags) : fat.open(p.c_str(),flags);
@@ -1314,3 +1316,1716 @@ static void test_rolling_remount_limit(){
     TEST_ASSERT_FALSE(hasSD);
   });
 }
+
+// #169: one unreadable sector stopped a log for good. Drive IotaLog over the
+// real SdFat and compare every record on the card with what was written there.
+namespace BadSector {
+using namespace Image;
+static const struct Shape { const char* path; uint32_t size, interval; int pre; uint32_t fill; } shapes[] = {
+  {IOTA_CURRENT_LOG_PATH,256,5,24,1001},  // rings of 720, or 1440 for History
+  {IOTA_CURRENT_LOG_PATH,256,5,24,1000},
+  {IOTA_CURRENT_LOG_PATH,256,5,24,501},   // still growing: exactly one row in the last sector
+  {IOTA_CURRENT_LOG_PATH,256,5,24,500},
+  {IOTA_HISTORY_LOG_PATH,256,60,0,2000},
+  {IOTA_HISTORY_LOG_PATH,256,60,0,701},
+  {"/iotawatt/Net.log",32,5,32,1008},
+  {"/iotawatt/Net.log",32,5,32,500}};
+struct Bench {
+  Disk disk;
+  Reader& r;
+  const Shape& s;
+  std::unique_ptr<IotaLog> log;
+  uint32_t slots = 0, at = 0, ring = 0;            // at: first sector of the file
+  std::map<int32_t,std::array<uint8_t,256>> made;  // every acknowledged record, by serial
+  uint32_t key = epoch;
+  double wh = 0;
+  int older = 0;                                   // which record put() offers as the prior one
+  Bench(Reader& r, const Shape& s): r(r), s(s) { r.mount(disk); make(); }
+  void make(){ log.reset(new IotaLog(s.size,s.interval,s.interval == 60,s.pre)); }
+  bool history() const { return s.interval == 60; }
+  int32_t next() const { return log->lastSerial() + 1; }
+  // One attempt at the pending record, as the loggers do. Only dataLog has a prior.
+  int put(){
+    IotaLogRecord m, last;
+    const bool landed = !log->closed() && log->lastKey() == key; // the owner sees it when it opens the log
+    m.UNIXtime = key; m.logHours = wh/3600; m.accum1[0] = wh;
+    if(s.size == 256) for(int i=1;i<15;++i){ m.accum1[i] = wh*i; m.accum2[i] = -wh*i; }
+    const int32_t before = log->lastSerial();
+    auto it = made.find(before - older);
+    const bool prior = it != made.end() && s.size == 256 && !history();
+    if(prior){
+      memcpy((void*)&last,it->second.data(),256);
+      last.UNIXtime += 600; // dataLog relabels its copy after a gap
+    }
+    const int rc = landed ? (m.serial = log->lastSerial(), 0) : log->write(&m,prior ? &last : nullptr);
+    if(rc) return rc;
+    TEST_ASSERT_EQUAL(landed ? before : before + 1,m.serial); // never behind records the owner hasn't seen
+    std::array<uint8_t,256> b{};
+    memcpy(b.data(),&m,s.size);
+    made[m.serial] = b;
+    key += s.interval; wh += s.interval;
+    return 0;
+  }
+  // The callers' loop: a closed log is opened again, everything else retried.
+  bool add(unsigned seconds = 0){
+    for(unsigned t=0; ; t+=5){
+      if(log->closed()) log->begin(s.path);
+      if(!log->closed() && !put()) return true;
+      if(t >= seconds) return false;
+      advance(5000);
+    }
+  }
+  void fill(uint32_t n){
+    TEST_ASSERT_EQUAL(0,log->begin(s.path));
+    for(uint32_t i=0;i<n;++i) TEST_ASSERT_TRUE(add());
+    locate();
+    hostLog.clear();
+  }
+  void locate(){
+    TEST_ASSERT_TRUE(IotaLog::syncAll());
+    SdMedia::Fat f;
+    TEST_ASSERT_TRUE(f.open(s.path,O_RDONLY));
+    slots = f.fileSize()/s.size; at = f.firstSector();
+    if(log->isOpen() && log->firstSerial() > 0) ring = log->lastSerial() + 1 - log->firstSerial();
+    TEST_ASSERT_TRUE(f.close());
+  }
+  uint32_t sector(int32_t serial) const { return at + (ring ? serial % ring : serial)*s.size/512; }
+  void bad(int32_t serial, uint32_t sectors){ r.fat.badFrom = sector(serial); r.fat.badCount = sectors; r.fat.discardCache(); }
+  // The sectors of these records, also across the ring's end.
+  void dies(int32_t first, int32_t last){
+    back();
+    for(int32_t i=first; i<=last; ++i) r.fat.bad.insert(sector(i));
+  }
+  void flush(){ IotaLog::syncAll(); r.fat.flushed(); }
+  void back(){ flush(); r.fat.badCount = 0; r.fat.bad.clear(); r.fat.healed.clear(); r.fat.discardCache(); }
+  int reopen(){
+    log->detachMedia(false);
+    make();
+    return log->begin(s.path);
+  }
+  static unsigned logged(const char* text){
+    return std::count_if(hostLog.begin(),hostLog.end(),[&](auto& l){ return l.find(text) != l.npos; });
+  }
+  // Every acknowledged record in range that isn't in the sectors [from,from+n)
+  // is where it was, byte for byte. file: the original, even if set aside.
+  void intact(int32_t first, int32_t last, uint32_t from = 0, uint32_t n = 0){
+    r.fat.flushed();
+    std::vector<uint8_t> all(slots*s.size);
+    TEST_ASSERT_EQUAL(all.size(),pread(disk.fd,all.data(),all.size(),off_t(at)*512));
+    for(int32_t i=std::max(first,0); i<=last; ++i) if(sector(i) - from >= n)
+      TEST_ASSERT_EQUAL_MEMORY_MESSAGE(made.at(i).data(),&all[(ring ? i % ring : i)*s.size],s.size,("serial " + std::to_string(i)).c_str());
+  }
+};
+
+static const Shape* shape;
+static unsigned ahead, count, reads;
+enum Card { Heals, Dead, Drops, Refuses };         // what a write does to an unreadable sector
+static Card card;
+static unsigned silence;                          // after each failed read no command is answered for so long, in ms
+static void become(Reader& r, Card c){
+  static Reader* card;
+  card = &r;
+  r.fat.heals = c == Heals; r.fat.drops = c == Drops; r.fat.refuses = c == Refuses;
+  if(silence) r.fat.badRead = []{ advance(300); card->silentUntil = monotonicMillis() + silence; };
+}
+
+// Unreadable sectors ahead of the writer, in a ring or in padding.
+static void crossing(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const auto old = b.made;
+  const int32_t next = b.next(), from = next + ahead;
+  if(!b.ring && uint32_t(from)*shape->size/512 >= b.slots*shape->size/512) return; // appended unread
+  b.bad(from,count);
+  if(b.sector(from) == b.sector(next-1)) return; // the newest row's own sector: below
+  become(r,card);
+  r.fat.badRead = []{ ++reads; };
+  unsigned waited = 0;
+  auto add = [&]{
+    for(unsigned t=0; t<20000; t+=5){
+      reads = 0;
+      if(b.log->closed()) b.log->begin(shape->path);
+      else {
+        const int rc = b.put();
+        TEST_ASSERT_LESS_OR_EQUAL(6,reads);        // each can take 300 ms
+        IotaLogRecord m;
+        m.UNIXtime = b.log->lastKey();
+        if(!rc && b.ring) TEST_ASSERT_NOT_EQUAL(IotaLog::CORRUPT,b.log->readKey(&m)); // no reason to fill History
+        if(!rc){ waited = std::max(waited,t); return true; }
+      }
+      if(SdMedia::blocked){ r.fat.discardCache(); b.log->detachMedia(false); r.mount(b.disk); } // as recovery does
+      advance(5000);
+    }
+    return false;
+  };
+  const uint32_t rows = ahead + 2*count*512/shape->size + 40;
+  for(uint32_t i=0; i<rows && (b.ring || b.next() < 700); ++i) if(!add()) break;
+  const unsigned aside = Bench::logged("damaged log saved");
+  TEST_ASSERT_LESS_OR_EQUAL(1,Bench::logged("rewriting"));
+  if(card == Heals){
+    TEST_ASSERT_EQUAL(0,waited + aside);
+    TEST_ASSERT_FALSE(b.log->waiting());           // the next fault gets the full time
+    const int32_t last = b.next() - 1;
+    if(!b.ring) b.locate();
+    b.intact(b.ring ? last + 1 - int32_t(b.ring) + (last + 1) % (512/shape->size ? 512/shape->size : 1) + int32_t(512/shape->size) : 0,last);
+    TEST_ASSERT_EQUAL(0,b.reopen());
+    TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+    return;
+  }
+  // Nothing before the dead sector was touched, whatever became of the file.
+  b.made.insert(old.begin(),old.end());
+  for(auto& m : old) b.made[m.first] = m.second;
+  const int32_t bound = from*int32_t(shape->size)/512*512/int32_t(shape->size);
+  b.intact(b.ring ? bound - int32_t(b.ring) + int32_t((count + 1)*512/shape->size) : 0,next-1,r.fat.badFrom,count);
+  if(b.history()){
+    TEST_ASSERT_EQUAL(0,aside);                    // it has no substitute
+    r.fat.badCount = 0;
+    TEST_ASSERT_TRUE(add());                       // and goes on when the card does
+  } else {
+    TEST_ASSERT_EQUAL(1,aside);
+    TEST_ASSERT_LESS_OR_EQUAL(230,waited);
+    TEST_ASSERT_TRUE(b.next() > 0 && b.next() < int32_t(rows + 1));
+  }
+}
+}
+static void test_bad_sector_ahead(){
+  using namespace BadSector;
+  for(auto& s : shapes) for(unsigned a : {0,1,2,51,80,300}) for(unsigned n : {1,2,8,128}) for(Card c : {Heals,Dead,Drops,Refuses}){
+    if(c != Heals && n > 2) continue;
+    shape = &s; ahead = a; count = n; card = c;
+    Warp::isolated(crossing);
+    if(Unity.CurrentTestFailed){ printf("CASE %s size=%u fill=%u ahead=%u sectors=%u card=%d\n",s.path,s.size,s.fill,a,n,c); return; }
+  }
+}
+
+namespace BadSector {
+static uint32_t clears;
+static int cut;
+// The newest rows can't be read at boot. Until 10 minutes have passed nothing
+// may touch them, and when the fault clears they are all still in the log.
+static void hidden(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t tail = b.next() - 1;
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  b.bad(tail - (count-1)*512/shape->size,count);
+  become(r,card);
+  const auto start = hostMillis;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.reopen());
+  if(shape->size == 256 && clears == 60){          // a read-only card is served at once: nothing can be overwritten
+    SdMedia::blocked = true;
+    TEST_ASSERT_EQUAL(0,b.reopen());
+    TEST_ASSERT_TRUE(b.log->lastSerial() < tail && b.log->end() == IotaLog::OK);
+    SdMedia::blocked = false;
+    TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.reopen());
+  }
+  while(hostMillis - start < clears*1000){ advance(shape->size == 32 ? 50000 : 5000); // integrator paces its own scans
+    TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path)); }
+  r.fat.badCount = 0;
+  for(int i=0; i<12 && b.log->begin(shape->path); ++i) advance(5000);
+  TEST_ASSERT_FALSE(b.log->waiting());
+  TEST_ASSERT_EQUAL(tail,b.log->lastSerial());
+  for(int i=0; i<20; ++i) TEST_ASSERT_TRUE(b.add());
+  TEST_ASSERT_EQUAL(tail+20,b.log->lastSerial());
+  if(!b.ring) b.locate();
+  b.intact(b.ring ? tail + 21 - int32_t(b.ring) : 0,tail+20);
+  TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+}
+// They come back just after they were given up, at the n-th failed read of the
+// next write. It has cleared the last ones by then. The others are kept, and the
+// totals go on from them.
+static void backLate(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t tail = b.next() - 1, first = tail/2*2 - 2*(int32_t(count) - 1);
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  b.bad(first,count);
+  become(r,Heals);
+  b.reopen();
+  for(int i=0; i<200 && b.log->begin(shape->path); ++i) advance(5000);
+  TEST_ASSERT_TRUE(b.log->isOpen() && b.log->lastSerial() == first - 1);
+  if(!cut) r.fat.badCount = 0;
+  r.fat.badRead = []{ if(!--cut) r.fat.badCount = 0; };
+  r.fat.trace.clear();
+  const auto old = b.made;
+  const int rc = b.put();
+  std::set<uint32_t> zeros;
+  for(auto& t : r.fat.trace) if(t.kind == 'W' && t.sector - b.sector(first) < count) zeros.insert(t.sector);
+  const int32_t kept = rc ? std::min(tail,first + 2*int32_t(count - zeros.size()) - 1) : first - 1;
+  TEST_ASSERT_EQUAL(rc ? IotaLog::CLOSED : 0,rc);
+  TEST_ASSERT_EQUAL(!rc,zeros.size() == count);
+  for(int i=0; i<20; ++i) TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(kept+20+!rc,b.log->lastSerial());
+  for(int32_t i=first; i<=kept; ++i) TEST_ASSERT_TRUE(b.made.at(i) == old.at(i));
+  if(!b.ring) b.locate();
+  b.intact(b.ring ? kept + 24 - int32_t(b.ring) : 0,b.next()-1);
+  TEST_ASSERT_EQUAL(0,b.reopen());
+  TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+}
+// The sector with the newest record, seen by IotaLog alone. Restore that record
+// byte for byte, or write nothing.
+static void shared(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(next*shape->size % 512 == 0) return;
+  b.older = cut;
+  b.bad(next-1,1);
+  become(r,Heals);
+  const bool can = shape->size == 256 && !b.history() && !cut;
+  TEST_ASSERT_EQUAL(can ? IotaLog::OK : IotaLog::CLOSED,b.put());
+  TEST_ASSERT_EQUAL(can,r.fat.healed.size());
+  if(can) b.intact(next-1,next);
+}
+// They never come back. Short: give them up, reuse their sectors. Long, or an
+// integration's: set the file aside, whole.
+static void givenUp(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t tail = b.next() - 1, first = (tail*int32_t(shape->size)/512 - int32_t(count) + 1)*512/int32_t(shape->size);
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  b.bad(first,count);
+  become(r,card);
+  const auto start = hostMillis;
+  static unsigned most, longScans;
+  r.fat.badRead = []{ ++reads; };
+  b.reopen();
+  while(b.log->closed() && hostMillis - start < 4000000){
+    advance(5000); reads = 0; b.log->begin(shape->path);
+    most = std::max(most,reads); longScans += reads > 18;
+  }
+  TEST_ASSERT_LESS_OR_EQUAL(110,most);             // 300 ms each, metering stands still
+  TEST_ASSERT_LESS_OR_EQUAL(3,longScans);
+  const unsigned waited = (hostMillis - start)/1000, aside = Bench::logged("damaged log saved");
+  // A growing file's padding uses up the 64 slots a scan looks at.
+  const bool brief = b.ring ? count <= 32 : (b.slots + 1)/2*2 - first < 64;
+  if(brief){
+    TEST_ASSERT_UINT32_WITHIN(10,665,waited);
+    TEST_ASSERT_EQUAL(first-1,b.log->lastSerial());
+    TEST_ASSERT_EQUAL(0,aside);
+    b.intact(b.ring ? tail + 1 - int32_t(b.ring) : 0,first-1);
+    TEST_ASSERT_TRUE(b.add());                     // a power cycle here can bring the rest back
+    b.flush();
+    r.fat.discardCache();
+    r.fat.badCount = 0;
+    TEST_ASSERT_EQUAL(0,b.reopen());
+    TEST_ASSERT_EQUAL(first,b.log->lastSerial());
+    for(int i=0; i<2*int(count)+6; ++i) TEST_ASSERT_TRUE(b.add());
+    if(!b.ring) b.locate();
+    b.intact(b.ring ? b.next() + 2 - int32_t(b.ring) : 0,b.next()-1);
+    const int32_t last = b.next() - 1;
+    TEST_ASSERT_EQUAL(0,b.reopen());
+    TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  } else {
+    b.intact(b.ring ? tail + 1 - int32_t(b.ring) : 0,first-1);
+    TEST_ASSERT_EQUAL(1,aside);
+  }
+}
+
+// More sectors go just before the first one is given up. They get 10 minutes too.
+static void moreGone(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t tail = b.next() - 1;
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  b.bad(tail,1);
+  for(int i=0; i<(cut ? 119 : 50); ++i){ TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path)); advance(5000); }
+  b.bad(tail - 6,4);
+  const auto start = hostMillis;
+  while(b.log->begin(shape->path)) advance(5000);
+  TEST_ASSERT_TRUE(hostMillis - start >= 600000 && hostMillis - start < 1300000);
+  TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+}
+// History has the only totals: it stays, for days, with three long scans. It opens
+// when its sectors can be read again.
+static void kept(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t tail = b.next() - 1;
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  b.bad(tail - 80,41);
+  r.fat.badRead = []{ ++reads; };
+  unsigned longScans = 0;
+  for(int i=0; i<600; ++i){
+    reads = 0;
+    TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path,nullptr,IotaLog::PreserveBaseline));
+    TEST_ASSERT_TRUE(b.log->waiting() || !i);
+    longScans += reads > 18;
+    advance(600000);
+  }
+  TEST_ASSERT_LESS_OR_EQUAL(3,longScans);
+  r.fat.badCount = 0;
+  TEST_ASSERT_EQUAL(0,b.log->begin(shape->path,nullptr,IotaLog::PreserveBaseline));
+  TEST_ASSERT_EQUAL(tail,b.log->lastSerial());
+  TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+}
+
+// Stop at each write inside the new path, then boot again.
+static void powerCut(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const auto old = b.made;
+  const int32_t next = b.next();
+  b.bad(next,2);
+  become(r,card);
+  static auto gate = r.fat.gate;
+  r.fat.gate = [](bool write){ return (!write || cut-- > 0) && gate(write); };
+  for(int i=0; i<60 && cut >= 0; ++i) b.add();
+  r.fat.gate = gate;
+  b.log->detachMedia(false);
+  r.mount(b.disk);
+  b.make();
+  hostLog.clear();
+  b.made = old;
+  // Rows in readable sectors are intact. The next lap may have taken some more.
+  b.intact(b.ring ? next + 70 - int32_t(b.ring) : 0,next-1,r.fat.badFrom,2);
+  bool open = false;
+  for(int i=0; i<900 && !(open = !b.log->begin(shape->path)); ++i) advance(5000);
+  TEST_ASSERT_TRUE(open || b.history());
+  TEST_ASSERT_LESS_OR_EQUAL(1,Bench::logged("damaged log saved"));
+}
+
+static bool noHeap;
+enum Fault { FailedOnce, Unhealthy, ReadOnly, Swapped, NoMemory, LostReply, BadReadback };
+static Fault fault;
+static void faulty(){
+  static Reader r;
+  Disk other;
+  Bench b(r,*shape);
+  b.fill(shape->fill + shape->fill % 2);
+  b.bad(b.next(),1);
+  become(r,Heals);
+  const int32_t tail = b.log->lastSerial();
+  auto image = [](Disk& d){ std::vector<uint8_t> all(8*1024*1024); TEST_ASSERT_EQUAL(all.size(),pread(d.fd,all.data(),all.size(),0)); return all; };
+  const auto before = image(b.disk), blank = image(other);
+  static auto gate = r.fat.gate;
+  static int after;
+  switch(fault){
+    case FailedOnce: r.fat.failWriteAfter = 0; break;
+    case Unhealthy: r.readFailed = true; break;
+    case ReadOnly: SdMedia::rejected(); break;
+    case Swapped: r.swapOnWrite = other.fd; break;
+    case NoMemory: noHeap = true; break;
+    case LostReply: r.loseAck = true; break;
+    case BadReadback: after = 0; r.fat.gate = [](bool w){ if(w) after = 1; else if(after == 1){ after = 2; return false; } return gate(w); }; break;
+  }
+  const int first = b.put();
+  if(fault == LostReply){                          // of the sync: once a minute in Current
+    if(!b.history()) return;
+    TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,first);
+    TEST_ASSERT_EQUAL(0,b.put());                  // found, not written twice
+    TEST_ASSERT_EQUAL(tail+1,b.log->lastSerial());
+    return;
+  }
+  TEST_ASSERT_NOT_EQUAL(0,first);
+  if(fault == BadReadback){                        // it did land: go on from there
+    r.fat.gate = gate;
+    TEST_ASSERT_EQUAL(IotaLog::CLOSED,first);
+    advance(55000);
+    TEST_ASSERT_EQUAL(0,b.log->begin(shape->path));
+    TEST_ASSERT_EQUAL(tail+1,b.log->lastSerial());
+    TEST_ASSERT_EQUAL(b.key,b.log->lastKey());
+    return;
+  }
+  for(int i=0; i<20; ++i){ TEST_ASSERT_NOT_EQUAL(0,b.put()); advance(5000); }
+  TEST_ASSERT_TRUE(before == image(b.disk) && blank == image(other));
+  TEST_ASSERT_EQUAL(tail,b.log->lastSerial());
+  if(fault == NoMemory){                           // and the next try can repair it
+    noHeap = false;
+    TEST_ASSERT_TRUE(!b.put() && !b.put());
+    b.intact(tail+1,tail+2);
+  }
+}
+// Asking whether the card works must not cost a record that is still in the cache.
+static void cached(){
+  static Reader r;
+  Bench b(r,shapes[2]);
+  b.fill(b.s.fill);
+  TEST_ASSERT_TRUE(!b.put() && !b.put());          // one of the two isn't synced
+  TEST_ASSERT_FALSE(SdMedia::healthy());
+  TEST_ASSERT_TRUE(SdMedia::healthy());
+  b.intact(0,b.next()-1);
+}
+}
+static void test_bad_sector_hides_newest(){
+  using namespace BadSector;
+  for(auto& s : shapes) for(unsigned n : {1,2,4}) for(int c=0; c<4; ++c){
+    shape = &s; count = n; cut = c;
+    if(c < 2) Warp::isolated(shared);
+    if(!Unity.CurrentTestFailed && s.size == 256) Warp::isolated(backLate);
+    if(Unity.CurrentTestFailed){ printf("CASE back %s fill=%u sectors=%u cut=%d\n",s.path,s.fill,n,c); return; }
+  }
+  for(auto& s : shapes) for(unsigned n : {1,2,4,40}) for(uint32_t t : {1,60,500}) for(Card c : {Heals,Dead}){
+    if(n == 40 && (s.size != 256 || s.fill < 720)) continue;
+    shape = &s; count = n; clears = t; card = c;
+    Warp::isolated(hidden);
+    if(Unity.CurrentTestFailed){ printf("CASE hidden %s fill=%u sectors=%u clears=%u\n",s.path,s.fill,n,t); return; }
+  }
+  for(auto& s : shapes) if(s.size == 256) for(unsigned n : {1,2,20,31,32,34,60}){
+    shape = &s; count = n; card = Heals;
+    Warp::isolated(givenUp);
+    if(Unity.CurrentTestFailed){ printf("CASE givenUp %s fill=%u sectors=%u\n",s.path,s.fill,n); return; }
+  }
+}
+static void test_bad_sector_power_cut(){
+  for(auto& s : BadSector::shapes) if(s.fill == 2000){
+    BadSector::shape = &s;
+    Warp::isolated(BadSector::kept);
+    for(int c : {0,1}){ BadSector::cut = c; if(!Unity.CurrentTestFailed) Warp::isolated(BadSector::moreGone); }
+    if(Unity.CurrentTestFailed) return;
+  }
+  using namespace BadSector;
+  for(auto& s : shapes) for(Card k : {Heals,Dead,Refuses}) for(int c=0; c<10; ++c){
+    shape = &s; card = k; cut = c;
+    Warp::isolated(powerCut);
+    if(Unity.CurrentTestFailed){ printf("CASE cut %s fill=%u card=%d cut=%d\n",s.path,s.fill,k,c); return; }
+  }
+}
+static void test_bad_sector_with_card_fault(){
+  using namespace BadSector;
+  Warp::isolated(cached);
+  for(auto& s : shapes) if(s.fill > 720 && s.size == 256) for(int f=0; f<=BadReadback; ++f){
+    shape = &s; fault = Fault(f);
+    Warp::isolated(faulty);
+    if(Unity.CurrentTestFailed){ printf("CASE fault=%d %s\n",f,s.path); return; }
+  }
+}
+
+// The whole logger on a full stock ring: 365 days and its zero padding, 6.3
+// million slots made up as they are read. 5 Wh a record.
+namespace BadSector {
+static constexpr uint32_t year = 365*17280, padding = 32;
+static uint32_t turn = 1000000;   // slot after the newest record
+static constexpr double total = 50e6;
+static uint32_t currentAt, historyAt;
+static uint32_t runFor;
+static int badSlot;               // from there
+static bool staged;
+static double surge;             // a big load during the last four records
+static bool made(uint32_t sector, uint8_t* data){
+  if(sector - currentAt >= (year + padding)/2) return false;
+  IotaLogRecord two[2];
+  for(int i=0;i<2;++i){
+    const uint32_t slot = (sector - currentAt)*2 + i;
+    if(slot >= year) continue;
+    const uint32_t serial = slot < turn ? year + slot : slot, age = year + turn - 1 - serial;
+    two[i].serial = serial;
+    two[i].UNIXtime = epoch - 5 - 5*age;
+    two[i].logHours = 20000 - age/720.0;
+    two[i].accum1[0] = total - 5.0*age + (age < 4 ? surge*(4 - age) : 0);
+  }
+  memcpy(data,two,512);
+  return true;
+}
+struct Meter {
+  Disk disk;
+  Reader& r;
+  Meter(Reader& r, bool current, uint32_t behind = 60): r(r) {
+    r.mount(disk);
+    TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt"));
+    if(current){
+      int f = r.fat.open(IOTA_CURRENT_LOG_PATH,RealSd::RDWR | RealSd::CREAT);
+      TEST_ASSERT_TRUE(r.fat.preallocate(f,(year + padding)*256u) && r.fat.sync(f));
+      currentAt = r.fat.firstSector(f);
+      r.fat.synth = made;
+    }
+    IotaLog history(256,60,3652,0);
+    TEST_ASSERT_EQUAL(0,history.begin(IOTA_HISTORY_LOG_PATH));
+    IotaLogRecord m;
+    for(int i=0;i<201;++i){
+      const uint32_t ago = 60*(200 - i) + behind;
+      m.UNIXtime = epoch - ago; m.logHours = 20000 - (ago - 5)/3600.0; m.accum1[0] = total + 5 - ago;
+      TEST_ASSERT_EQUAL(0,history.write(&m));
+    }
+    TEST_ASSERT_EQUAL(0,history.end());
+    SdMedia::Fat f;
+    TEST_ASSERT_TRUE(f.open(IOTA_HISTORY_LOG_PATH,O_RDONLY));
+    historyAt = f.firstSector();
+    f.close();
+  }
+  void boot(){
+    static IotaInputChannel power(0);
+    static IotaInputChannel* channels[] = {&power};
+    integrations = new ScriptSet;
+    power.active(true); power._type = channelTypePower;
+    maxInputs = 1; inputChannel = channels;
+    step(epoch);
+    hostLog.clear();
+    NewService(dataLog,T_datalog); NewService(historyLog,T_history); NewService(SdRecovery::dispatch);
+  }
+  unsigned longest = 0, held = 0;                  // held: how often a card that doesn't answer blocked the loop
+  void run(unsigned seconds){
+    for(unsigned i=0; i<4*seconds; ++i){
+      advance(250);
+      const auto start = hostMillis;
+      loop();
+      longest = std::max(longest,unsigned(hostMillis - start));
+      held += hostMillis - start >= 1000 && r.silentUntil > hostMillis;
+      if(i%40 == 39) Boot::supervise();
+    }
+  }
+  static unsigned logged(const char* text){
+    return std::count_if(hostLog.begin(),hostLog.end(),[&](auto& l){ return l.find(text) != l.npos; });
+  }
+  // Totals and hours never go back, whatever happened on the way.
+  static void monotonic(IotaLog& log, int32_t from){
+    IotaLogRecord row;
+    double wh = 0, hours = 0;
+    uint32_t key = 0;
+    for(int32_t s=std::max(from,log.firstSerial()); s<=log.lastSerial(); ++s) if(!log.readSerial(&row,s)){
+      TEST_ASSERT_GREATER_THAN(key,row.UNIXtime);
+      TEST_ASSERT_TRUE(row.accum1[0] >= wh - 0.001 && row.logHours >= hours - 1e-9);
+      key = row.UNIXtime; wh = row.accum1[0]; hours = row.logHours;
+    }
+  }
+  // Logging to the second, no energy missing and no restart.
+  void good(double unknown = 0){
+    IotaLogRecord row;
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+    TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+    TEST_ASSERT_DOUBLE_WITHIN(11 + unknown,total + monotonicMillis()/1000 - unknown,row.accum1[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(11 + unknown,20000*3600.0 + monotonicMillis()/1000 - unknown,row.logHours*3600);
+    TEST_ASSERT_EQUAL(0,ESP.restarts);
+    TEST_ASSERT_TRUE(History_log.isOpen());
+    TEST_ASSERT_UINT32_WITHIN(65,UTCtime(),History_log.lastKey());
+    monotonic(Current_log,Current_log.lastSerial() - 2000);
+    monotonic(History_log,0);
+  }
+};
+static void stockRing(){
+  static Reader r;
+  static Meter m(r,true);
+  auto fail = []{ r.fat.badFrom = currentAt + (turn + badSlot)/2; r.fat.badCount = count; };
+  become(r,card);
+  r.fat.badRead = []{ advance(300); };
+  if(!badSlot) fail();                             // right after the newest row at boot
+  m.boot();
+  m.run(5);
+  const auto scan = m.longest;
+  fail();
+  m.longest = 0;
+  m.run(runFor);
+  const bool aside = card != Heals || (!badSlot && count > 32);
+  TEST_ASSERT_EQUAL(aside,m.logged("damaged log saved"));
+  m.good(!badSlot && count > 32 ? 30 : 0);         // from History: up to a minute less
+  TEST_ASSERT_LESS_OR_EQUAL(1,m.logged("rewriting"));
+  // Every older record the ring still holds is what it was.
+  for(uint32_t s : r.fat.written) if(s - currentAt < (year + padding)/2){
+    const uint32_t slot = (s - currentAt)*2;
+    TEST_ASSERT_TRUE(slot >= turn && (aside || int32_t(slot) <= Current_log.lastSerial() - int32_t(year) + 1));
+  }
+  printf("INFO slot=%d sectors=%u card=%d longest=%ums boot=%ums\n",badSlot,count,card,m.longest,scan);
+  if(badSlot && card == Heals) TEST_ASSERT_LESS_OR_EQUAL(1800,m.longest);
+}
+// The sector with the newest record goes bad before its second half is written.
+static void newestSector(){
+  static Reader r;
+  static Meter m(r,true);
+  m.boot();
+  m.run(700);
+  while(Current_log.lastSerial() % 2 || (staged && UTCtime() % 60 > 4)) m.run(5); // staged: History has just had it too
+  IotaLogRecord before, after;
+  const int32_t serial = Current_log.lastSerial();
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&before,serial));
+  TEST_ASSERT_TRUE(IotaLog::syncAll());            // before the fault: a write would heal it
+  r.fat.discardCache();
+  r.fat.badFrom = currentAt + (serial % year)/2; r.fat.badCount = 1;
+  become(r,card);
+  m.run(600);
+  m.good();
+  TEST_ASSERT_EQUAL(card != Heals,m.logged("damaged log saved"));
+  if(card == Heals){
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&after,serial));
+    TEST_ASSERT_EQUAL_MEMORY(&before,&after,sizeof before);
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&after,serial+1));
+  }
+}
+// Neon 1. The newest rows can't be read at boot and come back later, at once or
+// one sector at a time. Totals go on from the newest. odd: exactly one row.
+static void returning(){
+  static Reader r;
+  turn = clears % 2 ? 1000001 : 1000000;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + (turn - 1)/2 + 1 - count; r.fat.badCount = count;
+  m.boot();
+  m.run(clears);
+  if(staged){ ++r.fat.badFrom; --r.fat.badCount; m.run(12); }
+  r.fat.badCount = 0;
+  m.run(400);
+  m.good();
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  IotaLogRecord row, made[2];
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_DOUBLE_WITHIN(0.5,double(row.UNIXtime) - epoch,row.accum1[0] - total);
+  for(int32_t s = year + turn - 2*count - 4; s < int32_t(year + turn); ++s){
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,s));
+    BadSector::made(currentAt + (s - year)/2,(uint8_t*)made);
+    TEST_ASSERT_EQUAL_MEMORY(&made[s % 2],&row,sizeof row);
+  }
+}
+// Back between the scan that gave them up and the first write: nothing may go on
+// behind them, and what was metered during those 10 minutes counts too.
+static void backAtLast(){
+  static Reader r;
+  surge = 1000;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 2; r.fat.badCount = 2;
+  static auto gate = r.fat.gate;
+  r.fat.gate = [](bool w){
+    if(r.fat.badCount && Meter::logged("dataLog: service started")) r.fat.badCount = 0;
+    return gate(w);
+  };
+  m.boot();
+  m.run(1000);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  IotaLogRecord row, made[2];
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(11,total + 4*surge + monotonicMillis()/1000,row.accum1[0]);
+  Meter::monotonic(Current_log,year + turn - 10);
+  for(int32_t s = year + turn - 4; s < int32_t(year + turn); ++s){
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,s));
+    BadSector::made(currentAt + (s - year)/2,(uint8_t*)made);
+    TEST_ASSERT_EQUAL_MEMORY(&made[s % 2],&row,sizeof row);
+  }
+}
+// Never back: 10 minutes, then the totals go on without them.
+static void lostForGood(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - count; r.fat.badCount = count;
+  become(r,card);
+  m.boot();
+  m.run(3000);
+  const bool brief = count <= 32;
+  TEST_ASSERT_EQUAL(!brief || card != Heals,m.logged("damaged log saved"));
+  m.good(brief ? 10.0*count : 30);
+  TEST_ASSERT_EQUAL(0,m.logged("Totals"));
+}
+enum Away { Never, Clears, Sick };
+static Away away;
+// The newest row can be read: whatever else can't, the log opens at once.
+static void newestReadable(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + badSlot/2; r.fat.badCount = count;
+  r.fat.badRead = []{ advance(300); };
+  m.boot();
+  m.run(100);
+  m.good(5);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  TEST_ASSERT_TRUE(Current_log.lastSerial() >= int32_t(year + turn));
+  TEST_ASSERT_LESS_OR_EQUAL(5000,m.longest);
+}
+// The newest rows can't. History has the totals.
+static void unreadableCurrent(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + (staged ? turn/2 - count : 0); r.fat.badCount = count;
+  m.boot();
+  m.run(1700);
+  TEST_ASSERT_FALSE(Current_log.isOpen());
+  TEST_ASSERT_EQUAL(0,m.logged("damaged log saved"));
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  if(away == Clears) r.fat.badCount = 0;
+  if(away == Sick) r.readFailed = true;
+  m.run(1000);
+  if(away == Sick){ // no scan counts, and the watchdog is live again
+    TEST_ASSERT_EQUAL(0,m.logged("damaged log saved"));
+    TEST_ASSERT_EQUAL(1,ESP.restarts);
+    TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
+    return;
+  }
+  m.good(away == Never ? 30 : 0); // from History: up to a minute less
+  TEST_ASSERT_EQUAL(away == Never,m.logged("damaged log saved"));
+  TEST_ASSERT_EQUAL(away == Never,Current_log.lastSerial() < int32_t(year));
+}
+// Neon 7. While running: the totals come from RAM, even if the new file can't be
+// opened at first. History may be minutes behind.
+static void setAsideWhileRunning(){
+  static Reader r;
+  static Meter m(r,true);
+  m.boot();
+  m.run(130);
+  while(UTCtime() % 60 < 45) m.run(1);
+  r.fat.badFrom = currentAt + (Current_log.lastSerial() - year)/2 + 3; r.fat.badCount = 4;
+  become(r,card);
+  static auto gate = r.fat.gate;
+  static uint64_t until;
+  if(staged) r.fat.gate = [](bool w){
+    if(!until && Meter::logged("damaged log saved")) until = hostMillis + 1000;
+    return !(w && until && hostMillis < until) && gate(w);
+  };
+  m.run(900);
+  m.good();
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_DOUBLE_WITHIN(5,double(row.UNIXtime) - epoch,row.accum1[0] - total);
+}
+// The set-aside fails, for a while or for good. Try again, and let the watchdog
+// restart the meter. Never wait in silence.
+static void asideFails(){
+  static Reader r;
+  static Meter m(r,true);
+  m.boot();
+  m.run(100);
+  r.fat.badFrom = currentAt + (Current_log.lastSerial() - year)/2 + 3; r.fat.badCount = 1;
+  become(r,Drops);
+  SD.failRename = true;
+  m.run(300);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged log saved"));
+  SD.failRename = staged;
+  m.run(400);
+  if(staged) TEST_ASSERT_EQUAL(1,ESP.restarts);
+  else m.good();
+}
+// Neon 2. A rebuilt integration has the same sums as Current.
+static integrator* withNet(){
+  JsonDocument json;
+  TEST_ASSERT_FALSE(deserializeJson(json,R"([{"name":"Net","units":"Wh","script":"@0"}])"));
+  delete integrations;
+  integrations = new ScriptSet(json.as<JsonArray>());
+  auto net = new integrator;
+  integrations->first()->setParm(net);
+  TEST_ASSERT_TRUE(net->config(integrations->first()));
+  return net;
+}
+static void rebuilt(){
+  static Reader r;
+  static Meter m(r,true);
+  m.boot();
+  auto net = withNet();
+  m.run(100);
+  net->get_log()->setDays(0); // 720 rows
+  m.run(4000 + 5*away);       // the next row is at the start of a sector, or not
+  IotaLog* log = net->get_log();
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open(IOTA_INTEGRATIONS_DIR "Net.log",O_RDONLY));
+  r.fat.badFrom = f.firstSector(); r.fat.badCount = (f.fileSize() + 511)/512;
+  f.close();
+  if(card == Heals){
+    r.fat.badFrom += (log->lastSerial() + 1) % (log->lastSerial() + 1 - log->firstSerial()) / 16 + 2;
+    r.fat.badCount = 3;
+  }
+  become(r,card);
+  for(int i=0; i<140; ++i){
+    m.run(100);
+    int services = 0;
+    for(auto s = serviceQueue; s; s = s->next) services += s->serviceParm == net;
+    TEST_ASSERT_LESS_OR_EQUAL(1,services);
+  }
+  TEST_ASSERT_EQUAL(card != Heals,m.logged("damaged log saved"));
+  log = net->get_log();
+  TEST_ASSERT_TRUE(log && log->isOpen());
+  TEST_ASSERT_UINT32_WITHIN(65,UTCtime(),log->lastKey());
+  IotaLogRecord a, b, from, to;
+  TEST_ASSERT_EQUAL(0,log->readSerial(&a,log->lastSerial() - 600));
+  TEST_ASSERT_EQUAL(0,log->readSerial(&b,log->lastSerial()));
+  from.UNIXtime = a.UNIXtime; to.UNIXtime = b.UNIXtime;
+  TEST_ASSERT_EQUAL(0,Current_log.readKey(&from));
+  TEST_ASSERT_EQUAL(0,Current_log.readKey(&to));
+  TEST_ASSERT_DOUBLE_WITHIN(1,to.accum1[0] - from.accum1[0],b.Import + b.Export - a.Import - a.Export);
+  m.good();
+}
+static IotaLog& shortCurrent(IotaLog& current, int rows){
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,current.begin(IOTA_CURRENT_LOG_PATH));
+  for(int i=0;i<rows;++i){
+    row.UNIXtime = epoch - 5*(rows - i); row.logHours = 20000 - (rows - 1 - i)/720.0; row.accum1[0] = total - 5*(rows - 1 - i);
+    TEST_ASSERT_EQUAL(0,current.write(&row));
+  }
+  TEST_ASSERT_EQUAL(0,current.end());
+  return current;
+}
+// Current is set aside at boot. The integration still counts what was metered
+// while the meter waited.
+static void integrationKeepsWait(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current;
+  shortCurrent(current,400);
+  static IotaLog old(32,5,366,32);
+  TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt/integrations"));
+  TEST_ASSERT_EQUAL(0,old.begin(IOTA_INTEGRATIONS_DIR "Net.log"));
+  IotaLogRecord row;
+  row.UNIXtime = epoch - 5;
+  TEST_ASSERT_TRUE(!old.write(&row) && !old.end());
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open(IOTA_CURRENT_LOG_PATH,O_RDONLY));
+  r.fat.badCount = staged ? 2 : 40;                // staged: given up, but the first new row can't be written
+  r.fat.badFrom = f.firstSector() + 200 - r.fat.badCount;
+  f.close();
+  become(r,Dead);
+  m.boot();
+  auto net = withNet();
+  m.run(3300);
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+  TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&row,net->get_log()->lastSerial()));
+  TEST_ASSERT_DOUBLE_WITHIN(11,monotonicMillis()/1000.0,row.Import + row.Export);
+}
+// History has no padding: its newest row can share its sector with the end of
+// the file. Current goes on. History waits, then writes that minute again.
+static void historySector(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current;
+  shortCurrent(current,400);
+  m.boot();
+  m.run(100);
+  if(History_log.lastSerial() % 2) m.run(60);
+  const int32_t serial = History_log.lastSerial();
+  const uint32_t lost = History_log.lastKey();
+  r.fat.badFrom = historyAt + serial/2; r.fat.badCount = 1;
+  become(r,card);
+  m.run(1500);
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  if(card != Heals){                               // slow, silent, untouched
+    TEST_ASSERT_FALSE(History_log.isOpen());
+    const auto lines = hostLog.size();
+    m.run(20000);
+    TEST_ASSERT_LESS_OR_EQUAL(lines + 1,hostLog.size());
+    r.fat.badCount = 0;
+    m.run(700);
+  }
+  m.good();
+  row.UNIXtime = lost;
+  TEST_ASSERT_EQUAL(0,History_log.readKey(&row));
+  TEST_ASSERT_EQUAL(serial,row.serial);
+  TEST_ASSERT_DOUBLE_WITHIN(6,total + 5 - (double(epoch) - lost),row.accum1[0]);
+}
+// Neon 9. History still needs a minute that Current lost to an unreadable sector.
+static void historyBehind(){
+  static Reader r;
+  static Meter m(r,true,540);
+  r.fat.badFrom = currentAt + (turn - 98)/2; r.fat.badCount = 17; // the minutes 480, 420 and 360 s ago
+  static auto gate = r.fat.gate;
+  if(staged) r.fat.gate = [](bool w){                  // once given up, only the minute 120 s ago is bad
+    if(r.fat.badCount == 17 && Meter::logged("filling gap")){ r.fat.badFrom = currentAt + (turn - 26)/2; r.fat.badCount = 2; }
+    return gate(w);
+  };
+  m.boot();
+  m.run(1800);
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_EQUAL(epoch - 540,History_log.lastKey()); // waits for the real one
+  if(away == Clears){
+    r.fat.badFrom = currentAt + (turn - 26)/2; r.fat.badCount = 2;  // now the minute 120 s ago
+    m.run(600);
+    TEST_ASSERT_EQUAL(epoch - 180,History_log.lastKey());           // waits anew
+    r.fat.badCount = 0;
+  }
+  if(away == Sick){                                     // time offline proves nothing
+    r.absent = true;
+    m.run(200);
+    r.absent = false;
+    m.run(2000);
+    TEST_ASSERT_EQUAL(epoch - 540,History_log.lastKey());
+    return;
+  }
+  if(away == Never) m.run(480);
+  if(staged){
+    TEST_ASSERT_EQUAL(epoch - 180,History_log.lastKey());
+    r.fat.badCount = 0;
+  }
+  m.run(120);
+  m.good();
+  for(uint32_t ago : {480,420,360,120}){                // the last good minute, or the real ones
+    row.UNIXtime = epoch - ago;
+    TEST_ASSERT_EQUAL(0,History_log.readKey(&row));
+    TEST_ASSERT_DOUBLE_WITHIN(1,total + 5 - (away == Never && ago > (staged ? 420 : 300) ? 540 : ago),row.accum1[0]);
+  }
+}
+// Neon 10. History's newest minutes can't be read when it opens, with a Current
+// that has them or that starts long after. They come back, or are written again.
+static void historyTail(){
+  static Reader r;
+  static Meter m(r,!staged,staged ? 7200 : 120);
+  static IotaLog current;
+  if(staged) shortCurrent(current,400);
+  r.fat.badFrom = historyAt + 100 - count + 1; r.fat.badCount = count;
+  become(r,Heals);
+  m.boot();
+  m.run(clears);
+  r.fat.badCount = 0;
+  m.run(2400);
+  m.good();
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  IotaLogRecord row;
+  for(uint32_t ago : {120,180,240,300}){
+    row.UNIXtime = epoch - (staged ? 7080 : 0) - ago;
+    TEST_ASSERT_EQUAL(0,History_log.readKey(&row));
+    if(!staged || clears < 500) TEST_ASSERT_DOUBLE_WITHIN(1,total + 5 - (staged ? 7080 : 0) - ago,row.accum1[0]);
+  }
+}
+// History alone can't be read. After half an hour Current's rows replace it.
+static void historyReplaced(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current;
+  shortCurrent(current,400);
+  r.fat.badFrom = historyAt; r.fat.badCount = 101;
+  m.boot();
+  m.run(1700);
+  TEST_ASSERT_FALSE(History_log.isOpen());
+  TEST_ASSERT_EQUAL(0,m.logged("damaged log saved"));
+  m.run(400);
+  m.good();
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+}
+// A refused write, a pulled or read-only card in the middle of the wait.
+static void sickWhileWaiting(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 2; r.fat.badCount = 2;
+  become(r,Heals);
+  m.boot();
+  m.run(300);
+  const auto before = r.fat.written.size();
+  if(away == Clears) r.fat.readOnly = true, SdMedia::rejected(); else r.absent = true;
+  m.run(280);
+  r.fat.readOnly = r.absent = false;
+  if(away == Never) SdMedia::quiesce();             // back, and mounted again
+  if(away == Clears) TEST_ASSERT_TRUE(r.fat.written.size() <= before + 1);
+  r.fat.badCount = 0;
+  m.run(900);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  if(away == Never) TEST_ASSERT_DOUBLE_WITHIN(11,total + monotonicMillis()/1000,row.accum1[0]); // metered in RAM, across the remount
+  Meter::monotonic(Current_log,year + turn - 10);
+  for(int32_t s = year + turn - 4; s < int32_t(year + turn); ++s) TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,s));
+}
+// The ring is smaller than the setting, and its newest rows are in the first
+// sector. That sector can't be read for a while.
+static void justWrapped(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current(256,5,0,0);               // 720 rows
+  shortCurrent(current,722);
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open(IOTA_CURRENT_LOG_PATH,O_RDONLY));
+  r.fat.badFrom = f.firstSector(); r.fat.badCount = 1;
+  f.close();
+  m.boot();
+  m.run(clears);
+  r.fat.badCount = 0;
+  m.run(100);
+  m.good();
+  TEST_ASSERT_EQUAL(720,int(Current_log.fileSize()/256));
+}
+// Seed 1225. Read-only at boot, then the newest row can't be read. Its totals
+// must not count twice.
+static void readOnlyFirst(){
+  static Reader r;
+  turn = 1000001;                                  // alone in its sector
+  static Meter m(r,true);
+  r.fat.readOnly = true; SdMedia::rejected();
+  m.boot();
+  m.run(20);
+  r.fat.badFrom = currentAt + turn/2; r.fat.badCount = 1;
+  r.fat.discardCache();
+  r.fat.readOnly = false;
+  become(r,Drops);
+  m.run(1200);
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(75,total + monotonicMillis()/1000,row.accum1[0]);
+}
+// Seed 315. A new Current needs the import receipt only to retire it. If that
+// can't be read, go on without it after 10 minutes.
+static void receipt(){
+  static Reader r;
+  static Meter m(r,false);
+  SdMedia::Fat f;
+  uint8_t old[16] = {};
+  TEST_ASSERT_TRUE(f.open("/iotawatt/config.log",O_RDWR | O_CREAT) && f.write(old,16) == 16 && f.sync());
+  r.fat.badFrom = f.firstSector(); r.fat.badCount = 1;
+  f.close();
+  r.fat.discardCache();
+  m.boot();
+  m.run(300);
+  TEST_ASSERT_FALSE(Current_log.isOpen());
+  m.run(700);
+  m.good(30);                                      // from History, a minute behind
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+}
+// Neither log can be read. No restarts, and nothing metered meanwhile is lost.
+static void bothUnreadable(){
+  static Reader r;
+  static Meter m(r,!staged);                       // staged: no Current, and only History's tail
+  r.fat.badCount = staged ? 40 : historyAt + 101 - currentAt;
+  r.fat.badFrom = historyAt + 101 - r.fat.badCount;
+  m.boot();
+  m.run(6000);
+  TEST_ASSERT_EQUAL(!staged,m.logged("damaged log saved")); // Current
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  r.fat.badCount = 0;
+  m.run(700);
+  m.good(30);
+}
+// A ring can end in the middle of a sector. That one can't be read, but the newest
+// row, in the first slot, can.
+static void oddRing(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current, log(256,5,0,0);
+  shortCurrent(current,721);
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open(IOTA_CURRENT_LOG_PATH,O_RDWR));
+  IotaLogRecord row;
+  auto put = [&](int s, uint32_t key){
+    row.serial = s; row.UNIXtime = key; row.logHours = row.accum1[0] = key;
+    TEST_ASSERT_TRUE(f.seekSet(s % 721 * 256) && f.write((uint8_t*)&row,256) == 256);
+  };
+  for(int s=722; s<=1440; ++s) put(s,epoch - 5*(1440 - s));
+  put(1441,epoch + 660); put(1442,epoch + 665);
+  r.fat.badFrom = f.firstSector() + 360; r.fat.badCount = 1;
+  TEST_ASSERT_TRUE(f.close());
+  r.fat.discardCache();
+  for(int i=0; i<200 && log.begin(IOTA_CURRENT_LOG_PATH); ++i) advance(5000);
+  TEST_ASSERT_EQUAL(1442,log.lastSerial());
+  TEST_ASSERT_EQUAL(epoch + 665,log.lastKey());
+}
+// History waits for its sectors when another card comes, where no log can be
+// made. The old wait must not hold off the watchdog.
+static void waitEndsWithCard(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current;
+  shortCurrent(current,400);
+  static Disk other;
+  const int first = r.fat.image;
+  auto insert = [&](int image){ SdMedia::quiesce(); r.fat.discardCache(); r.fat.image = image; SdMedia::phase = SdMedia::Offline; };
+  insert(other.fd);
+  TEST_ASSERT_TRUE(hasSD = mountSD());
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT) && f.close());
+  insert(first);
+  TEST_ASSERT_TRUE(hasSD = mountSD());
+  r.fat.badFrom = historyAt; r.fat.badCount = 101;
+  m.boot();
+  m.run(300);
+  TEST_ASSERT_TRUE(History_log.waiting());
+  r.fat.badCount = 0;
+  SdMedia::quiesce();
+  r.fat.image = other.fd;
+  m.run(700);
+  TEST_ASSERT_EQUAL(1,ESP.restarts);
+  TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
+}
+// Current is set aside after a remount between two rows. Integrations count the wait.
+static void asideBetweenRows(){
+  static Reader r;
+  static Meter m(r,true);
+  m.boot();
+  auto net = withNet();
+  m.run(300);
+  while(Boot::progress.logPending) m.run(1);
+  IotaLogRecord row;
+  auto sum = [&]{ TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&row,net->get_log()->lastSerial())); return row.Import + row.Export; };
+  const double before = sum(), since = monotonicMillis()/1000.0;
+  TEST_ASSERT_TRUE(IotaLog::syncAll());
+  r.fat.discardCache();
+  r.fat.badFrom = currentAt + (Current_log.lastSerial() - year)/2 - 39; r.fat.badCount = 40;
+  become(r,Dead);
+  SdMedia::quiesce();
+  m.run(3000);
+  m.good();
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+  TEST_ASSERT_DOUBLE_WITHIN(11,monotonicMillis()/1000.0 - since,sum() - before);
+}
+// Records are given up in real sequences: the newest sectors die, the meter restarts
+// and waits. All shapes, and the ring's end inside the lost records.
+static const Shape tails[] = {
+  shapes[0],shapes[1],shapes[2],shapes[3],shapes[4],shapes[5],
+  {IOTA_CURRENT_LOG_PATH,256,5,24,722},{IOTA_CURRENT_LOG_PATH,256,5,24,1441},{IOTA_CURRENT_LOG_PATH,256,5,24,1443},{IOTA_HISTORY_LOG_PATH,256,60,0,2885}};
+static bool restart(Bench& b){                     // a power cycle, then up to 40 minutes
+  b.flush();
+  b.r.fat.discardCache();
+  int rc = b.reopen();
+  for(int i=0; rc && i<480; ++i){ advance(5000); rc = b.log->begin(b.s.path); }
+  return !rc;
+}
+// The last n records (whole sectors) die, and are given up. Returns the first of them.
+static int32_t loses(Bench& b, int n){
+  const int32_t last = b.next() - 1, first = (last + 1 - n)/2*2;
+  b.dies(first,last);
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(first - 1,b.log->lastSerial());
+  b.key += 700/b.s.interval*b.s.interval;          // the clock went on
+  return first;
+}
+// Everything acknowledged is still there after 80 more records, and the log was
+// never set aside.
+static void goesOn(Bench& b, int32_t last){
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+  TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  for(int i=0;i<80;++i) TEST_ASSERT_TRUE(b.add());
+  b.locate();                                      // it may have grown
+  b.intact(last - 200,last + 80);
+}
+// They come back after `more` new records: none may be left behind the newest.
+// staged: the newest came after a pause.
+static void backBehind(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  for(unsigned i=0; i<clears; ++i){
+    if(staged && i + 1 == clears) b.key += 5*shape->interval;
+    TEST_ASSERT_TRUE(b.add());
+  }
+  b.back();
+  goesOn(b,clears ? first + clears - 1 : last);    // nothing is cleared before the first new one
+}
+// Then the newest die again, new ones and what was cleared. They come back in the
+// wait, or are given up too.
+static void losesTwice(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t first = loses(b,count);
+  for(unsigned i=0; i<clears; ++i) TEST_ASSERT_TRUE(b.add());
+  int32_t last = first + clears - 1;
+  if(staged){
+    b.dies(last/2*2 - 4,last + 8);
+    b.reopen();
+    for(int i=0;i<60;++i){ TEST_ASSERT_TRUE(b.log->closed()); advance(5000); b.log->begin(shape->path); }
+  } else {
+    b.dies(last/2*2,last + 8);
+    TEST_ASSERT_TRUE(restart(b));
+    b.key += 700/shape->interval*shape->interval;
+    last = last/2*2;
+    TEST_ASSERT_TRUE(b.add());
+  }
+  b.back();
+  goesOn(b,last);
+}
+// The next record lands, but can't be read back for a while. No old ones are left
+// that the log could go on behind.
+static void landsUnread(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t first = loses(b,count);
+  TEST_ASSERT_TRUE(b.add());
+  b.dies(first,first);
+  become(r,Dead);
+  TEST_ASSERT_EQUAL(IotaLog::CLOSED,b.put());
+  advance(55000);
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path));
+  b.back();
+  advance(55000);
+  TEST_ASSERT_TRUE(b.add(120));
+  const int32_t last = b.next() - 1;
+  TEST_ASSERT_GREATER_OR_EQUAL(first,last);
+  for(unsigned i=0;i<clears;++i) TEST_ASSERT_TRUE(b.add());
+  goesOn(b,last + clears);
+}
+// A sector doesn't take the zeros, or can't be read afterwards. No record is written
+// behind the others. Current is set aside, History waits: whole, but for the zeros.
+static void cantClear(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1;
+  become(r,card);
+  loses(b,count);
+  r.fat.trace.clear();
+  TEST_ASSERT_NOT_EQUAL(0,b.put());
+  for(auto& t : r.fat.trace) if(t.kind == 'W' || t.kind == 'X'){ TEST_ASSERT_EQUAL(b.sector(last),t.sector); break; }
+  TEST_ASSERT_NOT_EQUAL(0,b.put());
+  if(SdMedia::blocked){ r.fat.discardCache(); b.log->detachMedia(false); r.mount(b.disk); } // as recovery does
+  for(int i=0; i<200 && b.log->begin(shape->path); ++i) advance(5000);
+  TEST_ASSERT_EQUAL(!b.history(),Bench::logged("damaged log saved"));
+  b.intact(b.ring ? last + 2 - int32_t(b.ring) : 0,card == Dead ? last/2*2 - 1 : last);
+  if(!b.history()) return;
+  TEST_ASSERT_TRUE(b.log->closed());
+  b.back();
+  goesOn(b,card == Dead ? last/2*2 - 1 : last);
+}
+// The power fails at each write of the clearing, and the lost records are back
+// afterwards. The ones not cleared yet are the log's end again.
+static void cutWhileClearing(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  const auto old = b.made;
+  static auto gate = r.fat.gate;
+  const int stop = cut;
+  r.fat.gate = [](bool write){ return (!write || cut-- > 0) && gate(write); };
+  b.put();
+  r.fat.gate = gate;
+  b.log->detachMedia(false);
+  r.fat.discardCache();
+  b.back();
+  r.mount(b.disk);
+  TEST_ASSERT_TRUE(restart(b));
+  const int32_t sectors = last/2 - first/2 + 1, left = std::min(last,first + 2*(sectors - stop) - 1);
+  if(stop <= sectors){
+    b.made = old;
+    TEST_ASSERT_EQUAL(left,b.log->lastSerial());
+  } else if(b.log->lastSerial() == first){         // it landed, acknowledged or not
+    IotaLogRecord m;
+    TEST_ASSERT_EQUAL(0,b.log->readSerial(&m,first));
+    memcpy(b.made[first].data(),&m,sizeof m);
+  } else TEST_ASSERT_EQUAL(first - 1,b.log->lastSerial());
+  b.key = b.log->lastKey() + 700/shape->interval*shape->interval;
+  goesOn(b,b.log->lastSerial());
+}
+// The record `count` before the last has a time in the future. Nobody gave up the
+// records after it: the log is set aside, whole. Further back it is only a hole.
+static void tooNew(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1, row = last - count;
+  TEST_ASSERT_EQUAL(0,b.log->end());
+  r.fat.flushed();
+  uint32_t key;
+  memcpy(&key,b.made[row].data(),4);
+  key += 1000*shape->interval;
+  memcpy(b.made[row].data(),&key,4);
+  TEST_ASSERT_EQUAL(4,pwrite(b.disk.fd,&key,4,off_t(b.at)*512 + (b.ring ? row % b.ring : row)*shape->size));
+  r.fat.discardCache();
+  if(count > 63){ goesOn(b,last); return; }
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(1,Bench::logged("damaged log saved"));
+  b.intact(b.ring ? last + 1 - int32_t(b.ring) : 0,last);
+  TEST_ASSERT_TRUE(b.add());
+}
+// Current and History lose their newest records together.
+static void bothGivenUp(){
+  static Reader r;
+  static Meter m(r,false);
+  static IotaLog current;
+  shortCurrent(current,400);
+  SdMedia::Fat f;
+  TEST_ASSERT_TRUE(f.open(IOTA_CURRENT_LOG_PATH,O_RDONLY));
+  const uint32_t at = f.firstSector();
+  f.close();
+  const uint32_t newest[] = {at + 198,at + 199,historyAt + 99,historyAt + 100};
+  r.fat.bad.insert(std::begin(newest),std::end(newest));
+  become(r,card);
+  m.boot();
+  m.run(1500);
+  if(card == Heals) m.good(20);
+  else {                                           // Current starts again, History waits
+    IotaLogRecord row;
+    TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+    TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+    TEST_ASSERT_DOUBLE_WITHIN(31,total + monotonicMillis()/1000 - 20,row.accum1[0]);
+    TEST_ASSERT_FALSE(History_log.isOpen());
+    r.fat.bad.clear();
+    m.run(700);
+    TEST_ASSERT_TRUE(History_log.isOpen());
+    TEST_ASSERT_UINT32_WITHIN(65,UTCtime(),History_log.lastKey());
+  }
+  TEST_ASSERT_EQUAL(card != Heals,m.logged("damaged log saved"));
+}
+// The card is away for `silence` ms, from the cut-th failed read of the wait on or
+// (clears) of the clearing. It holds the loop once, and nothing counts against it.
+static void awayForAWhile(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - count; r.fat.badCount = count;
+  static bool armed;
+  armed = !clears;
+  const unsigned away = silence;
+  silence = 0;
+  become(r,Heals);
+  silence = away;
+  r.fat.badRead = []{ advance(300); if(armed && cut && !--cut) r.silentUntil = monotonicMillis() + silence; };
+  m.boot();
+  for(int i=0; clears && i<1200 && !m.logged("Last log entry"); ++i) m.run(1);
+  armed = true;
+  m.run(200);
+  TEST_ASSERT_EQUAL(0,cut);
+  TEST_ASSERT_LESS_OR_EQUAL(1,m.held);
+  TEST_ASSERT_LESS_OR_EQUAL(8000,m.longest);       // a scan of these sectors takes 5 s
+  if(silence > 60000) return;                      // pulled
+  m.run(1200);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  m.good(10.0*count);
+}
+// One read fails, and the card is silent afterwards. The sector itself is fine: it
+// must not be written over with its next oldest record.
+static void failsOnce(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(!b.ring || next % 2) return;
+  b.back();
+  r.fat.bad.insert(b.sector(next));
+  r.fat.badRead = []{ r.fat.bad.clear(); r.silentUntil = monotonicMillis() + silence; };
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_TRUE(r.fat.bad.empty());
+  b.intact(next + 1 - int32_t(b.ring),next);
+  TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
+}
+// As failsOnce(), but the card drops out a second time, in rewrite()'s own read.
+static void failsTwice(){
+  static Reader r;
+  static unsigned fails;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(!b.ring || next % 2) return;
+  b.back();
+  r.fat.bad.insert(b.sector(next));
+  r.fat.badRead = []{ if(++fails == 2){ r.fat.bad.clear(); r.silentUntil = monotonicMillis() + silence; } };
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(2,fails);
+  b.intact(next + 1 - int32_t(b.ring),next);
+  TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
+}
+// Change a record on the card behind the firmware's back.
+static void poke(Bench& b, int32_t serial, uint32_t offset, const void* data, size_t n){
+  b.flush();
+  memcpy(b.made[serial].data() + offset,data,n);
+  TEST_ASSERT_EQUAL(n,pwrite(b.disk.fd,data,n,off_t(b.at)*512 + (b.ring ? serial % b.ring : serial)*b.s.size + offset));
+  b.r.fat.discardCache();
+}
+// The card stops answering at the cut-th failed read of the clearing, and is back
+// 5 s later. staged: only `clears` reads fail, and the given-up records can all be read.
+static void shortFault(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  const auto old = b.made;
+  static auto gate = r.fat.gate;
+  static Reader* card;
+  card = &r;
+  if(staged){
+    b.back();
+    r.fat.gate = [](bool write){
+      if(!write && cut > 1) --cut;
+      else if(!write && clears){ --clears; return false; }
+      return gate(write);
+    };
+  } else {
+    r.fat.badRead = []{ if(cut && !--cut) card->absent = card->readFailed = true; };
+    r.fat.gate = [](bool write){ return !card->absent && gate(write); };
+  }
+  b.put();
+  r.fat.gate = gate;
+  r.fat.badRead = nullptr;
+  r.absent = r.readFailed = false;
+  if(SdMedia::blocked){ r.fat.discardCache(); b.log->detachMedia(false); r.mount(b.disk); } // as recovery does
+  TEST_ASSERT_TRUE(b.add(120));
+  TEST_ASSERT_EQUAL((staged ? last : first - 1) + 1,b.log->lastSerial());
+  if(staged) for(int32_t i=first; i<=last; ++i) TEST_ASSERT_TRUE(b.made.at(i) == old.at(i));
+  b.back();
+  goesOn(b,b.log->lastSerial());
+}
+// The file grew under a longer setting. What is given up is at its end, not at the
+// start. staged: it's back before the first write.
+static void longer(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(shape->interval == 60 ? 10 : 1);
+  b.fill(shape->fill);
+  TEST_ASSERT_EQUAL(0,b.ring);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  if(staged) b.back();
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(staged ? last + 1 : first,b.log->lastSerial());
+  b.locate();
+  for(unsigned i=1; i<clears; ++i) TEST_ASSERT_TRUE(b.add());
+  b.back();
+  goesOn(b,b.log->lastSerial());
+}
+// It wrapped under a shorter setting, before its padding. Then the start dies, with
+// the newest records, and is back before the first write.
+static void wrapsEarly(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(1);
+  b.fill(shape->fill);
+  TEST_ASSERT_GREATER_THAN(shape->fill,b.slots);
+  TEST_ASSERT_TRUE(restart(b));
+  for(unsigned i=0; i<2*count; ++i) TEST_ASSERT_TRUE(b.add());
+  b.locate();
+  TEST_ASSERT_EQUAL(shape->fill,b.ring);
+  const int32_t last = b.next() - 1;
+  b.dies(shape->fill,last);
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(shape->fill - 1,b.log->lastSerial());
+  b.key += 700;
+  b.back();
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(last + 1,b.log->lastSerial());
+  goesOn(b,last + 1);
+}
+// A damaged record before the ring's end, and all 32 sectors after it dead. That is
+// more than can be cleared: the log isn't opened before them.
+static void tooFarAround(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(2*720 + 64);
+  const int32_t last = b.next() - 1;
+  const double bad = NAN;
+  poke(b,2*720 - 1,8,&bad,8);
+  b.dies(2*720,last);
+  b.reopen();
+  for(int i=0;i<240;++i){ TEST_ASSERT_TRUE(b.log->closed()); advance(5000); b.log->begin(shape->path); }
+  b.back();
+  goesOn(b,last);
+}
+// A growing log is far from its end: nothing newer can be in a dead first sector.
+static void deadStart(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(1);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1;
+  b.dies(0,1);
+  b.log->detachMedia(false);
+  b.make();
+  b.log->setDays(365);
+  int waited = 0;
+  while(b.log->begin(shape->path)){ advance(5000); waited += 5; TEST_ASSERT_LESS_THAN(720,waited); }
+  TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  TEST_ASSERT_TRUE(b.add());
+}
+// Current gave records up, so History's newest has fewer hours than the one before.
+// In Current that is damage.
+static void hoursFall(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1;
+  b.wh -= 5*shape->interval;
+  TEST_ASSERT_TRUE(b.add());
+  if(b.history()){ goesOn(b,last + 1); return; }
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(1,Bench::logged("damaged log saved"));
+}
+// The power failed while a sector was cleared: its first record is gone, its second
+// isn't. Later sectors die around it, so that a scan leaps over the ones between.
+static void halfCleared(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1, from = last/2*2 - 20, hole = from + 10;
+  const uint8_t zeros[256] = {};
+  poke(b,hole,0,zeros,sizeof zeros);
+  b.back();
+  for(int i : {0,1,3,7}) r.fat.bad.insert(b.sector(from + 2*i));
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  TEST_ASSERT_TRUE(b.add());
+  b.back();
+  goesOn(b,last + 1);
+}
+// Full-size rings, Current of 365 days and History of 3652, made up as they are
+// read. The newest record is at slot `badSlot` from the ring's end, and it and
+// the others of the last `count` sectors are given up. The zeros are on one side
+// of the end or on both. Then the meter restarts, before and after new records.
+static uint32_t hugeAt, hugeRing, hugeStep, hugeNewest, hugePad;
+static IotaLogRecord hugeRow(uint32_t slot){
+  IotaLogRecord m;
+  const uint32_t age = (hugeNewest % hugeRing + hugeRing - slot) % hugeRing;
+  if(slot >= hugeRing || age > hugeNewest) return m;
+  m.serial = hugeNewest - age; m.UNIXtime = epoch/hugeStep*hugeStep - hugeStep*age; m.logHours = 500000 - age/60.0; m.accum1[0] = 1e9 - age;
+  return m;
+}
+static bool huge(uint32_t sector, uint8_t* data){
+  if(sector - hugeAt >= (hugeRing + hugePad)/2) return false;
+  for(int i=0;i<2;++i){ const auto m = hugeRow((sector - hugeAt)*2 + i); memcpy(data + 256*i,&m,256); }
+  return true;
+}
+static void fullRing(){
+  static Reader r;
+  static Disk disk;
+  r.mount(disk);
+  TEST_ASSERT_TRUE(SdMedia::mkdir("/iotawatt"));
+  const char* path = staged ? IOTA_HISTORY_LOG_PATH : IOTA_CURRENT_LOG_PATH;
+  hugeStep = staged ? 60 : 5; hugeRing = (staged ? 3652 : 365)*(86400/hugeStep); hugeNewest = clears*hugeRing + badSlot;
+  const int f = r.fat.open(path,RealSd::RDWR | RealSd::CREAT);
+  TEST_ASSERT_TRUE(r.fat.preallocate(f,(hugeRing + hugePad)*256u) && r.fat.sync(f));
+  hugeAt = r.fat.firstSector(f);
+  r.fat.synth = huge;
+  become(r,Heals);
+  const int32_t last = hugeNewest, first = last/2*2 - 2*(int32_t(count) - 1), wrap = clears*hugeRing;
+  // A scan looks at 64 slots before the end of the file, and stock put padding there.
+  if(first < wrap && wrap <= last + 2 + (clears == 1)*100 && wrap - first + int32_t(hugePad) >= 64) return;
+  for(int32_t i=first; i<=last; ++i) r.fat.bad.insert(hugeAt + i % hugeRing/2);
+  std::unique_ptr<IotaLog> log;
+  auto open = [&](int scans){
+    if(log) log->detachMedia(false);
+    r.fat.discardCache();
+    log.reset(new IotaLog(256,hugeStep,staged ? 3652 : 365,hugePad));
+    for(; scans && log->begin(path); --scans) advance(55000);
+    TEST_ASSERT_EQUAL(0,Bench::logged("damaged"));
+    TEST_ASSERT_TRUE(scans);
+  };
+  open(20);
+  TEST_ASSERT_EQUAL(first - 1,log->lastSerial());
+  IotaLogRecord m;
+  auto put = [&]{ m = IotaLogRecord(); m.UNIXtime = log->lastKey() + 900; m.logHours = 500001; m.accum1[0] = 1e9; return log->write(&m); };
+  static unsigned left;                            // the power fails after the zeros, before the record
+  static auto gate = r.fat.gate;
+  left = count;
+  r.fat.gate = [](bool write){ return (!write || (left && left--)) && gate(write); };
+  put();
+  r.fat.gate = gate;
+  for(int n : {0,1,2,5,70}){                       // records since
+    r.fat.discardCache();
+    r.fat.bad.clear();
+    open(1);
+    const int32_t end = log->lastSerial();
+    if(!n) TEST_ASSERT_EQUAL(first - 1,end);
+    if(end >= int32_t(hugeRing)) TEST_ASSERT_EQUAL(end + 1 - int32_t(hugeRing),log->firstSerial());
+    while(log->lastSerial() < first - 1 + n) TEST_ASSERT_EQUAL(0,put());
+    TEST_ASSERT_TRUE(IotaLog::syncAll());
+    r.fat.flushed();
+  }
+  open(1);
+  for(int32_t i=first - 60; i<first; ++i){         // nothing before them was touched
+    if(i < log->firstSerial()) continue;
+    const auto was = hugeRow(i % hugeRing);
+    TEST_ASSERT_EQUAL(0,log->readSerial(&m,i));
+    TEST_ASSERT_EQUAL_MEMORY(&was,&m,sizeof m);
+  }
+}
+#define EACH(test) Warp::isolated(test); if(Unity.CurrentTestFailed){ printf("CASE " #test " silence=%u %s fill=%u slot=%d sectors=%u card=%d clears=%u staged=%d away=%d\n",silence,shape ? shape->path : "",shape ? shape->fill : 0,badSlot,count,card,clears,staged,away); return; }
+}
+static void test_bad_sector_given_up(){
+  using namespace BadSector;
+  staged = false;
+  for(auto& s : tails){
+    shape = &s;
+    for(unsigned n : {1,2,9,63}) for(uint32_t c : {0,1,2,3,40}) for(bool p : {false,true}){
+      if((p && !c) || (n == 63 && s.fill < 720)) continue; // too close to the 64 slots a scan looks at
+      count = n; clears = c; staged = p; EACH(backBehind)
+    }
+    for(uint32_t c : {1,2,14}) for(bool p : {false,true}){ count = 20; clears = c; staged = p; EACH(losesTwice) }
+    for(uint32_t c : {0,1,5,40}){ count = 10; clears = c; EACH(landsUnread) }
+    for(Card c : {Dead,Drops,Refuses}) for(unsigned n : {1,6}){ card = c; count = n; EACH(cantClear) }
+    for(unsigned n : {9,63}) for(int c = 0; c < int(n + 5)/2; ++c){
+      if(n == 63 && s.fill < 720) continue;
+      count = n; cut = c; EACH(cutWhileClearing)
+    }
+  }
+  for(auto& s : shapes) if(s.size == 256) for(unsigned n : {1,30,63,64,65}){ shape = &s; count = n; EACH(tooNew) }
+  for(Card c : {Heals,Dead}){ card = c; EACH(bothGivenUp) }
+  for(bool h : {false,true}) for(uint32_t laps : {1,2,4}) for(unsigned pad : {0,48}) for(int at : {-70,-3,-2,-1,0,1,2,5,40,62,63,64,1000}) for(unsigned n : {1,4,31,32}){
+    if(laps == 1 && pad) continue;
+    staged = h; clears = laps; hugePad = pad; badSlot = at; count = n;
+    EACH(fullRing)
+  }
+}
+static void test_bad_sector_boundaries(){
+  using namespace BadSector;
+  count = 9;
+  for(auto& s : tails) for(uint32_t n : {0,1,2,3}) for(int c = 1; c < 9; ++c){ shape = &s; staged = n; clears = n; cut = c; EACH(shortFault) }
+  static const Shape longs[] = {{IOTA_CURRENT_LOG_PATH,256,5,0,1000},{IOTA_CURRENT_LOG_PATH,256,5,24,1001},{IOTA_HISTORY_LOG_PATH,256,60,0,2000},{IOTA_HISTORY_LOG_PATH,256,60,0,2001}};
+  for(auto& s : longs) for(unsigned n : {1,4,20}) for(uint32_t c : {1,3,30}) for(bool p : {false,true}){ shape = &s; count = n; clears = c; staged = p; EACH(longer) }
+  for(unsigned n : {1,2,6}){ shape = &longs[1]; count = n; EACH(wrapsEarly) }
+  shape = &shapes[0];
+  EACH(tooFarAround)
+  shape = &longs[1];
+  EACH(deadStart)
+  for(auto& s : shapes) if(s.size == 256){ shape = &s; EACH(hoursFall) }
+  for(int i : {2,3,5}){ shape = &shapes[i]; EACH(halfCleared) }
+}
+static void test_bad_sector_silent_card(){
+  using namespace BadSector;
+  for(unsigned ms : {10,30,100,300,1000}){
+    silence = ms;
+    for(unsigned n : {1,4,32}) for(Card c : {Heals,Dead,Refuses}){ if(n == 32 && ms == 1000) continue; count = n; card = c; EACH(lostForGood) }
+    for(bool s : {false,true}) for(Card c : {Heals,Dead,Refuses}){ staged = s; card = c; EACH(newestSector) }
+    for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
+    for(Card c : {Heals,Dead}){ card = c; EACH(bothGivenUp) }
+    for(Card c : {Heals,Dead,Refuses}){ card = c; EACH(historySector) }
+    for(auto& s : tails){ shape = &s; EACH(failsOnce) EACH(failsTwice) }
+    shape = nullptr;
+  }
+  for(unsigned ms : {1000,5000,20000,600000}) for(uint32_t in : {0,1}) for(int c = 1; c < (in ? 9 : 14); ++c){
+    silence = ms; clears = in; cut = c; count = 4;
+    EACH(awayForAWhile)
+  }
+  silence = 0;
+}
+static void test_bad_sector_stock_ring(){
+  using namespace BadSector;
+  for(int at : {0,50,100,101}) for(unsigned n : {1,8,128}) for(Card c : {Heals,Dead,Refuses}){
+    if(!at && n == 128 && c != Heals) continue; // set aside before any write
+    badSlot = at; count = n; card = c; runFor = (at ? 800 : 3000) + 12*n;
+    EACH(stockRing)
+  }
+  badSlot = 400; count = 8192; card = Heals; runFor = 3600; // into a 4 MB erase block
+  EACH(stockRing)
+}
+static void test_bad_sector_newest(){
+  using namespace BadSector;
+  for(bool s : {false,true}) for(Card c : {Heals,Dead,Refuses}){ staged = s; card = c; EACH(newestSector) }
+  card = Dead;
+  for(unsigned n : {1,2,4,32,34,200}) for(uint32_t c : {0,1,2,3,8,20,61,300}) for(bool s : {false,true}){
+    if(s && (n == 1 || c > 8)) continue;
+    count = n; clears = c; staged = s;
+    EACH(returning)
+  }
+  for(unsigned n : {1,2,32,40,300}) for(Card c : {Heals,Dead,Refuses}){ count = n; card = c; EACH(lostForGood) }
+  EACH(backAtLast)
+}
+static void test_bad_sector_unreadable_current(){
+  using namespace BadSector;
+  staged = false;
+  for(auto at : {std::make_pair(0u,4u),{0u,300u},{turn - 10,2u},{year + padding - 130,65u},{3153585u,129u}}){ badSlot = at.first; count = at.second; EACH(newestReadable) }
+  for(bool s : {false,true}) for(auto a : {Never,Clears,Sick}){ staged = s; count = s ? 40 : (year + padding)/2; away = a; EACH(unreadableCurrent) }
+  for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
+  for(bool s : {false,true}){ staged = s; EACH(asideFails) }
+  for(auto a : {Never,Clears}){ away = a; EACH(sickWhileWaiting) }
+  EACH(oddRing)
+  EACH(receipt)
+  for(uint32_t c : {4,600}){ clears = c; EACH(justWrapped) }
+  EACH(readOnlyFirst)
+  for(bool s : {false,true}){ staged = s; EACH(bothUnreadable) }
+}
+static void test_bad_sector_integration(){
+  using namespace BadSector;
+  for(auto a : {Never,Clears}) for(Card c : {Heals,Dead,Refuses}){ away = a; card = c; EACH(rebuilt) }
+  for(bool s : {false,true}){ staged = s; EACH(integrationKeepsWait) }
+  EACH(asideBetweenRows)
+}
+static void test_bad_sector_history(){
+  using namespace BadSector;
+  for(Card c : {Heals,Dead,Refuses}){ card = c; EACH(historySector) }
+  staged = false;
+  for(auto a : {Never,Clears,Sick}){ away = a; EACH(historyBehind) }
+  staged = true; away = Never; EACH(historyBehind)
+  EACH(historyReplaced)
+  EACH(waitEndsWithCard)
+  for(bool s : {false,true}) for(unsigned n : {1,2}) for(uint32_t c : {1,20,90,400,900}){ staged = s; count = n; clears = c; EACH(historyTail) }
+}
+
+// The whole-sector write is the only nothrow array allocation it tests.
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { return BadSector::noHeap ? nullptr : ::operator new[](n); }

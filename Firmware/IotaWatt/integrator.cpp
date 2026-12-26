@@ -280,9 +280,13 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
         }
         else _gap = false;
     }
-    if(_log->write((IotaLogRecord*)&next)){
+    if(int rc = _log->write((IotaLogRecord*)&next)){
         // Catch-up counts its own failures. A live write hands off immediately.
         if(_synchronized) ioFailed();
+        if(rc == IotaLog::CLOSED){
+            _synchronized = false; // newLogEntry() starts the service
+            remount();
+        }
         return false;
     }
     _ioFailures = 0;

@@ -26,20 +26,30 @@ bool synchronized = false;    // Set true when history log is synchronized with 
 
 void logtoHistory(IotaLogRecord* logRecord){
   if(synchronized && (logRecord->UNIXtime % History_log.interval() == 0)){
+    const int32_t serial = logRecord->serial; // in Current
     if(History_log.write(logRecord)){
       // Retry from the last committed minute, including any missed while behind.
       synchronized = false;
       NewService(historyLog, T_history);
     }
+    logRecord->serial = serial;
   }
 }
 
 // Outside the bounded hole search, carry the last minute forward. Only
 // corruption is a gap: leave transient I/O errors for the next service call.
+static bool filling;
+static uint32_t stuck, stuckAt;
 static int historySource(IotaLogRecord* record){
-  static bool filling = false;
   uint32_t key = record->UNIXtime;
   int rc = Current_log.readKey(record);
+  // An unreadable sector may never answer. Wait 35 minutes for the first
+  // minute in it, then treat the rest of the run as damage.
+  if(rc == IotaLog::IO_ERROR && Current_log.isOpen()){
+    if(stuck != key) stuckAt = millis();
+    stuck = key;
+    if(filling || millis() - stuckAt >= 2100000) rc = IotaLog::CORRUPT;
+  }
   // A failed whole-log rescan says nothing about this minute. Let the
   // next service call retry before committing a stale total to History.
   if(rc == IotaLog::CORRUPT && Current_log.isOpen()){
@@ -64,11 +74,12 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
   static IotaLogRecord* logRecord = nullptr;
   static uint32_t mount;
   if(!SdMedia::ready() || SdMedia::blocked) return 1000;
-  if(mount != SdMedia::generation){
+  if(mount != SdMedia::generation || (state != initialize && History_log.closed())){
     delete logRecord;
     logRecord = nullptr;
     state = initialize;
-    openFailed = synchronized = false;
+    openFailed = synchronized = filling = false;
+    stuck = 0;
     mount = SdMedia::generation;
   }
   trace(T_history,0);
