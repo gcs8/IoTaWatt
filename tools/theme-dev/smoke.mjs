@@ -18,6 +18,17 @@ const shots = process.env.THEME_SCREENSHOTS;
 if (shots) mkdirSync(shots, {recursive: true});
 const read = path => readFileSync(path, 'utf8');
 const load = path => JSON.parse(read(path));
+// New readings after the clock was moved by 6 s or more. The age counts from their
+// arrival, but Board may read /config.txt before it shows them. On a busy runner
+// that takes a second. Then '0s' never appears, and the next poll is 5 s away.
+const fresh = /Received [0-4]s ago/;
+// Moving the clock also fires the page's own request timeout. A request it cuts off
+// is still busy in the server, so the next one overlaps it and gets 'Busy'.
+const inFlight = new WeakMap();
+async function forward(page, ms) {
+  for (let quiet = 0; quiet < 3; await delay(20)) quiet = inFlight.get(page).size ? 0 : quiet + 1;
+  await page.clock.fastForward(ms);
+}
 
 async function preview(folder, scenario, record, visit, digest, fault) {
   const args = ['-B', join(import.meta.dirname, 'serve.py'), folder, '--port', '0',
@@ -151,7 +162,10 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
 async function boardPage(browser, origin, visit, httpCredentials) {
   const page = await browser.newPage({httpCredentials, serviceWorkers: 'block'});
   try {
-    const failures = [];
+    const failures = [], requests = new Set();
+    inFlight.set(page, requests);
+    page.on('request', request => requests.add(request));
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, request => requests.delete(request));
     page.setDefaultTimeout(5000);
     page.on('pageerror', () => failures.push('uncaught page error'));
     await page.route('**/*', route => {
@@ -184,8 +198,8 @@ async function boardLogin(browser, folder, password) {
       await page.locator('#state.live').waitFor();
       assert.equal(await page.innerText('#access'), 'Viewer · read only');
       assert.ok(await page.isVisible('#login'));
-      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(6000)]);
-      await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, 6000)]);
+      await page.locator('#age').filter({hasText: fresh}).waitFor();
       assert.equal(await page.textContent('#state'), 'Live');
       assert.equal(await page.evaluate(() => Boolean(window.sawLocked)), false);
       assert.ok(await page.isVisible('#dashboard'));
@@ -238,11 +252,11 @@ async function boardRecovery(browser, folder) {
         } else {
           const name = page.locator('a[href="#/graphs/1"] b');
           assert.equal(await name.innerText(), 'Input 1');
-          await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(11000)]);
-          await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+          await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, 11000)]);
+          await page.locator('#age').filter({hasText: fresh}).waitFor();
           assert.deepEqual(polls, [200, 200]);
           assert.deepEqual(series, [503]);
-          await page.clock.fastForward(60000);
+          await forward(page, 60000);
           await name.filter({hasText: 'Main_Phase_1'}).waitFor();
           assert.deepEqual(series, [503, 200]);
           await page.locator('#bank small').filter({hasText: 'Main_Phase_1'}).first().waitFor();
@@ -268,10 +282,10 @@ async function boardWiring(browser, folder) {
       await page.goto(origin + '/themes/board/');
       const scope = page.locator('#energy p');
       await scope.filter({hasText: 'CT sum'}).waitFor();
-      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(11000)]);
-      await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, 11000)]);
+      await page.locator('#age').filter({hasText: fresh}).waitFor();
       assert.equal(attempts, 1);
-      await page.clock.fastForward(60000);
+      await forward(page, 60000);
       await scope.filter({hasText: 'Grid mains'}).waitFor();
       assert.equal(attempts, 2);
     });
@@ -289,8 +303,8 @@ async function boardWiring(browser, folder) {
       // A premature attempt during cooldown spends a try even without a network request.
       // Two offline reads must still reach the wire after cooldown, but never a fourth read.
       for (const [ms, count] of [[11000, 1], [60000, 2], [31000, 3], [31000, 3]]) {
-        await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), page.clock.fastForward(ms)]);
-        await page.locator('#age').filter({hasText: 'Received 0s ago'}).waitFor();
+        await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, ms)]);
+        await page.locator('#age').filter({hasText: fresh}).waitFor();
         assert.equal(attempts, count, `wiring attempts after advancing ${ms} ms`);
       }
     });
@@ -307,7 +321,7 @@ async function boardWiring(browser, folder) {
       });
       await page.goto(origin + '/themes/board/');
       await page.locator('#state').filter({hasText: /Live|Retry/}).waitFor();
-      await page.clock.fastForward(31000);
+      await forward(page, 31000);
       await page.locator('#state.live').waitFor();
       assert.equal(await page.innerText('#access'), 'Admin');
       await page.locator('#energy p').filter({hasText: 'Grid mains'}).waitFor();
