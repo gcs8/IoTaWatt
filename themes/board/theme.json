@@ -23,7 +23,11 @@
     "graphs",
     "setup.device",
     "setup.inputs",
-    "setup.outputs"
+    "setup.outputs",
+    "tools.messages",
+    "tools.wifi",
+    "tools.backup",
+    "tools.restart"
   ],
   "entry": "index.htm",
   "routes": [
@@ -35,7 +39,11 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
-    "#/tools"
+    "#/tools",
+    "#/tools/messages",
+    "#/tools/wifi",
+    "#/tools/backup",
+    "#/tools/restart"
   ],
   "screenshots": [],
   "min_browsers": "es2020"

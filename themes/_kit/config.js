@@ -13,7 +13,7 @@ export const size = text => new Blob([text]).size;
 const wrap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Refuse what can't be edited without guessing. Recovery can still repair it.
-function check(tree) {
+export function check(tree) {
   const bad = message => failure('damaged', message);
   if (!wrap(tree)) return bad('config.txt is not a settings object');
   for (const [name, list] of [['device', false], ['inputs', true], ['outputs', true]]) {

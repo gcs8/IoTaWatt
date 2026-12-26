@@ -71,6 +71,7 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
   and verify the archive digests as in CI.
   Run `make -C tools/theme-dev contract`. See [fixture notes](_fixtures/SCHEMA.md)
   for handling API changes. This job does not depend on the firmware workflow.
+- **Tools:** `node tools/theme-dev/smoke.mjs tools` runs only Board's Tools pages.
 - **C9:** `recovery.mjs` opens the joined Recovery page over a missing card,
   a corrupt theme, broken `sdwebui` files and safe mode, then drives login,
   config, theme packages, files and the client module. Run it alone with

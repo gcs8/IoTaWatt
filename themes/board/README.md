@@ -16,7 +16,8 @@ Use a new archive name and remove obsolete files from `dist/` before committing.
 C2 checks the entire committed directory against a fresh build.
 
 This preview doesn't change firmware defaults. Setup changes the device, the
-inputs and the virtual outputs. Tools points to Recovery and the built-in UI. The browser handles login; close it to
+inputs and the virtual outputs. Tools has the messages, Wi-Fi, backup and restart.
+Files, themes and firmware are in Recovery. The browser handles login; close it to
 end a Digest login.
 
 ## Pages
@@ -75,6 +76,26 @@ them with what happens to the sensors in Home Assistant. A viewer sees readings
 and no save button. Uploaders, integrators, burden values, voltage calibration
 and passwords are still in the built-in UI. The price of electricity is on the
 Device page. A price with periods is shown as set elsewhere and kept.
+
+## Tools
+
+`#/tools/messages`, `#/tools/wifi`, `#/tools/backup` and `#/tools/restart` are the
+[shared Tools pages](../_kit/README.md#messages-wi-fi-backup-and-restart). They are
+only for admins. A viewer sees a login button, and nothing is asked of the meter.
+
+- **Messages** shows the last 10,000 bytes, newest first, and loads older ones on
+  request. The search covers what is loaded.
+- **Wi-Fi** tries a new network for a minute. If that fails the meter goes back by
+  itself, and the page says so. If the meter gets another address the page can't
+  follow. It then says where to look.
+- **Backup** downloads the configuration, with the passwords of upload services in
+  it. Restore shows what the file would change and saves with the conflict check
+  and the copy on the card that Setup uses.
+- **Restart** waits until the meter is back.
+
+To try the Wi-Fi page in the preview, any password of eight characters works except
+`wrong-password`. `Basement` is out of range, and on `Attic` the meter gets another
+address. Leave out `--fast` for real waiting times.
 
 ## Dashboard
 

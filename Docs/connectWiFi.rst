@@ -74,6 +74,9 @@ for about one minute, and rolls back to the previous network if the trial
 fails. After a successful move, reach the device at
 ``http://<device-name>.local`` or its new DHCP address.
 
+Board has the same under **Tools -> Wi-Fi**. It watches the change and says
+whether the meter connected, went back or has to be looked for at a new address.
+
 Multi-AP roaming is off by default; enable it in :doc:`devConfig` if needed.
 
 Forgetting the network

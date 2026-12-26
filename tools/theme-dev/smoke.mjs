@@ -11,6 +11,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {recovery} from './recovery.mjs';
+import {toolsTrip} from './tools.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
 const scenarios = ['mains-72', 'main-73', 'fresh', 'busy', 'restricted', 'legacy-fw', 'single', 'three-wye'];
@@ -415,8 +416,7 @@ async function boardOthers(browser, folder) {
       assert.match(await page.innerText('#alerts'), /Older firmware/);
       assert.match(await page.innerText('#alerts'), /Input fault: no reference voltage/);
       await page.goto(origin + '/themes/board/#/tools');
-      assert.doesNotMatch(await page.innerText('#page'), /read-only/);
-      assert.ok(await page.locator('#page a[href="/recovery"]').isVisible());
+      await page.locator('#stage a[href="/recovery"]').waitFor();
       const note = async () => {
         await page.locator('.graphs .plot svg .line').first().waitFor();
         await page.locator('.graphs .note', {hasNotText: 'Reading the logs'}).waitFor();
@@ -724,6 +724,8 @@ try {
   if (process.argv[2] === 'setup') {
     const folder = join(themes, process.argv[3] ?? 'board');
     await setupTrip(browser, folder, load(join(folder, 'theme.json')));
+  } else if (process.argv[2] === 'tools') { // the Tools pages alone
+    await toolsTrip(browser, preview, join(themes, 'board'), boardPage);
   } else await recovery(browser, preview, themes, shots, process.argv[3]);
   // node smoke.mjs recovery [group]: skip the slower theme matrix.
   const folders = process.argv[2] ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
@@ -736,6 +738,7 @@ try {
       await boardWiring(browser, folder);
       await boardGraphs(browser, folder);
       await boardOthers(browser, folder);
+      await toolsTrip(browser, preview, folder, boardPage);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
