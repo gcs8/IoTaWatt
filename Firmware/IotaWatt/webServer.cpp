@@ -127,11 +127,11 @@ static bool webGuardRefuse(const String& uri, bool charge = true){
  * needs a CORS preflight, which this server never grants. Without it the request must not name another
  * site. Browsers send Origin with every POST ("null" if they hide the site) and usually Referer with a
  * GET. Sec-Fetch-Site says it best, but only HTTPS and localhost get it (#140), so it helps only behind
- * a proxy. Scripts, curl and typed addresses send none of these and work as before, with or without
- * passwords. So does a GET from a page that hides its address, as every HTTPS page does by default:
- * nothing tells it from a typed address. Covered: GETs and POSTs that change state. Read-only requests
- * (Home Assistant's polling of /status and /query among them) and PUT/DELETE (already preflighted) are
- * unchanged.
+ * a proxy. Scripts and curl send none of these and work as before, with or without passwords. A typed
+ * address doesn't either, but nothing tells it from a link on a page that hides its address, as every
+ * HTTPS page does by default. So a browser's GET gets a page with a button instead, see confirmPage.
+ * Covered: GETs and POSTs that change state. Read-only requests (Home Assistant's polling of /status
+ * and /query among them) and PUT/DELETE (already preflighted) are unchanged.
  ****************************************************************************************************/
 
 // hasArg takes a String: long keys would allocate even on unrelated HA polls.
@@ -157,7 +157,22 @@ bool requestChangesState(const String& uri){
   return false;
 }
 
-static bool webNamesSite = false; // this request's head had an Origin or Referer (webEarlyCheck)
+// What this request's head had (webEarlyCheck): 1 an Origin or Referer, 2 a browser's User-Agent.
+static uint8_t webSender = 0;
+
+// The answer to a browser that asks for a change with a plain GET: nothing done,
+// and a button that sends the same request with our header. 403, so that a script
+// with a browser's User-Agent notices. The address is only shown as text. The
+// button waits after every change of windows: a page on top could catch the first
+// half of a double click. fetch() refuses an address with a login in it, hence
+// origin. tools/theme-dev/cross_site.mjs (main) tries this text.
+static const char confirmPage[] PROGMEM = R"page(<!doctype html><html lang=en><meta name=viewport content=width=device-width><title>Confirm</title><link rel=icon href=data:,><style>*{color-scheme:dark light;font:1.2rem system-ui;overflow-wrap:anywhere}</style><h1>Send this?</h1><p id=q><p id=r role=status>Nothing done. No JavaScript: use the meter's pages. Scripts: send X-IotaWatt-Request: 1<p><button id=b hidden>Send</button><script>
+var t,u=location.search,s=x=>r.textContent=x
+q.append(u);s("Nothing done yet. A link on another site can open this page.")
+b.hidden=0;(onfocus=()=>{b.disabled=1;clearTimeout(t);t=setTimeout(()=>b.disabled=0,700)})()
+b.onclick=async()=>{onfocus=null;b.disabled=1;s("Sending")
+try{let a=await fetch(location.origin+"/command"+u,{headers:{"X-IotaWatt-Request":1}}),x=await a.text();s((a.ok?"Done":"Failed")+(x&&": "+x));b.disabled=a.ok}catch{s("No answer. Check the meter first.")}}
+</script>)page";
 
 // Is url http(s)://<Host>, port included? A Referer goes on with a path.
 static bool webOwnSite(const String& url, bool path){
@@ -176,8 +191,14 @@ bool requestConfirmed(){
   const String& referer = server.header(F("Referer"));
   const String& site = server.header(F("Sec-Fetch-Site"));
   // A long Referer can be lost for want of memory. That is not a request without one.
-  bool own = origin.length() ? webOwnSite(origin, false) : referer.length() ? webOwnSite(referer, true) : !webNamesSite;
-  if(own && !site.equals(F("cross-site")) && !site.equals(F("same-site"))) return true;
+  bool own = origin.length() ? webOwnSite(origin, false) : referer.length() ? webOwnSite(referer, true) : !(webSender & 1);
+  if(own && !site.equals(F("cross-site")) && !site.equals(F("same-site"))){
+    if(server.method() != HTTP_GET || !(webSender & 2)) return true;
+    server.sendHeader(F("X-Frame-Options"), F("DENY"));
+    server.keepAlive(false);  // a browser repeats a GET by itself if a connection it used before dies
+    server.send_P(403, PSTR("text/html"), confirmPage, sizeof confirmPage - 1);
+    return false;
+  }
   server.send(403, txtPlain_P, F("Refused: a change requested by another web site. Use the IoTaWatt's own pages."));
   return false;
 }
@@ -541,7 +562,14 @@ webHeaders webPeekHeaders(const char* block, size_t len){
         seenContentLength = true;
       }
       else if((nameLen == 6 && !strncasecmp_P(name, PSTR("Origin"), 6)) ||
-              (nameLen == 7 && !strncasecmp_P(name, PSTR("Referer"), 7))) h.site = true;
+              (nameLen == 7 && !strncasecmp_P(name, PSTR("Referer"), 7))) h.sender |= 1;
+      // Every browser's starts like this, for pages, images and fetch() alike. A page can't change it
+      // without a preflight. Accept wouldn't do: only a page's own load asks for text/html.
+      else if(nameLen == 10 && !strncasecmp_P(name, PSTR("User-Agent"), 10)){
+        size_t v = colon + 1, vEnd = eol;
+        webTrimRange(block, v, vEnd);
+        if(vEnd - v >= 8 && !memcmp_P(block + v, PSTR("Mozilla/"), 8)) h.sender |= 2;
+      }
       else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
@@ -609,7 +637,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
                              uint32_t remoteIP, size_t& headerLength){
   webHeaders h = webPeekHeaders(block, len);
   headerLength = h.length;
-  webNamesSite = h.site;
+  webSender = h.complete ? h.sender : 3;                // HttpInput waits for the whole head. If not: assume the worst
   if( ! h.complete) return webEarlyContinue;            // the router decides, as before
   char getBuf[4];
   strcpy_P(getBuf, PSTR("GET"));
@@ -648,7 +676,7 @@ static void editRequest(WiFiClient& client);
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
   authRequestReset();                                   // a new request: nothing of the last one carries over
-  webNamesSite = false;
+  webSender = 0;
   // Upload handlers bypass handleRequest(). Do not expose them (or other
   // maintenance routes) on the setup network, even during mode changes.
   const uint8_t ingress = WebConnection::index(*client);

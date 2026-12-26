@@ -157,7 +157,7 @@ class HostWebServer {
   void chunkSent() { if(sendsBeforeGone > 0 && --sendsBeforeGone == 0) _client.gone = true; }
   HostClient _client; HTTPUpload _upload;
   uint32_t millisPerChunk = 0;                    // models the time each streamed chunk takes
-  void reset() { if(hostRequestReset) hostRequestReset(); millisPerChunk = 0; argv.clear(); reqHeaders.clear(); sentHeaders.clear(); responses.clear(); content.clear(); _client = HostClient(); _uri = "/"; _method = HTTP_GET; sendsBeforeGone = -1; }
+  void reset() { if(hostRequestReset) hostRequestReset(); millisPerChunk = 0; argv.clear(); reqHeaders.clear(); sentHeaders.clear(); responses.clear(); content.clear(); _client = HostClient(); _uri = "/"; _method = HTTP_GET; _keepAlive = true; sendsBeforeGone = -1; }
   bool hasArg(const char* k) { return argv.count(k); }
   bool hasArg(const String& k) { return hasArg(k.c_str()); }
   String arg(const char* k) { auto it = argv.find(k); return it == argv.end() ? String() : String(it->second); }
@@ -168,6 +168,8 @@ class HostWebServer {
   String uri() { return String(_uri); }
   String hostHeader() { return header("Host"); }
   HTTPMethod method() { return _method; }
+  bool _keepAlive = true;
+  void keepAlive(bool on) { _keepAlive = on; }
   void send(int code, const char* type, const String& body) { responses.push_back({code, type ? type : "", body.str()}); }
   void send(int code, const String& type, const String& body) { send(code, type.c_str(), body); }
   void send(int code, const char* type, const char* body) { send(code, type, String(body)); }

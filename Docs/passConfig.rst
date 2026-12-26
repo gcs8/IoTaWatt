@@ -107,16 +107,23 @@ something, the meter answers with HTTP 403:
   other sites can't send. Marked requests are accepted.
 * Without the mark, ``Origin`` must name the address you use for the meter. If
   there is no ``Origin``, the same goes for ``Referer``.
-* Scripts, curl and addresses you type have neither header and work as before.
+* Some commands work as a plain address: restart, forget the Wi-Fi network,
+  delete or rotate the logs, reset an integration and leave safe mode. If a
+  browser asks for one without the mark and names no other site, it gets a page
+  with a button. Nothing happens until you click **Send**. This includes
+  addresses you type, because the meter can't tell them from a page that hides
+  where it comes from. Such a page needs no click from you: an invisible image
+  or a script in it is enough.
+* Scripts and curl work as before. A script whose ``User-Agent`` starts with
+  ``Mozilla/``, as in Windows PowerShell, gets HTTP 403 and the page for these
+  commands. Add the header ``X-IotaWatt-Request: 1`` to it.
 
-**What this doesn't stop.** A page can hide its address when it opens a link,
-and pages on HTTPS sites do so by default when they link to the meter. The
-meter can't tell that from an address you typed. So another site can still
-trigger the commands that work as a plain address: restart, forget the Wi-Fi
-network, delete or rotate the logs, reset an integration and leave safe mode.
-It can't change passwords, settings, Wi-Fi credentials, files or firmware this
-way. With an admin password set, this works only while your browser still
-remembers the login. Close the browser after you've used the admin login.
+**Set an admin password.** Without one, DNS rebinding gets past all of this. A
+web site can make its own name point to your meter. Your browser then takes the
+meter for a part of that site and lets it send the mark too. The site can then
+change everything that needs no password: settings, files, Wi-Fi and the
+passwords themselves. An admin password stops this, because your browser
+doesn't send the login it saved for the meter to another name.
 
 Setting and changing passwords
 ------------------------------
