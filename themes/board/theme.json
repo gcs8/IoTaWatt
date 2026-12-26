@@ -23,7 +23,8 @@
     "graphs",
     "setup.device",
     "setup.inputs",
-    "setup.outputs"
+    "setup.outputs",
+    "setup.passwords"
   ],
   "entry": "index.htm",
   "routes": [
@@ -35,6 +36,7 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/passwords",
     "#/tools"
   ],
   "screenshots": [],

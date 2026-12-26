@@ -13,14 +13,15 @@
     "graphs",
     "setup.device",
     "setup.inputs",
-    "setup.outputs"
+    "setup.outputs",
+    "setup.passwords"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "489fc186969c1222dca4faf9a1521c5526b2d0fda7d28f5cc221dba1c5470869",
-      "size": 4851
+      "sha256": "0ba5ca2d96d42ede96fcf108e93f663705ffb2c58bbab420ef7b3963e918becc",
+      "size": 4861
     },
     {
       "gz": true,
@@ -54,15 +55,15 @@
     },
     {
       "gz": true,
-      "path": "setup-cqq5yetj.js",
-      "sha256": "d7e0d8d9ee46c7544ff306e4985ecc71788252a000174dc1ad79555ae0ecb6c0",
-      "size": 29986
+      "path": "setup-xptcrbq4.js",
+      "sha256": "2c72c5851fb45049a648239dd3e9ee1a8df81221e4375069a22bcbb84d518388",
+      "size": 35106
     },
     {
       "gz": true,
       "path": "setup.css",
-      "sha256": "3b8bb471dfcdf2f316dd6c1b15a65376a64e408a5ae5f2a718b87bb676f36b79",
-      "size": 3536
+      "sha256": "a04700b40cbb9c7a4145cd688e900fe6385a19fd4c7b797294815a89afd1dfb8",
+      "size": 3662
     },
     {
       "gz": true,
@@ -90,13 +91,14 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/passwords",
     "#/tools"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 71993,
-    "raw": 180754
+    "gz": 77249,
+    "raw": 196740
   },
   "version": "0.2.0"
 }

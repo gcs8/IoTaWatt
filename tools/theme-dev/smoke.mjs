@@ -10,6 +10,7 @@ import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
+import {access} from './access.mjs';
 import {recovery} from './recovery.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
@@ -724,7 +725,8 @@ try {
   if (process.argv[2] === 'setup') {
     const folder = join(themes, process.argv[3] ?? 'board');
     await setupTrip(browser, folder, load(join(folder, 'theme.json')));
-  } else await recovery(browser, preview, themes, shots, process.argv[3]);
+  } else if (process.argv[2] === 'access') await access(browser, preview, join(themes, 'board'));
+  else await recovery(browser, preview, themes, shots, process.argv[3]);
   // node smoke.mjs recovery [group]: skip the slower theme matrix.
   const folders = process.argv[2] ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
   assert.ok(folders.length || process.argv[2]);
@@ -736,6 +738,7 @@ try {
       await boardWiring(browser, folder);
       await boardGraphs(browser, folder);
       await boardOthers(browser, folder);
+      await access(browser, preview, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
