@@ -12,7 +12,8 @@ function lanes(url) {
   const heavy = url.pathname === '/query' ? !has('show') : url.pathname === '/status' && (!url.search || has('stats'));
   return heavy ? [url.pathname, url.pathname + ' heavy'] : [url.pathname];
 }
-const kinds = {400: 'refused', 401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
+// Older firmware sent 403 for both 423 and 428.
+const kinds = {400: 'refused', 401: 'auth', 403: 'forbidden', 423: 'forbidden', 428: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 const failure = (kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(kind), {kind, status, retryAfter});
 

@@ -3,7 +3,8 @@
 // The browser answers Digest challenges. Nothing here asks for, sees or stores
 // a login. Within v1 this interface only gains exports and options.
 
-const kinds = {401: 'auth', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
+// Older firmware sent 403 for both 423 and 428.
+const kinds = {401: 'auth', 403: 'forbidden', 423: 'forbidden', 428: 'forbidden', 409: 'conflict', 413: 'too_large', 429: 'busy', 503: 'busy'};
 export const failure = (kind, detail = kind, status = 0, retryAfter = 0) =>
   Object.assign(new Error(detail), {kind, status, retryAfter});
 // scope.signal stops every wait and request that has no signal of its own.
@@ -178,7 +179,7 @@ export async function saveConfig(next, {prevSha, backup: keep = true} = {}) {
 // The rest is for themes. The recovery build leaves it out.
 
 // The caller's level: admin, user or local. Null on older firmware. Failures
-// already carry kind auth (401) or forbidden (403).
+// already carry kind auth (401) or forbidden (423, 428).
 export async function auth() { return (await info(true)).level ?? null; }
 // Leave the page so the browser reliably asks, then come back.
 export const login = () => location.assign('/recovery/login?to=' +
