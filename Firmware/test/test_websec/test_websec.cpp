@@ -263,6 +263,10 @@ static void test_origin_and_referer(void){
   webEarlyCheck("GET", "/command", named.data(), named.size(), 1, length);
   from("m", "", "");
   TEST_ASSERT_FALSE(requestConfirmed());
+  // Half a head can't get this far. If it did, it would count as another site's.
+  webEarlyCheck("GET", "/command", plain.data(), plain.size()-2, 1, length);
+  from("m", "", "");
+  TEST_ASSERT_FALSE(requestConfirmed());
   webEarlyCheck("GET", "/command", plain.data(), plain.size(), 1, length);
   from("m", "", "");
   TEST_ASSERT_TRUE(requestConfirmed());

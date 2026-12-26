@@ -100,7 +100,10 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     server._method = _currentMethod;
     for(auto& h : _currentHeaders) if(h.value.length()) server.reqHeaders[h.key.str()] = h.value.str();
     for(int i=0; i<_currentArgCount; ++i) server.argv[_currentArgs[i].key.str()] = _currentArgs[i].value.str();
+    // The parser has set it for this request. A handler can only change it for this one.
+    server._keepAlive = _keepAlive;
     handleRequest();
+    _keepAlive = server._keepAlive;
   }
   void feed(const std::string& data){ server.client().received += data; handleClient(); }
   bool hasArg(const String&){return false;}
@@ -587,10 +590,69 @@ static void test_browser_confirms(){
   get("/command?rotatelogs=no",shell);
   TEST_ASSERT_TRUE(asked());
   TEST_ASSERT_EQUAL(400,get("/command?rotatelogs=no",shell+"X-IotaWatt-Request: 1\r\n"));
+  for(auto agent : {"User-Agent:Mozilla/5.0\r\n","user-agent: \t Mozilla/5.0 \r\n"}){
+    get("/command?rotatelogs=no",agent);
+    TEST_ASSERT_TRUE_MESSAGE(asked(),agent);
+  }
   for(auto agent : {"","User-Agent:\r\n","User-Agent: curl/8.5.0\r\n","User-Agent: Python-urllib/3.12\r\n","User-Agent: Mozilla\r\n",
                     "User-Agent: HomeAssistant/2026.12.3 aiohttp/3.13 Python/3.13\r\n","User-Agent: Wget/1.21 (like Mozilla/5.0)\r\n","X-User-Agent: Mozilla/5.0\r\n"}){
     TEST_ASSERT_EQUAL_MESSAGE(400,get("/command?rotatelogs=no",agent),agent);
   }
   get("/command?restart=yes","User-Agent: curl/8.5.0\r\n"); // right after a browser's request
   TEST_ASSERT_EQUAL(1,ESP.restarts);
+}
+
+// The page closes its own connection, not the next request's.
+static void test_confirm_closes_once(){
+  Boot::ledger = {}; ESP.freeHeap = 40000; ESP.restarts = 0;
+  const std::string browser = "GET /command?restart=yes HTTP/1.1\r\nHost: m\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+    script = "GET /command?hello=1 HTTP/1.1\r\nHost: m\r\n\r\n";
+  webGuard = {}; server.reset();
+  Web w; w.answer = true;
+  w.feed(script);
+  TEST_ASSERT_TRUE(w._keepAlive);
+  w.feed(script);                                 // the same connection
+  TEST_ASSERT_EQUAL(2,w.routed);
+  server.responses.clear();
+  w.feed(browser);
+  TEST_ASSERT_TRUE(asked());
+  TEST_ASSERT_FALSE(w._keepAlive);
+  w.feed(script);                                 // too late for this one
+  TEST_ASSERT_EQUAL(3,w.routed);
+  server.reset(); w._server.offered = false; w._currentClient = {}; w._currentStatus = esp8266webserver::HC_NONE;
+  for(unsigned n : {4,5}){                        // a new connection stays open
+    w.feed(script);
+    TEST_ASSERT_EQUAL(n,w.routed);
+    TEST_ASSERT_TRUE(w._keepAlive);
+  }
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+}
+
+// Another site chooses the address, and through it the Referer, and can make a browser send many cookies.
+// However long they are and however they arrive, the check sees the last header or the request never gets there.
+static void test_check_sees_whole_head(){
+  Boot::ledger = {}; ESP.freeHeap = 40000; ESP.restarts = 0;
+  auto x = [](size_t n){ return std::string(n,'x'); };
+  struct { const char* name; std::string query, fields; int refused; } cases[] = {
+    {"query","&x="+x(4500),"",0}, {"query too long","&x="+x(4700),"",414},
+    {"referer","","Referer: http://m/"+x(4000)+"\r\n",0}, {"query and referer","&x="+x(4000),"Referer: http://m/"+x(4000)+"\r\n",0},
+    {"referer too long","","Referer: http://m/"+x(9300)+"\r\n",400},
+    {"cookies","","Cookie: a="+x(12000)+"\r\n",0}, {"cookies too long","","Cookie: a="+x(17000)+"\r\n",400},
+  };
+  for(auto& c : cases) for(size_t piece : {1,536,1460,20000}) for(bool kept : {false,true}){
+    webGuard = {}; server.reset();
+    Web w; w.answer = true;
+    if(kept){
+      w.feed("GET /command?hello=1 HTTP/1.1\r\nHost: m\r\n\r\n");
+      TEST_ASSERT_EQUAL(1,w.routed);
+      server.responses.clear(); server.argv.clear(); server.reqHeaders.clear();
+    }
+    const std::string head = "GET /command?restart=yes"+c.query+" HTTP/1.1\r\nHost: m\r\n"+c.fields+"User-Agent: Mozilla/5.0\r\n\r\n";
+    for(size_t i=0; i<head.size() && !server.client().stopped; i+=piece) w.feed(head.substr(i,piece));
+    TEST_ASSERT_EQUAL_MESSAGE(kept+!c.refused,w.routed,c.name);
+    if(c.refused) TEST_ASSERT_TRUE_MESSAGE(server.client().written.find(" "+std::to_string(c.refused)+" ") != std::string::npos,c.name);
+    else TEST_ASSERT_TRUE_MESSAGE(asked(),c.name);
+  }
+  HttpInput::head.reset();
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
 }
