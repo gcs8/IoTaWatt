@@ -79,6 +79,7 @@ void setUp(void){
   LogIO::reset();
   RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
+  webSender = 0; // webRequestHook() clears it for every request, but most tests start at the router
   delete[] adminH1; adminH1 = nullptr; delete[] userH1; userH1 = nullptr; authOptions = {};
 }
 void tearDown(void){

@@ -23,7 +23,8 @@ bool authenticate(authLevel);
 authLevel webLevel(const String& uri, HTTPMethod method);   // S37: the login level a request needs
 authLevel sdLevel(const String& path);
 struct webHeaders { bool complete = false; size_t length = 0; String authorization; uint32_t contentLength = 0;
-                    bool chunked = false, multipart = false, encoded = false, badLength = false, site = false;
+                    bool chunked = false, multipart = false, encoded = false, badLength = false;
+                    uint8_t sender = 0;
 #ifdef IOTAWATT_XFER
                     bool confirmed = false, ambiguous = false;
                     String expected;
