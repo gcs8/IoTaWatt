@@ -166,7 +166,7 @@ struct HostClient {
 typedef HostClient WiFiClient;
 struct HostResponse {
   int code; std::string type, body;
-  HostResponse(int c, std::string t, std::string b) : code(c), type(t), body(b) {
+  HostResponse(int c, std::string t, std::string b) : code(c), type(std::move(t)), body(std::move(b)) {
     if(code == 403){ fputs("a 403 can cut the caller off from the meter (#195)\n", stderr); abort(); }
   }
 };
