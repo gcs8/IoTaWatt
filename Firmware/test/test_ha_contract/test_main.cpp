@@ -234,6 +234,7 @@ int main(){
   RUN_TEST(test_argument_budget);
   RUN_TEST(test_core_uploads);
   RUN_TEST(test_cross_site);
+  RUN_TEST(test_browser_confirms);
 #endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();

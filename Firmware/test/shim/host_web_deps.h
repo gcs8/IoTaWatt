@@ -168,6 +168,8 @@ class HostWebServer {
   String uri() { return String(_uri); }
   String hostHeader() { return header("Host"); }
   HTTPMethod method() { return _method; }
+  bool _keepAlive = true;
+  void keepAlive(bool on) { _keepAlive = on; }
   void send(int code, const char* type, const String& body) { responses.push_back({code, type ? type : "", body.str()}); }
   void send(int code, const String& type, const String& body) { send(code, type.c_str(), body); }
   void send(int code, const char* type, const char* body) { send(code, type, String(body)); }

@@ -18,8 +18,11 @@ The HTTP server separates two endpoint groups:
   stable integration API. Requests that change something get HTTP 403 if
   ``Origin``, or without it ``Referer``, names another address than ``Host``,
   unless they carry ``X-IotaWatt-Request``. Scripts normally send none of
-  these. A ``GET /command`` from a page that hides its address looks like a
-  typed one and is accepted. See :doc:`passConfig`.
+  these. A state-changing ``GET /command`` with a ``User-Agent`` that starts
+  with ``Mozilla/`` and without ``X-IotaWatt-Request`` also gets 403. The body
+  is a page with a button that sends the command. None of this stops DNS
+  rebinding on a meter without an admin password. See
+  :doc:`passConfig`.
 
 Authentication uses HTTP Digest (``qop=auth``) over plain HTTP:
 
