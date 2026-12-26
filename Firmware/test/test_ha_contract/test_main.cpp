@@ -233,6 +233,7 @@ int main(){
   RUN_TEST(test_form_framing);
   RUN_TEST(test_argument_budget);
   RUN_TEST(test_core_uploads);
+  RUN_TEST(test_cross_site);
 #endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();
