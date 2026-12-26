@@ -635,6 +635,33 @@ static int answer(const std::string& head, bool small = true){
   TEST_ASSERT_EQUAL(1,server.responses.size());
   return server.responses.front().code;
 }
+// The browser sends this POST without a body, curl may add an empty one.
+static void test_core_remove(){
+  SD.reset(); Boot::ledger = {}; hasSD = true;
+  for(std::string length : {"","Content-Length: 0\r\n"}) for(bool post : {true,false}){
+    const std::string method = post ? "POST" : "DELETE", path = post ? "/api/v1/remove" : "/edit",
+      line = method+" "+path+"?path=%2Fold%20one.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\n"+length;
+    SD.create("/old one.txt")->size = 2;
+    login(method,path);
+    TEST_ASSERT_EQUAL(401,answer(line+"\r\n"));
+    TEST_ASSERT_TRUE(SD.exists("/old one.txt"));
+    TEST_ASSERT_EQUAL(200,answer(line+login(method,path)+"\r\n"));
+    TEST_ASSERT_FALSE(SD.exists("/old one.txt"));
+    logout();
+    TEST_ASSERT_EQUAL(400,answer(line+"\r\n"));
+  }
+  // A body is refused before it is read. Its fields never name a file.
+  for(std::string type : {"application/x-www-form-urlencoded","text/plain","multipart/form-data; boundary=b"}){
+    SD.create("/a.txt")->size = 2;
+    const std::string head = "POST /api/v1/remove?path=/a.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\nContent-Type: "+type+"\r\n";
+    TEST_ASSERT_EQUAL(400,status(head+"Content-Length: 11\r\n\r\npath=/a.txt"));
+    TEST_ASSERT_EQUAL(400,status(head+"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"));
+    TEST_ASSERT_TRUE(SD.exists("/a.txt"));
+  }
+  // The built-in file manager sets the header twice, a browser joins them.
+  TEST_ASSERT_EQUAL(200,answer("POST /api/v1/remove?path=/a.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1, 1\r\n\r\n"));
+  TEST_ASSERT_FALSE(SD.exists("/a.txt"));
+}
 static const std::string bigCookie = "other="+std::string(6000,'x');
 
 static void test_theme_cookie(){

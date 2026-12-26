@@ -22,6 +22,7 @@ globalThis.document = {hidden: false, addEventListener() {}, removeEventListener
 
 const {parse: parseJson} = await import(kit + 'config-json.js');
 const {openConfig, save} = await import(kit + 'config.js');
+const flash = await import('../../recovery/steadfast-api.v1.js');
 const script = await import(kit + 'script.js');
 const phases = await import(kit + 'phases.js');
 const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
@@ -50,7 +51,10 @@ function meter(config, fault = () => {}) {
     let reply;
     if (pathname === '/config.txt') reply = new Response(m.config, {headers: {'X-configSHA256': hash(m.config)}});
     else if (pathname === '/list') reply = Response.json([...m.files.keys()].map(name => ({type: 'file', name: name.slice(8)})));
-    else if (method === 'DELETE') { m.files.delete(searchParams.get('path')); reply = new Response('OK'); }
+    else if (pathname === '/api/v1/info') reply = m.caps ? Response.json({api: 1, api_min: 1, caps: m.caps}) : new Response('', {status: 404});
+    else if (method === 'DELETE' || (method === 'POST' && pathname === '/api/v1/remove' && m.caps?.includes('remove'))) {
+      reply = m.files.delete(searchParams.get('path')) ? new Response('') : new Response('BAD PATH', {status: 400});
+    }
     else if (target === '/config+1.txt') {
       if (headers['X-configSHA256'] !== hash(m.config)) return new Response('Config not current', {status: 409});
       m.config = await file.text();
@@ -63,6 +67,8 @@ function meter(config, fault = () => {}) {
   };
   return m;
 }
+// The flash client remembers what the firmware offers.
+const firmware = async (m, caps) => { m.caps = caps; await flash.info(true); m.log.length = 0; return m; };
 const quick = async run => { // no waiting for the retry delays
   const real = globalThis.setTimeout;
   globalThis.setTimeout = (done, ms, ...rest) => real(done, ms > 5000 ? ms : 0, ...rest);
@@ -241,6 +247,105 @@ test('a read-back that fails, differs or never comes is reported as such', async
   silent = false;
   assert.equal((await gone.result.again()).state, 'saved');
   assert.equal(gone.m.writes, 1);
+});
+
+// ---- Old copies ----
+
+const removals = m => m.log.filter(x => /^DELETE|\/remove$/.test(x));
+const copies = m => [...m.files.keys()].filter(p => /^\/backup\/config-\d{14}-[\da-f]{8}\.txt$/.test(p)).sort();
+const five = [1, 2, 3, 4, 5].map(i => `/backup/config-2020010100000${i}-0000000${i}.txt`);
+const news = ['themes', 'gz', 'etag', 'remove'];
+for (const [name, caps, route] of [['new', news, 'POST /api/v1/remove'], ['earlier', news.slice(0, 3), 'DELETE /edit'], ['old', null, 'DELETE /edit']]) {
+  test(`${name} firmware: files are removed with ${route}`, async () => {
+    const m = await firmware(meter(plain), caps);
+    m.files.set('/user/a b.txt', 'x');
+    await flash.remove('/user/a b.txt');
+    assert.equal(m.files.size, 0);
+    assert.deepEqual(m.log, [route]);
+    await assert.rejects(flash.remove('/user/a b.txt'), {kind: 'http', status: 400});
+    await assert.rejects(flash.remove('/config.txt'), {kind: 'forbidden', status: 0});
+  });
+
+  test(`${name} firmware: five copies stay, removed after the read-back`, async () => {
+    const m = await firmware(meter(plain), caps);
+    for (const path of [...five, '/backup/mine.txt']) m.files.set(path, 'old');
+    let doc = await openConfig();
+    for (let i = 0; i < 12; i++) {
+      m.log.length = 0;
+      doc.tree.inputs[1].name = 'Try_' + i;
+      const result = await save(doc);
+      assert.equal(result.state, 'saved');
+      assert.ok(m.files.has(result.backup), 'the newest copy is gone');
+      assert.equal(copies(m).length, 5);
+      assert.deepEqual(removals(m), [route]);
+      assert.ok(m.log.indexOf(route) > m.log.lastIndexOf('GET /config.txt'), 'removed before the read-back');
+      ({doc} = result);
+    }
+    assert.ok(m.files.has('/backup/mine.txt'));
+  });
+
+  // What the intrusion protection does: the removal arrives and is answered,
+  // then nothing else gets through.
+  test(`${name} firmware: a cut right after the removal leaves the save alone`, async () => {
+    for (const how of ['answered', 'lost']) {
+      let cut = false;
+      const m = await firmware(meter(plain, (path, method) => {
+        if (cut) return 'drop';
+        if (method !== 'DELETE' && path !== '/api/v1/remove') return;
+        cut = true;
+        return how === 'lost' ? 'lost' : undefined;
+      }), caps);
+      for (const path of ['/backup/config-20190101000000-00000000.txt', ...five]) m.files.set(path, 'old');
+      const doc = await openConfig();
+      doc.tree.inputs[1].name = 'Grid_L1';
+      const result = await save(doc);
+      assert.equal(result.state, 'saved');
+      assert.equal(m.config, doc.print());
+      assert.equal(m.writes, 1);
+      assert.equal(removals(m).length, how === 'lost' ? 1 : 2, 'stops at the first request that gets no answer');
+      assert.equal(copies(m).length, 6);
+      cut = false; // the block ends, but every removal cuts again
+      let next = result.doc;
+      for (let i = 0; i < 4; i++) {
+        next.tree.inputs[1].name = 'Again_' + i;
+        const again = await save(next);
+        assert.equal(again.state, 'saved');
+        next = again.doc;
+        cut = false;
+      }
+      assert.ok(copies(m).length <= 6, 'copies pile up');
+    }
+  });
+}
+
+test('no copy is removed before the new configuration is confirmed', async () => {
+  for (const fault of [(p, method, m) => isConfig(p) ? 'drop' : undefined, p => isConfig(p) ? refuse(400)() : undefined,
+    (p, method, m) => { if (p === '/config.txt' && m.writes) m.config = '{}'; }]) {
+    const m = await firmware(meter(plain, fault), news);
+    for (const path of five) m.files.set(path, 'old');
+    const doc = await openConfig();
+    doc.tree.inputs[1].name = 'Grid_L1';
+    assert.notEqual((await quick(() => save(doc))).state, 'saved');
+    assert.deepEqual(removals(m), []);
+    assert.ok(five.every(path => m.files.has(path)));
+  }
+});
+
+test('a copy the meter will not remove does not keep the others', async () => {
+  const m = meter(plain), {fetch} = globalThis;
+  globalThis.fetch = (url, init) => String(url).includes('/remove') && String(url).includes('00000001') ?
+    (m.log.push('POST /api/v1/remove'), Promise.resolve(new Response('Unsafe SD delete', {status: 409}))) : fetch(url, init);
+  await firmware(m, news);
+  for (const path of five) m.files.set(path, 'old');
+  let doc = await openConfig();
+  for (let i = 0; i < 8; i++) {
+    doc.tree.inputs[1].name = 'Try_' + i;
+    const result = await save(doc);
+    assert.equal(result.state, 'saved');
+    ({doc} = result);
+  }
+  assert.ok(copies(m).length <= 6, `${copies(m).length} copies`);
+  assert.ok(m.files.has(five[0]));
 });
 
 test('configurations that can not be edited safely are refused', async () => {

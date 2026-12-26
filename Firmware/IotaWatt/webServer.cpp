@@ -232,6 +232,10 @@ static const char rVcal[]     PROGMEM = "/vcal";
 static const char rCommand[]  PROGMEM = "/command";
 static const char rList[]     PROGMEM = "/list";
 static const char rEdit[]     PROGMEM = "/edit";
+// The same deletion as DELETE /edit. Some intrusion protection cuts a computer
+// off after any HTTP DELETE. Older firmware has nothing here and answers 404.
+static const char rRemove[]   PROGMEM = "/api/v1/remove";
+static void handleRemove();
 static const char rFeedList[] PROGMEM = "/feed/list.json";
 static const char rFeedData[] PROGMEM = "/feed/data.json";
 static const char rAuth[]     PROGMEM = "/auth";
@@ -254,6 +258,7 @@ static const webRoute webRoutes[] PROGMEM = {
   {rCommand,  HTTP_GET,    authAdmin, handleCommand},
   {rList,     HTTP_GET,    authAdmin, printDirectory},        // control plane (Files): see Docs/api.rst
   {rEdit,     HTTP_DELETE, authAdmin, handleDelete},
+  {rRemove,   HTTP_POST,   authAdmin, handleRemove},
   {rEdit,     HTTP_PUT,    authAdmin, handleCreate},
   {rEdit,     HTTP_POST,   authAdmin, nullptr},               // SD upload: server.on() (Setup.cpp)
   {rFeedList, HTTP_GET,    authUser,  handleGetFeedList},
@@ -717,6 +722,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   authLevel level = webLevel(path, m);
   if( ! auth(level)) return webEarlyRefuse;
+  if(!strcmp_P(path.c_str(), rRemove)) return webEarlyBadForm;     // takes no body
   webRoute route;
   bool upload = webRouteFind(path.c_str(), m, route) && ! route.fn && h.multipart;   // streamed to the SD card
   if(upload){
@@ -1784,10 +1790,22 @@ static bool deleteRecursive(String path, unsigned remaining){
   return SdMedia::rmdir(path.c_str());
 }
 
+static void removePath(const String& path);
+
 void handleDelete(){
   trace(T_WEB,9); 
   if(server.args() == 0) return returnFail(F("BAD ARGS"));
-  String path = server.arg(0);
+  removePath(server.arg(0));
+}
+
+// New callers only, so no exception for curl or typed addresses: every one
+// sends the header. webEarlyCheck() has refused a body, so path= is the query's.
+static void handleRemove(){
+  if(!server.hasHeader(F("X-IotaWatt-Request"))) return returnFail(F("X-IotaWatt-Request: 1 required"), 403);
+  removePath(server.arg(F("path")));
+}
+
+static void removePath(const String& path){
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
     if( ! spiffsRemove(path.substring(11).c_str())) return returnFail(F("BAD PATH"), 400);   // as for the SD card
@@ -2204,6 +2222,7 @@ static void handleInfo(){
   out.field(F("api_min"), 1);
   out.array(F("caps"));
   out.scalar(F("themes")); out.write(','); out.scalar(F("gz")); out.write(','); out.scalar(F("etag"));
+  out.write(','); out.scalar(F("remove"));
   out.close(']');
   out.field(F("fw"), F(IOTAWATT_VERSION));
   out.field(F("build"), Boot::ledger.build);

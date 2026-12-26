@@ -19,8 +19,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "d57a24852a18a1d04b2adc98c721c9e60cd0f8cd316a7e0e725f53a4d2bf0587",
-      "size": 4787
+      "sha256": "16e7a3ce19f065c2d60721b18cc4375d014d74caced027a6e7450e150c58b49e",
+      "size": 4786
     },
     {
       "gz": true,
@@ -54,9 +54,9 @@
     },
     {
       "gz": true,
-      "path": "setup-kgyvjb2m.js",
-      "sha256": "c6c4a2e6a3b0f7307c385aaafee40259bfd2c1ab3e443c8fdce677ff9a57ae0e",
-      "size": 29436
+      "path": "setup-cpxe3q45.js",
+      "sha256": "4cd4d99ddf3579621eff23f485efe088a8d3218522b95a72f546ea01f3e2c4a1",
+      "size": 29598
     },
     {
       "gz": true,
@@ -95,8 +95,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 70990,
-    "raw": 178544
+    "gz": 71151,
+    "raw": 178905
   },
   "version": "0.2.0"
 }

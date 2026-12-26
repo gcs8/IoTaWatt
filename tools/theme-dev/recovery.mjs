@@ -14,9 +14,11 @@ const setSHA = async (origin, page) => (await page.request.get(origin + '/config
 const put = (origin, page, name, buffer, headers = {}) => page.request.post(origin + '/edit', {
   headers: {'X-IotaWatt-Request': '1', ...headers}, multipart: {file: {name, mimeType: 'text/plain', buffer: Buffer.from(buffer)}}});
 
+const removal = request => /^(?:DELETE|POST \/api\/v1\/remove)/.test(request);
+
 // The page may only talk to the documented routes. Anything else, above all a
 // page asset that a card could supply, fails.
-const routes = /^\/(?:recovery(?:\/login)?|login|api\/v1\/info|status|list|edit|config\.txt|command|update\/(?:mode|upload)|iotawatt\/iotamsgs\.txt)$/;
+const routes = /^\/(?:recovery(?:\/login)?|login|api\/v1\/(?:info|remove)|status|list|edit|config\.txt|command|update\/(?:mode|upload)|iotawatt\/iotamsgs\.txt)$/;
 async function open(browser, origin, visit, {path = '/recovery', any = false, settle = true, ...options} = {}) {
   const context = await browser.newContext({serviceWorkers: 'block', ...options});
   try {
@@ -385,24 +387,24 @@ async function packages(browser, preview, theme, themes) {
       await page.request.delete(origin + '/edit?path=/themes/bench/empty/x', {headers: {'X-IotaWatt-Request': '1'}});
       assert.deepEqual(await listed('/themes/bench/empty'), [], 'the preview keeps empty folders, like FAT');
       await page.unroute('**/edit');
-      await page.route('**/edit?path=*0-first.txt', route => route.fulfill({status: 409, body: 'Unsafe SD delete'}));
+      await page.route('**/api/v1/remove?path=*0-first.txt', route => route.fulfill({status: 409, body: 'Unsafe SD delete'}));
       await give(page, second());
       await page.click('#install');
       await note(page, '0-first.txt: Unsafe SD delete. bench may be incomplete');
       assert.equal(await (await page.request.get(origin + '/themes/bench/')).text(), '<h1>Version 2');
-      await page.unroute('**/edit?path=*0-first.txt');
+      await page.unroute('**/api/v1/remove?path=*0-first.txt');
       await give(page, second());
       await page.click('#install');
       await note(page, 'Installed bench');
       assert.deepEqual((await listed('/themes/bench')).map(f => `${f.type} ${f.name}`).sort(), ['dir kit', 'file index.htm', 'file sub', 'file theme.json']);
       assert.deepEqual(await listed('/themes/bench/kit'), [{type: 'file', name: 'new.js'}]);
       // The same package again: nothing it ships is deleted on the way.
-      const removed = requests.filter(r => r.startsWith('DELETE')).length;
+      const removed = requests.filter(removal).length;
       await give(page, second());
       await page.click('#install');
       await page.locator('#note').filter({hasText: 'Installing'}).waitFor();
       await note(page, 'Installed bench');
-      assert.equal(requests.filter(r => r.startsWith('DELETE')).length, removed);
+      assert.equal(requests.filter(removal).length, removed);
       // Back again: a folder where a file is.
       plain['sub/deep.js'] = plain.sub;
       delete plain.sub;

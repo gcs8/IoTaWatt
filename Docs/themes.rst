@@ -119,7 +119,7 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
   their own policy. Only ``/api/v1/summary`` is planned for peer reads,
   without credentials or custom headers. Discover peers through
   ``/api/v1/peers`` if advertised.
-* Admin routes include ``/config.txt``, ``/edit``, ``/list``, ``/command``,
+* Admin routes include ``/config.txt``, ``/edit``, ``/api/v1/remove``, ``/list``, ``/command``,
   ``/vcal``, ``/auth``, ``/wifi``, ``/wifi/scan`` and the three update
   routes ``/update/upload``, ``/update/mode`` and ``/update/sd``. Limit
   message reads to ``/iotawatt/iotamsgs.txt?textpos=-10000``. Burden data
@@ -181,15 +181,16 @@ never sees a login.
 * ``loadConfig()`` returns ``text``, ``json`` and ``sha``. ``json`` is ``null`` on
   a blank card and ``undefined`` if the text does not parse.
 * ``saveConfig(next, {prevSha})`` checks for a conflict, copies the old config
-  to ``/backup/`` on the card, saves and reads back. It keeps the five newest
-  copies and none in the browser. An object is merged: keys you leave out
+  to ``/backup/`` on the card, saves and reads back. Then it removes all but the
+  five newest copies. If that fails the save still counts, and the next one
+  tries again. No copy stays in the browser. An object is merged: keys you leave out
   stay, and a key set to ``undefined`` is removed. List members pair by
   ``channel``, then ``name``, then position if the length is unchanged. Each
   stored member is used once. A string is stored exactly.
   A failure carries ``backup`` and ``saved`` once those steps are done.
 * ``upload(path, blob)``, ``remove(path)`` and ``list(dir)`` manage files under
   ``/themes/``, ``/backup/`` and ``/user/``. Pass ``{unsafe: true}`` to write
-  elsewhere.
+  elsewhere. ``remove`` sends POST if ``caps`` has ``remove``, otherwise DELETE.
 
 Importing the module starts a watchdog. Call ``window.sf.ready()`` once the
 page works. Otherwise it shows links to Recovery after ten seconds.
