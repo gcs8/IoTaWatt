@@ -854,6 +854,21 @@ static bool acceptsGzip(const String& header){
 }
 
 #ifdef IOTAWATT_EMBED_WEBUI
+// A browser that gets a broken gzip page shows its own error, without a way
+// out. Two short reads find an overwritten, cut or zeroed file: the signature,
+// and the unpacked length in the last four bytes. That must be possible for
+// the stored size: deflate packs at most 1032:1 and hardly ever grows a file.
+// A theme file has at most 256 KiB as stored (Docs/themes.rst). Not a
+// checksum: Recovery's Verify reads it all.
+static __attribute__((noinline)) bool gzipIntact(SdMedia::Stream& file){
+  uint8_t b[4];
+  const uint32_t size = file.size();
+  if(size < 20 || size > 262144 || file.read(b, 3) != 3 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 ||
+     !file.seek(size - 4) || file.read(b, 4) != 4) return false;
+  const uint32_t length = b[0] | b[1] << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+  return length && length <= size*1032 && length + length/64 + 1024 >= size && file.seek(0);
+}
+
 namespace Theme {
 static void cookieId(const String& header, char* out){
   const char* p = header.c_str();
@@ -890,7 +905,10 @@ static bool installed(const char* id){
   if(acceptsGzip(server.header(F("Accept-Encoding")))){
     strcpy_P(path + pos, PSTR("index.htm.gz"));
     auto gz = SdMedia::open(path);
-    if(gz && !gz.isDirectory()) file = gz;
+    if(gz && !gz.isDirectory()){
+      if(!gzipIntact(gz)) return false;
+      file = gz;
+    }
   }
   return file && file.size() && file.close() && SdMedia::current(generation);
 }
@@ -968,7 +986,7 @@ static bool gone(const char* path){
     "<!doctype html><html lang=en><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<meta name=color-scheme content='light dark'><title>Theme not found</title>"
-    "<h1>Theme not found</h1><p>It was deleted or its installation is incomplete."
+    "<h1>Theme not found</h1><p>It was deleted, or its files are incomplete or damaged."
     "<p><a href=/>Open the current theme</a><p><a href=/recovery>Recovery</a></html>";
   server.sendHeader(F("Cache-Control"), F("no-store"));
   server.send_P(404, PSTR("text/html"), page, sizeof(page) - 1);
@@ -1010,9 +1028,11 @@ static __attribute__((noinline)) bool dispatch(const String& uri){
   }
   Choice choice;
   resolve(choice);
-  if(!choice.sd) return choice.legacy ? false : classic();
+  if(!choice.sd && (choice.legacy || !choice.missing)) return choice.legacy ? false : classic();
   char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
-  snprintf_P(target, sizeof target, choice.missing ? PSTR("/themes/%s/?fallback=missing:%s") :
+  // The built-in UI says which theme it stands in for.
+  if(!choice.sd) snprintf_P(target, sizeof target, PSTR("/?ui=classic&fallback=missing:%s"), *choice.cookie ? choice.cookie : device);
+  else snprintf_P(target, sizeof target, choice.missing ? PSTR("/themes/%s/?fallback=missing:%s") :
                                                     PSTR("/themes/%s/"), choice.sd, choice.cookie);
   return redirect(target);
 }
@@ -1125,6 +1145,9 @@ static __attribute__((noinline)) bool serveStaticSd(const String& path, String& 
           } else server.send(406, txtPlain_P, F("gzip required"));
           return true;
         }
+#ifdef IOTAWATT_EMBED_WEBUI
+        if(theme && lower.endsWith(F("/index.htm.gz")) && !gzipIntact(gz)) return false; // Theme::gone() answers
+#endif
         file = gz;
         encoded = true;
       }

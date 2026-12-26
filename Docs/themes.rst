@@ -271,5 +271,6 @@ Use relative assets and external script files on the same origin. Do not
 use CDNs, dynamic evaluation or inline scripts. Keep a literal Recovery
 link in the entry. Declare routes as hash paths, for example
 ``setup.inputs`` at ``#/setup/inputs``. Mark partial themes incomplete.
+Recovery then says that some pages are only in the built-in UI.
 Check phone widths, keyboard navigation and both color schemes. The static
 checks do not prove that a page works or that a theme is trustworthy.

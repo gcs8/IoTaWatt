@@ -370,6 +370,8 @@ export function chart(host) {
       host.setAttribute('aria-label', `${data.label}. Use the left and right arrow keys to read values.`);
       render();
     },
+    // Whether the axis on that side ('L' or 'R') includes zero. True without one.
+    zero: side => frame?.axes[side]?.zero ?? true,
     close() { observer.disconnect(); }
   };
 }

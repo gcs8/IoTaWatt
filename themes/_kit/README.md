@@ -25,8 +25,12 @@ not the value of the password-set flag inside it.
 - A 400 rejects with `kind: 'refused'`. The same request would be refused again,
   so do not retry it.
 - `await reader(device)()` returns a frame. Reuse the reader to cache metadata.
-  After a save made in this page call `read.forget()`. Older firmware does not
-  say that names, phases or scripts changed. The next frame has a new `cfg`.
+  After a save made in this page call `read.forget()`. Firmware without the live
+  route does not say that names, phases or scripts changed. The next frame has a
+  new `cfg`, also in other tabs of the same browser. For a change made on
+  another computer the reader asks for the names again once a minute, and 8 s
+  after `forget()`, when the meter should have loaded the new file. It notices
+  new names, not a phase or script changed alone.
   Rebuild derived UI when `cfg` changes, including when provisional legacy
   names resolve. Match `meta.in` entries (`ch`, `n`, `t`) by channel to `in`
   rows `[ch, value, hz|va, fault, pf]`. Voltage rows carry volts and Hz;
@@ -137,7 +141,8 @@ plot.close();
   wherever one of its parts does.
 - With `zoom(begin, end)` a mouse can select a period by dragging.
 - Power axes include zero. Voltage and frequency axes do not, but cover at
-  least 10 V or 0.5 Hz, so that noise looks like noise. Say so near the chart.
+  least 10 V or 0.5 Hz, so that noise looks like noise. Say so near the chart
+  if `plot.zero('L')` or `plot.zero('R')` is false after `draw`.
 - `label` is the accessible name. State the period, the lowest and the highest
   value in it. `summary(points, begin, end)` returns `{min, max, mean, last, peak}`, where
   `peak` is the time of the highest cell. The mean counts the first and last
@@ -147,7 +152,8 @@ plot.close();
   and `area` for a small graph of your own, with gaps, and `svg(tag, attrs)`
   creates elements.
 
-`format.js` handles units, signs, low-power PF suppression and missing values.
+`format.js` handles units, signs, low-power PF suppression, missing values and
+the text for a fault code (`fault(code)`).
 `phases.js` matches the starter's canonical tags, labels, reference inference
 and suggestions. Numeric calibration is separate from `phase_tag`. `refs(svc)`
 lists what a voltage input can measure: on `three_delta` the pairs AB, BC and

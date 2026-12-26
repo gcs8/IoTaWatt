@@ -352,6 +352,71 @@ async function boardGraphs(browser, folder) {
   console.log('C6 board: a pad opens a bounded graph, waits out a 503 and stops when left');
 }
 
+// Another tab of this browser hears of a save at once, another browser with
+// its next look at the names. A fault says what is wrong. Zero is on the axis.
+async function boardOthers(browser, folder) {
+  await preview(folder, 'legacy-fw', null, async origin => {
+    const context = await browser.newContext({serviceWorkers: 'block'});
+    try {
+      const [first, second] = [await context.newPage(), await context.newPage()];
+      for (const page of [first, second]) {
+        page.setDefaultTimeout(10000);
+        await page.goto(origin + '/themes/board/');
+        await page.locator('.pad b', {hasText: 'Main_Phase_1'}).waitFor();
+      }
+      const button = name => first.getByRole('button', {name, exact: true});
+      await first.goto(origin + '/themes/board/#/setup/device');
+      const price = first.getByLabel('Price per kWh');
+      await price.fill('1,250');
+      await first.locator('.su-error', {hasText: 'Write a decimal point: 1.250. Or write 1250 if you mean that.'}).waitFor();
+      assert.equal(await price.getAttribute('aria-invalid'), 'true');
+      assert.ok(await button('Review and save').isDisabled());
+      await price.fill('');
+      await first.goto(origin + '/themes/board/#/setup/inputs/1');
+      await first.getByLabel('Name', {exact: true}).fill('Service_L1');
+      await button('Review and save').click();
+      await button('Save to the meter').click();
+      await first.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor();
+      await second.locator('.pad b', {hasText: 'Service_L1'}).waitFor();
+      assert.equal(await second.locator('.pad b', {hasText: 'Main_Phase_1'}).count(), 0);
+    } finally { await context.close(); }
+    for (const outage of [false, true]) await boardPage(browser, origin, async page => {
+      await page.route(origin + '/status?inputs&outputs', async route => {
+        const reply = await route.fetch(), body = await reply.json();
+        body.inputs[2].sample_fault = 2;
+        await route.fulfill({response: reply, json: body});
+      });
+      await page.route(origin + '/query?*volts*', async route => {
+        const reply = await route.fetch(), body = await reply.json();
+        if (outage) (body.data ?? body).forEach((row, at) => { if (at % 2 && row[2] !== null) row[2] = 0; });
+        await route.fulfill({response: reply, json: body});
+      });
+      await page.goto(origin + '/themes/board/');
+      await page.locator('.pad', {hasText: 'no reference voltage'}).waitFor();
+      assert.match(await page.innerText('#alerts'), /Older firmware/);
+      assert.match(await page.innerText('#alerts'), /Input fault: no reference voltage/);
+      await page.goto(origin + '/themes/board/#/tools');
+      assert.doesNotMatch(await page.innerText('#page'), /read-only/);
+      assert.ok(await page.locator('#page a[href="/recovery"]').isVisible());
+      const note = async () => {
+        await page.locator('.graphs .plot svg .line').first().waitFor();
+        await page.locator('.graphs .note', {hasNotText: 'Reading the logs'}).waitFor();
+        return page.innerText('.graphs .note');
+      };
+      await page.goto(origin + '/themes/board/#/graphs/0');
+      assert.equal(/V axis does not start at zero/.test(await note()), !outage);
+    });
+  });
+  await preview(folder, 'single', null, async origin => { // discovery, but no live route
+    await boardPage(browser, origin, async page => {
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state.live').waitFor();
+      assert.doesNotMatch(await page.innerText('#alerts'), /firmware/i);
+    });
+  });
+  console.log('C6 board: a save reaches another tab, faults are named, only old firmware is called old');
+}
+
 function verifyMarkers(config, overlay) {
   if (overlay === null) return;
   if (typeof overlay !== 'object') {
@@ -651,6 +716,7 @@ try {
       await boardRecovery(browser, folder);
       await boardWiring(browser, folder);
       await boardGraphs(browser, folder);
+      await boardOthers(browser, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {

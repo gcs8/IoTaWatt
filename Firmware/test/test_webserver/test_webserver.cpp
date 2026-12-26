@@ -1973,6 +1973,22 @@ static void assertClassic(int status){
   TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
 }
 
+// A theme was chosen but can't be shown. The built-in UI gets its name.
+static void assertStandsIn(int status, const char* id){
+  TEST_ASSERT_EQUAL_INT(302, status);
+  const auto expected = std::string("/?ui=classic&fallback=missing:") + id;
+  TEST_ASSERT_EQUAL_STRING(expected.c_str(), server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+}
+
+// gzip.compress(b"x", mtime=0)
+static const std::string packedPage("\x1f\x8b\x08\0\0\0\0\0\x02\x03\xab\0\0\x83\x16\xdc\x8c\x01\0\0\0", 21);
+static auto store(const char* path, const std::string& bytes){
+  auto f = SD.create(path);
+  f->writeAt(0, (const uint8_t*)bytes.data(), bytes.size()); f->size = bytes.size();
+  return f;
+}
+
 static void test_theme_entry(){
   SD.reset();
   SD.create("/themes/board/theme.json")->size = 2;
@@ -2209,7 +2225,8 @@ static void test_theme_bookmark(){
     TEST_ASSERT_TRUE(r.body.find("gone") == std::string::npos); // the path is untrusted
     TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
   }
-  assertClassic(entry("/", "sf_theme=gone"));                 // where the first link leads: no loop
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone");        // where the first link leads: no loop
+  assertClassic(entry("/", "sf_theme=gone", {{"ui", "classic"}, {"fallback", "missing:gone"}}));
   for(auto uri : {"/themes/gone/app.js", "/themes/gone/a/index.htm", "/gone", "/themesx/", "/user/gone/"}){
     TEST_ASSERT_EQUAL_INT(404, entry(uri));
     TEST_ASSERT_EQUAL_STRING("text/plain", server.responses.at(0).type.c_str());
@@ -2240,7 +2257,7 @@ static void test_tables_spare(){
 
 static void test_theme_fallback(){
   SD.reset(); strcpy(Theme::device, "board");
-  SD.create("/themes/board/index.htm.gz")->size = 9;
+  store("/themes/board/index.htm.gz", packedPage);
   SD.create("/themes/board/theme.json")->size = 2;
   SD.create("/themes/home/index.htm")->size = 1;
   TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=home")); // incomplete install
@@ -2252,9 +2269,52 @@ static void test_theme_fallback(){
   TEST_ASSERT_EQUAL_STRING("/themes/home/", server.sentHeaders["Location"].c_str());
   assertClassic(entry("/", "sf_theme=classic"));
   SD.remove("/themes/board/index.htm.gz");
-  assertClassic(entry("/"));
+  assertStandsIn(entry("/"), "board");
   SD.mkdir("/themes/board/index.htm");
-  assertClassic(entry("/", "sf_theme=board"));
+  assertStandsIn(entry("/", "sf_theme=board"), "board");
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone"); // the browser's own choice comes first
+  strcpy(Theme::device, "classic");
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone");
+  assertClassic(entry("/"));
+  strcpy(Theme::device, "a23456789-123456789-123"); // the longest name fits
+  assertStandsIn(entry("/"), "a23456789-123456789-123");
+  Theme::device[0] = 0;
+}
+
+// A browser shows its own error for a broken gzip page. Find that before the redirect.
+static void test_theme_damaged_page(){
+  SD.reset(); strcpy(Theme::device, "board");
+  SD.create("/themes/board/theme.json")->size = 2;
+  // A page of so many stored bytes that says it unpacks to length.
+  auto page = [](size_t stored, uint32_t length){
+    std::string s = packedPage.substr(0, 10) + std::string(stored - 14, 'd');
+    for(int i = 0; i < 4; ++i) s += char(length >> 8*i);
+    return s;
+  };
+  const std::string text(40, 't');
+  for(auto& bad : {std::string("this is not gzip, but long enough"), std::string("\x1f\x8b\x08"), packedPage.substr(0, 19), packedPage + text,
+                   std::string(21, '\0'), packedPage.substr(0, 17) + std::string(4, '\0'), "\x1f\x8b\x07" + packedPage.substr(3),
+                   page(1000, 1032001), page(5000, 1), page(262145, 900000)}){
+    store("/themes/board/index.htm.gz", bad);
+    assertStandsIn(entry("/"), "board");
+    TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+    TEST_ASSERT_TRUE(lastJson()["theme"]["reason"] == "missing" && lastJson()["theme"]["served"] == "classic");
+    for(auto uri : {"/themes/board/", "/themes/board", "/themes/board/index.htm"}){ // an old tab or a bookmark
+      TEST_ASSERT_EQUAL_INT(404, entry(uri));
+      TEST_ASSERT_TRUE(server.responses.at(0).body.find("<a href=/recovery>") != std::string::npos);
+      TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding"));
+    }
+    TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/index.htm.gz")); // Recovery's Verify reads what is there
+    TEST_ASSERT_TRUE(server.content == bad);
+  }
+  for(auto& good : {packedPage, page(1000, 1032000), page(90000, 300000), page(262144, 900000), page(5000, 4980)}){
+    auto file = store("/themes/board/index.htm.gz", good);
+    TEST_ASSERT_EQUAL_INT(302, entry("/"));
+    TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+    TEST_ASSERT_EQUAL_UINT(2, file->reads); // not the whole file
+    TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/"));
+    TEST_ASSERT_TRUE(server.content == good);
+  }
   Theme::device[0] = 0;
 }
 
@@ -2271,7 +2331,7 @@ static void test_theme_info(){
   TEST_ASSERT_TRUE(lastJson()["api"] == 1);
 
   strcpy(Theme::device, "board");
-  SD.create("/themes/board/index.htm.gz")->size = 9;
+  store("/themes/board/index.htm.gz", packedPage);
   SD.create("/themes/board/theme.json")->size = 2;
   char* saved = deviceName;
   deviceName = (char*)"M\"eter\\\n\x01";
@@ -2303,19 +2363,19 @@ static void test_theme_install_checks(){
   auto manifest = SD.create("/themes/board/theme.json");
   auto index = SD.create("/themes/board/index.htm");
   index->size = 1;
-  assertClassic(entry("/", "sf_theme=board")); // empty manifest
+  assertStandsIn(entry("/", "sf_theme=board"), "board"); // empty manifest
   manifest->size = 2; index->size = 0;
-  assertClassic(entry("/", "sf_theme=board")); // empty index
+  assertStandsIn(entry("/", "sf_theme=board"), "board"); // empty index
   SD.remove("/themes/board/index.htm");
-  SD.create("/themes/board/index.htm.gz")->size = 9;
+  store("/themes/board/index.htm.gz", packedPage);
   request({}); server.reqHeaders["Cookie"] = "sf_theme=board";
   handleRequest(); // no Accept-Encoding
-  assertClassic(server.responses.at(0).code);
+  assertStandsIn(server.responses.at(0).code, "board");
   TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board"));
   // Change cards during the plain index open. The gzip index is valid,
   // but belongs to a different generation than the manifest.
   SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; };
-  assertClassic(entry("/", "sf_theme=board"));
+  assertStandsIn(entry("/", "sf_theme=board"), "board");
 }
 
 static void test_theme_legacy_root(){
@@ -2414,7 +2474,7 @@ static void test_theme_representation(){
 }
 
 static void test_theme_document_revalidation(){
-  SD.reset(); auto f = SD.create("/themes/x/index.htm.gz"); f->size = 9;
+  SD.reset(); auto f = store("/themes/x/index.htm.gz", packedPage);
   TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip"));
   TEST_ASSERT_EQUAL_STRING("text/html", server.responses.back().type.c_str());
   TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
@@ -2423,7 +2483,7 @@ static void test_theme_document_revalidation(){
       "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
       "base-uri 'self'; form-action 'self'", csp.c_str());
   auto tag = server.sentHeaders["ETag"];
-  TEST_ASSERT_TRUE(tag.rfind("W/\"9-", 0) == 0);
+  TEST_ASSERT_TRUE(tag.rfind("W/\"21-", 0) == 0);
   // The host ESP emits the same byte sequence for each random fill.
   uint32_t nonce;
   ESP.random(reinterpret_cast<uint8_t*>(&nonce), sizeof nonce);
@@ -2432,12 +2492,12 @@ static void test_theme_document_revalidation(){
   unsigned reads = f->reads;
   TEST_ASSERT_EQUAL_INT(304, staticGet("/themes/x/", "gzip", tag));
   TEST_ASSERT_TRUE(server.content.empty() && server.responses.back().body.empty());
-  TEST_ASSERT_EQUAL_UINT(reads, f->reads);
+  TEST_ASSERT_EQUAL_UINT(reads + 2, f->reads); // gzipIntact(), not the page
   TEST_ASSERT_TRUE(server.sentHeaders["ETag"] == tag && server.sentHeaders["Content-Security-Policy"] == csp);
   ++f->modified;
   TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
   TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
-  SD.create("/themes/x/index.htm.gz")->size = 9; // same size and time as initial file, new cluster
+  store("/themes/x/index.htm.gz", packedPage); // same size and time as initial file, new cluster
   TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
   TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
 }
@@ -4056,6 +4116,7 @@ int main(int, char**){
   RUN_TEST(test_theme_bookmark);
   RUN_TEST(test_tables_spare);
   RUN_TEST(test_theme_fallback);
+  RUN_TEST(test_theme_damaged_page);
   RUN_TEST(test_theme_info);
   RUN_TEST(test_theme_install_checks);
   RUN_TEST(test_theme_legacy_root);

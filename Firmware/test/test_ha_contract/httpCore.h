@@ -879,9 +879,13 @@ static void test_other_headers(){
   TEST_ASSERT_EQUAL(304,get("/edit","If-None-Match: "+tag+"\r\n"));
   // A theme with only a compressed page needs Accept-Encoding.
   SD.create("/themes/board/theme.json")->size = 2;
-  SD.create("/themes/board/index.htm.gz")->size = 2;
+  const std::string packed("\x1f\x8b\x08\0\0\0\0\0\x02\x03\xab\0\0\x83\x16\xdc\x8c\x01\0\0\0",21);
+  auto page = SD.create("/themes/board/index.htm.gz");
+  page->writeAt(0,(const uint8_t*)packed.data(),packed.size()); page->size = packed.size();
   TEST_ASSERT_EQUAL(302,get("/","Accept-Encoding: gzip, deflate\r\n"));
-  TEST_ASSERT_EQUAL(200,get("/","Accept-Encoding: identity\r\n"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/",server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL(302,get("/","Accept-Encoding: identity\r\n"));
+  TEST_ASSERT_EQUAL_STRING("/?ui=classic&fallback=missing:board",server.sentHeaders["Location"].c_str());
   TEST_ASSERT_EQUAL(403,get("/command?disconnect=yes","Sec-Fetch-Site: cross-site\r\n"));
   TEST_ASSERT_TRUE(get("/command?disconnect=yes","Sec-Fetch-Site: cross-site\r\nX-IotaWatt-Request: 1\r\n") != 403);
   server.reset(); Web w;

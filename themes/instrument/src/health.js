@@ -1,10 +1,5 @@
-import {number, fmt, duration} from '../../_kit/format.js';
+import {number, fmt, duration, fault} from '../../_kit/format.js';
 import {channel, time} from './dom.js';
-
-// SampleResult in Firmware/IotaWatt/IotaInputChannel.h
-const faults = {1: 'sampling was interrupted', 2: 'no reference voltage', 3: 'the converter was busy',
-  4: 'the input bias is out of range', 5: 'the converter reference is out of range', 6: 'no complete mains cycle'};
-export const fault = code => faults[code] || `code ${code}`;
 
 // Regular requests are refused below 6000 bytes (webGuard.h). Warn before that.
 const lowHeap = 10000;

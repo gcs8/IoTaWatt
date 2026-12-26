@@ -28,6 +28,8 @@ export function restore(node, old) {
 }
 // The meter keeps these in 32-bit floats: too large is infinite, too small is 0.
 const real = value => { const n = Math.fround(num(value)); return Number.isFinite(n) && n !== 0; };
+// Typed, but no number: say how to write one. The field itself shows an example.
+const typed = value => Number.isNaN(value) ? ' Write decimals with a point.' : '';
 const num = value => value === undefined || value === null || value === '' ? NaN : Number(value);
 export const vtOf = (tree, ct) => tree.inputs?.[Number(ct.vchan ?? 0)];
 export const vts = tree => (tree.inputs ?? []).filter(x => x?.type === 'VT');
@@ -133,9 +135,9 @@ function priceProblems({tree, base}) {
   if (!plain(price) || !flat(base) || equal(price, base.ui?.tariff)) return found;
   const bad = x => !(typeof x === 'number' && Number.isFinite(x) && x >= 0);
   if (price.rate === undefined) return found;
-  if (bad(price.rate)) found.push('Enter the price as a number, 0 or more.');
+  if (bad(price.rate)) found.push('Enter the price as a number, 0 or more.' + typed(price.rate));
   if (!/^[A-Z]{3}$/.test(price.currency ?? '')) found.push('Choose the currency of the price.');
-  if (price.export !== undefined && bad(price.export)) found.push('Enter the export rate as a number, 0 or more.');
+  if (price.export !== undefined && bad(price.export)) found.push('Enter the export rate as a number, 0 or more.' + typed(price.export));
   return found;
 }
 
@@ -162,7 +164,7 @@ export function problems(doc, can, burdens = []) {
   if (name !== base.device?.name && !/^[a-z][a-z0-9]{3,7}$/i.test(name ?? '')) add('device', 'The device name needs 4 to 8 letters and digits, starting with a letter.');
   const zone = num(tree.timezone);
   // The meter counts whole minutes. Every zone in use is on a quarter hour.
-  if (tree.timezone !== base.timezone && !(zone >= -12 && zone <= 14 && zone * 4 % 1 === 0)) add('device', 'The UTC offset must be between −12 and +14 hours, in steps of 0.25.');
+  if (tree.timezone !== base.timezone && !(zone >= -12 && zone <= 14 && zone * 4 % 1 === 0)) add('device', 'The UTC offset must be between −12 and +14 hours, in steps of 0.25.' + typed(tree.timezone));
   for (const message of priceProblems(doc)) add('device', message);
   const labels = names(tree.device), own = tree.device?.phase_labels;
   const phases = !equal([svc, own], [base.device?.service, base.device?.phase_labels]);
@@ -181,16 +183,16 @@ export function problems(doc, can, burdens = []) {
       // burden needs them, unless the file had only a calibration before.
       const turns = num(x.turns), must = x.type === 'CT' && burdens[i] > 0 && old?.type !== 'CT';
       if ((must || !equal(x.turns, old?.turns)) && x.type === 'CT' && (burdens[i] > 0 || x.turns !== undefined) && !(Number.isInteger(turns) && turns >= 1 && turns <= 65535)) say('Enter the turns as a whole number from 1 to 65535.');
-      else if (!(real(cal) && cal > 0)) say('Enter a calibration above 0.');
-      if (x.phase !== old?.phase && x.phase !== undefined && !(Math.abs(num(x.phase)) <= 90)) say('The sensor phase must be between −90° and +90°.');
+      else if (!(real(cal) && cal > 0)) say('Enter a calibration above 0.' + typed(x.cal));
+      if (x.phase !== old?.phase && x.phase !== undefined && !(Math.abs(num(x.phase)) <= 90)) say('The sensor phase must be between −90° and +90°.' + typed(x.phase));
       if (x.type === 'CT') {
         const vt = vtOf(tree, x);
         if (vt?.type !== 'VT') say('Choose a voltage input as its reference.');
         const shift = num(x.vphase ?? 0);
         if (x.vphase !== old?.vphase && !(Math.abs(shift) <= can.turn)) {
-          say(can.turn < 360 && Math.abs(shift) <= 360 ? 'This firmware ignores a shift beyond ±90°. Update it first, or use a voltage input on that phase.' : 'Enter a shift between −360° and +360°.');
+          say(can.turn < 360 && Math.abs(shift) <= 360 ? 'This firmware ignores a shift beyond ±90°. Update it first, or use a voltage input on that phase.' : 'Enter a shift between −360° and +360°.' + typed(x.vphase));
         }
-        if (x.vmult !== old?.vmult && x.vmult !== undefined && !(real(x.vmult) && real(2 * num(x.vmult)))) say('The voltage multiplier must be a number other than 0.');
+        if (x.vmult !== old?.vmult && x.vmult !== undefined && !(real(x.vmult) && real(2 * num(x.vmult)))) say('The voltage multiplier must be a number other than 0.' + typed(x.vmult));
       }
     }
     if ((now || phases) && svc && tag(x) !== undefined && !(x.type === 'VT' ? [...lines(svc), ...refs(svc)] : tags(svc)).includes(tag(x))) {

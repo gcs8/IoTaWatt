@@ -49,7 +49,8 @@
         ["backup", "Backup and restore", "toolsBackup"],
         ["wifi", "Wi-Fi", "toolsWiFi"],
         ["update", "Firmware update", "toolsUpload"],
-        ["restart", "Restart", "toolsRestart"]
+        ["restart", "Restart", "toolsRestart"],
+        ["recovery", "Recovery", null, "/recovery"]             // in flash, works whatever is on the card
     ];
     var sections = {};
     setup.concat(tools).concat([["status", "Status", "statusBegin"]]).forEach(function (s) {
@@ -211,10 +212,21 @@
     };
     window.addEventListener("hashchange", route);
 
+    // "/" ends here with ?fallback=missing:<theme> when the chosen theme can't be shown.
+    function explain(nav) {
+        var lost = /[?&]fallback=missing:([a-z][a-z0-9-]*)(?:&|$)/.exec(location.search);
+        if (!lost) return;
+        var box = el("div", { "class": "alert alert-warning m-2", role: "status" },
+                     "The theme \"" + lost[1] + "\" is missing or damaged, so this is the built-in UI. ");
+        box.appendChild(el("a", { "class": "alert-link", href: "/recovery#themes" }, "Repair it in Recovery"));
+        nav.parentNode.insertBefore(box, nav.nextSibling);
+    }
+
     function start() {
         var nav = document.getElementById("iotanav");
         if (!nav) return;
         build(nav);
+        if (isMain()) explain(nav);
         if (!isMain()) {
             var x = new XMLHttpRequest();
             x.onload = function () {

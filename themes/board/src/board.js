@@ -1,4 +1,4 @@
-import {fmt, watts} from '../../_kit/format.js';
+import {fmt, watts, fault} from '../../_kit/format.js';
 import {cost, tariff} from '../../_kit/energy.js';
 import {every} from '../../_kit/history.js';
 import {chart, paths, period, reading, summary, svg, timeOfDay} from '../../_kit/plot.js';
@@ -19,7 +19,7 @@ export function list(pairs) {
 const styled = (tag, className, ...children) => Object.assign(el(tag, ...children), {className});
 const channel = ch => 'CH' + String(ch).padStart(2, '0');
 const tone = row => row.phase?.length === 2 ? 'pair' : row.phase || 'off';
-const primary = row => row.fault ? `Fault ${row.fault}` : row.vt ? fmt(row.value, 'V', 1) : watts(row.value);
+const primary = row => row.fault ? 'Fault' : row.vt ? fmt(row.value, 'V', 1) : watts(row.value);
 const pins = new Map(), pads = new Map(), lines = new Map(), outputs = [];
 let model, logs, inspected, price, ledger;
 
@@ -92,7 +92,7 @@ function inspect(ch) {
     probe.textContent = hint;
     return;
   }
-  const details = [channel(ch), row.name, row.model, row.phaseName, row.source];
+  const details = [channel(ch), row.name, row.fault && 'Fault: ' + fault(row.fault), row.model, row.phaseName, row.source];
   if (!row.vt) {
     details.push(row.role, fmt(row.va, 'VA', 1), fmt(row.reactive, 'VAR magnitude', 1));
     if (row.vc != null) details.push(`VT ${channel(row.vc)}`);
@@ -305,9 +305,10 @@ export function draw(next, reset, data, setting, card = true) {
     const {node, value, facts} = pads.get(row.ch), cells = lines.get(row.ch);
     const current = fmt(row.amps, 'A', 1), pf = fmt(row.pf, '', 2);
     value.textContent = cells[3].textContent = primary(row);
-    facts.textContent = row.vt ? fmt(row.hz, 'Hz', 2)
+    if (row.fault) cells[3].textContent += ': ' + fault(row.fault);
+    facts.textContent = row.fault ? fault(row.fault) : row.vt ? fmt(row.hz, 'Hz', 2)
       : `${current} · PF ${pf}`;
-    facts.classList.toggle('grid', row.role === 'grid');
+    facts.classList.toggle('grid', row.role === 'grid' && !row.fault);
     cells[4].textContent = current;
     cells[6].textContent = row.vt ? fmt(row.hz, 'Hz', 2) : pf;
     node.classList.toggle('export', !row.vt && row.value < 0);

@@ -193,7 +193,9 @@ dd { text-align: right; overflow-wrap: anywhere; }
   .band .total { flex-basis: 72%; }
   .trend .plot { height: 27rem; }
   .few .plot { height: 42rem; }
+  .few .inputs { align-self: start; }
   tbody tr { height: 3.7rem; }
+  .few tbody tr { height: 7rem; }
   td.trend { width: 45%; }
   td.bar { width: 10%; }
 }
