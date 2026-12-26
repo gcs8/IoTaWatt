@@ -129,8 +129,11 @@ Node-RED, Telegraf, and custom scripts.</p>
 API keys, or arbitrary files.</p></li>
 <li><p><strong>Control plane.</strong> Configuration, file manager, passwords, commands, and
 firmware update endpoints used by the web UI. Control-plane routes are not a
-stable integration API and reject cross-site browser requests via
-<code class="docutils literal notranslate"><span class="pre">Sec-Fetch-Site</span></code>.</p></li>
+stable integration API. Requests that change something get HTTP 403 if
+<code class="docutils literal notranslate"><span class="pre">Origin</span></code>, or without it <code class="docutils literal notranslate"><span class="pre">Referer</span></code>, names another address than <code class="docutils literal notranslate"><span class="pre">Host</span></code>,
+unless they carry <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code>. Scripts normally send none of
+these. A <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command</span></code> from a page that hides its address looks like a
+typed one and is accepted. See <a class="reference internal" href="passConfig.html"><span class="doc">Passwords configuration</span></a>.</p></li>
 </ul>
 <p>Authentication uses HTTP Digest (<code class="docutils literal notranslate"><span class="pre">qop=auth</span></code>) over plain HTTP:</p>
 <ul class="simple">
