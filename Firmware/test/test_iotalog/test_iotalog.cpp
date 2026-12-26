@@ -258,8 +258,9 @@ static void test_unreadable_head_sector(void){
     d->badSectors.insert((n - 1) % 720 / 2);
     TEST_ASSERT_EQUAL_INT(0, waitOpen(log, PATH, 14));
     TEST_ASSERT_EQUAL_INT(n - 3, log.lastSerial());
-    TEST_ASSERT_EQUAL_INT(0, put(log, T0 + 5 * n));
-    log.end();
+    TEST_ASSERT_EQUAL_INT(IotaLog::CLOSED, put(log, T0 + 5 * n)); // it stays dead here
+    TEST_ASSERT_EQUAL_INT(3, log.begin(PATH));
+    d->badSectors.clear();
     hostReadFail = true;
     int rc = log.begin(PATH);
     hostReadFail = false;

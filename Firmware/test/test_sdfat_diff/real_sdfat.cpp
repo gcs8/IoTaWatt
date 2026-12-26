@@ -82,7 +82,7 @@ struct Device : BlockDeviceInterface {
   bool isBusy() override { return false; }
   bool readSector(uint32_t s, uint8_t* dst) override {
     if(card->gate && !card->gate(false)) return false;
-    if(s - card->badFrom < card->badCount && !card->healed.count(s)){
+    if(card->unread(s)){
       if(card->badRead) card->badRead();
       card->trace.push_back({'E', s});
       return false;
@@ -103,7 +103,7 @@ struct Device : BlockDeviceInterface {
   bool writeSector(uint32_t s, const uint8_t* src) override {
     if(card->gate && !card->gate(true)) return false;
     if (card->readOnly || card->failWriteAfter == 0 || (card->rejectFrom && s >= card->rejectFrom) ||
-        (card->refuses && s - card->badFrom < card->badCount)) {
+        (card->refuses && card->unread(s))) {
       card->failWriteAfter = -1; card->trace.push_back({'X', s});
       if(card->rejected) card->rejected();
       return false;
@@ -111,7 +111,7 @@ struct Device : BlockDeviceInterface {
     if (card->failWriteAfter > 0) card->failWriteAfter--;
     card->trace.push_back({'W', s});
     if(card->ignoreWrites) return true;
-    if(s - card->badFrom < card->badCount){
+    if(card->unread(s)){
       if(card->drops) return true;
       if(card->heals) card->healed.insert(s);
     }
