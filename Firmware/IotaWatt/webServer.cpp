@@ -2577,6 +2577,7 @@ void handleStatus(){
     out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
+    if(IotaLog::damagedHistory) out.field(F("history_damaged"), IotaLog::damagedHistory);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);
     else out.field(F("log_age_s"), nullptr);
     out.field(F("safe_mode"), Boot::ledger.tier != Boot::Normal);

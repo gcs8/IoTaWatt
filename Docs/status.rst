@@ -59,7 +59,10 @@ telemetry:
   ``time_step`` (recorded for 7 days after any step over 15 minutes),
   ``log_ahead``, ``rtc_ok``, and ``rtc_lowbat`` (also ``lowbat``).
 * **Storage and logging.** ``sd_ok``, ``log_failed``, ``log_pending`` (a write
-  awaiting retry), and ``log_age_s`` (seconds since last successful log write).
+  awaiting retry), ``log_age_s`` (seconds since last successful log write), and
+  ``history_damaged`` (only if the card has a History that was set aside as
+  damaged: when that was, in local Unix time. Checked at each start of the
+  history log. See :doc:`troubleshooting`).
 * **Network.** ``wifi_restarts`` (radio restart attempts since boot).
 * **Reset recovery.** ``safe_mode``, ``tier`` (0 Normal, 1 Restricted, 2 Query
   trial, 3 Uploader trial), ``crash_streak``, ``pressure_degraded`` (restart

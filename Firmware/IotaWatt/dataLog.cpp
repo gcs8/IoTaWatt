@@ -54,8 +54,10 @@ static int seedCurrent(IotaLogRecord* record){
   if(!fresh){
     if(int rc = Current_log.readSerial(record, Current_log.lastSerial())) return rc;
   } else {
-    const bool held = heldMedium == SdMedia::medium;
-    int rc = History_log.begin(LIVE_HISTORY_F, nullptr, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
+    bool aside = false, held = heldMedium == SdMedia::medium;
+    int rc = History_log.begin(LIVE_HISTORY_F, &aside, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
+    if(aside) held = false, heldMedium = 0;
+    if(aside) log("dataLog: History was damaged for an hour. Energy totals start again from zero.");
     if(!rc && History_log.fileSize()) rc = History_log.readSerial(record, History_log.lastSerial());
     else if(!rc && held){
       History_log.end(); // re-open on retry, never accept a newly empty file
@@ -74,7 +76,7 @@ static int seedCurrent(IotaLogRecord* record){
   }
   heldMedium = 0;
   if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
-  if(fresh) log("dataLog: New current log created.");
+  if(fresh && !SdMedia::blocked) log("dataLog: New current log created.");
   Boot::progress.logSeeded = true;
   return 0;
 }
@@ -256,6 +258,12 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       if(rc == IotaLog::CORRUPT && !Current_log.isOpen()) return 0;
       retry = retry ? min(60, 2 * retry) : 5;
       return UTCtime() + retry;
+    }
+    // From zero after a hold: as with History's totals, integrations need a row before it.
+    const uint32_t held = (monotonicMillis() - msThen) / 1000;
+    if(!logRecord->UNIXtime && held > GapFill){
+      logRecord->UNIXtime = (UTCtime() - held) / Current_log.interval() * Current_log.interval();
+      if(Current_log.write(logRecord)) return UTCtime() + 5;
     }
     for(int i = 0; carry && i < maxInputs; ++i){
       logRecord->accum1[i] += oldRecord.accum1[i];

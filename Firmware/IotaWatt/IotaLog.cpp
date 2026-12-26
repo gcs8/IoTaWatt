@@ -29,6 +29,7 @@ struct LogHeader {
 // It sets History aside after 31 minutes, and Current after 35. A failed repair
 // leaves Current only four more scans, and History alone.
 static constexpr uint8_t tailScan = 12, deadScan = 36, lastScan = 40;
+static constexpr uint8_t heldScans = 60; // of damaged totals, one a minute
 
 // The two datalogs own their tables only while open. No implicit sharing
 // between handles, even when two paths, sizes and cluster numbers match.
@@ -399,7 +400,7 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 	const bool paced = _recordSize != 32 && !_upstream;
 	const bool keep = policy != Repair;
 	if(paced && _openFailures > 1 && millis() - _lastRetryMs < (_openFailures > deadScan && _interval == 60 ? 600000 : 55000)){
-		if(_physicalSize && _openFailures < lastScan) _waiting = true; // also after a failed repair, before its first scan
+		if(_physicalSize && (keep || _openFailures < lastScan)) _waiting = true; // also after a failed repair, before its first scan
 		return IO_ERROR;
 	}
 	_waiting = false;
@@ -460,13 +461,18 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 			_waiting = keep || _openFailures < (_physicalSize ? lastScan : tailScan);
 			if(keep || !_physicalSize || (history ? _openFailures != deadScan : _waiting)) return rc;
 		}
-		// A replacement History cannot tell an empty Current where to start.
-		// Leave a damaged one closed and retryable, even if rename would work.
-		if(keep) return rc;
+		// A replacement History cannot tell an empty Current where to start. Wait an
+		// hour for a repair or another card. Only scans of a working card count.
+		if(keep && _damaged < heldScans){
+			_openFailures = 0; // every sector could be read
+			if((!_damaged || millis() - _lastRetryMs >= 55000) && SdMedia::healthy()){ ++_damaged; _lastRetryMs = millis(); }
+			_waiting = true;
+			return rc;
+		}
 		_upstream = false;
 		if(!saveDamaged(_path)){
 			// Try again at the next scan. Nothing holds off the watchdog now.
-			if(rc == IO_ERROR) return rc;
+			if(rc == IO_ERROR || keep) return rc;
 			_degraded = true;
 			bool opened = LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDONLY));
 			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
@@ -476,12 +482,12 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		// Latch the move even if creating the replacement needs another tick.
 		if(quarantined) *quarantined = true;
 		_ring = false;
+		_physicalSize = 0;
 		if(current && !retireCurrent()) return IO_ERROR;
 		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
-		_physicalSize = 0;
 	}
-	if(!SdMedia::blocked) _openFailures = 0; // serving a read-only card proves nothing
+	if(!SdMedia::blocked) _openFailures = _damaged = 0; // serving a read-only card proves nothing
 	_lastRetryMs = millis();
 	_syncedKey = _lastKey;
 	for(uint32_t i=0; i<_cacheSize; i++){

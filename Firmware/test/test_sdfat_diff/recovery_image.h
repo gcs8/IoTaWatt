@@ -1689,6 +1689,14 @@ static void kept(){
     advance(600000);
   }
   TEST_ASSERT_LESS_OR_EQUAL(3,longScans);
+  // Served read-only in between, it still waits in the 10 minutes to the next scan.
+  SdMedia::blocked = true;
+  if(!b.log->begin(shape->path)) b.log->end();
+  SdMedia::blocked = false;
+  advance(5000);
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,b.log->begin(shape->path,nullptr,IotaLog::PreserveBaseline));
+  TEST_ASSERT_TRUE(b.log->waiting());
+  advance(600000);
   r.fat.badCount = 0;
   TEST_ASSERT_EQUAL(0,b.log->begin(shape->path,nullptr,IotaLog::PreserveBaseline));
   TEST_ASSERT_EQUAL(tail,b.log->lastSerial());
@@ -2943,6 +2951,235 @@ static void fullRing(){
     TEST_ASSERT_EQUAL_MEMORY(&was,&m,sizeof m);
   }
 }
+// #165. There is no Current, and the contents of History's last `count` sectors are
+// damaged. Its first sector identifies the file whatever it's called.
+static uint8_t image[101*512], intactHistory[101*512];
+static bool called(const char* name){
+  SdMedia::Fat dir, e;
+  char found[40];
+  bool hit = false;
+  TEST_ASSERT_TRUE(dir.open("/iotawatt",O_RDONLY));
+  for(; e.openNext(&dir); e.close())
+    hit |= e.firstSector() == historyAt && e.fileSize() && e.getName(found,sizeof found) && !strncmp(found,name,strlen(name)) && (name[11] || !found[11]);
+  dir.close();
+  uint8_t now[sizeof image];
+  TEST_ASSERT_EQUAL(sizeof now,pread(static_cast<Reader*>(hostCard)->fat.image,now,sizeof now,off_t(historyAt)*512));
+  TEST_ASSERT_EQUAL_MEMORY(image,now,sizeof now);  // nothing is written into it, ever
+  return hit;
+}
+static void damage(Reader& r, bool repair = false){
+  r.fat.flushed();
+  if(!repair){
+    TEST_ASSERT_EQUAL(sizeof image,pread(r.fat.image,intactHistory,sizeof image,off_t(historyAt)*512));
+    memcpy(image,intactHistory,sizeof image);
+    memset(image + sizeof image - count*512,0xa5,count*512);
+  } else memcpy(image,intactHistory,sizeof image);
+  TEST_ASSERT_EQUAL(sizeof image,pwrite(r.fat.image,image,sizeof image,off_t(historyAt)*512));
+  r.fat.discardCache();
+}
+static void stillHeld(unsigned restarts = 0){
+  TEST_ASSERT_EQUAL_UINT32(0,Current_log.fileSize());
+  TEST_ASSERT_FALSE(History_log.isOpen());
+  TEST_ASSERT_TRUE(called("histlog.log"));
+  TEST_ASSERT_FALSE(called("histlog.log.damaged-"));
+  TEST_ASSERT_EQUAL(1,Meter::logged("Current held"));
+  TEST_ASSERT_EQUAL(0,Meter::logged("again from zero"));
+  TEST_ASSERT_EQUAL(restarts,ESP.restarts);
+}
+// Logs again, from zero, with all that was metered since the boot, but for `lost` seconds.
+static void fromZero(double lost = 0){
+  IotaLogRecord row;
+  TEST_ASSERT_TRUE(Current_log.isOpen());
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(11 + lost,monotonicMillis()/1000 - lost,row.accum1[0]);
+  TEST_ASSERT_DOUBLE_WITHIN(11 + lost,monotonicMillis()/1000 - lost,row.logHours*3600);
+  TEST_ASSERT_TRUE(called("histlog.log.damaged-"));
+  TEST_ASSERT_EQUAL(1,Meter::logged("again from zero"));
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  TEST_ASSERT_TRUE(History_log.isOpen());
+  TEST_ASSERT_UINT32_WITHIN(65,UTCtime(),History_log.lastKey());
+  Meter::monotonic(Current_log,0);
+  Meter::monotonic(History_log,0);
+  TEST_ASSERT_UINT32_WITHIN(7200,localTime(),IotaLog::damagedHistory);
+}
+static void endsAfterAnHour(){
+  static Reader r;
+  static Meter m(r,false);
+  damage(r);
+  m.boot();
+  auto net = withNet();
+  m.run(3500);
+  stillHeld();
+  m.run(400);
+  fromZero();
+  // The integration has the energy of the hour too.
+  IotaLogRecord row, first, sum;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&first,0));
+  TEST_ASSERT_EQUAL_DOUBLE(0,first.accum1[0]);
+  TEST_ASSERT_UINT32_WITHIN(15,epoch,first.UNIXtime);
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&sum,net->get_log()->lastSerial()));
+  TEST_ASSERT_EQUAL(row.UNIXtime,sum.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(0.01,row.accum1[0],sum.Export); // sumNet at byte 24
+  // What an uploader sends: nothing for an interval without hours, else the mean power.
+  double sent = 0;
+  IotaLogRecord from, to;
+  from.UNIXtime = Current_log.firstKey();
+  TEST_ASSERT_EQUAL(0,Current_log.readKey(&from));
+  for(uint32_t key = from.UNIXtime + 10; key <= row.UNIXtime; key += 10){
+    to.UNIXtime = key;
+    TEST_ASSERT_EQUAL(0,Current_log.readKey(&to));
+    const double hours = to.logHours - from.logHours, wh = to.accum1[0] - from.accum1[0];
+    TEST_ASSERT_TRUE(hours >= 0 && wh >= 0);
+    if(hours > 0) TEST_ASSERT_DOUBLE_WITHIN(40,3600,wh/hours);
+    sent += wh;
+    from = to;
+  }
+  TEST_ASSERT_DOUBLE_WITHIN(11,row.accum1[0],sent);
+}
+// What happens in the hour. clears: which one.
+static void inTheHour(){
+  static Reader r;
+  static Meter other(r,false);
+  static Meter m(r,false);
+  damage(r);
+  m.boot();
+  switch(clears){
+    case 0:                                        // repaired after 50 minutes
+      // An earlier one, another log, and what a cut rename leaves.
+      for(auto name : {"/iotawatt/histlog.log.damaged-1700000000","/iotawatt/histlog.log.damaged-1600000000","/iotawatt/iotalog.log.damaged-1710000000","/iotawatt/histlog.log.damaged-1720000000"}){
+        SdMedia::Fat f;
+        TEST_ASSERT_TRUE(f.open(name,O_RDWR | O_CREAT | O_EXCL));
+        if(!strstr(name,"-172")) TEST_ASSERT_EQUAL(1,f.write((const uint8_t*)"x",1));
+        TEST_ASSERT_TRUE(f.close());
+        advance(1);                                // SdFat makes the short names from micros()
+      }
+      m.run(3000); stillHeld();
+      damage(r,true);
+      m.run(130);
+      m.good(30);
+      TEST_ASSERT_EQUAL_UINT32(1700000000,IotaLog::damagedHistory);
+      TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+      return;
+    case 1:                                        // damaged and unreadable: no limit
+      r.fat.bad.insert(historyAt + 100 - badSlot);
+      m.run(9000); stillHeld();
+      r.fat.bad.clear();                           // now it is only damaged. The next scan can be 10 minutes away
+      m.run(3400); stillHeld();
+      m.run(1100);
+      return fromZero();
+    case 2:                                        // unreadable for two hours of it: they don't count
+      m.run(2400); stillHeld();
+      r.fat.bad.insert(historyAt + 100);
+      m.run(7200); stillHeld();
+      r.fat.bad.clear();
+      m.run(900); stillHeld();
+      m.run(1000);
+      return fromZero();
+    case 3:                                        // read-only
+      m.run(1800);
+      r.fat.readOnly = true; SdMedia::rejected();
+      m.run(5400);
+      TEST_ASSERT_TRUE(SdMedia::blocked);
+      TEST_ASSERT_TRUE(called("histlog.log"));
+      r.fat.readOnly = false;
+      m.run(1500); stillHeld();
+      m.run(700);
+      return fromZero();
+    case 4:                                        // gone for a while
+      m.run(1800);
+      r.absent = true;
+      m.run(150);
+      r.absent = false;
+      m.run(1500); stillHeld();
+      m.run(500);
+      return fromZero();
+    case 8:                                        // it answers, but doesn't read
+      m.run(1800);
+      r.readFailed = true;
+      m.run(3000);
+      r.readFailed = false;
+      m.run(1500); stillHeld(ESP.restarts);
+      return;
+    case 5: {                                      // another card, damaged too: its own hour
+      m.run(3000); stillHeld();
+      uint8_t both[sizeof image];
+      memcpy(both,image,sizeof both);
+      TEST_ASSERT_EQUAL(sizeof both,pwrite(other.disk.fd,both,sizeof both,off_t(historyAt)*512));
+      hostLog.clear();
+      SdMedia::quiesce();
+      r.fat.image = other.disk.fd;
+      m.run(60);
+      TEST_ASSERT_TRUE(hasSD);
+      inputChannel[0]->active(true); inputChannel[0]->_type = channelTypePower;
+      m.run(3000); stillHeld();
+      damage(r,true);                              // then its History is repaired
+      m.run(130);
+      IotaLogRecord row;
+      TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+      TEST_ASSERT_DOUBLE_WITHIN(200,total + 3130,row.accum1[0]);
+      r.fat.image = m.disk.fd;                     // the first card is as it was
+      damage(r);
+      return;
+    }
+    case 6:                                        // the rename fails: try again, and let the watchdog restart
+      m.run(3400);
+      SD.failRename = true;
+      m.run(staged ? 700 : 300); stillHeld(staged);
+      SD.failRename = false;
+      if(staged) return;
+      m.run(200);
+      return fromZero();
+    case 7:                                        // one write of the rename or the new files is refused
+      m.run(3500); stillHeld();
+      while(!m.logged("damaged log saved") && r.fat.trace.size()){ r.fat.trace.clear(); m.run(5); if(monotonicMillis() > 3590000) break; }
+      r.fat.failWriteAfter = cut;
+      m.run(1500);
+      return fromZero();
+  }
+}
+static void copyDisk(int from, int to){
+  std::vector<uint8_t> all(8*1024*1024);
+  TEST_ASSERT_EQUAL(all.size(),pread(from,all.data(),all.size(),0));
+  TEST_ASSERT_EQUAL(all.size(),pwrite(to,all.data(),all.size(),0));
+}
+static Disk* kept165;
+// The first boot: a restart after 50 minutes, or no write lands from the cut-th on.
+static void beforeRestart(){
+  static Reader r;
+  static Meter m(r,false);
+  damage(r);
+  m.boot();
+  m.run(staged ? 3500 : 3000); stillHeld();
+  static auto gate = r.fat.gate;
+  if(staged){
+    r.fat.gate = [](bool write){ return (!write || cut-- > 0) && gate(write); };
+    m.run(200);
+  }
+  copyDisk(r.fat.image,kept165->fd);
+}
+static void afterRestart(){
+  static Reader r;
+  static Meter m(r,false);                         // the same layout
+  damage(r);
+  r.mount(*kept165);
+  const bool old = called("histlog.log");
+  m.boot();
+  if(old){
+    m.run(3400); stillHeld();
+    m.run(500);
+    return fromZero();
+  }
+  m.run(300);                                      // the first boot had started from zero
+  TEST_ASSERT_TRUE(called("histlog.log.damaged-") && Current_log.isOpen() && History_log.isOpen());
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_LESS_THAN(4100,row.accum1[0]);
+  TEST_ASSERT_NOT_EQUAL(0,IotaLog::damagedHistory);
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+}
 #define EACH(test) Warp::isolated(test); if(Unity.CurrentTestFailed){ printf("CASE " #test " silence=%u %s fill=%u slot=%d sectors=%u card=%d clears=%u staged=%d away=%d\n",silence,shape ? shape->path : "",shape ? shape->fill : 0,badSlot,count,card,clears,staged,away); return; }
 }
 static void test_bad_sector_given_up(){
@@ -3001,6 +3238,26 @@ static void test_bad_sector_silent_card(){
     EACH(awayForAWhile)
   }
   silence = 0;
+}
+static void test_damaged_history(){
+  using namespace BadSector;
+  count = 40;
+  EACH(endsAfterAnHour)
+  count = 101;
+  EACH(endsAfterAnHour)
+  count = 40;
+  for(int at : {0,20}){ clears = 1; badSlot = at; EACH(inTheHour) }
+  for(uint32_t c : {0,2,3,4,5,8}){ clears = c; EACH(inTheHour) }
+  for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
+  for(int c = 0; c < 14; ++c){ clears = 7; cut = c; EACH(inTheHour) }
+  for(int c = -1; c < 14; ++c){                    // -1: only a restart
+    staged = c >= 0; cut = c;
+    kept165 = new Disk;
+    EACH(beforeRestart)
+    EACH(afterRestart)
+    delete kept165;
+  }
+  staged = false;
 }
 static void test_bad_sector_stock_ring(){
   using namespace BadSector;

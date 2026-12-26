@@ -547,6 +547,7 @@ int main(int, char**){
   RUN_TEST(test_bad_sector_given_up);
   RUN_TEST(test_bad_sector_boundaries);
   RUN_TEST(test_bad_sector_silent_card);
+  RUN_TEST(test_damaged_history);
   RUN_TEST(test_bad_sector_stock_ring);
   RUN_TEST(test_bad_sector_newest);
   RUN_TEST(test_bad_sector_unreadable_current);

@@ -321,6 +321,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
+  ``history_damaged`` (only when a damaged History was set aside),
   ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
   ``uptime_ms``, ``min_heap``,
   ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and

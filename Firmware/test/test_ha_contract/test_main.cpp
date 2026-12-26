@@ -186,6 +186,21 @@ static void test_pressure_status_login(){
   }
 }
 
+// Only a card with a History that was set aside adds the field (#165).
+static void test_history_damaged_status(){
+  Boot::begin(Boot::PowerOn, "test");
+  for(uint32_t when : {0u, 1797037215u}){
+    IotaLog::damagedHistory = when;
+    get("/status?stats=yes");
+    JsonDocument doc;
+    const auto& body = server.responses.at(0).body;
+    TEST_ASSERT_FALSE(deserializeJson(doc, body.empty() ? server.content : body));
+    TEST_ASSERT_EQUAL(when != 0, !doc["stats"]["history_damaged"].isNull());
+    TEST_ASSERT_EQUAL_UINT32(when, doc["stats"]["history_damaged"] | 0u);
+  }
+  IotaLog::damagedHistory = 0;
+}
+
 static void test_capped_status_budget(){
   Boot::begin(Boot::PowerOn, "test");
   for(int i = 0; i < 3; ++i){
@@ -291,6 +306,7 @@ int main(){
   RUN_TEST(record_poll);
   if(capture.is_open()) capture.close();
   RUN_TEST(test_pressure_status_login);
+  RUN_TEST(test_history_damaged_status);
   RUN_TEST(test_capped_status_budget);
 #ifdef IOTA_CORE_TEST
   RUN_TEST(test_split_poll);
