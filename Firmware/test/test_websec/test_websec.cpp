@@ -72,7 +72,7 @@ static void test_delete_protection(void){
   for(const char* p : {"/config.txt.", "/iotawatt/auth.txt.", "//iotawatt/iotalog.log", "/iotawatt", "/IoTaWatt/", "/iotawatt/"}){
     server.reset(); server._method = HTTP_DELETE; server.argv["path"] = p;
     handleDelete();
-    TEST_ASSERT_TRUE_MESSAGE(lastCode() == 400 || lastCode() == 403, p);
+    TEST_ASSERT_TRUE_MESSAGE(lastCode() == 400 || lastCode() == 423, p);
   }
   TEST_ASSERT_TRUE(SD.exists("/config.txt"));
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/auth.txt"));
@@ -133,7 +133,7 @@ static void test_spiffs_upload_needs_confirmation(void){
   memcpy(u.buf, "evil", 4); u.currentSize = 4; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
   u.status = UPLOAD_FILE_END; handleFileUpload();
   TEST_ASSERT_EQUAL_INT_MESSAGE(0, hostSpiffsWrites, "a cross-site upload wrote to the ESP filesystem");
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
+  TEST_ASSERT_EQUAL_INT(428, lastCode());
 }
 
 // S3: the SD card ignores case, and so do the access checks: /CONFIG.TXT isn't served to a user login,
@@ -149,7 +149,7 @@ static void test_case_insensitive_checks(void){
   TEST_ASSERT_FALSE(leaked("SECRET-AUTH"));
   for(const char* p : {"/CONFIG.TXT", "/IoTaWatt/IotaLog.log"}){
     server.reset(); server._method = HTTP_DELETE; server.argv["path"] = p; handleDelete();
-    TEST_ASSERT_EQUAL_INT_MESSAGE(403, lastCode(), p);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(423, lastCode(), p);
   }
   TEST_ASSERT_TRUE(SD.exists("/config.txt"));
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
@@ -182,18 +182,18 @@ static void test_no_lab_dns_commands(){
 
 static void test_changes_need_confirmation(void){
   ESP.restarts = 0;
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"restart", "yes"}}, false).code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_GET, "/command", {{"restart", "yes"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   call(HTTP_GET, "/command", {{"restart", "yes"}}, true);
   TEST_ASSERT_EQUAL_INT(1, ESP.restarts);
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"deletelog", "both"}}, false).code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_GET, "/command", {{"deletelog", "both"}}, false).code);
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"disconnect", "yes"}}, false).code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_GET, "/command", {{"disconnect", "yes"}}, false).code);
   hostSavedPwds = 0;
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_POST, "/auth", {{"newadmin", "x"}}, false).code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_POST, "/auth", {{"newadmin", "x"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, hostSavedPwds);
   hostWifiSwitches.clear();
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_POST, "/wifi", {{"ssid", "Evil"}, {"psk", "longenough"}}, false).code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_POST, "/wifi", {{"ssid", "Evil"}, {"psk", "longenough"}}, false).code);
   TEST_ASSERT_EQUAL_INT(0, (int)hostWifiSwitches.size());               // another site can't move it to its network
 }
 
@@ -209,7 +209,7 @@ static void test_scripts_and_typed_urls_unchanged(void){
   call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "same-origin");
   TEST_ASSERT_EQUAL_INT(3, ESP.restarts);
   Boot::begin(Boot::Software, "test");
-  TEST_ASSERT_EQUAL_INT(403, call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "same-site").code);
+  TEST_ASSERT_EQUAL_INT(428, call(HTTP_GET, "/command", {{"restart", "yes"}}, false, "same-site").code);
   TEST_ASSERT_EQUAL_INT(3, ESP.restarts);
 }
 
@@ -249,7 +249,7 @@ static void test_origin_and_referer(void){
     const auto name = c.host + " | " + c.origin.substr(0, 60) + " | " + c.referer.substr(0, 60);
     from(c.host, c.origin, c.referer);
     TEST_ASSERT_EQUAL_MESSAGE(c.ok, requestConfirmed(), name.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(!c.ok, server.responses.size() == 1 && lastCode() == 403, name.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(!c.ok, server.responses.size() == 1 && lastCode() == 428, name.c_str());
     from(c.host, c.origin, c.referer);
     server.reqHeaders["X-IotaWatt-Request"] = "1";                // our pages, behind any proxy
     TEST_ASSERT_TRUE_MESSAGE(requestConfirmed(), name.c_str());
@@ -286,7 +286,7 @@ static void test_other_site_changes_nothing(void){
     server.reqHeaders["Host"] = "192.0.2.7"; server.reqHeaders[name] = "http://evil.example/";
     webGuard = WebGuard();
     handleRequest();
-    TEST_ASSERT_EQUAL_INT_MESSAGE(403, lastCode(), c.arg);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(428, lastCode(), c.arg);
   }
   TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
   TEST_ASSERT_EQUAL_INT(0, hostSavedPwds);
@@ -300,7 +300,7 @@ static void test_other_site_changes_nothing(void){
     u.filename = path; u.status = UPLOAD_FILE_START; handleFileUpload();
     memcpy(u.buf, "<evil>", 6); u.currentSize = 6; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
     u.status = UPLOAD_FILE_END; handleFileUpload();
-    TEST_ASSERT_EQUAL_INT_MESSAGE(403, lastCode(), path);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(428, lastCode(), path);
   }
   TEST_ASSERT_EQUAL_INT(0, hostSpiffsWrites);
   TEST_ASSERT_FALSE(SD.exists("/new.txt") || SD.exists("/new.txt.part"));
@@ -308,7 +308,7 @@ static void test_other_site_changes_nothing(void){
   server.reset(); server._uri = "/status"; server.reqHeaders["Host"] = "192.0.2.7"; server.reqHeaders["Referer"] = "http://evil.example/";
   webGuard = WebGuard();
   handleRequest();
-  TEST_ASSERT_TRUE(server.responses.empty() || lastCode() != 403);
+  TEST_ASSERT_TRUE(server.responses.empty() || lastCode() != 428);
 }
 
 // An upload (/edit POST, handled outside handleRequest) from another site is refused at its start.
@@ -318,7 +318,7 @@ static void test_upload_needs_confirmation(void){
   u.filename = "/index.htm"; u.status = UPLOAD_FILE_START; handleFileUpload();
   memcpy(u.buf, "<evil>", 6); u.currentSize = 6; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
   u.status = UPLOAD_FILE_END; handleFileUpload();
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
+  TEST_ASSERT_EQUAL_INT(428, lastCode());
   auto d = SD.data("/index.htm"); std::string c(d->size, 0); d->readAt(0, (uint8_t*)c.data(), d->size);
   TEST_ASSERT_EQUAL_STRING("<html>", c.c_str());
 }
@@ -361,10 +361,10 @@ static void test_get_update_gone(void){
 static void test_read_only_unchanged(void){
   TEST_ASSERT_EQUAL_INT(200, call(HTTP_GET, "/status", {{"wifi", "yes"}}, false).code);
   TEST_ASSERT_EQUAL_INT(200, call(HTTP_GET, "/status", {{"inputs", "yes"}, {"outputs", "yes"}}, false).code);
-  TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/query", {{"show", "series"}}, false).code);
-  TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/query", {{"select", "[time.iso,x.watts]"}, {"begin", "y"}, {"end", "s"}, {"group", "all"}}, false).code);
-  TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/command", {{"sample", "0"}}, false).code);
-  TEST_ASSERT_NOT_EQUAL(403, call(HTTP_GET, "/index.htm", {}, false).code);
+  TEST_ASSERT_NOT_EQUAL(428, call(HTTP_GET, "/query", {{"show", "series"}}, false).code);
+  TEST_ASSERT_NOT_EQUAL(428, call(HTTP_GET, "/query", {{"select", "[time.iso,x.watts]"}, {"begin", "y"}, {"end", "s"}, {"group", "all"}}, false).code);
+  TEST_ASSERT_NOT_EQUAL(428, call(HTTP_GET, "/command", {{"sample", "0"}}, false).code);
+  TEST_ASSERT_NOT_EQUAL(428, call(HTTP_GET, "/index.htm", {}, false).code);
 }
 
 
@@ -529,7 +529,7 @@ static void test_route_levels(void){
 static void test_router_login_first(void){
   hostAdminOK = hostUserOK = false;
   server._uri = "/auth"; server._method = HTTP_POST; server.argv["newadmin"] = "x";
-  server.reqHeaders["Sec-Fetch-Site"] = "cross-site";                      // would get S28's 403
+  server.reqHeaders["Sec-Fetch-Site"] = "cross-site";                      // would get S28's 428
   handleRequest();
   TEST_ASSERT_EQUAL_INT(1, (int)server.responses.size());
   TEST_ASSERT_EQUAL_INT_MESSAGE(401, lastCode(), "something ran before the login");

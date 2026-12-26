@@ -43,7 +43,9 @@ void  operator delete[](void* p, size_t) noexcept { free(p); }
 #include "messageFile.h"
 #include "webui.cpp"
 #include <zlib.h>
+#include <filesystem>
 #include <fstream>
+#include <regex>
 #include <sstream>
 void authRequestReset(){}
 String authChallenge(){ return "challenge"; }
@@ -493,7 +495,7 @@ static void test_recovery_routes(){
   TEST_ASSERT_EQUAL_STRING("Total", d["outputs"][0]["name"].as<const char*>());
   TEST_ASSERT_TRUE(d["outputs"][0]["value"].isNull());
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
-  TEST_ASSERT_EQUAL_INT(403, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_INT(423, server.responses.at(0).code);
   TEST_ASSERT_EQUAL_UINT(Boot::Restricted, Boot::ledger.tier);
   adminH1 = new uint8_t[16]{};
   request({{"safemode", "exit"}}); server._uri = "/command"; handleRequest();
@@ -602,12 +604,12 @@ static void test_admin_integration_reset(){
   a.UNIXtime = T0 + 5; b.UNIXtime = T0 + 10; b.logHours = 1;
   TEST_ASSERT_EQUAL_DOUBLE(1, in.run(&a, &b, Wh, '+')); // warm both cached endpoints
   health("ok", 0, -1);
-  TEST_ASSERT_EQUAL(403, resetNet()); // no admin password
+  TEST_ASSERT_EQUAL(423, resetNet()); // no admin password
   adminH1 = new uint8_t[16]{};
   hostAdminResult = false;
   TEST_ASSERT_EQUAL(401, resetNet());
   hostAdminResult = true;
-  TEST_ASSERT_EQUAL(403, resetNet(true));
+  TEST_ASSERT_EQUAL(428, resetNet(true));
   TEST_ASSERT_TRUE(SD.data(netLog) == prior && in.get_log()->isOpen());
   hostLog.clear();
   TEST_ASSERT_EQUAL(200, resetNet());
@@ -876,12 +878,12 @@ static void test_time_status_and_rotation(){
     handleRequest();
     return server.responses.at(0).code;
   };
-  TEST_ASSERT_EQUAL_INT(403,rotate(false)); // no admin password
+  TEST_ASSERT_EQUAL_INT(423,rotate(false)); // no admin password
   adminH1 = new uint8_t[16]{};
   hostAdminResult = false;
   TEST_ASSERT_EQUAL_INT(401,rotate(false));
   hostAdminResult = true;
-  TEST_ASSERT_EQUAL_INT(403,rotate(true));
+  TEST_ASSERT_EQUAL_INT(428,rotate(true));
   TEST_ASSERT_EQUAL_INT(0,ESP.restarts);
   auto suffix = std::string(".ahead-") + std::to_string(hostUTC);
   auto c = std::string(IOTA_CURRENT_LOG_PATH) + suffix;
@@ -1234,8 +1236,8 @@ static void test_fallback_setup_origin(){
     handleRequest(); return server.responses.back().code;
   };
   TEST_ASSERT_EQUAL(202, submit("192.168.244.1", "http://192.168.244.1"));
-  TEST_ASSERT_EQUAL(403, submit("192.168.4.1", "http://192.168.244.1"));
-  TEST_ASSERT_EQUAL(403, submit("192.168.244.1", "http://192.168.4.1"));
+  TEST_ASSERT_EQUAL(428, submit("192.168.4.1", "http://192.168.244.1"));
+  TEST_ASSERT_EQUAL(428, submit("192.168.244.1", "http://192.168.4.1"));
   request({}); useSetupSocket(); handleRequest();
   TEST_ASSERT_EQUAL_STRING("http://192.168.244.1/", server.sentHeaders["Location"].c_str());
 }
@@ -1308,8 +1310,8 @@ static void test_setup_portal_is_only_for_local_admin_wifi_changes(){
     handleRequest();
     return server.responses.back().code;
   };
-  TEST_ASSERT_EQUAL(403, submit("http://other.invalid"));
-  TEST_ASSERT_EQUAL(403, submit("http://192.168.4.1", "other.invalid"));
+  TEST_ASSERT_EQUAL(428, submit("http://other.invalid"));
+  TEST_ASSERT_EQUAL(428, submit("http://192.168.4.1", "other.invalid"));
   hostAdminResult = false;
   TEST_ASSERT_EQUAL(401, submit("http://192.168.4.1"));
   hostAdminResult = true;
@@ -1864,7 +1866,7 @@ static void test_webui_leaves_other_files_alone(void){
   TEST_ASSERT_FALSE(loadFromSdCard(String("/favicon.ico")));          // not on SD, not embedded: 404 path
 }
 
-// B106: an /edit upload gets exactly one answer: 200 when the file was written, the refusal (403) or
+// B106: an /edit upload gets exactly one answer: 200 when the file was written, the refusal (423) or
 // 500 when the file couldn't be created, not that and then 200 as well. A broken-off upload leaves the
 // file it was replacing as it was, and no partial copy.
 static std::string sdText(const char* p){
@@ -2074,7 +2076,7 @@ static void test_edit_request_budget(){
   const std::string head = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
   const std::string body = head + "ok\r\n--b--\r\n";
   post(body.size(),body,"Sec-Fetch-Site: cross-site\r\n");
-  TEST_ASSERT_EQUAL(403,server.responses.front().code);
+  TEST_ASSERT_EQUAL(428,server.responses.front().code);
   TEST_ASSERT_FALSE(SD.exists("/keep.txt"));
   post(32u << 20, head); // the client still has the rest of the body to send
   TEST_ASSERT_EQUAL(413,server.responses.front().code);
@@ -2124,7 +2126,7 @@ static void test_upload_answers(void){
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   upload("/config.txt", "{}");                                   // protected
   TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "a refused upload was answered twice");
-  TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+  TEST_ASSERT_EQUAL_INT(423, server.responses.back().code);
 
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   SD.failCreate = true;
@@ -2147,7 +2149,26 @@ static void test_upload_answers(void){
   TEST_ASSERT_EQUAL_INT(400, server.responses.back().code);
 }
 
-// B107: a request for the auth file gets one 403, not 403 and then 404.
+// #195: a 403 can cut the caller off from the meter. host_web_deps.h stops on one that goes through
+// send(). This finds the raw answers too, and the branches no test runs. Reading another server's 403 is fine.
+static void test_no_403_in_the_sources(void){
+  unsigned files = 0;
+  for(auto& entry : std::filesystem::recursive_directory_iterator("IotaWatt")){
+    const auto ext = entry.path().extension();
+    if(ext != ".cpp" && ext != ".h" && ext != ".ino") continue;
+    ++files;
+    std::ifstream in(entry.path());
+    std::string line;
+    for(unsigned n = 1; std::getline(in, line); ++n){
+      line = std::regex_replace(line, std::regex("//.*|responseHTTPcode\\(\\) == 403"), "");
+      const auto where = entry.path().string() + ":" + std::to_string(n);
+      TEST_ASSERT_FALSE_MESSAGE(std::regex_search(line, std::regex("\\b(403|[Ff]orbidden)\\b")), where.c_str());
+    }
+  }
+  TEST_ASSERT_GREATER_THAN(50, files);
+}
+
+// B107: a request for the auth file gets one 423, not 423 and then 404.
 static void test_protected_file_one_answer(void){
   SD.reset();
   for(const char* path : {"/iotawatt/auth.txt", "/IoTaWatt/AUTH.A", "/iotawatt/auth.b", "/iotawatt/config.a"}){
@@ -2155,7 +2176,7 @@ static void test_protected_file_one_answer(void){
     server.reset(); server._uri = path;
     handleRequest();
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)server.responses.size(), "answered twice");
-    TEST_ASSERT_EQUAL_INT(403, server.responses.back().code);
+    TEST_ASSERT_EQUAL_INT(423, server.responses.back().code);
   }
 }
 
@@ -2651,9 +2672,9 @@ static void test_xfer_no_password(){
   SD.reset(); webGuard = {}; hasSD = validConfig = true;
   hostAdminResult = hostAuthResult = true; // normal Files policy would admit
   TEST_ASSERT_NULL(adminH1);
-  TEST_ASSERT_EQUAL(403,transfer("POST","/xfer/activate"));
-  TEST_ASSERT_EQUAL(403,transfer("GET","/xfer/test"));
-  TEST_ASSERT_EQUAL(403,transfer("PUT","/xfer/current/0","Content-Length: 512\r\n"));
+  TEST_ASSERT_EQUAL(423,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_EQUAL(423,transfer("GET","/xfer/test"));
+  TEST_ASSERT_EQUAL(423,transfer("PUT","/xfer/current/0","Content-Length: 512\r\n"));
   TEST_ASSERT_FALSE(SD.exists(IMPORT_DIR));
 }
 static void test_xfer_headers(){
@@ -2710,8 +2731,8 @@ static void test_xfer_admission(){
   denied("", "400"); // request line only: immediate rejection, no parked socket
   denied("\r\n", "WWW-Authenticate: challenge");
   hostAdminResult = true;
-  denied("Host: board\r\n\r\n", "403");
-  denied("X-IotaWatt-Request: 0\r\n\r\n", "403");
+  denied("Host: board\r\n\r\n", "428");
+  denied("X-IotaWatt-Request: 0\r\n\r\n", "428");
   webGuard.heavy.shed = true;
   denied("X-IotaWatt-Request: 1\r\n\r\n", "503");
   webGuard = {};
@@ -3025,6 +3046,7 @@ int main(int, char**){
   RUN_TEST(test_edit_request_budget);
   RUN_TEST(test_slow_file_streams);
   RUN_TEST(test_upload_answers);
+  RUN_TEST(test_no_403_in_the_sources);
   RUN_TEST(test_protected_file_one_answer);
   RUN_TEST(test_password_not_string);
   RUN_TEST(test_directory_listing);

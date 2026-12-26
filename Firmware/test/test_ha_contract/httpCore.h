@@ -424,7 +424,12 @@ static void test_form_framing(){
   // The file is whole, the form around it is not.
   const std::string part = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n{}\r\n--b";
   // Without a password the answer is no, before any wait for the body.
-  TEST_ASSERT_EQUAL(403,status("POST /update/upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 800000\r\n\r\n"));
+  TEST_ASSERT_EQUAL(423,status("POST /update/upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 800000\r\n\r\n"));
+  const std::string raw = server.client().written, locked = "HTTP/1.1 423 Locked\r\n";
+  const size_t end = raw.find("\r\n\r\n"), length = raw.find("\r\nContent-Length: ");
+  TEST_ASSERT_EQUAL_STRING(locked.c_str(),raw.substr(0,locked.size()).c_str());
+  TEST_ASSERT_TRUE(end != std::string::npos && length < end);
+  TEST_ASSERT_EQUAL(raw.size()-end-4,atoi(raw.c_str()+length+18));
   auto signature = login("POST","/update/upload");
   server.reset(); Web cut;
   cut.feed(post("/update/upload",part,signature));
@@ -525,7 +530,7 @@ static int answer(const std::string& head, bool small = true){
 // The answer that does nothing yet: a page with a button, which can't be framed.
 static bool asked(){
   const auto& r = server.responses.at(0);
-  return r.code == 403 && r.type == "text/html" && r.body == confirmPage && server.sentHeaders["X-Frame-Options"] == "DENY" && !server._keepAlive;
+  return r.code == 428 && r.type == "text/html" && r.body == confirmPage && server.sentHeaders["X-Frame-Options"] == "DENY" && !server._keepAlive;
 }
 
 // What Chromium really sends (tools/theme-dev/cross_site.mjs on main), through the parser and the router.
@@ -543,7 +548,7 @@ static void test_cross_site(){
     const std::string sign = password ? login(method,uri) : "";
     // A nonsense command or an empty password form gets past the check and no further.
     int code = answer(method+" "+uri+(get ? "?rotatelogs=no" : "")+" HTTP/1.1\r\n"+c.source+sign+(get ? "" : "Content-Length: 0\r\n")+"\r\n",false);
-    TEST_ASSERT_EQUAL_MESSAGE(c.verdict != Accepted,code == 403,c.name);
+    TEST_ASSERT_EQUAL_MESSAGE(c.verdict != Accepted,code == 428,c.name);
     TEST_ASSERT_EQUAL_MESSAGE(c.verdict == Asked,asked(),c.name);
     TEST_ASSERT_TRUE_MESSAGE(code != 401 && code != 503,c.name);
     if(!get){
@@ -552,7 +557,7 @@ static void test_cross_site(){
       server.reset(); Web w;
       w.feed(post("/edit",body,c.source+again));
       TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),c.name);
-      TEST_ASSERT_EQUAL_MESSAGE(c.verdict ? 403 : 200,server.responses[0].code,c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(c.verdict ? 428 : 200,server.responses[0].code,c.name);
       TEST_ASSERT_EQUAL_MESSAGE(!c.verdict,SD.exists("/a.txt"),c.name);
       TEST_ASSERT_FALSE_MESSAGE(SD.exists("/a.txt.part"),c.name);
       SD.reset();
@@ -585,7 +590,7 @@ static void test_browser_confirms(){
   // One it doesn't know, or that only reads, needs no button.
   TEST_ASSERT_EQUAL(400,get("/command?hello=1",browser));
   TEST_ASSERT_EQUAL(400,get("/command?sample=99",browser));
-  // Tools that call themselves Mozilla get the 403 too, and the header gets them through.
+  // Tools that call themselves Mozilla get the 428 too, and the header gets them through.
   const std::string shell = "User-Agent: Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1\r\n";
   get("/command?rotatelogs=no",shell);
   TEST_ASSERT_TRUE(asked());

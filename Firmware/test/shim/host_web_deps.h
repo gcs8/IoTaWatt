@@ -146,7 +146,12 @@ struct HostClient {
   size_t write(File& f) { uint8_t b[512]; int n; size_t t = 0; while ((n = f.read(b, sizeof b)) > 0) { written.append((char*)b, n); t += n; } return t; }
 };
 typedef HostClient WiFiClient;
-struct HostResponse { int code; std::string type, body; };
+struct HostResponse {
+  int code; std::string type, body;
+  HostResponse(int c, std::string t, std::string b) : code(c), type(t), body(b) {
+    if(code == 403){ fputs("a 403 can cut the caller off from the meter (#195)\n", stderr); abort(); }
+  }
+};
 inline void (*hostRequestReset)() = nullptr;     // S37: auth.cpp's per-request login, cleared by reset()
 class HostWebServer {
  public:

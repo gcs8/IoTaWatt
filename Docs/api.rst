@@ -15,11 +15,11 @@ The HTTP server separates two endpoint groups:
   never return configuration secrets, passwords, API keys, or arbitrary files.
 * **Control plane.** Configuration, file manager, passwords, commands, and
   firmware update endpoints used by the web UI. Control-plane routes are not a
-  stable integration API. Requests that change something get HTTP 403 if
+  stable integration API. Requests that change something get HTTP 428 if
   ``Origin``, or without it ``Referer``, names another address than ``Host``,
   unless they carry ``X-IotaWatt-Request``. Scripts normally send none of
   these. A state-changing ``GET /command`` with a ``User-Agent`` that starts
-  with ``Mozilla/`` and without ``X-IotaWatt-Request`` also gets 403. The body
+  with ``Mozilla/`` and without ``X-IotaWatt-Request`` also gets 428. The body
   is a page with a button that sends the command. None of this stops DNS
   rebinding on a meter without an admin password. See
   :doc:`passConfig`.
@@ -336,6 +336,9 @@ A comma-separated list of selectors or feed IDs counts as one argument.
 * ``413``. Request body too large (over 1 KB on data-plane paths, over 16 KiB
   for config uploads, about 24 KB on other non-upload routes, or chunked body).
 * ``414``. Request line too long or too many query arguments.
+* ``423``. A protected file, or an action that needs an admin password to be set.
+* ``428``. The request needs ``X-IotaWatt-Request`` (``X-IotaWatt-Update`` for
+  firmware updates) or comes from another web site. Nothing was changed.
 * ``503``. Busy or unavailable. Wait for ``Retry-After`` seconds and retry.
 
   * **Light admission** (``/query`` and ``/status`` without ``stats``).
@@ -348,6 +351,10 @@ A comma-separated list of selectors or feed IDs counts as one argument.
     active thresholds.
   * **Per-IP rate limit.** Each caller IP may send 10 heavy requests back to
     back, then 1 per 400 ms. ``401`` Digest challenges do not spend tokens.
+
+The meter never answers ``403``. Some network intrusion protection takes one for
+an attack and then blocks the computer that got it from the meter for minutes.
+Older firmware sent ``403`` in place of ``423`` and ``428``.
 
 Compatibility
 -------------
