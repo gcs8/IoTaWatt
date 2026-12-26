@@ -23,10 +23,14 @@ const load = path => JSON.parse(read(path));
 // that takes a second. Then '0s' never appears, and the next poll is 5 s away.
 const fresh = /Received [0-4]s ago/;
 // Moving the clock also fires the page's own request timeout. A request it cuts off
-// is still busy in the server, so the next one overlaps it and gets 'Busy'.
+// is still busy in the server, so the next one overlaps it and gets 'Busy'. So does
+// a request the test sends itself. Wait until the page has none open.
 const inFlight = new WeakMap();
-async function forward(page, ms) {
+async function idle(page) {
   for (let quiet = 0; quiet < 3; await delay(20)) quiet = inFlight.get(page).size ? 0 : quiet + 1;
+}
+async function forward(page, ms) {
+  await idle(page);
   await page.clock.fastForward(ms);
 }
 
@@ -203,6 +207,7 @@ async function boardLogin(browser, folder, password) {
       assert.equal(await page.textContent('#state'), 'Live');
       assert.equal(await page.evaluate(() => Boolean(window.sawLocked)), false);
       assert.ok(await page.isVisible('#dashboard'));
+      await idle(page);
       assert.equal((await page.request.get(origin + '/api/v1/other')).status(), 401);
     });
     await boardPage(browser, origin, async page => {
