@@ -82,7 +82,7 @@ class IotaLog
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
       :_degraded(false), _resync(false), _partial(false), _ackRecovered(false), _verifyAck(false)
-      ,_firstPending(false), _upstream(false), _tailLost(false), _waiting(false), _ring(false), _unread(false)
+      ,_firstPending(false), _upstream(false), _waiting(false), _ring(false), _unread(false)
       ,_path(0)
       ,_interval(interval)
       ,_recordSize(recordSize)
@@ -216,7 +216,6 @@ class IotaLog
     bool     _verifyAck : 1;            // A different write intervened before the retry
     bool     _firstPending : 1;         // Writer is still crossing a leading gap
     bool     _upstream : 1;             // One boot, consumed by begin()
-    bool     _tailLost : 1;             // A thorough scan may give up unreadable newest records
     bool     _waiting : 1;
     bool     _ring : 1;                 // This file has wrapped, as far as this boot knows
     bool     _unread : 1;               // A read failed since the last recover()
@@ -224,6 +223,7 @@ class IotaLog
     uint8_t  _cacheWrap = 0;
     uint8_t  _openFailures = 0;             // Failed scans of a file on a working card
     uint16_t _tailAt = 0;                   // Where the last thorough one ended: serial, low half
+    uint8_t  _lost = 0;                     // Given up, not cleared: slots after the newest record
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record
@@ -255,6 +255,8 @@ class IotaLog
     void retryFirst();
     int recover();
     int scan();
+    int clearLost();
+    bool replace(uint32_t start, const uint8_t* data);
     int rewrite(const IotaLogRecord& rec, uint32_t pos, const IotaLogRecord* prior);
     int openCurrent();
     int importCurrent(int ordinary);

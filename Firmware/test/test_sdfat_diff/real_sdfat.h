@@ -35,7 +35,9 @@ class Card {
   bool heals = false;                            // until written: the card remaps them
   bool drops = false;                            // writes to them are lost, too
   bool refuses = false;                          // or refused
+  std::set<uint32_t> bad;                        // more of them, anywhere
   std::set<uint32_t> healed;
+  bool unread(uint32_t s) const { return (s - badFrom < badCount || bad.count(s)) && !healed.count(s); }
   void (*badRead)() = nullptr;                   // the time a failed read takes
   bool (*synth)(uint32_t sector, uint8_t* data) = nullptr;   // content of a huge file, until written
   std::set<uint32_t> written;
