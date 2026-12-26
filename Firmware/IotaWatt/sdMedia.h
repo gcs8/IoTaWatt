@@ -194,6 +194,14 @@ inline bool writable(uint32_t owner){
   // Even a cache-only partial write must not acknowledge a missing card.
   return check(card);
 }
+// A card can be silent for a moment after a failed read. What comes next would
+// fail too, and look like a missing card. Wait for it, but once per outage.
+inline void settle(){
+  const uint8_t reports = reportCid;
+  while(card && ready() && !SdSlice::active && !(failing && uint32_t(millis() - firstFailure) >= 1200) &&
+        !check(card) && failing) delay(50);
+  if(!failing) reportCid = reports; // it's back: no message
+}
 // The mounted card answers a read and hasn't refused a write. Reading drops
 // the cache: write a dirty line first, and say no this time.
 inline bool healthy(){

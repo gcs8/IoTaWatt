@@ -87,6 +87,10 @@ after 35 minutes and continues from the history log. If neither can be read, it
 waits. It meters in RAM meanwhile. A power cut or restart during that time loses that
 energy.
 
+Some cards don't answer for a moment after a sector they can't read. The meter waits
+up to 1.2 seconds for them. A card that is silent for longer after each of these
+sectors can keep a log from opening. Replace it.
+
 Set-aside files are never deleted, and a full 5-second log takes 1.6 GB. Copy them
 to a computer and delete them. Logging stops when the card is full.
 
