@@ -196,7 +196,7 @@ are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
 receive HTTP 413).</p>
 <p>Another web site that you have open can also send requests to the meter. Your
 browser adds your saved login to them. If such a request would change
-something, the meter answers with HTTP 403:</p>
+something, the meter answers with HTTP 428:</p>
 <ul class="simple">
 <li><p>The meter’s own pages mark their requests with <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code>, which
 other sites can’t send. Marked requests are accepted.</p></li>
@@ -210,7 +210,7 @@ addresses you type, because the meter can’t tell them from a page that hides
 where it comes from. Such a page needs no click from you: an invisible image
 or a script in it is enough.</p></li>
 <li><p>Scripts and curl work as before. A script whose <code class="docutils literal notranslate"><span class="pre">User-Agent</span></code> starts with
-<code class="docutils literal notranslate"><span class="pre">Mozilla/</span></code>, as in Windows PowerShell, gets HTTP 403 and the page for these
+<code class="docutils literal notranslate"><span class="pre">Mozilla/</span></code>, as in Windows PowerShell, gets HTTP 428 and the page for these
 commands. Add the header <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> to it.</p></li>
 </ul>
 <p><strong>Set an admin password.</strong> Without one, DNS rebinding gets past all of this. A

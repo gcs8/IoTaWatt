@@ -130,11 +130,11 @@ Node-RED, Telegraf, and custom scripts.</p>
 API keys, or arbitrary files.</p></li>
 <li><p><strong>Control plane.</strong> Configuration, file manager, passwords, commands, and
 firmware update endpoints used by the web UI. Control-plane routes are not a
-stable integration API. Requests that change something get HTTP 403 if
+stable integration API. Requests that change something get HTTP 428 if
 <code class="docutils literal notranslate"><span class="pre">Origin</span></code>, or without it <code class="docutils literal notranslate"><span class="pre">Referer</span></code>, names another address than <code class="docutils literal notranslate"><span class="pre">Host</span></code>,
 unless they carry <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code>. Scripts normally send none of
 these. A state-changing <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command</span></code> with a <code class="docutils literal notranslate"><span class="pre">User-Agent</span></code> that starts
-with <code class="docutils literal notranslate"><span class="pre">Mozilla/</span></code> and without <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code> also gets 403. The body
+with <code class="docutils literal notranslate"><span class="pre">Mozilla/</span></code> and without <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code> also gets 428. The body
 is a page with a button that sends the command. None of this stops DNS
 rebinding on a meter without an admin password. See
 <a class="reference internal" href="passConfig.html"><span class="doc">Passwords configuration</span></a>.</p></li>
@@ -257,9 +257,11 @@ takes no body:</p>
 DELETE for an attack and then blocks the computer that sent it for minutes.
 Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>: no such file, no <code class="docutils literal notranslate"><span class="pre">path</span></code>, a path the meter doesn’t accept, or a body.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">403</span></code>: a protected file, such as <code class="docutils literal notranslate"><span class="pre">config.txt</span></code> or the logs, or the header
-is missing.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>: no such file, no <code class="docutils literal notranslate"><span class="pre">path</span></code>, a path the meter doesn’t accept, or a body.
+This is also the usual answer for <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>. The meter keeps its
+settings elsewhere, so there is normally no such file on the card.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">423</span></code>: a protected file, such as the logs.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">428</span></code>: the header is missing.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">409</span></code>: the card’s file table looks damaged there, so nothing more was deleted.</p></li>
 </ul>
 </section>
@@ -523,6 +525,9 @@ requests with bodies are rejected before reading the body and closed.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">413</span></code>. Request body too large (over 1 KB on data-plane paths, over 16 KiB
 for config uploads, about 24 KB on other non-upload routes, or chunked body).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">414</span></code>. Request line too long or too many query arguments.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">423</span></code>. A protected file, or an action that needs an admin password to be set.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">428</span></code>. The request needs <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request</span></code> (<code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Update</span></code> for
+firmware updates) or comes from another web site. Nothing was changed.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">503</span></code>. Busy or unavailable. Wait for <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> seconds and retry.</p>
 <ul>
 <li><p><strong>Light admission</strong> (<code class="docutils literal notranslate"><span class="pre">/query</span></code> and <code class="docutils literal notranslate"><span class="pre">/status</span></code> without <code class="docutils literal notranslate"><span class="pre">stats</span></code>).
@@ -538,6 +543,9 @@ back, then 1 per 400 ms. <code class="docutils literal notranslate"><span class=
 </ul>
 </li>
 </ul>
+<p>The meter never answers <code class="docutils literal notranslate"><span class="pre">403</span></code>. Some network intrusion protection takes one for
+an attack and then blocks the computer that got it from the meter for minutes.
+Older firmware sent <code class="docutils literal notranslate"><span class="pre">403</span></code> in place of <code class="docutils literal notranslate"><span class="pre">423</span></code> and <code class="docutils literal notranslate"><span class="pre">428</span></code>.</p>
 </section>
 <section id="compatibility">
 <h2>Compatibility<a class="headerlink" href="#compatibility" title="Link to this heading"></a></h2>
