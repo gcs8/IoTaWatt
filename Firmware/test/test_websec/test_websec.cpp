@@ -213,6 +213,100 @@ static void test_scripts_and_typed_urls_unchanged(void){
   TEST_ASSERT_EQUAL_INT(3, ESP.restarts);
 }
 
+// #140: no browser sends Sec-Fetch-Site to a plain-HTTP address on the network. Origin and Referer
+// must name the address in Host, exactly. Neither: curl, a script or a typed address.
+static void test_origin_and_referer(void){
+  const std::string longest(4000, 'x');
+  struct { std::string host, origin, referer; bool ok; } cases[] = {
+    {"192.0.2.7", "", "", true},
+    {"192.0.2.7", "http://192.0.2.7", "", true}, {"192.0.2.7", "https://192.0.2.7", "", true},
+    {"Meter.local", "http://meter.LOCAL", "", true}, {"meter.local:8080", "http://meter.local:8080", "", true},
+    {"[fe80::1]", "http://[fe80::1]", "", true},
+    {"192.0.2.7", "", "http://192.0.2.7", true}, {"192.0.2.7", "", "http://192.0.2.7/", true},
+    {"192.0.2.7", "", "http://192.0.2.7/user/a.htm?b=http://evil.example/", true}, {"192.0.2.7", "", "http://192.0.2.7?a", true},
+    {"192.0.2.7", "", "http://192.0.2.7/" + longest, true},
+    {"192.0.2.7", "null", "", false}, {"192.0.2.7", "null", "http://192.0.2.7/", false},
+    {"192.0.2.7", "http://evil.example", "", false}, {"192.0.2.7", "http://evil.example", "http://192.0.2.7/", false},
+    {"192.0.2.7", "http://192.0.2.7.evil.example", "", false}, {"192.0.2.7", "http://192.0.2.77", "", false},
+    {"192.0.2.77", "http://192.0.2.7", "", false}, {"192.0.2.7", "http://192.0.2.7:8080", "", false},
+    {"192.0.2.7:8080", "http://192.0.2.7", "", false}, {"192.0.2.7", "http://192.0.2.7/", "", false},
+    {"192.0.2.7", "http://192.0.2.7@evil.example", "", false}, {"192.0.2.7", "ftp://192.0.2.7", "", false},
+    {"192.0.2.7", "http:/", "", false}, {"192.0.2.7", "http", "", false}, {"192.0.2.7", "h", "", false},
+    {"192.0.2.7", "192.0.2.7", "", false}, {"192.0.2.7", "httpss://192.0.2.7", "", false},
+    {"192.0.2.7", longest, "", false}, {"192.0.2.7", "http://192.0.2.7" + longest, "", false},
+    {"", "http://", "", false}, {"", "http://evil.example", "", false}, {"", "", "http:///", false},
+    {"192.0.2.7", "", "http://evil.example/", false}, {"192.0.2.7", "", "http://evil.example/http://192.0.2.7/", false},
+    {"192.0.2.7", "", "http://evil.example/" + longest, false}, {"192.0.2.7", "", "http://192.0.2.7.evil.example/", false},
+    {"192.0.2.7", "", "http://192.0.2.7:8080/", false}, {"192.0.2.7", "", "http://192.0.2.7@evil.example/", false},
+    {"192.0.2.7", "", "about:blank", false}, {"192.0.2.7", "", longest, false},
+  };
+  auto from = [](const std::string& host, const std::string& origin, const std::string& referer){
+    server.reset();
+    for(auto& h : {std::make_pair("Host", host), {"Origin", origin}, {"Referer", referer}})
+      if(h.second.size()) server.reqHeaders[h.first] = h.second;
+  };
+  for(auto& c : cases){
+    const auto name = c.host + " | " + c.origin.substr(0, 60) + " | " + c.referer.substr(0, 60);
+    from(c.host, c.origin, c.referer);
+    TEST_ASSERT_EQUAL_MESSAGE(c.ok, requestConfirmed(), name.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(!c.ok, server.responses.size() == 1 && lastCode() == 403, name.c_str());
+    from(c.host, c.origin, c.referer);
+    server.reqHeaders["X-IotaWatt-Request"] = "1";                // our pages, behind any proxy
+    TEST_ASSERT_TRUE_MESSAGE(requestConfirmed(), name.c_str());
+  }
+  // A proxy with HTTPS passes Sec-Fetch-Site on. It still counts when the names look right.
+  from("192.0.2.7", "https://192.0.2.7", ""); server.reqHeaders["Sec-Fetch-Site"] = "same-site";
+  TEST_ASSERT_FALSE(requestConfirmed());
+  // A header the core had no memory to keep is not a missing one. The next request starts afresh.
+  size_t length;
+  const std::string named = "Host: m\r\nReferer: http://evil.example/\r\n\r\n", plain = "Host: m\r\nX-Origin: a\r\n\r\n";
+  webEarlyCheck("GET", "/command", named.data(), named.size(), 1, length);
+  from("m", "", "");
+  TEST_ASSERT_FALSE(requestConfirmed());
+  webEarlyCheck("GET", "/command", plain.data(), plain.size(), 1, length);
+  from("m", "", "");
+  TEST_ASSERT_TRUE(requestConfirmed());
+}
+
+// Everything that changes something, asked for by another site's page: refused, and nothing happens.
+static void test_other_site_changes_nothing(void){
+  Boot::begin(Boot::PowerOn, "test");
+  struct { HTTPMethod m; const char *uri, *arg, *value; } changes[] = {
+    {HTTP_GET, "/command", "restart", "yes"}, {HTTP_GET, "/command", "disconnect", "yes"}, {HTTP_GET, "/command", "deletelog", "both"},
+    {HTTP_GET, "/command", "rotatelogs", "yes"}, {HTTP_GET, "/command", "safemode", "exit"}, {HTTP_GET, "/command", "resetintegration", "Net"},
+    {HTTP_POST, "/auth", "newadmin", "x"}, {HTTP_POST, "/wifi", "ssid", "Evil"}, {HTTP_POST, "/edit", "path", "/a.txt"},
+  };
+  ESP.restarts = 0; hostSavedPwds = 0; hostWifiSwitches.clear();
+  for(auto& c : changes) for(const char* name : {"Origin", "Referer"}){
+    server.reset(); server._method = c.m; server._uri = c.uri; server.argv[c.arg] = c.value;
+    server.reqHeaders["Host"] = "192.0.2.7"; server.reqHeaders[name] = "http://evil.example/";
+    webGuard = WebGuard();
+    handleRequest();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(403, lastCode(), c.arg);
+  }
+  TEST_ASSERT_EQUAL_INT(0, ESP.restarts);
+  TEST_ASSERT_EQUAL_INT(0, hostSavedPwds);
+  TEST_ASSERT_EQUAL_INT(0, (int)hostWifiSwitches.size());
+  TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
+  hostSpiffsWrites = 0;
+  for(const char* path : {"/index.htm", "/new.txt", "/esp_spiffs/burden.txt"}){
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    server.reqHeaders["Host"] = "192.0.2.7"; server.reqHeaders["Origin"] = "null";
+    HTTPUpload& u = server.upload();
+    u.filename = path; u.status = UPLOAD_FILE_START; handleFileUpload();
+    memcpy(u.buf, "<evil>", 6); u.currentSize = 6; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    u.status = UPLOAD_FILE_END; handleFileUpload();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(403, lastCode(), path);
+  }
+  TEST_ASSERT_EQUAL_INT(0, hostSpiffsWrites);
+  TEST_ASSERT_FALSE(SD.exists("/new.txt") || SD.exists("/new.txt.part"));
+  // Reading stays open to all: Home Assistant, a dashboard, a link.
+  server.reset(); server._uri = "/status"; server.reqHeaders["Host"] = "192.0.2.7"; server.reqHeaders["Referer"] = "http://evil.example/";
+  webGuard = WebGuard();
+  handleRequest();
+  TEST_ASSERT_TRUE(server.responses.empty() || lastCode() != 403);
+}
+
 // An upload (/edit POST, handled outside handleRequest) from another site is refused at its start.
 static void test_upload_needs_confirmation(void){
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST; server.reqHeaders["Sec-Fetch-Site"] = "cross-site";
@@ -453,6 +547,8 @@ int main(int, char**){
   RUN_TEST(test_case_insensitive_checks);
   RUN_TEST(test_no_lab_dns_commands);
   RUN_TEST(test_changes_need_confirmation);
+  RUN_TEST(test_origin_and_referer);
+  RUN_TEST(test_other_site_changes_nothing);
   RUN_TEST(test_scripts_and_typed_urls_unchanged);
   RUN_TEST(test_upload_needs_confirmation);
   RUN_TEST(test_read_only_unchanged);

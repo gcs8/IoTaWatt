@@ -97,8 +97,26 @@ Request enforcement
 When a login is required, requests without valid credentials receive HTTP
 401 before the body is read, and connections carrying unauthenticated bodies
 are closed. Non-upload request bodies are capped at about 24 KB (larger bodies
-receive HTTP 413). Browser state-changing requests from another web site are
-rejected with HTTP 403 via ``Sec-Fetch-Site``.
+receive HTTP 413).
+
+Another web site that you have open can also send requests to the meter. Your
+browser adds your saved login to them. If such a request would change
+something, the meter answers with HTTP 403:
+
+* The meter's own pages mark their requests with ``X-IotaWatt-Request``, which
+  other sites can't send. Marked requests are accepted.
+* Without the mark, ``Origin`` must name the address you use for the meter. If
+  there is no ``Origin``, the same goes for ``Referer``.
+* Scripts, curl and addresses you type have neither header and work as before.
+
+**What this doesn't stop.** A page can hide its address when it opens a link,
+and pages on HTTPS sites do so by default when they link to the meter. The
+meter can't tell that from an address you typed. So another site can still
+trigger the commands that work as a plain address: restart, forget the Wi-Fi
+network, delete or rotate the logs, reset an integration and leave safe mode.
+It can't change passwords, settings, Wi-Fi credentials, files or firmware this
+way. With an admin password set, this works only while your browser still
+remembers the login. Close the browser after you've used the admin login.
 
 Setting and changing passwords
 ------------------------------

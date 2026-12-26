@@ -74,8 +74,10 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     }
     RequestHandlerType* next(){ return nullptr; }
   } handler, *_firstHandler=&handler, *_currentHandler=nullptr;
-  RequestArgument _currentHeaders[1] = {{"Authorization",{}}};
-  int _headerKeysCount = 1, _currentVersion = 0;
+  // The core adds the first two to those Setup.cpp collects.
+  RequestArgument _currentHeaders[10] = {{"Authorization",{}},{"If-None-Match",{}},{"X-configSHA256",{}},{"Origin",{}},
+    {"Accept-Encoding",{}},{"X-IotaWatt-Request",{}},{"Sec-Fetch-Site",{}},{"X-IotaWatt-Update",{}},{"Referer",{}},{"Host",{}}};
+  int _headerKeysCount = 10, _currentVersion = 0;
   String _currentUri,_hostHeader;
   bool _chunked=false, _keepAlive=false;
   HTTPMethod _currentMethod=HTTP_GET;
@@ -90,7 +92,16 @@ template<class ServerType> struct ESP8266WebServerTemplate {
       return webRequestHook(m,u,c->s,nullptr)==ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE ?
         CLIENT_REQUEST_CAN_CONTINUE : CLIENT_MUST_STOP;
     };
-  void _handleRequest(){ ++routed; TEST_ASSERT_NULL(HttpInput::head.bytes); } // the handler gets the heap
+  bool answer = false; // run the real router on what was parsed
+  void _handleRequest(){
+    ++routed;
+    TEST_ASSERT_NULL(HttpInput::head.bytes); // the handler gets the heap
+    if(!answer) return;
+    server._method = _currentMethod;
+    for(auto& h : _currentHeaders) if(h.value.length()) server.reqHeaders[h.key.str()] = h.value.str();
+    for(int i=0; i<_currentArgCount; ++i) server.argv[_currentArgs[i].key.str()] = _currentArgs[i].value.str();
+    handleRequest();
+  }
   void feed(const std::string& data){ server.client().received += data; handleClient(); }
   bool hasArg(const String&){return false;}
   String arg(const String&){return {};}
@@ -492,5 +503,50 @@ static void test_core_uploads(){
       if(name=="/keep.txt") TEST_ASSERT_EQUAL(2,SD.data(name.c_str())->size);
       else TEST_ASSERT_TRUE(getNewConfig);
     }
+  }
+}
+
+// One request through the real parser and router, in pieces of 700 bytes.
+static int answer(const std::string& head, bool small = true){
+  webGuard = {}; server.reset(); ESP.freeHeap = 40000;
+  Web w; w.answer = true;
+  for(size_t i=0; i<head.size(); i+=700){
+    w.feed(head.substr(i,700));
+    if(small && i+700 < head.size()) TEST_ASSERT_EQUAL(1024,HttpInput::head.room);
+  }
+  TEST_ASSERT_EQUAL(1,w.routed);
+  TEST_ASSERT_EQUAL(1,server.responses.size());
+  return server.responses.front().code;
+}
+
+// What Chromium really sends (tools/theme-dev/cross_site.mjs on main), through the parser and the router.
+// The last cases of that list can't be told from a typed address.
+static void test_cross_site(){
+#define LONG + std::string(3000,'r') +
+  struct { const char *name, *method; std::string source; bool refused; } cases[] = {
+#include "crossSite.inc"
+  };
+#undef LONG
+  SD.reset(); Boot::ledger = {}; hasSD = true;
+  for(auto& c : cases) for(bool password : {false,true}){
+    const bool get = !strcmp(c.method,"GET");
+    const std::string uri = get ? "/command" : "/auth", method = c.method;
+    const std::string sign = password ? login(method,uri) : "";
+    // A nonsense command or an empty password form gets past the check and no further.
+    int code = answer(method+" "+uri+(get ? "?rotatelogs=no" : "")+" HTTP/1.1\r\n"+c.source+sign+(get ? "" : "Content-Length: 0\r\n")+"\r\n",false);
+    TEST_ASSERT_EQUAL_MESSAGE(c.refused,code == 403,c.name);
+    TEST_ASSERT_TRUE_MESSAGE(code != 401 && code != 503,c.name);
+    if(!get){
+      const std::string body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"/a.txt\"\r\n\r\nx\r\n--b--\r\n";
+      webGuard = {}; const std::string again = password ? login("POST","/edit") : "";
+      server.reset(); Web w;
+      w.feed(post("/edit",body,c.source+again));
+      TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(c.refused ? 403 : 200,server.responses[0].code,c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(!c.refused,SD.exists("/a.txt"),c.name);
+      TEST_ASSERT_FALSE_MESSAGE(SD.exists("/a.txt.part"),c.name);
+      SD.reset();
+    }
+    logout();
   }
 }

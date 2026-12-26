@@ -177,6 +177,8 @@ declare_uploaders();
     F("Accept-Encoding"),               // embedded web UI: gzip or not (webServer.cpp)
     F("X-IotaWatt-Request"),            // a page confirms a change (S28, webServer.cpp)
     F("Sec-Fetch-Site"),                // where a browser request comes from (S28)
+    F("Referer"),                       // the same, for a GET over plain HTTP
+    F("Host"),                          // what Origin and Referer are compared with
     F("X-IotaWatt-Update")              // local updates (webServer.cpp)
   );
 #ifdef CORE_3_0
