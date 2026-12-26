@@ -127,7 +127,7 @@ static void test_upload_needs_admin_password(void){
   adminH1 = nullptr;
   std::string r = release("02_09_d9");
   upload(&r);
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
+  TEST_ASSERT_EQUAL_INT(423, lastCode());
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
 }
@@ -159,7 +159,7 @@ static void test_refused_upload_closed_at_start(void){
 static void test_upload_needs_header(void){
   std::string r = release("02_09_d9");
   upload(&r, false);
-  TEST_ASSERT_EQUAL_INT(403, lastCode());
+  TEST_ASSERT_EQUAL_INT(428, lastCode());
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
 }
 
@@ -347,11 +347,11 @@ static void test_pinned_trust_and_fallback(){
 static void test_policy_admission(){
   for(auto route : {"mode","sd"}){
     adminH1 = nullptr;
-    TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}}));
+    TEST_ASSERT_EQUAL(423,post(route,{{"mode","unsigned"}}));
     adminH1 = adminHash; hostLoggedIn = false; localAccess = true;
     TEST_ASSERT_EQUAL(401,post(route,{{"mode","unsigned"}}));
     hostLoggedIn = true;
-    TEST_ASSERT_EQUAL(403,post(route,{{"mode","unsigned"}},false));
+    TEST_ASSERT_EQUAL(428,post(route,{{"mode","unsigned"}},false));
   }
   TEST_ASSERT_EQUAL_UINT64(0,OTA::summary.unsignedUntil);
 }

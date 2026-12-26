@@ -216,7 +216,7 @@ python3 -m venv .venv-docs
 The release builds have no transfer handler and always use the original logs.
 **Set an admin password first.** The station-only `/xfer/*` routes require
 admin Digest authentication, including status and activation. Without a
-configured admin password they refuse access (403), even if Files is open.
+configured admin password they refuse access (423), even if Files is open.
 Use an isolated, trusted network. Digest does not encrypt the data.
 
 Use one connection per request. Send the request line and complete headers
