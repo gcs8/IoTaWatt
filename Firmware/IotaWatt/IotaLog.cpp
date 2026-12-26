@@ -144,6 +144,7 @@ bool IotaLog::readAt(uint32_t pos, void* data, uint16_t size){
 		// so probing the next hole costs at most a stride on an indexed log.
 		_cursorTrusted = _writerSaved = false;
 		_unread = true;
+		SdMedia::settle();
 		return false;
 	}
 #ifdef IOTAWATT_HOST_TEST
@@ -1147,9 +1148,12 @@ int IotaLog::rewrite(const IotaLogRecord& rec, uint32_t pos, const IotaLogRecord
 	const uint32_t offset = pos % 512, start = pos - offset;
 	uint8_t back[8];
 	_cursorTrusted = false; // the failed read may have entered the next cluster
+	SdMedia::settle(); // or this read fails too, even if the sector is fine
 	if(start >= _physicalSize || readAt(start + 8, back, 8)) return IO_ERROR; // + 8: not the slot _partial hides
 	_resync = _partial = false; // nothing was written
-	if(!SdMedia::healthy()) return IO_ERROR;
+	// The card can have been silent, not the sector unreadable. Ask again now that it
+	// answers: never write over a sector that can be read.
+	if(!SdMedia::healthy() || readAt(start + 8, back, 8) || !SdMedia::healthy()) return IO_ERROR;
 	if(offset && !(prior && offset == _recordSize && prior->serial == _lastSerial)){ end(); return CLOSED; }
 	std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[512]());
 	if(!data) return IO_ERROR;

@@ -68,7 +68,7 @@ struct Reader : HostCardHooks {
       auto& r = *static_cast<Reader*>(hostCard);
       if(r.latency) advance(r.latency);
       if(write && r.swapOnWrite >= 0) r.fat.image = r.swapOnWrite;
-      return write ? r.sectorGuard(true) : SdMedia::readable(&r);
+      return (write ? r.sectorGuard(true) : SdMedia::readable(&r)) && !r.silent();
     };
     SDFS.onBegin = [](SDFSConfig config){
       auto& r = *static_cast<Reader*>(hostCard);
@@ -82,7 +82,9 @@ struct Reader : HostCardHooks {
   ~Reader(){ hostCard = nullptr; SDFS.onBegin = nullptr; }
   bool absent = false;
   unsigned cidCost = 0;
-  bool readCID(uint32_t* cid) override { advance(cidCost); *cid = fat.image; return !absent; }
+  uint64_t silentUntil = 0;                        // until then it answers no command
+  bool silent(){ return monotonicMillis() < silentUntil && (advance(5),true); }
+  bool readCID(uint32_t* cid) override { advance(cidCost); *cid = fat.image; return !absent && !silent(); }
   void discardCache() override { fat.discardCache(); }
   bool flushed() override { return fat.flushed(); }
   bool readFailed = false;
@@ -1419,7 +1421,13 @@ static const Shape* shape;
 static unsigned ahead, count, reads;
 enum Card { Heals, Dead, Drops, Refuses };         // what a write does to an unreadable sector
 static Card card;
-static void become(Reader& r, Card c){ r.fat.heals = c == Heals; r.fat.drops = c == Drops; r.fat.refuses = c == Refuses; }
+static unsigned silence;                          // after each failed read no command is answered for so long, in ms
+static void become(Reader& r, Card c){
+  static Reader* card;
+  card = &r;
+  r.fat.heals = c == Heals; r.fat.drops = c == Drops; r.fat.refuses = c == Refuses;
+  if(silence) r.fat.badRead = []{ advance(300); card->silentUntil = monotonicMillis() + silence; };
+}
 
 // Unreadable sectors ahead of the writer, in a ring or in padding.
 static void crossing(){
@@ -1440,7 +1448,7 @@ static void crossing(){
       if(b.log->closed()) b.log->begin(shape->path);
       else {
         const int rc = b.put();
-        TEST_ASSERT_LESS_OR_EQUAL(5,reads);        // each can take 300 ms
+        TEST_ASSERT_LESS_OR_EQUAL(6,reads);        // each can take 300 ms
         IotaLogRecord m;
         m.UNIXtime = b.log->lastKey();
         if(!rc && b.ring) TEST_ASSERT_NOT_EQUAL(IotaLog::CORRUPT,b.log->readKey(&m)); // no reason to fill History
@@ -1853,13 +1861,14 @@ struct Meter {
     hostLog.clear();
     NewService(dataLog,T_datalog); NewService(historyLog,T_history); NewService(SdRecovery::dispatch);
   }
-  unsigned longest = 0;
+  unsigned longest = 0, held = 0;                  // held: how often a card that doesn't answer blocked the loop
   void run(unsigned seconds){
     for(unsigned i=0; i<4*seconds; ++i){
       advance(250);
       const auto start = hostMillis;
       loop();
       longest = std::max(longest,unsigned(hostMillis - start));
+      held += hostMillis - start >= 1000 && r.silentUntil > hostMillis;
       if(i%40 == 39) Boot::supervise();
     }
   }
@@ -1914,7 +1923,7 @@ static void stockRing(){
     TEST_ASSERT_TRUE(slot >= turn && (aside || int32_t(slot) <= Current_log.lastSerial() - int32_t(year) + 1));
   }
   printf("INFO slot=%d sectors=%u card=%d longest=%ums boot=%ums\n",badSlot,count,card,m.longest,scan);
-  if(badSlot && card == Heals) TEST_ASSERT_LESS_OR_EQUAL(1500,m.longest);
+  if(badSlot && card == Heals) TEST_ASSERT_LESS_OR_EQUAL(1800,m.longest);
 }
 // The sector with the newest record goes bad before its second half is written.
 static void newestSector(){
@@ -2168,7 +2177,7 @@ static void integrationKeepsWait(){
 static void historySector(){
   static Reader r;
   static Meter m(r,false);
-  IotaLog current;
+  static IotaLog current;
   shortCurrent(current,400);
   m.boot();
   m.run(100);
@@ -2636,6 +2645,63 @@ static void bothGivenUp(){
   }
   TEST_ASSERT_EQUAL(card != Heals,m.logged("damaged log saved"));
 }
+// The card is away for `silence` ms, from the cut-th failed read of the wait on or
+// (clears) of the clearing. It holds the loop once, and nothing counts against it.
+static void awayForAWhile(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - count; r.fat.badCount = count;
+  static bool armed;
+  armed = !clears;
+  const unsigned away = silence;
+  silence = 0;
+  become(r,Heals);
+  silence = away;
+  r.fat.badRead = []{ advance(300); if(armed && cut && !--cut) r.silentUntil = monotonicMillis() + silence; };
+  m.boot();
+  for(int i=0; clears && i<1200 && !m.logged("Last log entry"); ++i) m.run(1);
+  armed = true;
+  m.run(200);
+  TEST_ASSERT_EQUAL(0,cut);
+  TEST_ASSERT_LESS_OR_EQUAL(1,m.held);
+  TEST_ASSERT_LESS_OR_EQUAL(8000,m.longest);       // a scan of these sectors takes 5 s
+  if(silence > 60000) return;                      // pulled
+  m.run(1200);
+  TEST_ASSERT_EQUAL(0,m.logged("damaged"));
+  m.good(10.0*count);
+}
+// One read fails, and the card is silent afterwards. The sector itself is fine: it
+// must not be written over with its next oldest record.
+static void failsOnce(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(!b.ring || next % 2) return;
+  b.back();
+  r.fat.bad.insert(b.sector(next));
+  r.fat.badRead = []{ r.fat.bad.clear(); r.silentUntil = monotonicMillis() + silence; };
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_TRUE(r.fat.bad.empty());
+  b.intact(next + 1 - int32_t(b.ring),next);
+  TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
+}
+// As failsOnce(), but the card drops out a second time, in rewrite()'s own read.
+static void failsTwice(){
+  static Reader r;
+  static unsigned fails;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(!b.ring || next % 2) return;
+  b.back();
+  r.fat.bad.insert(b.sector(next));
+  r.fat.badRead = []{ if(++fails == 2){ r.fat.bad.clear(); r.silentUntil = monotonicMillis() + silence; } };
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(2,fails);
+  b.intact(next + 1 - int32_t(b.ring),next);
+  TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
+}
 // Change a record on the card behind the firmware's back.
 static void poke(Bench& b, int32_t serial, uint32_t offset, const void* data, size_t n){
   b.flush();
@@ -2849,7 +2915,7 @@ static void fullRing(){
     TEST_ASSERT_EQUAL_MEMORY(&was,&m,sizeof m);
   }
 }
-#define EACH(test) Warp::isolated(test); if(Unity.CurrentTestFailed){ printf("CASE " #test " %s fill=%u slot=%d sectors=%u card=%d clears=%u staged=%d away=%d\n",shape ? shape->path : "",shape ? shape->fill : 0,badSlot,count,card,clears,staged,away); return; }
+#define EACH(test) Warp::isolated(test); if(Unity.CurrentTestFailed){ printf("CASE " #test " silence=%u %s fill=%u slot=%d sectors=%u card=%d clears=%u staged=%d away=%d\n",silence,shape ? shape->path : "",shape ? shape->fill : 0,badSlot,count,card,clears,staged,away); return; }
 }
 static void test_bad_sector_given_up(){
   using namespace BadSector;
@@ -2889,6 +2955,24 @@ static void test_bad_sector_boundaries(){
   EACH(deadStart)
   for(auto& s : shapes) if(s.size == 256){ shape = &s; EACH(hoursFall) }
   for(int i : {2,3,5}){ shape = &shapes[i]; EACH(halfCleared) }
+}
+static void test_bad_sector_silent_card(){
+  using namespace BadSector;
+  for(unsigned ms : {10,30,100,300,1000}){
+    silence = ms;
+    for(unsigned n : {1,4,32}) for(Card c : {Heals,Dead,Refuses}){ if(n == 32 && ms == 1000) continue; count = n; card = c; EACH(lostForGood) }
+    for(bool s : {false,true}) for(Card c : {Heals,Dead,Refuses}){ staged = s; card = c; EACH(newestSector) }
+    for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
+    for(Card c : {Heals,Dead}){ card = c; EACH(bothGivenUp) }
+    for(Card c : {Heals,Dead,Refuses}){ card = c; EACH(historySector) }
+    for(auto& s : tails){ shape = &s; EACH(failsOnce) EACH(failsTwice) }
+    shape = nullptr;
+  }
+  for(unsigned ms : {1000,5000,20000,600000}) for(uint32_t in : {0,1}) for(int c = 1; c < (in ? 9 : 14); ++c){
+    silence = ms; clears = in; cut = c; count = 4;
+    EACH(awayForAWhile)
+  }
+  silence = 0;
 }
 static void test_bad_sector_stock_ring(){
   using namespace BadSector;
