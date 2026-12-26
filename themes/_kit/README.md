@@ -28,7 +28,8 @@ not the value of the password-set flag inside it.
   After a save made in this page call `read.forget()`. Firmware without the live
   route does not say that names, phases or scripts changed. The next frame has a
   new `cfg`, also in other tabs of the same browser. For a change made on
-  another computer the reader asks for the names again once a minute. It notices
+  another computer the reader asks for the names again once a minute, and 8 s
+  after `forget()`, when the meter should have loaded the new file. It notices
   new names, not a phase or script changed alone.
   Rebuild derived UI when `cfg` changes, including when provisional legacy
   names resolve. Match `meta.in` entries (`ch`, `n`, `t`) by channel to `in`

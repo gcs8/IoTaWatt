@@ -2285,9 +2285,16 @@ static void test_theme_fallback(){
 static void test_theme_damaged_page(){
   SD.reset(); strcpy(Theme::device, "board");
   SD.create("/themes/board/theme.json")->size = 2;
-  const std::string text(40, 't'), big = packedPage.substr(0, 17) + std::string("\1\0\4\0", 4), most = packedPage.substr(0, 17) + std::string("\0\0\4\0", 4);
+  // A page of so many stored bytes that says it unpacks to length.
+  auto page = [](size_t stored, uint32_t length){
+    std::string s = packedPage.substr(0, 10) + std::string(stored - 14, 'd');
+    for(int i = 0; i < 4; ++i) s += char(length >> 8*i);
+    return s;
+  };
+  const std::string text(40, 't');
   for(auto& bad : {std::string("this is not gzip, but long enough"), std::string("\x1f\x8b\x08"), packedPage.substr(0, 19), packedPage + text,
-                   std::string(21, '\0'), packedPage.substr(0, 17) + std::string(4, '\0'), "\x1f\x8b\x07" + packedPage.substr(3), big}){
+                   std::string(21, '\0'), packedPage.substr(0, 17) + std::string(4, '\0'), "\x1f\x8b\x07" + packedPage.substr(3),
+                   page(1000, 1032001), page(5000, 1), page(262145, 900000)}){
     store("/themes/board/index.htm.gz", bad);
     assertStandsIn(entry("/"), "board");
     TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
@@ -2300,11 +2307,11 @@ static void test_theme_damaged_page(){
     TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/index.htm.gz")); // Recovery's Verify reads what is there
     TEST_ASSERT_TRUE(server.content == bad);
   }
-  for(auto& good : {packedPage, most}){
-    auto page = store("/themes/board/index.htm.gz", good);
+  for(auto& good : {packedPage, page(1000, 1032000), page(90000, 300000), page(262144, 900000), page(5000, 4980)}){
+    auto file = store("/themes/board/index.htm.gz", good);
     TEST_ASSERT_EQUAL_INT(302, entry("/"));
     TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
-    TEST_ASSERT_EQUAL_UINT(2, page->reads); // not the whole file
+    TEST_ASSERT_EQUAL_UINT(2, file->reads); // not the whole file
     TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/"));
     TEST_ASSERT_TRUE(server.content == good);
   }

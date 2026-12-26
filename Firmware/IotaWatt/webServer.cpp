@@ -856,16 +856,17 @@ static bool acceptsGzip(const String& header){
 #ifdef IOTAWATT_EMBED_WEBUI
 // A browser that gets a broken gzip page shows its own error, without a way
 // out. Two short reads find an overwritten, cut or zeroed file: the signature,
-// and the unpacked length in the last four bytes (themes allow 256 KiB). An
-// entry page fits in one cluster, so foreign data also replaces its start. Not
-// a checksum: Recovery's Verify reads it all.
+// and the unpacked length in the last four bytes. That must be possible for
+// the stored size: deflate packs at most 1032:1 and hardly ever grows a file.
+// A theme file has at most 256 KiB as stored (Docs/themes.rst). Not a
+// checksum: Recovery's Verify reads it all.
 static __attribute__((noinline)) bool gzipIntact(SdMedia::Stream& file){
   uint8_t b[4];
   const uint32_t size = file.size();
-  if(size < 20 || file.read(b, 3) != 3 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 ||
+  if(size < 20 || size > 262144 || file.read(b, 3) != 3 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 ||
      !file.seek(size - 4) || file.read(b, 4) != 4) return false;
   const uint32_t length = b[0] | b[1] << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
-  return length && length <= 262144 && file.seek(0);
+  return length && length <= size*1032 && length + length/64 + 1024 >= size && file.seek(0);
 }
 
 namespace Theme {

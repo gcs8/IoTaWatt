@@ -122,19 +122,26 @@ export async function discover() {
 // would go unnoticed. The next frame has a new `cfg`, also after a reload of
 // the tab, whose saved history belongs to the old one. Other tabs of this
 // browser hear of it at once. For a change made elsewhere, older firmware is
-// asked for its names again once a minute.
+// asked for its names again once a minute, and once soon after a change made
+// here: the meter answers with the old names until it has loaded the new file.
+let hear;
 export function reader(device) {
-  let meta, cfg, series, shape, round = '', renamed = false, asked = 0;
+  let meta, cfg, series, shape, round = '', renamed = false, drops = 0, due = 0, settled = 0;
   try { round = sessionStorage.getItem('sf.round') || ''; } catch { /* No storage, no saved history. */ }
-  const drop = next => {
-    meta = cfg = series = shape = undefined;
+  const mark = next => {
     round = next;
-    renamed = true;
     try { sessionStorage.setItem('sf.round', round); } catch { /* This page still knows. */ }
   };
-  globalThis.addEventListener?.('storage', ({newValue}) => {
-    if (newValue && newValue === localStorage.getItem('sf.round')) drop(newValue);
-  });
+  const drop = next => {
+    meta = cfg = series = shape = undefined;
+    drops++;
+    renamed = true;
+    settled = Date.now() + 8000;
+    mark(next);
+  };
+  globalThis.removeEventListener?.('storage', hear); // one reader listens, the last
+  hear = event => { if (['sf.round'].includes(event.key) && event.newValue) drop(event.newValue); };
+  globalThis.addEventListener?.('storage', hear);
   const fetchFrame = async () => {
     if (device.live) {
       let data = await get(meta ? '/api/v1/live' : '/api/v1/live?meta=1');
@@ -156,22 +163,25 @@ export function reader(device) {
     const signature = JSON.stringify([data.inputs.map(i => [i.channel, 'Vrms' in i]),
       outputs.map(o => [o.name, o.units])]);
     const again = signature === shape;
-    if (!again || Date.now() - asked > 60000) {
+    const now = Date.now();
+    if (!again || now >= due) {
       if (!again) series = shape = undefined;
-      asked = Date.now();
+      due = now < settled ? settled : now + 60000;
       try {
-        const result = await get('/query?show=series');
-        if (again) {
-          // read() starts over with the new names.
-          if (Array.isArray(result?.series) && JSON.stringify(result.series) !== JSON.stringify(series)) drop(' ' + asked);
-        } else if (Array.isArray(result?.series) && data.inputs.every((_, i) => result.series[i]?.name)) {
-          series = result.series;
+        const list = (await get('/query?show=series'))?.series;
+        const whole = Array.isArray(list) && data.inputs.every((_, i) => list[i]?.name) &&
+          (!again || outputs.every(o => list.some(x => x?.name === o.name)));
+        if (whole) {
+          // New names need a new version. The readings just taken stay good.
+          if (again && JSON.stringify(list) !== JSON.stringify(series)) mark(' ' + now);
+          series = list;
           shape = signature;
         }
       } catch (error) {
         // A blank card or restricted boot can deny history but still serve live data.
-        // Known names stay good enough if they can't be read again.
-        if (!again && error.status !== 404 && error.kind !== 'busy') throw error;
+        // Known names stay good enough for a minute, but not without a login.
+        const refused = ['auth', 'forbidden'].includes(error.kind);
+        if (again ? refused : error.status !== 404 && error.kind !== 'busy') throw error;
       }
     }
     const inputs = data.inputs.map((i, index) => ({ch: i.channel, t: 'Vrms' in i ? 'V' : 'P',
@@ -185,8 +195,8 @@ export function reader(device) {
   };
   // A read that was under way during forget() could bring the old names back.
   const read = async () => {
-    const mine = round, data = await fetchFrame();
-    if (mine === round) return data;
+    const mine = drops, data = await fetchFrame();
+    if (mine === drops) return data;
     meta = cfg = series = shape = undefined;
     return read();
   };

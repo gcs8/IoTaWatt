@@ -80,7 +80,7 @@ export function inputsView(s, chosen) {
     })));
     const free = x.model === 'generic' || !known, turns = x.type === 'CT' && burdened > 0;
     const values = [];
-    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old))), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
+    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old)), {whole: true}), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
     if (!turns) values.push(field(x.type === 'VT' ? 'Calibration' : 'Amps per volt', number(x.cal, value => edit(() => put(x, old, 'cal', value))), {error: wrong(/calibration/), help: () => {
       const listed = model(s.tables, x)?.cal;
       return x.type === 'VT' ? `A higher value gives a higher voltage.${listed ? ` The model list says ${listed}.` : ''}` : 'Full-scale amps divided by output volts.';

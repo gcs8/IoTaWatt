@@ -365,6 +365,13 @@ async function boardOthers(browser, folder) {
         await page.locator('.pad b', {hasText: 'Main_Phase_1'}).waitFor();
       }
       const button = name => first.getByRole('button', {name, exact: true});
+      await first.goto(origin + '/themes/board/#/setup/device');
+      const price = first.getByLabel('Price per kWh');
+      await price.fill('1,250');
+      await first.locator('.su-error', {hasText: 'Write a decimal point: 1.250. Or write 1250 if you mean that.'}).waitFor();
+      assert.equal(await price.getAttribute('aria-invalid'), 'true');
+      assert.ok(await button('Review and save').isDisabled());
+      await price.fill('');
       await first.goto(origin + '/themes/board/#/setup/inputs/1');
       await first.getByLabel('Name', {exact: true}).fill('Service_L1');
       await button('Review and save').click();

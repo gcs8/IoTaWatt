@@ -19,31 +19,31 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "f020f929054ac334e08b01a7f296484703d2557122f16c8803612ce60e3a7d60",
+      "sha256": "08d99481a456ea0e171751c7bb9a788b9076832b1de1807a76784bc886d62174",
       "size": 4849
     },
     {
       "gz": true,
-      "path": "chunk-5b63h62r.js",
-      "sha256": "af7784e1ad6bae09073dfb898e5e5bced06ffe254394cbccab2e9f0404471e1c",
-      "size": 13850
+      "path": "chunk-blkchexu.js",
+      "sha256": "9ef6ca10c6893e6cd3559e79586ce81a8cc96324e5cc73b2769276abab283493",
+      "size": 13851
     },
     {
       "gz": true,
-      "path": "chunk-ib4grgg2.js",
-      "sha256": "8067769ba2c9f6260011d61bcbb8d108cc33d29dc5dd2125243d8ed6da5b81dd",
-      "size": 2646
+      "path": "chunk-q3wxx4qu.js",
+      "sha256": "c2045fbbe93c2c31305463f3235d90632c18ee217c93cca925e016967c2c8f54",
+      "size": 2926
     },
     {
       "gz": true,
-      "path": "chunk-sqmaxmko.js",
-      "sha256": "503b01d435eef4cfc72189078592fd524e404061fd6d7886e622634cb849f910",
-      "size": 2838
+      "path": "chunk-ufi3trax.js",
+      "sha256": "987731622fddce56a13558afbec1aee5727c8d66dfbb1d8498001d5f9cefe23d",
+      "size": 2647
     },
     {
       "gz": true,
-      "path": "graphs-i65oploq.js",
-      "sha256": "78b7e5a4060651316baa876926b8a414b83ab2a5183ec5bd66a02375ec403ffb",
+      "path": "graphs-zkdewolc.js",
+      "sha256": "4f228d9bb11648a895d5e8981f38d183e931657da156d809efd42432fd026f1f",
       "size": 7779
     },
     {
@@ -54,9 +54,9 @@
     },
     {
       "gz": true,
-      "path": "setup-tib3lvjq.js",
-      "sha256": "47a70ce5160db208673bc42d8a732b399b5b89fd2548c9b9778f83ad2efb13b5",
-      "size": 29637
+      "path": "setup-vezkmgog.js",
+      "sha256": "7173015a422b141201200141bc23e1fb0ab75a44a9b72fbcf36295eb80c6f9dd",
+      "size": 29976
     },
     {
       "gz": true,
@@ -95,8 +95,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 71546,
-    "raw": 179815
+    "gz": 71975,
+    "raw": 180682
   },
   "version": "0.2.0"
 }

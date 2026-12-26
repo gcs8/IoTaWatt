@@ -29,7 +29,7 @@ const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
 const session = await import(kit + 'setup-session.js');
-const {parsed} = await import(kit + 'setup-ui.js');
+const {parsed, hint} = await import(kit + 'setup-ui.js');
 const {reader} = await import(kit + 'api.js');
 const {readings, wiring: seen} = await import(kit + 'power.js');
 
@@ -815,61 +815,110 @@ test('forget() makes a reader fetch the names again, with a new version', async 
 
 test('a change made elsewhere reaches a reader: another tab at once, another computer within a minute', async () => {
   const {now} = Date, {fetch} = globalThis;
-  let name = 'Old', time = 1e12, asked = 0, broken = false, heard;
+  let list = [{name: 'Old'}, {name: 'Sum'}], time = 1e12, status = 200, log = [], heard = new Set();
   globalThis.fetch = async url => {
     const {pathname, search} = new URL(url);
-    if (pathname === '/status') return Response.json(search === '?device' ? {device: {name: 'M'}} : {inputs: [{channel: 0, Vrms: 120, Hz: 60}], outputs: []});
-    asked++;
-    return broken ? new Response('Unavailable', {status: 500}) : Response.json({series: [{name}]});
+    log.push(pathname + search);
+    if (pathname === '/status') return Response.json(search === '?device' ? {device: {name: 'M'}} : {inputs: [{channel: 0, Vrms: 120, Hz: 60}], outputs: [{name: 'Sum', units: 'Watts', value: 1}]});
+    return status === 200 ? Response.json({series: list}) : new Response('', {status});
   };
   Date.now = () => time;
   const store = new Map();
   globalThis.localStorage = {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v)};
-  globalThis.addEventListener = (type, fn) => { if (type === 'storage') heard = fn; };
+  globalThis.addEventListener = (type, fn) => { if (type === 'storage') heard.add(fn); };
+  globalThis.removeEventListener = (type, fn) => { heard.delete(fn); };
+  const say = (name, newValue) => heard.forEach(fn => fn(Object.fromEntries([['key', name], ['newValue', newValue]])));
+  const poll = ['/status?inputs&outputs'], both = [...poll, '/query?show=series'];
   try {
-    const read = reader({live: false, name: 'M'}), names = async () => (await read()).meta.in[0].n;
-    const {cfg} = await read();
-    name = 'New';
-    time += 59000;
-    assert.equal(await names(), 'Old');
-    assert.equal(asked, 1);
-    time += 2000;
-    const next = await read();
-    assert.equal(next.meta.in[0].n, 'New');
-    assert.notEqual(next.cfg, cfg, 'derived names and history belong to the old one');
-    // Unchanged, then unreadable: one request a minute and nothing starts over.
-    time += 61000;
-    asked = 0;
-    assert.equal((await read()).cfg, next.cfg);
-    broken = true;
-    time += 61000;
-    assert.equal((await read()).cfg, next.cfg);
-    assert.equal(await names(), 'New');
-    assert.equal(asked, 2);
-    broken = false;
-    // Another tab saved.
-    name = 'Newer';
-    heard({newValue: 'light'}); // some other setting
-    assert.equal(await names(), 'New');
-    localStorage.setItem('sf.round', ' 5');
-    heard({newValue: ' 5'});
-    assert.equal(await names(), 'Newer');
+    reader({live: false, name: 'M'});
+    const read = reader({live: false, name: 'M'});
+    assert.equal(heard.size, 1, 'an earlier reader still listens');
+    const step = async (later, requests, name) => {
+      time += later;
+      log = [];
+      const frame = await read();
+      assert.deepEqual(log, requests);
+      assert.equal(frame.meta.in[0].n, name);
+      return frame.cfg;
+    };
+    const first = await step(0, both, 'Old');
+    list = [{name: 'New'}, {name: 'Sum'}];
+    assert.equal(await step(59000, poll, 'Old'), first);
+    // Found: the readings of this poll are used, with no request more.
+    const next = await step(1000, both, 'New');
+    assert.notEqual(next, first, 'derived names and history belong to the old one');
+    // Unchanged, a short or empty list, no answer: nothing starts over.
+    assert.equal(await step(61000, both, 'New'), next);
+    for (const odd of [[], [{name: 'New'}], [{}, {name: 'Sum'}], undefined]) {
+      list = odd;
+      assert.equal(await step(61000, both, 'New'), next);
+    }
+    for (status of [500, 503, 404]) assert.equal(await step(61000, both, 'New'), next);
+    // A refused login must stop the page from asking, not wait a minute.
+    for (const [code, kind] of [[401, 'auth'], [403, 'forbidden']]) {
+      status = code;
+      time += 61000;
+      await assert.rejects(read(), {kind});
+    }
+    // Another tab saved. The meter still answers with the old name, then loads the file.
+    status = 200;
+    list = [{name: 'New'}, {name: 'Sum'}];
+    await step(61000, both, 'New');
+    say('theme', 'light');
+    say('sf.round', null);
+    assert.equal(await step(1000, poll, 'New'), next);
+    say('sf.round', ' 5');
+    const early = await step(1000, ['/status?device', ...both], 'New');
+    assert.notEqual(early, next);
+    list = [{name: 'Newer'}, {name: 'Sum'}];
+    await step(2000, poll, 'New');
+    assert.notEqual(await step(5000, both, 'Newer'), early);
+    await step(59000, poll, 'Newer');
     // And this one tells the others.
     read.forget();
-    assert.notEqual(localStorage.getItem('sf.round'), ' 5');
+    assert.match(store.get('sf.round'), /^ \d+$/);
+    // Storage can be switched off.
+    globalThis.localStorage = {get getItem() { throw Error('denied'); }, get setItem() { throw Error('denied'); }};
+    say('sf.round', ' 6');
+    read.forget();
+    await step(0, ['/status?device', ...both], 'Newer');
   } finally {
     Date.now = now;
     globalThis.fetch = fetch;
     delete globalThis.localStorage;
     delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
   }
 });
 
-test('typed numbers: a comma can be a decimal point, but 1,500 is not guessed', () => {
-  for (const [raw, value] of [['', undefined], ['0,15', .15], ['0,150', .15], ['1,5', 1.5], ['1,50', 1.5], [' −120 ', -120], ['1500', 1500], ['1.500', 1.5], ['2000,5', 2000.5]]) {
+test('typed numbers: a comma can be a decimal point, but not before three digits', () => {
+  for (const [raw, value] of [['', undefined], ['  ', undefined], ['0,15', .15], ['1,5', 1.5], ['1,50', 1.5], ['1,7321', 1.7321], ['2000,5', 2000.5], [',5', .5], ['5,', 5],
+    ['1.732', 1.732], ['1.500', 1.5], ['1500', 1500], ['+3', 3], [' −120 ', -120], ['–3,5', -3.5], ['－2', -2], ['‑1', -1], ['−1e−3', -.001], ['007', 7]]) {
     assert.equal(parsed(raw), value, raw);
   }
-  for (const raw of ['1,500', '-12,000', '1,500,000', '1,500.5', 'abc']) assert.ok(Number.isNaN(parsed(raw)), raw);
+  for (const raw of ['1,732', '10,125', '1,250', '0,150', '+1,500', '01,500', '-12,000', '−1,500', '1500,000', '1,500,000', '1,500.5', '1,5,5', '1.5.5', '1,500e3',
+    '0x10', '0b10', '0o10', 'Infinity', 'NaN', '1 500', '1e', '-', ',', '.', 'abc', '1.5 A']) assert.ok(Number.isNaN(parsed(raw)), raw);
+  for (const [raw, value] of [['', undefined], ['2000', 2000], [' +2000 ', 2000]]) assert.equal(parsed(raw, true), value, raw);
+  for (const raw of ['2,000', '+2,000', '02,000', '2.000', '2000.0', '2,5', '-5', '2e3', '0x10']) assert.ok(Number.isNaN(parsed(raw, true)), raw);
+});
+
+test('a refused number says what to type, with the digits that were typed', () => {
+  for (const [raw, whole, expected] of [['1,732', false, 'Write a decimal point: 1.732. Or write 1732 if you mean that.'], ['−1,500', false, 'Write a decimal point: -1.500. Or write -1500 if you mean that.'],
+    ['0,150', false, 'Write a decimal point: 0.150.'], ['1,500,000', false, 'Write a decimal point, and no comma between thousands.'],
+    ['2,000', true, 'Write the whole number without a point or comma: 2000.'], ['2.000', true, 'Write the whole number without a point or comma: 2000.'],
+    ['1,5', false, undefined], ['', false, undefined], ['abc', false, undefined], ['2,5', true, undefined]]) assert.equal(hint(raw, whole), expected, raw);
+});
+
+test('every number that can be typed in Setup says how to write decimals', async () => {
+  meter(plain);
+  const doc = await openConfig(), {tree} = doc, ct = tree.inputs.find(x => x?.type === 'CT'), vt = tree.inputs.find(x => x?.type === 'VT');
+  tree.timezone = vt.cal = ct.phase = ct.vphase = ct.vmult = ct.turns = NaN;
+  model.setTariff(doc, {rate: NaN, currency: 'USD', credit: NaN});
+  const found = model.problems(doc, {turn: 360}, tree.inputs.map(x => x?.type === 'CT' ? 24 : 0)).map(p => p.text);
+  for (const what of [/UTC offset/, /the price as/, /export rate/, /calibration/, /sensor phase/i, /shift/, /multiplier/]) {
+    assert.match(found.find(t => what.test(t)) ?? `no message for ${what}`, /Write decimals with a point\.$/);
+  }
+  assert.ok(found.includes('Enter the turns as a whole number from 1 to 65535.'));
 });
 
 test('time zones: the stored settings are recognised, and choosing one stores what the built-in UI stores', () => {

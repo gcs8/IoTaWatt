@@ -32,19 +32,37 @@ export function field(label, control, {help, error, focus} = {}) {
   };
   node.sync = () => {
     say(hint, help);
-    control.setAttribute('aria-invalid', String(Boolean(say(wrong, error))));
+    control.setAttribute('aria-invalid', String(Boolean(say(wrong, () => control.hint?.() ?? (typeof error === 'function' ? error() : error)))));
   };
   return node;
 }
 export const text = (value, oninput, props) => el('input', {type: 'text', autocomplete: 'off', spellcheck: false, value: value ?? '', oninput: e => oninput(e.target.value), ...props});
 // Empty means "not set". Anything else that is no number becomes NaN, which
-// the checks report and the save refuses.
-// So does 1,500: a thousand and a half to some readers, one and a half to others.
-export function parsed(raw) {
-  raw = raw.trim().replace('−', '-');
-  return !raw ? undefined : /^-?[1-9]\d{0,2}(,\d{3})+$/.test(raw) ? NaN : Number(raw.replace(',', '.'));
+// the checks report and the save refuses. One comma is a decimal comma, except
+// before exactly three digits: 1,732 is √3 to some readers and a large number
+// to others. A whole number takes no separator at all.
+const tidy = raw => raw.trim().replace(/[−‐‑‒–—﹣－]/g, '-');
+export function parsed(raw, whole) {
+  raw = tidy(raw);
+  if (!raw) return undefined;
+  if (whole) return /^\+?\d+$/.test(raw) ? Number(raw) : NaN;
+  if (/,\d{3}(?!\d)/.test(raw)) return NaN;
+  raw = raw.replace(',', '.');
+  return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(raw) ? Number(raw) : NaN;
 }
-export const number = (value, oninput, props) => text(value ?? '', raw => oninput(parsed(raw)), {inputMode: 'decimal', ...props});
+// What to type instead, with the reader's own digits.
+export function hint(raw, whole) {
+  raw = tidy(raw);
+  const bare = raw.replace(/[.,]/g, '');
+  if (whole) return /^\+?\d{1,3}([.,]\d{3})+$/.test(raw) ? `Write the whole number without a point or comma: ${bare}.` : undefined;
+  if (/^[+-]?\d+,\d{3}$/.test(raw)) return `Write a decimal point: ${raw.replace(',', '.')}.${/^[+-]?0/.test(raw) ? '' : ` Or write ${bare} if you mean that.`}`;
+  return raw.includes(',') && Number.isNaN(parsed(raw)) ? 'Write a decimal point, and no comma between thousands.' : undefined;
+}
+export function number(value, oninput, {whole, ...props} = {}) {
+  const box = text(value ?? '', raw => oninput(parsed(raw, whole)), {inputMode: whole ? 'numeric' : 'decimal', ...props});
+  box.hint = () => hint(box.value, whole);
+  return box;
+}
 export function select(options, value, onchange, props) {
   const box = el('select', {onchange: e => onchange(e.target.value), ...props});
   for (const [id, name] of options) box.add(new Option(name, id));
