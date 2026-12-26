@@ -701,11 +701,17 @@ static void test_theme_cookie(){
   TEST_ASSERT_GREATER_THAN(1000,chosen);
 }
 
+// The answer that does nothing yet: a page with a button, which can't be framed.
+static bool asked(){
+  const auto& r = server.responses.at(0);
+  return r.code == 403 && r.type == "text/html" && r.body == confirmPage && server.sentHeaders["X-Frame-Options"] == "DENY" && !server._keepAlive;
+}
+
 // What Chromium really sends (tools/theme-dev/cross_site.mjs on main), through the parser and the router.
-// The last cases of that list can't be told from a typed address.
 static void test_cross_site(){
+  enum Verdict { Accepted, Asked, Refused };
 #define LONG + std::string(3000,'r') +
-  struct { const char *name, *method; std::string source; bool refused; } cases[] = {
+  struct { const char *name, *method; std::string source; Verdict verdict; } cases[] = {
 #include "crossSite.inc"
   };
 #undef LONG
@@ -716,7 +722,8 @@ static void test_cross_site(){
     const std::string sign = password ? login(method,uri) : "";
     // A nonsense command or an empty password form gets past the check and no further.
     int code = answer(method+" "+uri+(get ? "?rotatelogs=no" : "")+" HTTP/1.1\r\n"+c.source+sign+(get ? "" : "Content-Length: 0\r\n")+"\r\n",false);
-    TEST_ASSERT_EQUAL_MESSAGE(c.refused,code == 403,c.name);
+    TEST_ASSERT_EQUAL_MESSAGE(c.verdict != Accepted,code == 403,c.name);
+    TEST_ASSERT_EQUAL_MESSAGE(c.verdict == Asked,asked(),c.name);
     TEST_ASSERT_TRUE_MESSAGE(code != 401 && code != 503,c.name);
     if(!get){
       const std::string body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"/a.txt\"\r\n\r\nx\r\n--b--\r\n";
@@ -726,13 +733,50 @@ static void test_cross_site(){
       bingoTime = micros()+10000000; // no sample due
       for(int i=0; webPollEdit(); ++i) TEST_ASSERT_LESS_THAN(10,i);
       TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),c.name);
-      TEST_ASSERT_EQUAL_MESSAGE(c.refused ? 403 : 200,server.responses[0].code,c.name);
-      TEST_ASSERT_EQUAL_MESSAGE(!c.refused,SD.exists("/a.txt"),c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(c.verdict ? 403 : 200,server.responses[0].code,c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(!c.verdict,SD.exists("/a.txt"),c.name);
       TEST_ASSERT_FALSE_MESSAGE(SD.exists("/a.txt.part"),c.name);
       SD.reset();
     }
     logout();
   }
+}
+
+// A browser's plain GET changes nothing, whatever else it says. Scripts work as before.
+static void test_browser_confirms(){
+  SD.reset(); Boot::ledger = {}; hasSD = true;
+  Boot::begin(Boot::PowerOn,"test");
+  const std::string browser = "User-Agent: Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/146.0\r\n";
+  auto get = [](const std::string& uri,const std::string& fields){ return answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n"+fields+"\r\n"); };
+  ESP.restarts = 0; hostWifiSwitches.clear();
+  SD.create(IOTA_CURRENT_LOG_PATH)->size = 512;
+  for(auto action : {"restart=yes","restart","disconnect=yes","deletelog=both","rotatelogs=yes","safemode=exit","resetintegration=Net","x=1&restart=yes"})
+    for(bool password : {false,true}) for(auto accept : {"","Accept: text/html\r\n","Accept: image/avif,*/*\r\n","Referer: http://m/\r\n","Origin: http://m\r\n"}){
+      const std::string uri = std::string("/command?")+action;
+      const std::string sign = password ? login("GET","/command") : "";
+      get(uri,browser+accept+sign);
+      TEST_ASSERT_TRUE_MESSAGE(asked(),action);
+      if(password){
+        TEST_ASSERT_EQUAL(401,get(uri,browser+accept)); // the login comes first
+        logout();
+      }
+    }
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  TEST_ASSERT_TRUE(SD.exists(IOTA_CURRENT_LOG_PATH));
+  // One it doesn't know, or that only reads, needs no button.
+  TEST_ASSERT_EQUAL(400,get("/command?hello=1",browser));
+  TEST_ASSERT_EQUAL(400,get("/command?sample=99",browser));
+  // Tools that call themselves Mozilla get the 403 too, and the header gets them through.
+  const std::string shell = "User-Agent: Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1\r\n";
+  get("/command?rotatelogs=no",shell);
+  TEST_ASSERT_TRUE(asked());
+  TEST_ASSERT_EQUAL(400,get("/command?rotatelogs=no",shell+"X-IotaWatt-Request: 1\r\n"));
+  for(auto agent : {"","User-Agent:\r\n","User-Agent: curl/8.5.0\r\n","User-Agent: Python-urllib/3.12\r\n","User-Agent: Mozilla\r\n",
+                    "User-Agent: HomeAssistant/2026.12.3 aiohttp/3.13 Python/3.13\r\n","User-Agent: Wget/1.21 (like Mozilla/5.0)\r\n","X-User-Agent: Mozilla/5.0\r\n"}){
+    TEST_ASSERT_EQUAL_MESSAGE(400,get("/command?rotatelogs=no",agent),agent);
+  }
+  get("/command?restart=yes","User-Agent: curl/8.5.0\r\n"); // right after a browser's request
+  TEST_ASSERT_EQUAL(1,ESP.restarts);
 }
 
 // The other headers main reads, behind a large cookie and through the real router.

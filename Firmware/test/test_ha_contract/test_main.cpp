@@ -307,6 +307,7 @@ int main(){
   RUN_TEST(test_theme_cookie);
   RUN_TEST(test_other_headers);
   RUN_TEST(test_cross_site);
+  RUN_TEST(test_browser_confirms);
 #endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();
