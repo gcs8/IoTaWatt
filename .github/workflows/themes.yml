@@ -80,6 +80,10 @@ jobs:
           CHROMIUM_PATH: ${{ runner.temp }}/chrome-headless-shell-linux64/chrome-headless-shell
           THEME_SCREENSHOTS: ${{ runner.temp }}/theme-shots
         run: node tools/theme-dev/smoke.mjs
+      - name: What Chromium sends a LAN address from other sites (#140)
+        env:
+          CHROMIUM_PATH: ${{ runner.temp }}/chrome-headless-shell-linux64/chrome-headless-shell
+        run: node tools/theme-dev/cross_site.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}
         with:

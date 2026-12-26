@@ -75,9 +75,10 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     RequestHandlerType* next(){ return nullptr; }
   } handler, *_firstHandler=&handler, *_currentHandler=nullptr;
   // The core adds the first two to those Setup.cpp collects.
-  RequestArgument _currentHeaders[9] = {{"Authorization",{}},{"If-None-Match",{}},{"X-configSHA256",{}},{"Origin",{}},
-    {"Cookie",{}},{"Accept-Encoding",{}},{"X-IotaWatt-Request",{}},{"Sec-Fetch-Site",{}},{"X-IotaWatt-Update",{}}};
-  int _headerKeysCount = 9, _currentVersion = 0;
+  RequestArgument _currentHeaders[11] = {{"Authorization",{}},{"If-None-Match",{}},{"X-configSHA256",{}},{"Origin",{}},
+    {"Cookie",{}},{"Accept-Encoding",{}},{"X-IotaWatt-Request",{}},{"Sec-Fetch-Site",{}},{"X-IotaWatt-Update",{}},
+    {"Referer",{}},{"Host",{}}};
+  int _headerKeysCount = 11, _currentVersion = 0;
   String _currentUri,_hostHeader;
   bool _chunked=false, _keepAlive=false;
   HTTPMethod _currentMethod=HTTP_GET;
@@ -620,12 +621,12 @@ static void test_edit_cancelled_at_handover(){
 }
 
 // One request through the real parser and router, in pieces of 700 bytes.
-static int answer(const std::string& head){
+static int answer(const std::string& head, bool small = true){
   webGuard = {}; server.reset(); ESP.freeHeap = 40000;
   Web w; w.answer = true;
   for(size_t i=0; i<head.size(); i+=700){
     w.feed(head.substr(i,700));
-    if(i+700 < head.size()) TEST_ASSERT_EQUAL(1024,HttpInput::head.room);
+    if(small && i+700 < head.size()) TEST_ASSERT_EQUAL(1024,HttpInput::head.room);
   }
   TEST_ASSERT_EQUAL(1,w.routed);
   TEST_ASSERT_EQUAL(1,server.responses.size());
@@ -698,6 +699,40 @@ static void test_theme_cookie(){
     chosen += *a != 0;
   }
   TEST_ASSERT_GREATER_THAN(1000,chosen);
+}
+
+// What Chromium really sends (tools/theme-dev/cross_site.mjs on main), through the parser and the router.
+// The last cases of that list can't be told from a typed address.
+static void test_cross_site(){
+#define LONG + std::string(3000,'r') +
+  struct { const char *name, *method; std::string source; bool refused; } cases[] = {
+#include "crossSite.inc"
+  };
+#undef LONG
+  SD.reset(); Boot::ledger = {}; hasSD = true;
+  for(auto& c : cases) for(bool password : {false,true}){
+    const bool get = !strcmp(c.method,"GET");
+    const std::string uri = get ? "/command" : "/auth", method = c.method;
+    const std::string sign = password ? login(method,uri) : "";
+    // A nonsense command or an empty password form gets past the check and no further.
+    int code = answer(method+" "+uri+(get ? "?rotatelogs=no" : "")+" HTTP/1.1\r\n"+c.source+sign+(get ? "" : "Content-Length: 0\r\n")+"\r\n",false);
+    TEST_ASSERT_EQUAL_MESSAGE(c.refused,code == 403,c.name);
+    TEST_ASSERT_TRUE_MESSAGE(code != 401 && code != 503,c.name);
+    if(!get){
+      const std::string body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"/a.txt\"\r\n\r\nx\r\n--b--\r\n";
+      webGuard = {}; const std::string again = password ? login("POST","/edit") : "";
+      server.reset(); Web w;
+      w.feed(post("/edit",body,c.source+again));
+      bingoTime = micros()+10000000; // no sample due
+      for(int i=0; webPollEdit(); ++i) TEST_ASSERT_LESS_THAN(10,i);
+      TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(c.refused ? 403 : 200,server.responses[0].code,c.name);
+      TEST_ASSERT_EQUAL_MESSAGE(!c.refused,SD.exists("/a.txt"),c.name);
+      TEST_ASSERT_FALSE_MESSAGE(SD.exists("/a.txt.part"),c.name);
+      SD.reset();
+    }
+    logout();
+  }
 }
 
 // The other headers main reads, behind a large cookie and through the real router.

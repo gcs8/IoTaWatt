@@ -306,6 +306,7 @@ int main(){
   RUN_TEST(test_edit_cancelled_at_handover);
   RUN_TEST(test_theme_cookie);
   RUN_TEST(test_other_headers);
+  RUN_TEST(test_cross_site);
 #endif
   RUN_TEST(test_metrics_token);
   return UNITY_END();
