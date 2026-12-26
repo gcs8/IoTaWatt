@@ -59,7 +59,7 @@ struct HostSerial {
   template <class... A> void print(A&&...) {}
   template <class... A> void println(A&&...) {}
 };
-inline void delay(unsigned long) {}
+inline void delay(unsigned long ms) { hostMillis += ms; }
 #define strcmp_P strcmp
 #define strncmp_P strncmp
 #define strcasecmp_P strcasecmp

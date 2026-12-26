@@ -50,7 +50,8 @@ static int seedCurrent(IotaLogRecord* record){
   if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
   // Keep the hold across same-card recovery, not a new CID or selector.
   static uint32_t heldMedium;
-  if(Current_log.fileSize()){
+  const bool fresh = !Current_log.fileSize();
+  if(!fresh){
     if(int rc = Current_log.readSerial(record, Current_log.lastSerial())) return rc;
   } else {
     const bool held = heldMedium == SdMedia::medium;
@@ -67,10 +68,13 @@ static int seedCurrent(IotaLogRecord* record){
       }
       return rc;
     }
+    // Start a new Current with History's totals, at their time. The first new row
+    // can hold half an hour of energy, and integrations only count from row to row.
+    if(History_log.fileSize() && !SdMedia::blocked) if(int rc = Current_log.write(record)) return rc;
   }
   heldMedium = 0;
   if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
-  if(!Current_log.fileSize()) log("dataLog: New current log created.");
+  if(fresh) log("dataLog: New current log created.");
   Boot::progress.logSeeded = true;
   return 0;
 }
@@ -142,8 +146,12 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   bool& pending = Boot::progress.logPending;
   // A snapshot belongs to its seed, not whatever log might be open on retry.
   static uint32_t owner, seedMedium;
+  static bool carry; // oldRecord holds what was metered for a record that wasn't written
   static bool catchUp;
   if(!SdMedia::ready()) return 1000;
+  // The log that has the totals can't be read, but the card works: begin() is
+  // counting its scans. Metering continues in RAM. A restart would only lose it.
+  if((Current_log.waiting() || (state == seed && Current_log.isOpen() && History_log.waiting())) && SdMedia::healthy()) Boot::progress.watch(monotonicMillis());
   if(SdMedia::blocked){
     if(!SdMedia::servingReadOnly() || !timeValid || !sampling) return 1000;
     catchUp = true;
@@ -167,13 +175,16 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       pending = false; // raw reopen without recovery authorization
       return 0;
     }
-    // Same selected pair, still waiting for its first tail: keep the
-    // original bucket start and samples through an authorized remount.
-    if(state == seed && seedMedium == SdMedia::medium) owner = SdMedia::generation;
     if(state == logData && seedMedium == SdMedia::medium){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
+      // As in seedCurrent(): the first row of a new log can hold all of a wait.
+      if(!pending){
+        oldRecord = *logRecord;
+        oldRecord.UNIXtime -= Current_log.interval();
+      }
+      if(oldRecord.logHours && Current_log.lastSerial() < 0 && Current_log.write(&oldRecord)) return UTCtime() + 5;
       // Two Current rows share a sector. If eviction rejected both, put
       // the already acknowledged half back before retrying the pending
       // one. A rejection in another writer can also evict our last row.
@@ -185,16 +196,16 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
             if(Current_log.write(&cached)) return UTCtime() + interval;
           } else {
             logRecord->UNIXtime -= interval;
+            oldRecord = *logRecord; // nothing new in it
+            oldRecord.UNIXtime -= interval;
             pending = true;
           }
         }
       }
       // A rejected first write has no disk tail. Its snapshot still owns
       // the captured buckets, and the next interval owns all newer samples.
-      // Without a pending snapshot or disk tail there is no verified
-      // continuity. Re-seed from History, accepting a partial interval
-      // loss rather than carrying an unconfirmed baseline into a new log.
-      if(Current_log.lastKey() < logRecord->UNIXtime && (pending || Current_log.fileSize())){
+      // Records we never read, on the other hand, mean newer totals: seed again.
+      if(Current_log.lastKey() < logRecord->UNIXtime && Current_log.lastSerial() <= (pending ? oldRecord : *logRecord).serial){
         owner = SdMedia::generation;
       } else if(pending && Current_log.lastKey() == logRecord->UNIXtime){
         // Sync landed but its acknowledgement was lost. Reseed from the
@@ -209,11 +220,23 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       }
     }
     if(owner != SdMedia::generation){
+      // Keep what was metered since the last totals this card gave us: the
+      // buckets, and the record that newer ones kept out.
+      const bool same = seedMedium == SdMedia::medium && state != initialize;
+      if(state == logData){
+        carry = same && pending;
+        for(int i = 0; i < maxInputs; ++i){
+          oldRecord.accum1[i] = logRecord->accum1[i] - oldRecord.accum1[i];
+          oldRecord.accum2[i] = logRecord->accum2[i] - oldRecord.accum2[i];
+        }
+        oldRecord.logHours = logRecord->logHours - oldRecord.logHours;
+      }
       *logRecord = IotaLogRecord();
       pending = clockBehind = catchUp = false;
       retry = 0;
       Boot::progress.logSeeded = false;
-      state = initialize;
+      state = same ? seed : initialize;
+      if(!same) carry = false;
       seedMedium = SdMedia::medium;
       owner = SdMedia::generation;
     }
@@ -234,6 +257,12 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       retry = retry ? min(60, 2 * retry) : 5;
       return UTCtime() + retry;
     }
+    for(int i = 0; carry && i < maxInputs; ++i){
+      logRecord->accum1[i] += oldRecord.accum1[i];
+      logRecord->accum2[i] += oldRecord.accum2[i];
+    }
+    if(carry) logRecord->logHours += oldRecord.logHours;
+    carry = false;
     log("dataLog: service started.");
     // Unsigned both ways: UNIX times pass INT32_MAX in 2038, and a new log's last entry is 0 (B67).
 
@@ -307,7 +336,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     }
 
     // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
-    if(int rc = Current_log.write(logRecord)){
+    if(int rc = Current_log.write(logRecord, &oldRecord)){
+      if(rc == IotaLog::CLOSED) owner = 0; // open it again above
       if(!pending) log("dataLog: write failed (%d), retrying", rc);
       ++Boot::progress.logWriteErrors;
       pending = true;
