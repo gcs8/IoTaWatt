@@ -93,7 +93,7 @@ export async function save(doc) {
         // A definite refusal comes with one of these. After anything else,
         // the configuration may have been stored although the answer got lost.
         if (status === 409 && /not current/i.test(reason)) return done('conflict', {step, backup});
-        if ([400, 401, 403, 409, 413].includes(status)) return done('unchanged', {step, backup, kind, reason});
+        if ([400, 401, 403, 409, 413, 423, 428].includes(status)) return done('unchanged', {step, backup, kind, reason});
       }
       if (step === 'save') return later(error);
       if (kind === 'conflict' && !status) return done('conflict');
