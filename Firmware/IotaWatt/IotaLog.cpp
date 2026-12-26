@@ -563,7 +563,7 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 // hundreds of milliseconds; never multiply that cost by query rows.
 void IotaLog::maintenance(){
 	for(auto p = _logs; p; p = p->_next){
-		if(p->_retryFirst < 0 || p->_firstPending || !p->isOpen()) continue;
+		if(p->_retryFirst < 0 || p->_firstPending || !p->isOpen() || p->_openFailures > 1) continue; // begin() counts its scans
 		if(uint32_t(millis() - p->_lastRetryMs) < 60000) continue;
 		p->retryFirst();
 		p->_lastRetryMs = millis();

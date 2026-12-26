@@ -3041,11 +3041,13 @@ static void zeroRowFails(){
 }
 // 32 sectors of History can't be read, which opens read-only but not for writing. The card
 // is read-only for a while, and the logger can't seed until the real recovery is through:
-// no input is active, or (staged) the clock isn't valid. It still waits then.
+// no input is active, or (staged) the clock isn't valid. It still waits then. clears: the
+// oldest record can't be read either, so that maintenance() looks for it once a minute.
 static void readOnlyWait(){
   static Reader r;
   static Meter m(r,false);
   r.fat.badFrom = historyAt + 101 - 32; r.fat.badCount = 32;
+  if(clears) r.fat.bad.insert(historyAt);
   m.boot();
   m.run(3000);
   r.fat.readOnly = true; SdMedia::rejected();
@@ -3310,7 +3312,7 @@ static void test_damaged_history(){
   for(uint32_t c : {0,2,3,4,5,8}){ clears = c; EACH(inTheHour) }
   for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
   for(uint32_t c : {0,1,2}) for(int n = 0; n < 6; ++n){ clears = c; cut = n; EACH(zeroRowFails) }
-  for(bool c : {false,true}) for(int t : {200,320,340,400}){ staged = c; badSlot = t; EACH(readOnlyWait) }
+  for(bool c : {false,true}) for(int t : {200,320,340,400}) for(uint32_t o : {0,1}){ staged = c; badSlot = t; clears = o; EACH(readOnlyWait) }
   staged = false;
   for(int c = 0; c < 14; ++c){ clears = 7; cut = c; EACH(inTheHour) }
   for(int c = -1; c < 14; ++c){                    // -1: only a restart
