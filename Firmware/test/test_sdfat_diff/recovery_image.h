@@ -1283,6 +1283,34 @@ static void test_intermittent_bus(){
     recover(8);
     recover(4);
     recover(4);
+    recover(4);
+    recover(4); // the slowest rate: a full streak changes nothing
+  });
+}
+
+// A step needs three timeouts within 15 minutes, all from the same cause.
+static void test_rate_needs_a_streak(){
+  Warp::isolated([]{
+    using namespace Image;
+    Disk disk;
+    Reader r;
+    r.mount(disk);
+    integrations = new ScriptSet;
+    auto recover = [&](SdMedia::StopReason cause, uint32_t wait){
+      SdMedia::quiesce(cause);
+      for(int j=0; j<10 && !hasSD; ++j) SdRecovery::dispatch(nullptr);
+      TEST_ASSERT_TRUE(hasSD);
+      TEST_ASSERT_EQUAL(25,SdMedia::mhz);
+      advance(wait);
+    };
+    for(int i=0; i<4; ++i) recover(SdMedia::Unresponsive,480000);
+    advance(3600000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::IOErrors,60000);
+    recover(SdMedia::Unresponsive,60000);
+    recover(SdMedia::Unresponsive,60000);
+    TEST_ASSERT_EQUAL(0,SdMedia::rateHint);
   });
 }
 

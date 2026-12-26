@@ -538,6 +538,7 @@ int main(int, char**){
   RUN_TEST(test_private_expiry);
   RUN_TEST(test_reset_transport);
   RUN_TEST(test_intermittent_bus);
+  RUN_TEST(test_rate_needs_a_streak);
   RUN_TEST(test_rolling_remount_limit);
   RUN_TEST(test_bad_sector_ahead);
   RUN_TEST(test_bad_sector_hides_newest);
