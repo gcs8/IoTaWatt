@@ -58,15 +58,32 @@ cannot establish valid bounds at boot or during recovery, the firmware
 normally renames the file aside and starts a fresh log. A failed rename
 stops writes to that log. You can inspect quarantined files on a computer.
 
-There is one exception. When Current is empty, History may hold the only
-copy of the cumulative totals. ``Current held: History baseline unreadable``
-means the meter left History in place rather than starting those totals at
-zero. It keeps retrying, and a readable tail lets logging resume. Merely
-restoring write access, removing the file or replacing it with an empty one on
-the same mount does not recover the totals. If the hold persists, preserve the
-card and restore the matching logs from backup. Unwritten samples are lost on a
-restart. The meter doesn't restart itself while sectors can't be read (see
-below), but it does if the contents of History are damaged.
+There is one exception. When Current is missing or empty, History may hold the
+only copy of the cumulative totals. ``Current held: History baseline
+unreadable`` means the meter left History in place rather than starting those
+totals at zero. It keeps scanning and logs as soon as it finds a readable tail.
+Until then it meters in RAM, and the first record after the wait includes that
+energy. A restart or power cut in the meantime loses it.
+
+* **Sectors can't be read:** the meter waits without a limit, see below. If this
+  persists, preserve the card and restore the matching logs from backup.
+* **The contents are damaged:** the meter waits for an hour. If you repair
+  History or insert another card with intact logs in that time, the totals go on.
+  Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
+  was damaged for an hour. Energy totals start again from zero.`` and starts new
+  logs. The file is never deleted. ``/status?stats`` shows ``history_damaged`` as
+  long as it is on the card. If you delete it, the field goes at the next restart.
+
+Only time on a working card counts toward the hour. A missing, unresponsive or
+read-only card pauses it. Another card or a restart starts it again. The meter
+doesn't restart itself during the wait, but it does if the card is missing for
+about five minutes or if the file can't be renamed. Removing the file or
+replacing it with an empty one doesn't recover the totals.
+
+When totals start again, Home Assistant first shows the meter as unavailable,
+then its daily energy sensor starts again near zero. Its statistics subtract that
+day's earlier energy once, and the next day is normal. InfluxDB gets a gap and no
+wrong values.
 
 Disabling every input while waiting for the baseline pauses the logging
 watchdog. Sampling starts a fresh five-minute deadline when inputs return.
