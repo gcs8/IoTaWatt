@@ -20,7 +20,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "0ba5ca2d96d42ede96fcf108e93f663705ffb2c58bbab420ef7b3963e918becc",
+      "sha256": "9e5e8e3b6f75467b618df3937512b05e4f2f8a5e3411cde56fb441e4ded456f7",
       "size": 4861
     },
     {
@@ -55,9 +55,9 @@
     },
     {
       "gz": true,
-      "path": "setup-xptcrbq4.js",
-      "sha256": "2c72c5851fb45049a648239dd3e9ee1a8df81221e4375069a22bcbb84d518388",
-      "size": 35106
+      "path": "setup-xovpmqm4.js",
+      "sha256": "d537834fa06234596d055cc3cb79996aba4d083dac680315ec1fe9caee14d954",
+      "size": 35246
     },
     {
       "gz": true,
@@ -97,8 +97,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 77249,
-    "raw": 196740
+    "gz": 77389,
+    "raw": 197184
   },
   "version": "0.2.0"
 }

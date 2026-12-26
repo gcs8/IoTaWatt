@@ -42,7 +42,7 @@ const enter = fresh => new Promise(done => {
 
 export function accessView(s) {
   const root = el('div', {class: 'su-access'}), gate = note('Save or discard your other changes first. A new login loads this page again, and they would be lost.', 'warn');
-  const said = el('p', {class: 'su-note', role: 'status', hidden: true}), dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-told'});
+  const said = el('p', {class: 'su-note', role: 'status', hidden: true, tabIndex: -1}), dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-told'});
   const body = el('div', {class: 'su-access-body'}, el('p', {class: 'su-help'}, 'Reading the password settings…'));
   let state, busy = false, parts = [], sticky = false;
   const say = (text = '', level = 'info') => { said.textContent = text; said.dataset.level = level; said.hidden = !text; };
@@ -101,13 +101,19 @@ export function accessView(s) {
   function tell(title, lines, ...actions) {
     const heading = el('h2', {id: 'su-told', tabIndex: -1}, title);
     dialog.replaceChildren(el('div', {class: 'su-sheet'}, heading, ...lines.filter(Boolean).map(l => typeof l === 'string' ? el('p', {}, l) : l), el('div', {class: 'su-actions'}, ...actions)));
+    // The reader can leave with Back while a save runs. The outcome follows.
+    if (!dialog.isConnected) {
+      dialog.removeAttribute('open');
+      document.body.append(el('div', {class: 'su'}, dialog));
+    }
     if (!dialog.open) dialog.showModal();
     (dialog.querySelector('[data-first]') ?? dialog.querySelector('button') ?? heading).focus();
   }
   dialog.addEventListener('cancel', e => { if (sticky) e.preventDefault(); });
   // A token must not stay in the page, however the dialog is closed.
   const shut = () => { dialog.replaceChildren(); dialog.close(); };
-  dialog.addEventListener('close', () => dialog.replaceChildren());
+  dialog.addEventListener('close', () => { if (!dialog.open) dialog.replaceChildren(); });
+  const hold = event => event.preventDefault(); // a reload would lose the outcome
   // Through the login page: it makes the browser use the login everywhere.
   const again = () => location.assign('/recovery/login?to=' + encodeURIComponent(location.pathname + location.hash));
 
@@ -116,11 +122,16 @@ export function accessView(s) {
   async function send(wish, {fresh, title, lines = []}) {
     const now = state.admin ? current.box.value : undefined;
     if (state.admin && !right(current)) return;
-    busy = true;
-    say('Saving. Keep this page open.');
+    const before = state;
+    busy = sticky = true;
+    say();
     sync();
+    tell('Saving', ['Keep this page open.', el('progress', {'aria-labelledby': 'su-told'})]);
+    addEventListener('beforeunload', hold);
     const {end, text, inside} = await change(pairs(state, now, wish), fresh);
-    busy = false;
+    removeEventListener('beforeunload', hold);
+    busy = sticky = false;
+    if (['current', 'refused'].includes(end) || fresh === undefined) shut();
     if (end === 'current') { say('Nothing was changed.', 'warn'); sync(); return current.refuse('That is not the current admin password.'); }
     if (end === 'refused') { say(`Nothing was changed. ${text ? `The meter said: ${text}` : ''}`, 'warn'); return sync(); }
     for (const box of root.querySelectorAll('[data-pw]')) box.value = ''; // also gone from the page
@@ -144,8 +155,12 @@ export function accessView(s) {
     // The meter says what is in force now. Believe that, not the answer.
     const kept = (!wish.mode || state?.readMode === wish.mode) && (wish.reader === undefined || state?.user === Boolean(wish.reader));
     if (!state) return;
-    if (!kept) say(end === 'unknown' ? 'The meter did not answer, and nothing has changed.' : 'The meter took the change but reports the old setting. Look again in a moment.', 'warn');
-    else say(card || (end === 'unknown' && wish.metrics ? 'The meter did not answer. Make a new token, or clear it again, to be sure.' : `${title}.`), card || end === 'unknown' && wish.metrics ? 'warn' : 'info');
+    // It says whether there is a user login, but not which password it has, and nothing about the token.
+    const open = end === 'unknown' && (wish.metrics ? 'Make a new token, or clear it again, to be sure.' : wish.reader && before.user && 'It is not known whether it has the new user password. Set it again to be sure.');
+    if (open) say(`The meter did not answer. ${open}`, 'warn');
+    else if (!kept) say(end === 'unknown' ? 'The meter did not answer, and nothing has changed.' : 'The meter took the change but reports the old setting. Look again in a moment.', 'warn');
+    else say(card || `${title}.`, card ? 'warn' : 'info');
+    if (!dialog.open) said.focus();
   }
 
   function reveal(text) {

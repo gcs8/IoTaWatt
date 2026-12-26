@@ -40,7 +40,7 @@ export async function access(browser, preview, folder) {
     });
     page.on('response', reply => { if (reply.status() === 429) failures.push('overlapping request'); });
     const field = (name, at = 0) => page.getByLabel(name, {exact: true}).nth(at), button = name => page.getByRole('button', {name, exact: true});
-    const told = page.locator('.su-access dialog'), said = page.locator('.su-access > [role=status]');
+    const told = page.locator('dialog[aria-labelledby=su-told]'), said = page.locator('.su-access > [role=status]');
     const now = field('Current admin password');
     const load = async () => { await page.goto('about:blank'); await page.goto(origin + home); };
     // No secret in the page, its address, its storage or the browser's list of requests.
@@ -119,8 +119,15 @@ export async function access(browser, preview, folder) {
       await said.getByText('There is no metrics token now.').waitFor();
       assert.deepEqual(sent.splice(0), [['oldadmin', 'metricsToken'], ['oldadmin', 'metricsToken']]);
 
-      // The user password alone, then none. The admin login stays.
+      // The user password alone, then none. The admin login stays. A lost answer
+      // is no success, because the meter only says that there is a user login.
       const next = invent();
+      await now.fill(admin);
+      await field('New user password').fill(next);
+      await page.route(origin + '/auth', route => route.abort('connectionreset'), {times: 1});
+      await button('Change the user password').click();
+      await said.getByText('It is not known whether it has the new user password.', {exact: false}).waitFor();
+      assert.equal(sent.splice(0).length, 1);
       await now.fill(admin);
       await field('New user password').fill(next);
       await button('Change the user password').click();
@@ -168,9 +175,19 @@ export async function access(browser, preview, folder) {
           return new Response((await real(...given)).ok ? 'Saved on SD only. Keep card installed and retry.' : 'refused', {status: 503});
         };
       });
+      // Meanwhile the reader goes back to another page. The outcome comes along.
+      await page.route(origin + '/auth', async route => { await delay(700); await route.continue(); }, {times: 1});
       await change();
+      await told.getByText('Keep this page open.').waitFor();
+      await page.evaluate(() => { location.hash = '#/setup/device'; });
+      await now.waitFor({state: 'detached'});
       await told.getByText(/not in the meter’s own memory/).waitFor();
-      await carryOn();
+      await clean(old, admin, next);
+      await told.getByRole('button', {name: 'Continue'}).click();
+      await page.getByText('The name is part of the login.', {exact: false}).waitFor();
+      await page.goto(origin + home);
+      await now.waitFor();
+      assert.equal(await page.locator('#access').innerText(), 'Admin');
       assert.equal(await status(['admin', old]), 401);
       assert.equal(await status(['admin', admin]), 200);
       assert.equal(await status(['user', next]), 200);
