@@ -198,7 +198,7 @@ inline bool writable(uint32_t owner){
 // fail too, and look like a missing card. Wait for it, but once per outage.
 inline void settle(){
   const uint8_t reports = reportCid;
-  while(card && ready() && !SdSlice::active && !(failing && millis() - firstFailure >= 1200) &&
+  while(card && ready() && !SdSlice::active && !(failing && uint32_t(millis() - firstFailure) >= 1200) &&
         !check(card) && failing) delay(50);
   if(!failing) reportCid = reports; // it's back: no message
 }

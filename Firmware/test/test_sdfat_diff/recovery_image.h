@@ -1468,7 +1468,7 @@ static void crossing(){
       if(b.log->closed()) b.log->begin(shape->path);
       else {
         const int rc = b.put();
-        TEST_ASSERT_LESS_OR_EQUAL(5,reads);        // each can take 300 ms
+        TEST_ASSERT_LESS_OR_EQUAL(6,reads);        // each can take 300 ms
         IotaLogRecord m;
         m.UNIXtime = b.log->lastKey();
         if(!rc && b.ring) TEST_ASSERT_NOT_EQUAL(IotaLog::CORRUPT,b.log->readKey(&m)); // no reason to fill History
@@ -1943,7 +1943,7 @@ static void stockRing(){
     TEST_ASSERT_TRUE(slot >= turn && (aside || int32_t(slot) <= Current_log.lastSerial() - int32_t(year) + 1));
   }
   printf("INFO slot=%d sectors=%u card=%d longest=%ums boot=%ums\n",badSlot,count,card,m.longest,scan);
-  if(badSlot && card == Heals) TEST_ASSERT_LESS_OR_EQUAL(1500,m.longest);
+  if(badSlot && card == Heals) TEST_ASSERT_LESS_OR_EQUAL(1800,m.longest);
 }
 // The sector with the newest record goes bad before its second half is written.
 static void newestSector(){
@@ -2706,6 +2706,22 @@ static void failsOnce(){
   b.intact(next + 1 - int32_t(b.ring),next);
   TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
 }
+// As failsOnce(), but the card drops out a second time, in rewrite()'s own read.
+static void failsTwice(){
+  static Reader r;
+  static unsigned fails;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t next = b.next();
+  if(!b.ring || next % 2) return;
+  b.back();
+  r.fat.bad.insert(b.sector(next));
+  r.fat.badRead = []{ if(++fails == 2){ r.fat.bad.clear(); r.silentUntil = monotonicMillis() + silence; } };
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(2,fails);
+  b.intact(next + 1 - int32_t(b.ring),next);
+  TEST_ASSERT_EQUAL(0,Bench::logged("rewriting"));
+}
 // Change a record on the card behind the firmware's back.
 static void poke(Bench& b, int32_t serial, uint32_t offset, const void* data, size_t n){
   b.flush();
@@ -2969,7 +2985,7 @@ static void test_bad_sector_silent_card(){
     for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
     for(Card c : {Heals,Dead}){ card = c; EACH(bothGivenUp) }
     for(Card c : {Heals,Dead,Refuses}){ card = c; EACH(historySector) }
-    for(auto& s : tails){ shape = &s; EACH(failsOnce) }
+    for(auto& s : tails){ shape = &s; EACH(failsOnce) EACH(failsTwice) }
     shape = nullptr;
   }
   for(unsigned ms : {1000,5000,20000,600000}) for(uint32_t in : {0,1}) for(int c = 1; c < (in ? 9 : 14); ++c){

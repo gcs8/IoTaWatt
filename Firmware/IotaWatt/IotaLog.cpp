@@ -1139,7 +1139,9 @@ int IotaLog::rewrite(const IotaLogRecord& rec, uint32_t pos, const IotaLogRecord
 	SdMedia::settle(); // or this read fails too, even if the sector is fine
 	if(start >= _physicalSize || readAt(start + 8, back, 8)) return IO_ERROR; // + 8: not the slot _partial hides
 	_resync = _partial = false; // nothing was written
-	if(!SdMedia::healthy()) return IO_ERROR;
+	// The card can have been silent, not the sector unreadable. Ask again now that it
+	// answers: never write over a sector that can be read.
+	if(!SdMedia::healthy() || readAt(start + 8, back, 8) || !SdMedia::healthy()) return IO_ERROR;
 	if(offset && !(prior && offset == _recordSize && prior->serial == _lastSerial)){ end(); return CLOSED; }
 	std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[512]());
 	if(!data) return IO_ERROR;
