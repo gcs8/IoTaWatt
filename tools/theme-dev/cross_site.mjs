@@ -135,7 +135,7 @@ async function confirmation() {
     await context.close();
   }
   locked = false;
-  for (const [reply, text, again] of [[[409, 'No log ahead\r\n'], 'Failed: No log ahead', true], [null, 'No answer', false]]) {
+  for (const [reply, text, again] of [[[409, 'No log ahead\r\n'], /^Failed: No log ahead\s*$/, true], [[200, ''], /^Done$/, false], [null, /^No answer/, false]]) {
     const {context, send, says} = await open(own + '/command?rotatelogs=yes');
     result = reply;
     await send.click();
@@ -145,6 +145,20 @@ async function confirmation() {
     await context.close();
   }
   result = [200, 'ok'];
+  // Padding can't hide the action: all of it stands above the button, in view of a narrow window.
+  for (const path of [`/command?check=${'x'.repeat(4000)}&deletelog=both`, `/command?${'%20'.repeat(1300)}=1&restart=yes`]) {
+    const {context, tab, send} = await open(own + path, {viewport: {width: 320, height: 640}});
+    const [shown, wide, end] = await tab.evaluate(() => {
+      const range = document.createRange(), q = document.getElementById('q');
+      range.selectNodeContents(q);
+      const boxes = [...range.getClientRects()];
+      return [q.textContent, document.documentElement.scrollWidth <= innerWidth && boxes.every(b => b.left >= 0 && b.right <= innerWidth), boxes.at(-1).bottom];
+    });
+    assert.equal(shown, path.slice(8));
+    assert.ok(wide, 'runs off the side');
+    assert.ok((await send.boundingBox()).y >= end, 'covers the button');
+    await context.close();
+  }
   // A link on an HTTPS page leads here. A frame stays empty. Without JavaScript it says what to do.
   html = `<!doctype html><a href="${own}/command?restart=yes">x</a><iframe src="${own}/command?restart=yes"></iframe>`;
   for (const from of [evil, `https://evil.example:${ports.secure}`]) {

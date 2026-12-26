@@ -174,12 +174,12 @@ static uint8_t webSender = 0;
 // button waits after every change of windows: a page on top could catch the first
 // half of a double click. fetch() refuses an address with a login in it, hence
 // origin. tools/theme-dev/cross_site.mjs (main) tries this text.
-static const char confirmPage[] PROGMEM = R"page(<!doctype html><html lang=en><meta name=viewport content=width=device-width><title>Confirm</title><style>*{color-scheme:dark light;font:1.2rem system-ui}</style><h1>Send this?</h1><p id=q><p id=r role=status>Nothing done. No JavaScript: use the meter's pages. Scripts: send X-IotaWatt-Request: 1<p><button id=b hidden>Send</button><script>
+static const char confirmPage[] PROGMEM = R"page(<!doctype html><html lang=en><meta name=viewport content=width=device-width><title>Confirm</title><link rel=icon href=data:,><style>*{color-scheme:dark light;font:1.2rem system-ui;overflow-wrap:anywhere}</style><h1>Send this?</h1><p id=q><p id=r role=status>Nothing done. No JavaScript: use the meter's pages. Scripts: send X-IotaWatt-Request: 1<p><button id=b hidden>Send</button><script>
 var t,u=location.search,s=x=>r.textContent=x
 q.append(u);s("Nothing done yet. A link on another site can open this page.")
 b.hidden=0;(onfocus=()=>{b.disabled=1;clearTimeout(t);t=setTimeout(()=>b.disabled=0,700)})()
 b.onclick=async()=>{onfocus=null;b.disabled=1;s("Sending")
-try{let a=await fetch(location.origin+"/command"+u,{headers:{"X-IotaWatt-Request":1}});s((a.ok?"Done: ":"Failed: ")+await a.text());b.disabled=a.ok}catch{s("No answer. Check the meter first.")}}
+try{let a=await fetch(location.origin+"/command"+u,{headers:{"X-IotaWatt-Request":1}}),x=await a.text();s((a.ok?"Done":"Failed")+(x&&": "+x));b.disabled=a.ok}catch{s("No answer. Check the meter first.")}}
 </script>)page";
 
 // Is url http(s)://<Host>, port included? A Referer goes on with a path.
@@ -629,7 +629,11 @@ webHeaders webPeekHeaders(const char* block, size_t len){
               (nameLen == 7 && !strncasecmp_P(name, PSTR("Referer"), 7))) h.sender |= 1;
       // Every browser's starts like this, for pages, images and fetch() alike. A page can't change it
       // without a preflight. Accept wouldn't do: only a page's own load asks for text/html.
-      else if(!strncasecmp_P(name, PSTR("User-Agent: Mozilla/"), 20)) h.sender |= 2;
+      else if(nameLen == 10 && !strncasecmp_P(name, PSTR("User-Agent"), 10)){
+        size_t v = colon + 1, vEnd = eol;
+        webTrimRange(block, v, vEnd);
+        if(vEnd - v >= 8 && !memcmp_P(block + v, PSTR("Mozilla/"), 8)) h.sender |= 2;
+      }
       else if(nameLen == 12 && strncasecmp_P(name, PSTR("Content-Type"), 12) == 0){
         size_t v = colon + 1, vEnd = eol;
         webTrimRange(block, v, vEnd);
@@ -697,7 +701,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
                              uint32_t remoteIP, size_t& headerLength){
   webHeaders h = webPeekHeaders(block, len);
   headerLength = h.length;
-  webSender = h.sender;
+  webSender = h.complete ? h.sender : 3;                // HttpInput waits for the whole head. If not: assume the worst
   if( ! h.complete) return webEarlyContinue;            // the router decides, as before
   char getBuf[4];
   strcpy_P(getBuf, PSTR("GET"));

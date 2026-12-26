@@ -175,7 +175,7 @@ class HostWebServer {
   void chunkSent() { if(sendsBeforeGone > 0 && --sendsBeforeGone == 0) _client.gone = true; }
   HostClient _client; HTTPUpload _upload;
   uint32_t millisPerChunk = 0;                    // models the time each streamed chunk takes
-  void reset() { if(hostRequestReset) hostRequestReset(); millisPerChunk = 0; argv.clear(); reqHeaders.clear(); sentHeaders.clear(); responses.clear(); content.clear(); _client = HostClient(); _uri = "/"; _method = HTTP_GET; sendsBeforeGone = -1; }
+  void reset() { if(hostRequestReset) hostRequestReset(); millisPerChunk = 0; argv.clear(); reqHeaders.clear(); sentHeaders.clear(); responses.clear(); content.clear(); _client = HostClient(); _uri = "/"; _method = HTTP_GET; _keepAlive = true; sendsBeforeGone = -1; }
   bool hasArg(const char* k) { return argv.count(k); }
   bool hasArg(const String& k) { return hasArg(k.c_str()); }
   String arg(const char* k) { auto it = argv.find(k); return it == argv.end() ? String() : String(it->second); }
