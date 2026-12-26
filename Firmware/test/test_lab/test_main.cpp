@@ -195,12 +195,12 @@ static void test_interlocks(){
   SD.reset();
   TEST_ASSERT_TRUE(Xfer::boot());
   adminH1 = nullptr;
-  TEST_ASSERT_EQUAL(403,command("sdro","on","1"));
+  TEST_ASSERT_EQUAL(423,command("sdro","on","1"));
   adminH1 = login;
   hostAuthResult = false;
   TEST_ASSERT_EQUAL(401,command("rtcrestore"));
   hostAuthResult = true;
-  TEST_ASSERT_EQUAL(403,command("sdro","on","1",false));
+  TEST_ASSERT_EQUAL(428,command("sdro","on","1",false));
   TEST_ASSERT_EQUAL(400,command("sdro","on","2"));
   TEST_ASSERT_EQUAL(400,command("rtcset","utc","4294967296"));
   TEST_ASSERT_EQUAL(0,rtcCalls);
@@ -217,7 +217,7 @@ static void test_stall(){
   adminH1 = login;
   hostMillis = UINT32_MAX - 500;
   const auto start = hostMillis;
-  TEST_ASSERT_EQUAL(403,command("stall",nullptr,nullptr,false));
+  TEST_ASSERT_EQUAL(428,command("stall",nullptr,nullptr,false));
   hostAuthResult = false;
   TEST_ASSERT_EQUAL(401,command("stall"));
   hostAuthResult = true;
@@ -350,12 +350,12 @@ static void test_dns_override(){
   servers[0] = first; servers[1] = second;
   auto arm = [](const char* minutes=nullptr){ return command("dnsset","ip","192.0.2.53",true,minutes); };
   adminH1 = nullptr;
-  TEST_ASSERT_EQUAL(403,arm());
+  TEST_ASSERT_EQUAL(423,arm());
   adminH1 = login;
   hostAuthResult = false;
   TEST_ASSERT_EQUAL(401,arm());
   hostAuthResult = true;
-  TEST_ASSERT_EQUAL(403,command("dnsset","ip","192.0.2.53",false));
+  TEST_ASSERT_EQUAL(428,command("dnsset","ip","192.0.2.53",false));
   WiFi.connected = false;
   TEST_ASSERT_EQUAL(409,arm());
   WiFi.connected = true;
@@ -370,7 +370,7 @@ static void test_dns_override(){
   refusedUpdates();
   TEST_ASSERT_EQUAL(409,command("sdro","on","1"));
   TEST_ASSERT_EQUAL(409,arm("60"));
-  TEST_ASSERT_EQUAL(403,command("dnsrestore",nullptr,nullptr,false));
+  TEST_ASSERT_EQUAL(428,command("dnsrestore",nullptr,nullptr,false));
   server.reset(); handleStatus();
   TEST_ASSERT_TRUE(server.content.find("\"lab_dns_override\":true") != std::string::npos);
   TEST_ASSERT_TRUE(server.content.find("\"lab_dns_remaining_s\":1800") != std::string::npos);
