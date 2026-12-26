@@ -148,7 +148,7 @@ class IotaLog
       _degraded = _resync = _partial = _ackRecovered = _verifyAck = _firstPending = false;
       _firstKey = _firstSerial = _firstGood = _lastKey = _syncedKey = 0;
       if(_capacity) _ring = true;
-      _serialBase = _capacity = _physicalSize = 0;
+      _serialBase = _capacity = _physicalSize = _lost = 0;
       _lastSerial = _retryFirst = -1;
       if(replacement){
         _upstream = _ring = _waiting = false;
@@ -248,6 +248,10 @@ class IotaLog
     uint32_t position(uint32_t serial, uint32_t capacity) const {
       serial -= _serialBase;
       return (capacity ? serial % capacity : serial) * _recordSize;
+    }
+    // Slots up to a ring's end. A file can be longer than today's setting.
+    uint32_t wrapAt(uint32_t capacity) const {
+      return capacity ? capacity : max(_maxFileSize, _physicalSize) / _recordSize;
     }
     int firstValid(uint32_t first, uint32_t last, uint32_t capacity, struct LogHeader& rec,
                    uint32_t minKey, uint32_t maxKey, uint32_t limit, int32_t* firstIO = nullptr,

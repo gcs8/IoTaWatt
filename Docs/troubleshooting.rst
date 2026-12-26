@@ -78,6 +78,9 @@ be recovered from the card after that. A sector that can be read again by then i
 kept. The message log shows ``IotaLog: gave up unreadable records of ...``. If one of
 the sectors doesn't take the zeros, it counts as dead, as above.
 
+Don't install older firmware within about an hour after the message "gave up
+unreadable records". The original firmware would delete a log that has wrapped.
+
 If more than 32 sectors can't be read, the meter sets the history log aside after
 half an hour and rebuilds it from the 5-second log, or sets the 5-second log aside
 after 35 minutes and continues from the history log. If neither can be read, it

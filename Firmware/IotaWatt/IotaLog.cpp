@@ -445,7 +445,6 @@ int IotaLog::begin(const char* path, bool* quarantined, bool keep){
 		// A rejected upstream divisor may have passed the ordinary scan.
 		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
 		_lastSerial = _retryFirst = -1;
-		_lost = 0;
 		if(end() != OK) return IO_ERROR;
 		if(SdMedia::blocked) return rc;
 		if(rc == IO_ERROR){
@@ -816,7 +815,8 @@ int IotaLog::scan(){
 				tailIO = false;
 				lost = 0;
 			}
-			else if(rec.valid(_interval) || !(rec.key | rec.serial) || s - last > 64) break; // the lap before, or padding
+			// The lap before, or padding. A power cut while clearing leaves half a sector.
+			else if(rec.valid(_interval) || s - last > 64 || (!(rec.key | rec.serial) && lapAt(slot + 1) != s - slot)) break;
 		}
 	}
 	if(strict && tailIO) return IO_ERROR;
@@ -863,7 +863,8 @@ int IotaLog::scan(){
 			if(firstIO < 0 || rec.serial < firstIO || rec.key >= first.key) holes++;
 			continue;
 		}
-		if(rec.key <= prev || rec.key < first.key || (s == last && rec.hours < prevHours)) return CORRUPT;
+		// History's hours can fall: Current may have given up what they came from.
+		if(rec.key <= prev || rec.key < first.key || (s == last && _interval == 5 && rec.hours < prevHours)) return CORRUPT;
 		if(isolated){
 			// Alternating foreign and good records must not evade the budget.
 			if(++foreign > 8) return CORRUPT;
@@ -884,9 +885,9 @@ int IotaLog::scan(){
 		// Clearing fills up half a sector at the end. A scan must still see this record then.
 		if(high == low && position(last, capacity) / _recordSize + 64 < (slots + sector - 1) / sector * sector) return IO_ERROR;
 		if(hidden){
-			const uint32_t wrap = capacity ? capacity : max(_maxFileSize / _recordSize, last + 1 - _serialBase);
-			const uint32_t start = wrap - 1 - position(last, wrap) / _recordSize + prefix;
-			if(start <= 64) lost = start;
+			const uint32_t wrap = wrapAt(capacity), left = wrap - 1 - position(last, wrap) / _recordSize;
+			if(left <= 64 && left + prefix > 64) return IO_ERROR;
+			if(left <= 64) lost = left + prefix; // else it hasn't come to the end yet
 		}
 		_lost = lost;
 	}
@@ -1008,6 +1009,7 @@ int IotaLog::end(){
 	if(_index) _index->claimed = false;
 	_index = nullptr;
 	_degraded = false;
+	_lost = 0;
 	return LogIO::check(LogIO::Close, IotaFile.close()) ? OK : IO_ERROR;
 }
 
@@ -1095,14 +1097,21 @@ bool IotaLog::replace(uint32_t start, const uint8_t* data){
 int IotaLog::clearLost(){
 	std::unique_ptr<uint8_t[]> zeros(new (std::nothrow) uint8_t[512]());
 	if(!zeros || !SdMedia::healthy()) return IO_ERROR;
-	const uint32_t wrap = _capacity ? _capacity : max(_maxFileSize / _recordSize, uint32_t(_lastSerial) + 1 - _serialBase);
+	const uint32_t wrap = wrapAt(_capacity);
 	for(; _lost; --_lost){
 		yield();
-		const uint32_t serial = _lastSerial + _lost, pos = position(serial, wrap);
+		const uint32_t pos = position(_lastSerial + _lost, wrap);
 		LogHeader rec;
 		if(pos >= _physicalSize) continue;
-		if(readAt(pos, &rec, sizeof rec)){
-			if(!rec.valid(_interval) || uint32_t(rec.serial) != serial) continue;
+		bool ok = readAt(pos, &rec, sizeof rec);
+		if(!ok){
+			if(!SdMedia::healthy()) return IO_ERROR; // the card, not the sector: go on here next time
+			ok = readAt(pos, &rec, sizeof rec);
+			if(!ok && !SdMedia::healthy()) return IO_ERROR;
+		}
+		if(ok){
+			// A smaller ring's serial is lower than this slot's, but newer all the same.
+			if(!rec.valid(_interval) || uint32_t(rec.serial) - _lastSerial - 1 >= _lost) continue;
 			break; // it's back, and has newer totals: scan again
 		}
 		if(pos / 512 == position(_lastSerial, wrap) / 512) break;

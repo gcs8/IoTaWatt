@@ -2656,6 +2656,148 @@ static void bothGivenUp(){
   }
   TEST_ASSERT_EQUAL(card != Heals,m.logged("damaged log saved"));
 }
+// Change a record on the card behind the firmware's back.
+static void poke(Bench& b, int32_t serial, uint32_t offset, const void* data, size_t n){
+  b.flush();
+  memcpy(b.made[serial].data() + offset,data,n);
+  TEST_ASSERT_EQUAL(n,pwrite(b.disk.fd,data,n,off_t(b.at)*512 + (b.ring ? serial % b.ring : serial)*b.s.size + offset));
+  b.r.fat.discardCache();
+}
+// The card stops answering at the cut-th failed read of the clearing, and is back
+// 5 s later. staged: only `clears` reads fail, and the given-up records can all be read.
+static void shortFault(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  const auto old = b.made;
+  static auto gate = r.fat.gate;
+  static Reader* card;
+  card = &r;
+  if(staged){
+    b.back();
+    r.fat.gate = [](bool write){
+      if(!write && cut > 1) --cut;
+      else if(!write && clears){ --clears; return false; }
+      return gate(write);
+    };
+  } else {
+    r.fat.badRead = []{ if(cut && !--cut) card->absent = card->readFailed = true; };
+    r.fat.gate = [](bool write){ return !card->absent && gate(write); };
+  }
+  b.put();
+  r.fat.gate = gate;
+  r.fat.badRead = nullptr;
+  r.absent = r.readFailed = false;
+  if(SdMedia::blocked){ r.fat.discardCache(); b.log->detachMedia(false); r.mount(b.disk); } // as recovery does
+  TEST_ASSERT_TRUE(b.add(120));
+  TEST_ASSERT_EQUAL((staged ? last : first - 1) + 1,b.log->lastSerial());
+  if(staged) for(int32_t i=first; i<=last; ++i) TEST_ASSERT_TRUE(b.made.at(i) == old.at(i));
+  b.back();
+  goesOn(b,b.log->lastSerial());
+}
+// The file grew under a longer setting. What is given up is at its end, not at the
+// start. staged: it's back before the first write.
+static void longer(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(shape->interval == 60 ? 10 : 1);
+  b.fill(shape->fill);
+  TEST_ASSERT_EQUAL(0,b.ring);
+  become(r,Heals);
+  const int32_t last = b.next() - 1, first = loses(b,count);
+  if(staged) b.back();
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(staged ? last + 1 : first,b.log->lastSerial());
+  b.locate();
+  for(unsigned i=1; i<clears; ++i) TEST_ASSERT_TRUE(b.add());
+  b.back();
+  goesOn(b,b.log->lastSerial());
+}
+// It wrapped under a shorter setting, before its padding. Then the start dies, with
+// the newest records, and is back before the first write.
+static void wrapsEarly(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(1);
+  b.fill(shape->fill);
+  TEST_ASSERT_GREATER_THAN(shape->fill,b.slots);
+  TEST_ASSERT_TRUE(restart(b));
+  for(unsigned i=0; i<2*count; ++i) TEST_ASSERT_TRUE(b.add());
+  b.locate();
+  TEST_ASSERT_EQUAL(shape->fill,b.ring);
+  const int32_t last = b.next() - 1;
+  b.dies(shape->fill,last);
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(shape->fill - 1,b.log->lastSerial());
+  b.key += 700;
+  b.back();
+  TEST_ASSERT_TRUE(b.add(60));
+  TEST_ASSERT_EQUAL(last + 1,b.log->lastSerial());
+  goesOn(b,last + 1);
+}
+// A damaged record before the ring's end, and all 32 sectors after it dead. That is
+// more than can be cleared: the log isn't opened before them.
+static void tooFarAround(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(2*720 + 64);
+  const int32_t last = b.next() - 1;
+  const double bad = NAN;
+  poke(b,2*720 - 1,8,&bad,8);
+  b.dies(2*720,last);
+  b.reopen();
+  for(int i=0;i<240;++i){ TEST_ASSERT_TRUE(b.log->closed()); advance(5000); b.log->begin(shape->path); }
+  b.back();
+  goesOn(b,last);
+}
+// A growing log is far from its end: nothing newer can be in a dead first sector.
+static void deadStart(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.log->setDays(1);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1;
+  b.dies(0,1);
+  b.log->detachMedia(false);
+  b.make();
+  b.log->setDays(365);
+  int waited = 0;
+  while(b.log->begin(shape->path)){ advance(5000); waited += 5; TEST_ASSERT_LESS_THAN(720,waited); }
+  TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  TEST_ASSERT_TRUE(b.add());
+}
+// Current gave records up, so History's newest has fewer hours than the one before.
+// In Current that is damage.
+static void hoursFall(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1;
+  b.wh -= 5*shape->interval;
+  TEST_ASSERT_TRUE(b.add());
+  if(b.history()){ goesOn(b,last + 1); return; }
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(1,Bench::logged("damaged log saved"));
+}
+// The power failed while a sector was cleared: its first record is gone, its second
+// isn't. Later sectors die around it, so that a scan leaps over the ones between.
+static void halfCleared(){
+  static Reader r;
+  Bench b(r,*shape);
+  b.fill(shape->fill);
+  const int32_t last = b.next() - 1, from = last/2*2 - 20, hole = from + 10;
+  const uint8_t zeros[256] = {};
+  poke(b,hole,0,zeros,sizeof zeros);
+  b.back();
+  for(int i : {0,1,3,7}) r.fat.bad.insert(b.sector(from + 2*i));
+  TEST_ASSERT_TRUE(restart(b));
+  TEST_ASSERT_EQUAL(last,b.log->lastSerial());
+  TEST_ASSERT_TRUE(b.add());
+  b.back();
+  goesOn(b,last + 1);
+}
 // Full-size rings, Current of 365 days and History of 3652, made up as they are
 // read. The newest record is at slot `badSlot` from the ring's end, and it and
 // the others of the last `count` sectors are given up. The zeros are on one side
@@ -2753,6 +2895,20 @@ static void test_bad_sector_given_up(){
     staged = h; clears = laps; hugePad = pad; badSlot = at; count = n;
     EACH(fullRing)
   }
+}
+static void test_bad_sector_boundaries(){
+  using namespace BadSector;
+  count = 9;
+  for(auto& s : tails) for(uint32_t n : {0,1,2,3}) for(int c = 1; c < 9; ++c){ shape = &s; staged = n; clears = n; cut = c; EACH(shortFault) }
+  static const Shape longs[] = {{IOTA_CURRENT_LOG_PATH,256,5,0,1000},{IOTA_CURRENT_LOG_PATH,256,5,24,1001},{IOTA_HISTORY_LOG_PATH,256,60,0,2000},{IOTA_HISTORY_LOG_PATH,256,60,0,2001}};
+  for(auto& s : longs) for(unsigned n : {1,4,20}) for(uint32_t c : {1,3,30}) for(bool p : {false,true}){ shape = &s; count = n; clears = c; staged = p; EACH(longer) }
+  for(unsigned n : {1,2,6}){ shape = &longs[1]; count = n; EACH(wrapsEarly) }
+  shape = &shapes[0];
+  EACH(tooFarAround)
+  shape = &longs[1];
+  EACH(deadStart)
+  for(auto& s : shapes) if(s.size == 256){ shape = &s; EACH(hoursFall) }
+  for(int i : {2,3,5}){ shape = &shapes[i]; EACH(halfCleared) }
 }
 static void test_bad_sector_stock_ring(){
   using namespace BadSector;
