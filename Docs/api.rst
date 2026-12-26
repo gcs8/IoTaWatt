@@ -16,8 +16,11 @@ The HTTP server separates two endpoint groups:
   API keys, or arbitrary files.
 * **Control plane.** Configuration, file manager, passwords, commands, and
   firmware update endpoints used by the web UI. Control-plane routes are not a
-  stable integration API and reject cross-site browser requests via
-  ``Sec-Fetch-Site``.
+  stable integration API. Requests that change something get HTTP 403 if
+  ``Origin``, or without it ``Referer``, names another address than ``Host``,
+  unless they carry ``X-IotaWatt-Request``. Scripts normally send none of
+  these. A ``GET /command`` from a page that hides its address looks like a
+  typed one and is accepted. See :doc:`passConfig`.
 
 Authentication uses HTTP Digest (``qop=auth``) over plain HTTP:
 
