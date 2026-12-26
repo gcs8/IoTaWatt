@@ -216,6 +216,7 @@ test('every failure ends in a state that matches the meter', async () => {
     ['copy never arrives', p => p.startsWith('/backup/') ? 'drop' : undefined, 'unchanged', 'backup'],
     ['login needed', p => p.startsWith('/backup/') ? refuse(401)() : undefined, 'unchanged', 'backup'],
     ['meter refuses the file', p => isConfig(p) ? refuse(400, 'Invalid settings file')() : undefined, 'unchanged', 'save'],
+    ...[403, 423, 428].map(n => [`meter answers ${n}`, p => isConfig(p) ? refuse(n, 'Protected')() : undefined, 'unchanged', 'save']),
     ['name bound to passwords', p => isConfig(p) ? refuse(409, 'Remove passwords before changing the device name.')() : undefined, 'unchanged', 'save'],
     ['too large for the meter', p => isConfig(p) ? refuse(413)() : undefined, 'unchanged', 'save'],
     ['upload never arrives', p => isConfig(p) ? 'drop' : undefined, 'unchanged', 'save'],
@@ -229,6 +230,7 @@ test('every failure ends in a state that matches the meter', async () => {
     assert.equal(m.config, state === 'saved' ? draft : plain, name);
     assert.equal(m.log.filter(x => x === 'POST /config+1.txt').length, step === 'save' ? 1 : 0, `${name}: never sent twice`);
     if (step === 'save') assert.ok(m.files.has(result.backup), name);
+    if (name.startsWith('meter answers')) assert.ok(result.kind === 'forbidden' && !result.again, `${name}: a clear refusal needs no second look`);
   }
 });
 
@@ -265,6 +267,11 @@ for (const [name, caps, route] of [['new', news, 'POST /api/v1/remove'], ['earli
     assert.deepEqual(m.log, [route]);
     await assert.rejects(flash.remove('/user/a b.txt'), {kind: 'http', status: 400});
     await assert.rejects(flash.remove('/config.txt'), {kind: 'forbidden', status: 0});
+    for (const status of [403, 423, 428]) { // older firmware, protected, header missing
+      const {fetch} = globalThis;
+      globalThis.fetch = async () => new Response('Protected', {status});
+      await assert.rejects(flash.send('/user/a.txt'), {kind: 'forbidden', status}).finally(() => { globalThis.fetch = fetch; });
+    }
   });
 
   test(`${name} firmware: five copies stay, removed after the read-back`, async () => {
@@ -855,7 +862,7 @@ test('a change made elsewhere reaches a reader: another tab at once, another com
     }
     for (status of [500, 503, 404]) assert.equal(await step(61000, both, 'New'), next);
     // A refused login must stop the page from asking, not wait a minute.
-    for (const [code, kind] of [[401, 'auth'], [403, 'forbidden']]) {
+    for (const [code, kind] of [[401, 'auth'], [403, 'forbidden'], [423, 'forbidden'], [428, 'forbidden']]) {
       status = code;
       time += 61000;
       await assert.rejects(read(), {kind});

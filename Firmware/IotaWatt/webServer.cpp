@@ -165,11 +165,16 @@ bool requestChangesState(const String& uri){
   return false;
 }
 
+// Never answer 403. Some intrusion protection takes one for an attack and cuts the
+// computer that gets it off from the meter for minutes (#195). 428 means that our
+// header or a confirmation is missing, 423 a protected file or an action that needs
+// an admin password. Neither may be cached or makes a browser ask for a login.
+
 // What this request's head had (webEarlyCheck): 1 an Origin or Referer, 2 a browser's User-Agent.
 static uint8_t webSender = 0;
 
 // The answer to a browser that asks for a change with a plain GET: nothing done,
-// and a button that sends the same request with our header. 403, so that a script
+// and a button that sends the same request with our header. 428, so that a script
 // with a browser's User-Agent notices. The address is only shown as text. The
 // button waits after every change of windows: a page on top could catch the first
 // half of a double click. fetch() refuses an address with a login in it, hence
@@ -204,10 +209,10 @@ bool requestConfirmed(){
     if(server.method() != HTTP_GET || !(webSender & 2)) return true;
     server.sendHeader(F("X-Frame-Options"), F("DENY"));
     server.keepAlive(false);  // a browser repeats a GET by itself if a connection it used before dies
-    server.send_P(403, PSTR("text/html"), confirmPage, sizeof confirmPage - 1);
+    server.send_P(428, PSTR("text/html"), confirmPage, sizeof confirmPage - 1);
     return false;
   }
-  server.send(403, txtPlain_P, F("Refused: a change requested by another web site. Use the IoTaWatt's own pages."));
+  server.send(428, txtPlain_P, F("Refused: a change requested by another web site. Use the IoTaWatt's own pages."));
   return false;
 }
 
@@ -491,7 +496,7 @@ void handleRequest(){
     const String origin = server.header(F("Origin"));
     if(method != HTTP_POST || uri != F("/wifi") || !host.length() || server.hostHeader() != host ||
        !origin.startsWith(F("http://")) || origin.length() != 7 + host.length() || !origin.endsWith(host)){
-      server.send(403, txtPlain_P, F("Use the setup page."));
+      server.send(428, txtPlain_P, F("Use the setup page."));
       return;
     }
   } else if(ingress != STATION_IF + 1) return server.client().stop();
@@ -759,7 +764,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   }
 #ifdef IOTAWATT_XFER
   if(url.startsWith(F("/xfer/"))){
-    int code = ingress == STATION_IF + 1 ? Xfer::take(method,url,*client) : 403;
+    int code = ingress == STATION_IF + 1 ? Xfer::take(method,url,*client) : 404;
     if(!code) return ESP8266WebServer::CLIENT_IS_GIVEN;
     Xfer::reply(*client,code);
     return ESP8266WebServer::CLIENT_MUST_STOP;
@@ -783,7 +788,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
     reply += F("\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\nIoTaWatt-Login");
   }
   else if(action == webEarlyNoPassword){
-    reply = F("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 49\r\nConnection: close\r\n\r\n"
+    reply = F("HTTP/1.1 423 Locked\r\nContent-Type: text/plain\r\nContent-Length: 49\r\nConnection: close\r\n\r\n"
               "Set an admin password before using local updates.");
   }
   else {
@@ -1224,7 +1229,7 @@ bool loadFromSdCard(String path){
      lowerPath == F("/graph2") || lowerPath == F("/graph2.htm") || lowerPath == F("/graph2.js") ||
      lowerPath == F("/uplot.min.js") || lowerPath == F("/uplot.min.css")) return false;
   if(protectedSettings(lowerPath)){
-    returnFail(F("Protected"), 403);
+    returnFail(F("Protected"), 423);
     return true;                          // B107: answered (false made the caller add a 404)
   }
 
@@ -1660,7 +1665,7 @@ void handleFileUpload(){
     if(upload.filename.startsWith(F(IOTA_CONFIG_PATH)) ||
        upload.filename.startsWith(F(IOTA_CONFIG_NEW_PATH ".")) ||
        upload.filename.startsWith(F(IOTA_SYSTEM_DIR))){
-      returnFail(F("Protected"), 403);
+      returnFail(F("Protected"), 423);
       return;
     }
     if(upload.filename.equals(F(IOTA_CONFIG_NEW_PATH))){
@@ -1766,7 +1771,7 @@ void handleSpiffsUpload(){
     upload.filename.toLowerCase();
     if(editStageName(upload.filename.c_str()+11)){
       authorized = false;
-      return returnFail(F("Reserved flash staging name"), 403);
+      return returnFail(F("Reserved flash staging name"), 423);
     }
     char tmp[20];
     snprintf_P(tmp,sizeof tmp,PSTR("/.edit-%08x"),unsigned(millis()));
@@ -1824,7 +1829,7 @@ void handleDelete(){
 // New callers only, so no exception for curl or typed addresses: every one
 // sends the header. webEarlyCheck() has refused a body, so path= is the query's.
 static void handleRemove(){
-  if(!server.hasHeader(F("X-IotaWatt-Request"))) return returnFail(F("X-IotaWatt-Request: 1 required"), 403);
+  if(!server.hasHeader(F("X-IotaWatt-Request"))) return returnFail(F("X-IotaWatt-Request: 1 required"), 428);
   removePath(server.arg(F("path")));
 }
 
@@ -1848,7 +1853,7 @@ static void removePath(const String& path){
      protectedSettings(lowerPath) ||
      lowerPath == F("/iotawatt") || lowerPath == F(IOTA_SYSTEM_DIR))   // the directory holding all of them
   {
-    returnFail(F("Restricted File"), 403);
+    returnFail(F("Restricted File"), 423);
     return;
   }
   if(!deleteRecursive(path, 6)) return returnFail(F("Unsafe SD delete"), 409);
@@ -1862,7 +1867,7 @@ void handleCreate(){
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
-    if(editStageName(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 403);
+    if(editStageName(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 423);
     if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();
@@ -1872,7 +1877,7 @@ void handleCreate(){
   String lower = path;
   lower.toLowerCase();
   if(protectedSettings(lower) || lower == F(IOTA_CONFIG_PATH) || lower == F(IOTA_CONFIG_NEW_PATH))
-    return returnFail(F("Protected"), 403);
+    return returnFail(F("Protected"), 423);
   if(path == "/" || SdMedia::exists((char *)path.c_str())) {
     returnFail(F("BAD PATH"), 400);
     return;
@@ -2786,8 +2791,8 @@ void handleVcal(){
 
 #ifdef IOTAWATT_LAB
 static void handleLabCommand(){
-  if(!adminH1 || !auth(authAdmin) || server.header(F("X-IotaWatt-Request")) != F("1"))
-    return returnFail(F("Confirmed admin login required"), 403);
+  if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 423);
+  if(server.header(F("X-IotaWatt-Request")) != F("1")) return returnFail(F("X-IotaWatt-Request: 1 required"), 428);
   if(!hasSD || !Lab::scratch) return returnFail(F("Scratch logs required"), 409);
   const String& action = server.arg(F("lab"));
   if(action == F("dnsrestore") && server.args() == 1){
@@ -2847,7 +2852,7 @@ void handleCommand(){
 #endif
   if(hasFlashArg(PSTR("resetintegration"))){
     if(SdMedia::blocked) return unavailable();
-    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 423);
     const String& name = server.arg(0);
     if(server.args() != 1 || !name.length()) return returnFail(F("Expected one integration"), 400);
     for(unsigned i = 0; i < name.length(); ++i){
@@ -2868,7 +2873,7 @@ void handleCommand(){
   }
   if(server.arg(F("rotatelogs")) == F("yes")){
     if(SdMedia::blocked) return unavailable();
-    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 423);
     if(!timeValid || !timeStatus().ahead) return returnFail(F("No log ahead"), 409);
     if(rotateLogs(UTCtime())) returnOK();
     else {
@@ -2881,7 +2886,7 @@ void handleCommand(){
   trace(T_WEB,2); 
   if(server.arg(F("safemode")) == F("exit")){
     // authAdmin alone also admits an unconfigured device. Require an actual Digest login.
-    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 403);
+    if(!adminH1 || !auth(authAdmin)) return returnFail(F("Admin login required"), 423);
     Boot::retry();
     return returnOK();
   }
@@ -3143,13 +3148,13 @@ static bool localUpdateAnswer(localUpdateRefusal refusal){
       break;
 #endif
     case localUpdateNoAdminPassword:
-      server.send(403, txtPlain_P, F("Set an admin password before using local updates."));
+      server.send(423, txtPlain_P, F("Set an admin password before using local updates."));
       break;
     case localUpdateNotLoggedIn:
       requestAuth();
       break;
     case localUpdateNoHeader:
-      server.send(403, txtPlain_P, F("Use the Firmware Update page."));
+      server.send(428, txtPlain_P, F("Use the Firmware Update page."));
       break;
   }
   return true;

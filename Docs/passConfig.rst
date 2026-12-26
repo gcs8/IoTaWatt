@@ -101,7 +101,7 @@ receive HTTP 413).
 
 Another web site that you have open can also send requests to the meter. Your
 browser adds your saved login to them. If such a request would change
-something, the meter answers with HTTP 403:
+something, the meter answers with HTTP 428:
 
 * The meter's own pages mark their requests with ``X-IotaWatt-Request``, which
   other sites can't send. Marked requests are accepted.
@@ -115,7 +115,7 @@ something, the meter answers with HTTP 403:
   where it comes from. Such a page needs no click from you: an invisible image
   or a script in it is enough.
 * Scripts and curl work as before. A script whose ``User-Agent`` starts with
-  ``Mozilla/``, as in Windows PowerShell, gets HTTP 403 and the page for these
+  ``Mozilla/``, as in Windows PowerShell, gets HTTP 428 and the page for these
   commands. Add the header ``X-IotaWatt-Request: 1`` to it.
 
 **Set an admin password.** Without one, DNS rebinding gets past all of this. A

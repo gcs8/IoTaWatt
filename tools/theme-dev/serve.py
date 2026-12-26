@@ -417,6 +417,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(304, headers=headers)
         self.reply(200, data, headers)
 
+    # The meter never answers 403 (#195). Older firmware did.
+    def refuse(self, status, text=None):
+        self.reply(403 if self.dev.args.scenario == 'legacy-fw' else status, *[text] if text else [])
+
     def proxy(self, path, writing):
         args = self.dev.args
         if writing:
@@ -466,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             target = self.query.get('path', [''])[0]
         elif path in ('/update/mode', '/update/upload'):
             if not dev.locked or self.headers.get('X-IotaWatt-Update') != '1':
-                return self.reply(403, 'Set an admin password before using local updates.')
+                return self.refuse(428 if dev.locked else 423, 'Set an admin password before using local updates.')
             if path == '/update/upload':
                 kind = re.search(rb'\r\n\r\nMOCK (installed|installed, reply lost|refused, reply lost)\r\n', payload)
                 if kind:
@@ -502,7 +506,7 @@ class Handler(BaseHTTPRequestHandler):
             headers['X-configSHA256'] = digest(payload)
         elif path == '/edit' or removing:
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
-                return self.reply(403)
+                return self.refuse(423)
             if removing or self.command == 'DELETE':
                 gone = [k for k in (*dev.files, *dev.dirs) if (k + '/').lower().startswith(target.lower() + '/')]
                 for key in gone:
@@ -604,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
         writing = self.command != 'GET' or (command and not diagnostic)
         preflighted = path == '/edit' and self.command in ('PUT', 'DELETE')
         if writing and not preflighted and self.headers.get('X-IotaWatt-Request') != '1':
-            return self.reply(403)
+            return self.refuse(428)
         if args.device:
             return self.proxy(path, writing or command)
         admin = dev.admin(self)

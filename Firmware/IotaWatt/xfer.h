@@ -135,10 +135,10 @@ static int admit(const String& method, const String& url, const webHeaders& h, u
   if(!h.complete || h.length > 1024 || h.ambiguous || h.chunked ||
      url.length() > 64 || url.length() != strlen(url.c_str()) || !url.startsWith(F("/xfer/")) ||
      !(method == F("PUT") || method == F("GET") || method == F("POST"))) return 400;
-  if(!adminH1) return 403; // unlike Files, never allow passwordless transfers
+  if(!adminH1) return 423; // unlike Files, never allow passwordless transfers
   authDecide(method.c_str(),url,h.authorization,peer);
   if(!auth(authAdmin)) return 401;
-  if(!h.confirmed) return 403;
+  if(!h.confirmed) return 428;
   return webGuardCheck(webGuard,webHeavy,ESP.getFreeHeap(),millis(),peer,true,
                        ESP.getMaxFreeBlockSize()) == webGuardOK ? 0 : 503;
 }
