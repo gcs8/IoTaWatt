@@ -26,6 +26,7 @@ cd Firmware
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+- `test_http_input.py` verifies that `http_input.py` stops the build on any change to the four core files it patches or relies on (needs the ESP8266 SDK).
 - `test_lock_check.py` verifies `lock_check.py` on a temporary project (matching locks, moved symlinked package directories, missing vendored files, cross-environment update refusal).
 - `test_release_key.py` verifies default embedded release key selection (`Firmware/keys/release-public.pem`, SHA-256 DER `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`), `IOTA_RELEASE_KEY_FILE` overrides, and invalid RSA key rejection.
 
@@ -50,6 +51,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions checked against ArduinoJson 5.13.4 reference outputs. |
 | `test_ntp` | NTP packets, PCF8523 holdover and restart across the 2036 NTP wrap, signed Unix boundary and RTC century rollover. |
 | `test_otaweb` | `/update/upload`, `/update/sd`, and `/update/mode`: signature checks, `dio` flash mode preflight, downgrade protection, A/B pinned keys, unsigned window and persistence, admission, restart receipts, and (under `IOTA_CORE_TEST=1`) real core 3.1.2 `UpdaterClass::end()`. Requires OpenSSL CLI for disposable keys. |
+| `test_peer_closed` | The core's `send()` and `sendContent()`, as shipped and as patched by `scripts/http_input.py`, over the core's real `ClientContext.h` and send loop on a small fake lwIP: a peer that leaves at any point gets the same bytes, and the main loop waits for at most the piece it left in. Needs `IOTA_CORE_TEST=1`. |
 | `test_pvoutput` | PVOutput uploader state machine: shutdown during outages, valid-time gate, missing midnight boundary handling, lifecycle cleanup, and bad configs. |
 | `test_query` | `/query` on a real `IotaLog`: hourly/daily/raw/auto groups, units/decimals, JSON/CSV, ISO/relative/Unix times, 503 endpoint gating, mid-stream unreadable boundaries, limit and 60-second budget, `missing=null/zero/skip`, `show=series`, validation errors, and argument fuzz. |
 | `test_recovery` | Scheduler dispatch with zero inputs, RTC boot ledger slots, crash streak and safe-mode tier transitions/backoff, LED blink termination, and supervisor deadlines. |

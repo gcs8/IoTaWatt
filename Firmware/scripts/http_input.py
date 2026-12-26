@@ -23,6 +23,13 @@ def service(text):
     # With another request waiting, the core drops a connection that has sent
     # nothing for 30 ms. Wi-Fi can be slower: allow for one lost packet.
     text = replace(text, "timeSinceChange > HTTP_MAX_DATA_AVAILABLE_WAIT", "timeSinceChange > 500")
+    # Once the peer has closed, write() sends nothing more, but the core still
+    # tries for a second per piece and holds the main loop. A peer that closed
+    # only its sending side looks the same and gets nothing either way.
+    text = replace(text, "size_t sent = StreamConstPtr(header).sendAll(&_currentClient);",
+                   "size_t sent = _currentClient.status() == CLOSED ? 0 : StreamConstPtr(header).sendAll(&_currentClient);")
+    text = replace(text, "ssize_t sent = content->sendSize(&_currentClient, content_length);",
+                   "ssize_t sent = _currentClient.status() == CLOSED ? 0 : content->sendSize(&_currentClient, content_length);")
     # A peer can vanish halfway through its head. Return the buffer then too.
     text = replace(text, "    _currentClient = ClientType();\n", "    _currentClient = ClientType();\n    HttpInput::head.reset();\n")
     return replace(text, """if (_currentClient.available()) {
@@ -132,6 +139,14 @@ def parse(text):
 """ + text[end:]
 
 
+def function(text, name):
+    """One function of a template or class, from the line before its name to the closing brace."""
+    if text.count(name) != 1:
+        raise RuntimeError("unrecognized core: " + name)
+    i = text.index(name)
+    return text[text.rindex("\n", 0, text.rindex("\n", 0, i)) + 1:text.index("\n}\n", i) + 3]
+
+
 def generate(env):
     native = env.get("PIOPLATFORM") == "native"
     if native and os.environ.get("IOTA_CORE_TEST") != "1":
@@ -143,7 +158,7 @@ def generate(env):
     out = Path(env.subst("$BUILD_DIR")) / "http"
     out.mkdir(parents=True, exist_ok=True)
 
-    def pinned(name, digest):
+    def pinned(name, digest, src=src):
         data = (src / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise RuntimeError("HTTP patch requires core 3.1.2 " + name)
@@ -155,12 +170,24 @@ def generate(env):
             dest.write_text(text)
 
     header = pinned("ESP8266WebServer.h", "167b098fa4f964fc92ae9b89d531a69e3984561d4ca0729ab857f8f36d52dd67")
-    impl = service(pinned("ESP8266WebServer-impl.h", "19934c7352eea30acb6d30ab6314d1b794fa5311d88fd3cdc7edaa6cdb7bb150"))
+    stock = pinned("ESP8266WebServer-impl.h", "19934c7352eea30acb6d30ab6314d1b794fa5311d88fd3cdc7edaa6cdb7bb150")
+    impl = service(stock)
+    # Not patched. service() relies on write() sending nothing once status() is CLOSED.
+    context = pinned("ClientContext.h", "35eff27c222b681fa75f7084caef5dfb3fa9cd89be887e1bffa40931e45c8af5",
+                     sdk / "libraries/ESP8266WiFi/src/include")
     parser = parse(pinned("Parsing-impl.h", "f8fe756b04222f20c49813ea63f0c8a90a99034255324de84349e32755afe818"))
     if native:
         i = impl.index("::handleClient()")
         emit("core_handle.inc", impl[impl.rindex("template", 0, i):impl.index("template", i)])
         emit("core_parse.inc", parser[parser.index("#ifndef WEBSERVER_MAX_POST_ARGS"):])
+        # test_peer_closed runs both versions of these over the core's own write path.
+        sends = ("::send(int code, const char* content_type, Stream* stream", "::sendContent(Stream* content")
+        for name, text in (("core_send_stock.inc", stock), ("core_send.inc", impl)):
+            emit(name, "\n".join(function(text, f) for f in sends))
+        emit("core_context.inc", "\n".join(l for l in context.splitlines() if not l.startswith("#include")))
+        emit("core_stream.inc", function(pinned(
+            "StreamSend.cpp", "fae1fdcfffbff6deb32741ebce574c579c0518b94afdd89082368ae5a776aba6",
+            sdk / "cores/esp8266"), "Stream::SendGenericPeekBuffer("))
     else:
         emit("IotaWebCore.h", header)
         emit("ESP8266WebServer-impl.h", impl)
