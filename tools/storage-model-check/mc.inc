@@ -297,7 +297,10 @@ static void inspect(uint32_t s, const uint8_t* src, int disk){
       if(w < 0 && l) w = int64_t(l->lastSerial())+1+Peek::gap(*l);
       const bool lap = c && int64_t(was.serial) + c <= w + 512/size - 1 && int64_t(was.serial) + c > w - 64;
       const bool lapOld = c && int64_t(was.serial) + c <= w;
-      return lap || lapOld;
+      // Given-up sectors are cleared before the first new row: the oldest rows among them up to 64 rows early.
+      const bool zeros = std::all_of(src,src+512,[](uint8_t b){ return !b; });
+      const bool early = zeros && faulty && c && int64_t(was.serial) + c <= w + 64;
+      return lap || lapOld || early;
     };
     if(may(id)) continue;
     { RawFat fat{rd->fat.image}; for(int k=0;k<3 && owner<0;++k){ if(!k && !disk && sh->hugeAt && s - sh->hugeAt < sh->hugeSec){ owner = 0; break; } auto v = fat.sectors(k); if(std::binary_search(v.begin(),v.end(),s) || std::find(v.begin(),v.end(),s) != v.end()) owner = k; } }
@@ -541,7 +544,20 @@ static void drawBase(uint32_t seed){
     auto reset = [&](uint32_t at){ Ev e{}; e.t = at; if(oneIn(2)){ e.kind = Reset; e.dur = 5000; } else { e.kind = Cut; e.a = 0; e.n = oneIn(2); e.dur = 1000 + rnd(20000); } put(e); };
     static const uint32_t later[] = {2,10,40,120,280,400,900,2400,3500,4200};
     const int log = oneIn(2) ? 0 : 1 + rnd(2); const bool drop = oneIn(2);
-    if(!strcmp(fam,"hidden")){            // the newest rows can't be read at boot, and come back
+    if(!strcmp(fam,"giveup")){             // rows are given up, a few new ones follow, then: restart or remount, a gap in the new ones, a dead tail, lost replies
+      static const uint8_t ns[] = {2,3,4,6,8,16,24,31}; const int n = ns[rnd(8)], lg = oneIn(3) ? 1 : 0; cfg.persist = oneIn(3);
+      const uint32_t t1 = 700000 + rnd(lg ? 400000 : 160000);
+      bad(0,lg,Newest,0 - int(rnd(n)),n,oneIn(4) ? Lands : Heals,oneIn(4) ? 0 : t1 + rnd(120000));
+      if(oneIn(3)) { Ev e{}; e.kind = oneIn(2) ? Reset : Pull; e.t = 60000 + rnd(600000); e.dur = 5000; put(e); }      // in the middle of the 11 minutes
+      if(oneIn(2)) { Ev e{}; e.kind = oneIn(3) ? WriteOnce : LostAck; e.t = t1 + rnd(60000); e.a = rnd(4); e.n = 1; e.where = oneIn(2); put(e); }
+      const uint32_t t2 = t1 + rnd(150000), d = oneIn(4) ? 0 : 5000 + rnd(oneIn(2) ? 60000 : 580000);
+      bad(t2,lg,Newest,-int(rnd(5)),1 + rnd(4),rnd(4),d);
+      if(oneIn(2)) bad(t2 + 10,lg,Ahead,1 + rnd(8),1 + rnd(20),rnd(4),oneIn(2) ? 0 : d + rnd(300000));
+      { Ev e{}; e.t = t2 + 20; e.kind = oneIn(3) ? Pull : oneIn(2) ? Cut : Reset; e.dur = 2000 + rnd(8000); e.n = oneIn(2); put(e); }
+      if(oneIn(3)) reset(t2 + 30000 + rnd(900000));
+      if(oneIn(4)) bad(t2 + 700000 + rnd(200000),lg,Newest,-int(rnd(3)),1 + rnd(3),rnd(4),rnd(400000)), reset(t2 + 1000000 + rnd(100000));
+      std::stable_sort(sh->ev,sh->ev + sh->nEv,[](const Ev& x, const Ev& y){ return x.t < y.t; });
+    } else if(!strcmp(fam,"hidden")){            // the newest rows can't be read at boot, and come back
       const uint32_t d = back[rnd(16)]*1000; static const uint8_t ns[] = {1,1,1,2,2,3,4,16,31,40};
       // exactly one or both rows of the last sector
       if(oneIn(2)){ if(cfg.cur == 1){ cfg.curRows ^= 1; if((cfg.curRows + cfg.turn) % 2) ++cfg.turn; } if(!oneIn(4)){ cfg.hisRows ^= !cfg.hisCap; if((cfg.hisRows + cfg.hisPad) % 2) ++cfg.hisPad; } }
