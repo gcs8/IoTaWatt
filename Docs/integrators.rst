@@ -64,13 +64,12 @@ uploads that use it. It doesn't save while something still uses a removed
 integrator, because the meter would count it as 0. A changed calculation keeps
 the log: the old totals stay, and the new calculation counts from then on.
 
-Known fault: energy for PVOutput and ``/feed``
-----------------------------------------------
+Energy for PVOutput and ``/feed``
+----------------------------------
 
-PVOutput's ``generation`` and ``consumption``, and ``/feed`` with type ``E``, get a
-wrong energy total from the ``.pos`` and ``.neg`` parts of an integrator. They get
-the net total instead of the sum of that direction. ``.net``, power, ``/query``,
-InfluxDB and Emoncms are not affected.
+PVOutput and ``/feed`` (type ``E``) use separate totals for ``.pos`` and ``.neg``.
+They apply ``abs``, ``min`` and ``max`` to running totals. For net or combined
+values, daily energy can be wrong. ``abs`` of a single import or export is fine.
 
 Recovering an integration log
 -----------------------------
@@ -208,8 +207,9 @@ delete the grid output and add an integrator named grid with that same Script.
 You will see the integration "grid" listed under the Data Logs tab in the Status Display.
 Wait about 10-15 minutes for the integration to process the last 24 hours of data.
 When the end time is the same as the current log, the integration is "synchronized"
-and you can use it to add import and export outputs.
-You can reference or query the import and export outputs to get accurate Wh. 
+and you can add import and export outputs. Choose **Watts** for both so that
+``/feed/list.json`` lists power and energy for each. Use ``grid.pos`` for
+import and the absolute value of ``grid.neg`` for positive export readings.
 
 Home Assistant Energy
 ---------------------

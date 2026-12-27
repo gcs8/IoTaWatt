@@ -187,6 +187,7 @@ class Device:
         self.firmware = Firmware(args.fault)
         if args.fault == 'files':
             self.files.update(FILES)
+            self.files.update({f'/many/{i}.txt': b'x' for i in range(101)})
             self.files['/tables.txt'] = (ROOT / 'SD/tables.txt').read_bytes()
         if args.fault == 'corrupt-theme':
             self.files.update({
@@ -616,6 +617,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*create(target, dev.files, dev.dirs))
             if removing or self.command == 'DELETE':
                 gone = [k for k in (*dev.files, *dev.dirs) if (k + '/').lower().startswith(target.lower() + '/')]
+                # smallEnough counts entries below the target, but the target is level one.
+                if len(gone) > 101 or any(k in dev.dirs and k.count('/') - target.count('/') >= 6 for k in gone):
+                    return self.reply(409, 'Nothing deleted: over 100 files and folders in it, over 6 levels, or unreadable. '
+                                           'Delete parts of it first, or use a card reader.\r\n')
                 for key in gone:
                     dev.files.pop(key, None)
                     dev.dirs.discard(key)

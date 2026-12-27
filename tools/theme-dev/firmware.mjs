@@ -465,6 +465,13 @@ async function files(browser, preview, folder, boardPage) {
     await row('tables.txt').getByText(/KB$/).waitFor();
     assert.ok(asked.length > 2 && times.every((t, i) => !i || t - times[i - 1] >= 240), 'no pause for the meter between the sizes');
     for (const name of ['iotawatt', 'themes', 'esp_spiffs']) { await row(name).getByText('Locked').waitFor(); assert.equal(await row(name).getByRole('button', {name: /^Delete/}).count(), 0); }
+    // The meter checks the whole folder before it deletes anything.
+    await button(page, 'Delete many').click();
+    await yes(page, 'Delete');
+    await says(page, /^Nothing deleted: over 100 files.*use a card reader\.$/);
+    await enter('many');
+    assert.equal(await page.locator('.to-files li').count(), 101);
+    await button(page, 'SD card').click();
     await enter('iotawatt');
     await row('iotalog.log').getByText('4.9 KB').waitFor();
     assert.ok(!asked.includes('/iotawatt/auth.a'), 'a file nobody may read');
@@ -638,7 +645,7 @@ async function files(browser, preview, folder, boardPage) {
     await page.route('**/api/v1/remove*', route => route.fulfill({status: 409, body: 'Unsafe SD delete'}), {times: 1});
     await row('raw.bin').getByRole('button', {name: 'Delete raw.bin'}).click();
     await yes(page, 'Delete');
-    await says(page, 'Not deleted. The meter found that this file shares space');
+    await says(page, /^Not deleted\. Unsafe SD delete\.$/);
     await row('raw.bin').waitFor();
   }), null, 'files');
   console.log('C7 files: sizes, locked files, line ends kept, conflicts, lost answers, the end of a large file');

@@ -169,11 +169,17 @@ test('no trace of one that was added and removed, and other forms are left alone
   assert.deepEqual([said(odd), changed(odd), told(odd)], [[], [], '']);
 });
 
-test('PVOutput: only the split energy is wrong', () => {
-  const at = (name, script) => model.mixed('pvoutput', {name, script});
-  assert.deepEqual([at('consumption', '!+Net'), at('generation', '#0-!-Net'), at('consumption', '!Net'), at('consumption', '@1'), at('extended_1(v7)', '!+Net'), model.mixed('influxdb', {name: 'consumption', script: '!+Net'})], [true, true, false, false, false, false]);
+test('PVOutput: separate directions are safe, but daily totals can mix terms', () => {
   const doc = open(start());
-  assert.equal(told(doc), '', 'an old one is shown on the page, not in every review');
-  doc.tree.pvoutput.outputs[0].script = '!-Net';
-  assert.match(told(doc), /PVOutput: .*wrong energy/);
+  const warnings = (script, fw = '26_12_00') => {
+    doc.tree.pvoutput.outputs[0].script = script;
+    return model.integratorWarnings(doc, support({fw})).map(w => w.text).join(' ');
+  };
+  assert.equal(warnings('!-Net'), '');
+  assert.equal(warnings('!-Net|'), '');
+  assert.equal(warnings('#0-!-Net'), '');
+  assert.match(warnings('!-Net', '02_08_03'), /wrong energy/);
+  for (const script of ['!Net|', '(!Net+!Netto)>#0', '@1<@2']) assert.match(warnings(script), /daily energy/);
+  doc.tree.pvoutput.outputs[0].name = 'extended_1(v7)';
+  assert.equal(warnings('!Net|'), '');
 });

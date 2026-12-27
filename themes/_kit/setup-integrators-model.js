@@ -40,10 +40,14 @@ function scripts(tree) {
 }
 export const references = (tree, name) => scripts(tree).filter(x => names(x.node.script).includes(name));
 
-// PVOutput gets its energy from a path that mixes up the two directions (#142).
-// Net is right, and so are power, voltage and the extended values.
-export const mixed = (kind, node) => kind === 'pvoutput' && ['generation', 'consumption'].includes(node.name) && typeof node.script === 'string' && /![+-]/.test(node.script);
-export const mixedText = 'This firmware sends PVOutput a wrong energy total when generation or consumption uses the positive or negative part of an integrator. The power it sends is right.';
+// PVOutput subtracts the running total at midnight. abs of one direction is safe.
+export function energyWarning(kind, node, can) {
+  if (kind !== 'pvoutput' || !['generation', 'consumption'].includes(node.name) || typeof node.script !== 'string') return '';
+  const script = node.script;
+  if (can?.legacyEnergy && /![+-]/.test(script)) return 'This firmware sends PVOutput a wrong energy total for the positive or negative part of an integrator.';
+  if (!/[|<>]/.test(script) || /^![+-]\w+\|$/.test(script.replace(/[()]/g, ''))) return '';
+  return 'PVOutput applies abs, min and max to running totals. For net or combined values, daily energy can be wrong.';
+}
 
 // ---- Changes ----
 
@@ -128,7 +132,7 @@ export function integratorChanges(doc) {
 
 export const loss = name => `The log of “${name}” is deleted from the card with all its totals. This can’t be undone.`;
 export const again = 'The meter reads only about the last 24 hours again, which takes about 10 minutes. Outputs that use it have no older values any more.';
-export function integratorWarnings(doc) {
+export function integratorWarnings(doc, can) {
   const {tree, base} = doc, found = [];
   if (!editable(tree)) return found;
   const now = listOf(tree);
@@ -140,7 +144,11 @@ export function integratorWarnings(doc) {
   });
   memory(doc).forEach((node, i) => { if (!now.includes(node)) found.push({name: base.integrators[i].name, text: loss(base.integrators[i].name)}); });
   const sent = tree.pvoutput?.outputs;
-  if (Array.isArray(sent) && !equal(sent, base.pvoutput?.outputs) && sent.some(o => mixed('pvoutput', o))) found.push({name: 'PVOutput', text: mixedText});
+  if (Array.isArray(sent) && !equal(sent, base.pvoutput?.outputs)) {
+    for (const text of new Set(sent.map(o => energyWarning('pvoutput', o, can)))) {
+      if (text) found.push({name: 'PVOutput', text});
+    }
+  }
   return found;
 }
 

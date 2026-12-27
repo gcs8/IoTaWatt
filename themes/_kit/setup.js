@@ -125,7 +125,7 @@ export function setup(root, ctx) {
     const all = s.changes, names = entities(s.doc), groups = Map.groupBy ? Map.groupBy(all, c => c.title) : all.reduce((m, c) => m.set(c.title, [...m.get(c.title) ?? [], c]), new Map());
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
-    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc), summing = integratorWarnings(s.doc);
+    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc), summing = integratorWarnings(s.doc, s.can);
     const slips = calibrationWarnings(s), shift = effects(s);
     const go = button('Save to the meter', send, {class: 'su-primary'});
     spoken.textContent = '';

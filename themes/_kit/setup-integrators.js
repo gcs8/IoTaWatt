@@ -4,7 +4,7 @@ import {exclusive, get} from './api.js';
 import {blocked} from './tools-install.js';
 import {send} from '../../recovery/steadfast-api.v1.js';
 import {watch, judge, names} from './integrators.js';
-import {editable, memory, stored, references, mixed, mixedText, add, remove, nameTrouble, rename, undo, loss, again, oneWay} from './setup-integrators-model.js';
+import {editable, memory, stored, references, energyWarning, add, remove, nameTrouble, rename, undo, loss, again, oneWay} from './setup-integrators-model.js';
 import {calculator, valueOf, show} from './setup-outputs.js';
 import * as script from './script.js';
 import {duration} from './format.js';
@@ -29,10 +29,13 @@ const listed = row => row.behind > 90 && row.state !== 'Up to date' ? `${row.sta
 export const integratorStates = s => states(s).list();
 export const integratorRows = rows => (rows ?? []).map(row => el('li', {}, el('b', {}, row.name), el('span'), el('output', {'data-level': row.level}, listed(row))));
 
-// The energy PVOutput gets from an integrator is wrong, see mixed().
-export function energyNote(kind, node) {
-  const line = note(mixedText, 'warn');
-  line.sync = () => { line.hidden = !mixed(kind, node); };
+export function energyNote(kind, node, can) {
+  const line = note('', 'warn');
+  line.sync = () => {
+    line.textContent = energyWarning(kind, node, can);
+    line.hidden = !line.textContent;
+  };
+  line.sync();
   return line;
 }
 
@@ -78,7 +81,7 @@ export function integratorsView(s, chosen) {
   const edit = change => { change(); s.touch(); };
   const build = () => { editor(); view.sync(); };
   const users = name => el('ul', {class: 'su-users'}, ...references(tree, name).map(({page, at: i, sub, what, name: user, node}) =>
-    el('li', {}, link(`${what} · ${user === '' ? 'no name' : user}`, ['#/setup', page, i, sub].filter(x => x !== undefined).join('/')), mixed(i, node) && note(mixedText, 'warn'))));
+    el('li', {}, link(`${what} · ${user === '' ? 'no name' : user}`, ['#/setup', page, i, sub].filter(x => x !== undefined).join('/')), energyNote(i, node, s.can))));
 
   function naming(old) {
     if (!old) {
@@ -189,7 +192,7 @@ export function integratorsView(s, chosen) {
     swap(side, el('div', {class: 'su-panel su-editor'}, el('a', {class: 'su-back', href: home}, '← All integrators'),
       el('div', {class: 'su-head'}, el('div', {}, el('small', {}, 'Integrator'), heading), state), stuck, el('div', {class: 'su-group'}, name), box,
       el('div', {class: 'su-group'}, now, single),
-      group('Used by', used ? users(o.name) : el('p', {class: 'su-help'}, 'Nothing yet. After you save it, make an output with its positive part and one with its negative part, in Wh.')),
+      group('Used by', used ? users(o.name) : el('p', {class: 'su-help'}, 'Nothing yet. Make two outputs in Watts, one for the positive part and one for the negative part.')),
       el('div', {class: 'su-actions su-end'}, undoing, button('Remove', () => {
         const by = references(tree, o.name).map(x => `– ${x.what} · ${x.name}`);
         if (!confirm(`Remove “${o.name}”?${old ? ` ${loss(old.name)}` : ''}${by.length ? `\n\nThese use it. Change or remove them too, or you can’t save:\n${by.join('\n')}` : ''}`)) return;
