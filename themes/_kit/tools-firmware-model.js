@@ -116,6 +116,8 @@ export function refusal({status, text = ''}) {
 // so before it restarted.
 //   waiting   it has not restarted
 //   blind     nothing shows a restart, but without a mark that proves nothing
+//   unnamed   it restarted and runs something that doesn't report its build
+//   short     it runs, but says neither its build nor whether it has restarted
 //   proved    it restarted and runs what was sent, and did not before
 //   same      it restarted and runs what was sent, but it ran that before too
 //   kept      it restarted, but runs its old firmware
@@ -124,6 +126,9 @@ export function refusal({status, text = ''}) {
 //   unclear   it restarted and runs the same as before, and nobody knows what was sent
 export function verdict({before, was, mark, wanted, installed}, seen) {
   const marks = Boolean(mark && seen.mark);
+  // The old firmware named its build. Short of memory it leaves out the rest, too.
+  if (!seen.build) return typeof seen.up === 'number' || marks && mark !== seen.mark ? 'unnamed' : 'short';
+  if (typeof seen.up !== 'number') return 'short';
   if (seen.build === before && !(seen.up < was) && !(marks && mark !== seen.mark)) return marks ? 'waiting' : 'blind';
   if (!wanted) return seen.build === before ? 'unclear' : 'changed';
   if (seen.build === wanted) return wanted !== before || installed ? 'proved' : 'same';

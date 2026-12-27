@@ -142,6 +142,16 @@ export async function integrators(browser, preview, folder) {
     assert.deepEqual(commands, []);
     await page.unrouteAll({behavior: 'wait'});
 
+    // Another tab starts a firmware update while the question is open.
+    await go('#/');
+    await go(list + '/1');
+    await button('Restart this integrator').waitFor();
+    await page.evaluate(() => { const real = window.confirm; window.confirm = () => { window.confirm = real; localStorage.setItem('sf.install', Date.now()); return true; }; });
+    await button('Restart this integrator').click();
+    await page.waitForTimeout(500);
+    assert.deepEqual(commands, []);
+    await page.evaluate(() => localStorage.removeItem('sf.install'));
+
     // The stuck one. While the command is on its way, no second one can start,
     // also not after the page was left or drawn again.
     await go('#/');

@@ -140,6 +140,17 @@ async function firmware(browser, preview, folder, boardPage) {
     page.once('dialog', d => d.accept());
     await button(page, 'Discard').click();
     await review.waitFor({state: 'hidden'});
+    // Opened only now, it waits and leaves the meter alone. Then it reads.
+    const read = [];
+    page.on('request', r => { if (r.url().endsWith('/tables.txt')) read.push(r.url()); });
+    await page.evaluate(() => localStorage.setItem('sf.install', Date.now()));
+    await page.reload();
+    await page.getByText('Another tab installs firmware, or waits').waitFor();
+    await page.waitForTimeout(700);
+    assert.deepEqual(read, []);
+    await set(null);
+    await title.waitFor();
+    assert.equal(read.length, 1);
     await page.evaluate(() => { location.hash = '#/tools/files'; });
     await page.locator('.to-files').waitFor();
     await set(0);
@@ -223,6 +234,52 @@ async function firmware(browser, preview, folder, boardPage) {
     assert.equal(sent.length, 1);
     await go('restart');
     await button(page, 'Restart…').waitFor();
+  });
+
+  // An answer that never says how it ended must not lock Setup and Tools for good.
+  await meter(async (page, sent, origin) => {
+    const open = {name: 'fw.bin', before: 'mock', was: 1583, mark: '2a', wanted: 'other001', installed: true};
+    let stats;
+    await page.route(origin + '/status?stats', route => stats ? route.fulfill({json: {stats}}) : route.abort('connectionrefused'));
+    const again = async () => {
+      await page.evaluate(open => { location.hash = '#/tools/update'; localStorage.setItem('sf.install.open', JSON.stringify(open)); }, open);
+      await page.clock.resume();
+      await page.reload();
+      await says(page, 'It is not known how the last update ended.');
+    };
+    const look = async text => {
+      await button(page, 'Look again').click();
+      for (let i = 0; i < 90 && !await page.locator('.to-status', {hasText: text}).count(); i++) { await page.clock.fastForward(4000); await new Promise(done => setTimeout(done, 60)); }
+      await says(page, text);
+    };
+    const free = async () => {
+      assert.equal(await page.evaluate(() => localStorage.getItem('sf.install.open')), null);
+      await page.evaluate(() => { location.hash = '#/tools/restart'; });
+      await button(page, 'Restart…').waitFor();
+    };
+    await page.clock.install();
+    stats = {runseconds: 5000, version: '02_08_02'};
+    await again();
+    await look('Its firmware does not report its build, only the version 02_08_02');
+    await free();
+    stats = {pressure_degraded: 1};
+    await again();
+    await look('it is short of memory and does not say which build');
+    await free();
+    // Nothing answers at all, but the reader sees that it works.
+    stats = undefined;
+    await again();
+    await look('The meter has not answered for three minutes');
+    const end = button(page, 'The meter runs again, end this…');
+    await end.click();
+    assert.match(await page.locator('dialog').innerText(), /not known whether fw\.bin was installed, or which firmware runs now/);
+    await yes(page, 'Cancel');
+    assert.ok(await button(page, 'Install…').isDisabled());
+    await end.click();
+    await yes(page, 'End it');
+    await page.locator('.to-install').waitFor({state: 'hidden'});
+    await free();
+    assert.deepEqual(sent, []);
   });
 
   // From the card, by its path and from the Files page.
@@ -424,6 +481,7 @@ async function files(browser, preview, folder, boardPage) {
     await says(page, 'Saved. The meter returned exactly what was sent.');
     const stored = path => page.evaluate(async path => { for (;;) { const reply = await fetch(path + '?download=true'); if (reply.status !== 429) return reply.ok ? reply.text() : null; await new Promise(done => setTimeout(done, 40)); } }, path);
     assert.equal(await stored('/notes.txt'), 'first line\r\nchanged\r\n');
+    await row('notes.txt').getByText('21 B', {exact: true}).waitFor();
     // Someone else changed it since. Ask, and keep both versions until then.
     await area.fill('mine\n');
     assert.equal(await other('/notes.txt', 'theirs'), 200);
@@ -434,6 +492,8 @@ async function files(browser, preview, folder, boardPage) {
     await page.waitForTimeout(600);
     assert.equal(await page.locator('dialog').count(), 0, 'the second click asks again after a no');
     assert.equal(await stored('/notes.txt'), 'theirs');
+    await button(page, 'Read again').click();
+    await row('notes.txt').getByText('6 B', {exact: true}).waitFor();
     // A visit to another page does not lose it.
     await page.evaluate(() => { location.hash = '#/tools/restart'; });
     await button(page, 'Restart…').waitFor();

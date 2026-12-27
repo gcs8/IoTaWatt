@@ -112,7 +112,7 @@ export function integratorsView(s, chosen) {
   function restart(old) {
     const box = el('section', {class: 'su-group', hidden: true}), said = el('p', {class: 'su-note', role: 'status', hidden: true});
     const go = button('Restart this integrator', async () => {
-      if (blocked() || restarts.get(old.name)?.busy || !confirm(`Restart “${old.name}”?\n\nIts totals start again. The old log is kept as a copy on the card, but no page reads that copy. ${again}`)) return;
+      if (blocked() || restarts.get(old.name)?.busy || !confirm(`Restart “${old.name}”?\n\nIts totals start again. The old log is kept as a copy on the card, but no page reads that copy. ${again}`) || blocked()) return; // another tab can have started one meanwhile
       const tell = (line, level, busy = false) => restarts.set(old.name, {line, level, busy, at: Date.now()});
       tell('Asking the meter…', 'info', true);
       box.sync();

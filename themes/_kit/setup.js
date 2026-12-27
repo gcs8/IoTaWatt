@@ -243,8 +243,14 @@ export function setup(root, ctx) {
     }
   }
   const problem = (title, lines, ...actions) => stage.replaceChildren(el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), ...lines.map(l => el('p', {}, l)), el('div', {class: 'su-actions'}, ...actions)));
+  function waits() {
+    shown = undefined;
+    route();
+    window.sf?.ready?.();
+  }
   async function reload() {
     if (busy()) return; // the running save still needs its document
+    if (blocked()) return waits(); // it reads when that is over
     forget();
     s.doc = view = shown = undefined;
     Object.assign(s, {changes: [], problems: [], settling: undefined});
@@ -260,6 +266,7 @@ export function setup(root, ctx) {
       if (doc) await board(doc);
     } catch (error) {
       if (closed) return;
+      if (blocked()) return waits();
       const again = button('Try again', reload), recovery = link('Open Recovery', '/recovery');
       if (error.kind === 'damaged') problem('This configuration can’t be edited here', [`${error.message}.`, 'Nothing was changed. Repair it in Recovery.'], recovery, again);
       else if (error.kind === 'auth' || error.kind === 'forbidden') problem('Admin login needed', ['The meter did not accept the login.'], loginButton());

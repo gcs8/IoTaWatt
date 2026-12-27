@@ -18,6 +18,9 @@ export const pending = () => job?.phase === 'unknown';
 export const blocked = () => installing() || elsewhere() || pending();
 export const watch = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const dismiss = () => { if (!installing()) tell(undefined); };
+// The reader says that the meter works again, although nothing here can tell how
+// the install ended. Without this a meter that never says so locks everything.
+export const settle = () => { if (pending() && !elsewhere()) { end('unclear', ''); dismiss(); } };
 function tell(next) {
   job = next && {...job, ...next};
   notice();
@@ -86,7 +89,7 @@ async function look(timeout) {
   try { mark = bootOf((await head(new URL('theme.json', document.baseURI))).headers); }
   catch (error) { if (error.kind === 'offline') throw error; }
   const {stats} = JSON.parse((await ask('/status?stats', {timeout})).text);
-  return {build: stats.build, up: stats.runseconds, mark};
+  return {build: stats.build, up: stats.runseconds, version: stats.version, mark};
 }
 // Something else can hold the queue. Don't wait for it longer than for the meter,
 // and don't line up behind it more than once.
@@ -153,8 +156,13 @@ async function follow() {
       if (!['auth', 'forbidden'].includes(error.kind)) continue;
       return end('unknown', 'The meter answers, but wants the admin login before it says what it runs. Log in, then look again.');
     }
-    if (typeof seen.up !== 'number' || !seen.build) continue; // short of memory
     const found = verdict(job, seen);
+    if (found === 'unnamed') return end('unclear', `The meter restarted. Its firmware does not report its build${seen.version ? `, only the version ${seen.version}` : ''}. This page can’t tell whether that is what was sent.`);
+    if (found === 'short') {
+      // It answers, so it copies no image now. Then a restart is what it needs.
+      if (++same < 6) continue;
+      return end('unclear', 'It is not known whether the firmware was installed. The meter runs, but it is short of memory and does not say which build. Restart it under Tools. After that this page shows what runs.');
+    }
     if (found === 'waiting' || found === 'blind') {
       // It answers one request at a time, so it isn't busy with an image now.
       if (++same < (installed ? 6 : 3)) continue;

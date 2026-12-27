@@ -43,11 +43,11 @@ export function filesView(s) {
   // ---- The folder ----
 
   // What was changed gets its size again, the rest keeps the one it has. quiet: a
-  // look at the names alone.
-  async function open(path, focus, {changed, quiet} = {}) {
+  // look at the names alone. fresh: nothing is taken for known.
+  async function open(path, focus, {changed, quiet, fresh} = {}) {
     const all = JSON.parse((await ask('/list?dir=' + encodeURIComponent(path), {signal})).text);
     if (signal.aborted) throw failure('cancelled');
-    const known = new Map(path === dir ? found.filter(f => f.name.toLowerCase() !== changed).map(f => [f.name, f.size]) : []);
+    const known = new Map(path === dir && !fresh ? found.filter(f => f.name.toLowerCase() !== changed).map(f => [f.name, f.size]) : []);
     dir = path;
     visit.abort();
     visit = new AbortController();
@@ -58,7 +58,7 @@ export function filesView(s) {
     news.say();
     if (!quiet) sizes(visit.signal);
   }
-  const enter = path => soon(() => act('Reading the folder…', () => open(path, true)));
+  const enter = (path, options) => soon(() => act('Reading the folder…', () => open(path, true, options)));
   function draw() {
     const parts = dir.split('/').filter(Boolean), step = (name, path, last) => last ? el('b', {tabIndex: -1, 'aria-current': 'location'}, name) : button(name, () => enter(path));
     heading.replaceChildren(step('SD card', '/', !parts.length), ...parts.flatMap((name, i) => ['/', step(name, '/' + parts.slice(0, i + 1).join('/'), i === parts.length - 1)]));
@@ -259,7 +259,7 @@ export function filesView(s) {
       Object.assign(mine, {path: path.toLowerCase(), bytes: data, was: sent, mixed: false});
       sync();
       said.say(`Saved. The meter returned exactly what was sent.${isTables(path) ? ' The meter uses it after the next save in Setup or a restart.' : ''}`, 'ok');
-      if (dir === parent(mine.path)) await again();
+      if (dir === parent(mine.path)) await again(false, {changed: mine.path.slice(mine.path.lastIndexOf('/') + 1)});
       return;
     }
     if (problem?.status) return said.say(`Not saved. ${explain(problem)} Your text is still here.`, 'warn');
@@ -268,7 +268,7 @@ export function filesView(s) {
   }
 
   const adding = [button('Upload…', () => chooser.click()), button('New text file…', () => name('text')), button('New folder…', () => name('folder'))], why = el('span', {class: 'su-help'});
-  root.append(el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Files'), el('span', {}, 'On the SD card of the meter'), button('Read again', () => enter(dir)), ...adding, chooser), heading, form, el('div', {class: 'to-find'}, news, why), rows, more), stage);
+  root.append(el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Files'), el('span', {}, 'On the SD card of the meter'), button('Read again', () => enter(dir, {fresh: true})), ...adding, chooser), heading, form, el('div', {class: 'to-find'}, news, why), rows, more), stage);
   draw();
   edit();
   act('Reading the folder…', async () => { try { await open(dir); } catch (error) { if (dir === '/' || error.kind === 'cancelled') throw error; await open('/'); } });

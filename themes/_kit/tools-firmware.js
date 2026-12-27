@@ -3,7 +3,7 @@ import {el, button, link, field, text, toggle, group, note, swap} from './setup-
 import {question, status, single, facts} from './tools-ui.js';
 import {MAX, image, unwanted, key, policy, accepts, choices, applied} from './tools-firmware-model.js';
 import {rules, bytes, raw} from './tools-files-model.js';
-import {install, again, current, installing, elsewhere, watch, dismiss} from './tools-install.js';
+import {install, again, settle, current, installing, elsewhere, watch, dismiss} from './tools-install.js';
 
 const day = date => date.toLocaleDateString([], {dateStyle: 'medium'});
 const update = {method: 'POST', headers: {'X-IotaWatt-Update': '1'}};
@@ -34,11 +34,18 @@ export function firmwareView(s) {
       clock.textContent = '';
       if (job) news.say(on ? `${job.name}: ${steps[job.phase]}…`.replace('……', '…') : job.text, on ? 'info' : job.phase === 'done' ? 'ok' : 'warn');
       lead.replaceChildren(...!job || on ? [] : [job.phase === 'unknown' && button('Look again', () => run(again), {class: 'su-primary'}),
+        job.phase === 'unknown' && button('The meter runs again, end this…', () => run(finish)),
         job.phase === 'done' && button('Load this page again', () => location.reload(), {class: 'su-primary'}),
         job.phase !== 'done' && link('Open the messages', '#/tools/messages'), ['refused', 'unclear'].includes(job.phase) && button('Close', dismiss)].filter(Boolean));
       if (!on) load();
       sync();
     }
+  }
+
+  async function finish() {
+    if (await question(s.root, {title: 'End this update?', go: 'End it', danger: true, lines: [`It is not known whether ${current()?.name ?? 'the firmware'} was installed, or which firmware runs now. This page stops asking.`,
+      'Do this only if the meter works again: it answers and measures. If it is still copying the firmware, a restart can stop it for good. Then it needs a USB cable and a computer.',
+      'Nothing is sent to the meter now. Afterwards Setup and Tools can change and restart it again.']})) settle();
   }
 
   // ---- Install ----

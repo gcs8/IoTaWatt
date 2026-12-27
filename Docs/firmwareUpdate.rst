@@ -114,6 +114,12 @@ tabs of the same browser. While the outcome is not known, only the messages
 open. The browser remembers that across a reload. What was typed in Setup and
 not saved stays in the tab where it was typed.
 
+Some firmware doesn't report its build. Board then says that the meter restarted
+and that it can't tell more. If the meter works again but Board still doesn't
+know the outcome, for example after a repair with a USB cable, use **The meter
+runs again, end this** under Tools -> Firmware. It asks first, sends nothing and
+opens the other pages again.
+
 For scripted automation, all three endpoints require admin Digest
 authentication and the header ``X-IotaWatt-Update: 1``:
 

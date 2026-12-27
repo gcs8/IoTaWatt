@@ -88,6 +88,8 @@ test('only what the meter runs after a restart proves an install', () => {
   assert.equal(at({build: 'old', up: 15, mark: 'a'}, {was: 15}), 'waiting', 'the clock of this computer is no proof');
   assert.equal(at({build: 'old', up: 9999, mark: 'b'}, {was: 15}), 'kept', 'it restarted long ago');
   assert.equal(at({build: 'old', up: 9999}, {was: 15}), 'blind', 'nothing tells the two apart');
+  // Firmware that doesn't name its build, and a meter that is short of memory.
+  assert.deepEqual([at({up: 9999}), at({mark: 'b'}), at({mark: 'a'}), at({})], ['unnamed', 'unnamed', 'short', 'short']);
   assert.equal(at({build: 'new', up: 5000}), 'proved', 'only a restart changes the build, whatever this clock says');
   assert.equal(at({build: 'old', up: 70}, {was: 9000}), 'kept', 'the count went down, but this computer slept');
   assert.equal(at({build: 'old', up: 9060, mark: 'a'}), 'waiting');
