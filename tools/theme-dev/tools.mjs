@@ -111,15 +111,19 @@ async function wifi(browser, preview, folder, boardPage) {
     // With a wrong password the meter is gone for a minute and comes back.
     const connect = async () => { await word.press('Enter'); await button(page, 'Connect').click(); };
     // Leave after the meter accepts the change but before its answer arrives.
+    // Go on only when this has seen the form go: the next page has one too.
+    let left;
+    const gone = new Promise(done => { left = done; });
     await page.route(origin + '/wifi', async route => {
       assert.equal((await route.fetch()).status(), 202);
       assert.equal(await word.inputValue(), '');
       await page.click('nav a[href="#/"]');
       await page.locator('.to-form').waitFor({state: 'detached'});
       await route.abort('connectionreset');
+      left();
     }, {times: 1});
     await connect();
-    await page.locator('.to-form').waitFor({state: 'detached'});
+    await gone;
     await page.goto(origin + home + 'wifi');
     await advance(page, () => news.filter({hasText: 'Not connected to “Workshop”. The meter went back to “HomeNet”'}).isVisible());
     const post = seen.filter(r => r.text.startsWith('POST'));
