@@ -48,6 +48,7 @@ static struct {
   bool    stale     = false;               // B105: the right password, an old nonce or nc
   bool    publicRead = false;              // open, or lan and on our subnet
   bool    bearer = false;                  // only the metrics route may use it
+  bool    renew = false;                   // stale, and the admin's: ask even where reading is open
 } authRequest;
 
 void authRequestReset(){
@@ -56,6 +57,7 @@ void authRequestReset(){
   authRequest.stale = false;
   authRequest.publicRead = false;
   authRequest.bearer = false;
+  authRequest.renew = false;
 }
 #ifdef IOTAWATT_HOST_TEST
 static const bool authHostResetHooked = (hostRequestReset = authRequestReset, true);   // server.reset() ends a request
@@ -66,6 +68,7 @@ static PGM_P authMethodNameP(HTTPMethod method){       // as the hash has always
     case HTTP_POST:   return PSTR("POST");
     case HTTP_PUT:    return PSTR("PUT");
     case HTTP_DELETE: return PSTR("DELETE");
+    case HTTP_HEAD:   return PSTR("HEAD");
     default:          return PSTR("GET");
   }
 }
@@ -230,6 +233,7 @@ void authDecide(const char* method, const String& path, const String& authorizat
   if(! session){
     if(authDebug) Serial.printf_P(PSTR("Auth: no active auth session (stale).\n"));
     authRequest.stale = true;
+    authRequest.renew = who == authWhoAdmin;
     return;
   }
   session->lastUsed = UTCtime();
@@ -262,6 +266,7 @@ bool auth(authLevel level){
   if(level == authOpenMetrics) return true;
   if(!adminH1) return true;
   if(level == authMetrics && authRequest.bearer) return true;
+  if(level == authUser && authRequest.renew) return false;
   if(level == authUser || level == authMetrics) return authRequest.publicRead || authRequest.who != authWhoNobody;
   return authRequest.who == authWhoAdmin;
 }

@@ -351,17 +351,6 @@ bool configSimSolar(const char* JsonStr){
 } 
 //************************************** configDevice() ********************************************
 
-// The stale Digest challenge has 49 bytes left for the quoted realm.
-// Reject unsafe bytes rather than changing the name the hashes were made with.
-static bool usableRealm(JsonString name){
-  if(!name.size() || name.size() > 49) return false;
-  for(size_t i = 0; i < name.size(); ++i){
-    unsigned char c = name.c_str()[i];
-    if(c < 32 || c == 127 || c == '"' || c == '\\') return false;
-  }
-  return true;
-}
-
 // False only if there was no memory for configName.
 static bool configDevice(const char* JsonStr){
 
@@ -380,7 +369,7 @@ static bool configDevice(const char* JsonStr){
   configName.reset();
   if(authNeedsRealm()){
     JsonString name = device[F("name")].as<JsonString>();
-    if(!parseError && usableRealm(name)){
+    if(!parseError && usableRealm(name.c_str(), name.size())){
       configName.reset(new(std::nothrow) char[name.size()+1]);
       ok = bool(configName);
       if(ok) memcpy(configName.get(),name.c_str(),name.size()+1);

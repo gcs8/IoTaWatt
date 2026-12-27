@@ -321,6 +321,32 @@ static void test_lan_access_reads_only(void){
   localIP = subnetMask = 0;
 }
 
+// Reading without a login must not hide that the admin's nonce ran out: the browser would never be told
+// and the admin would be shown as a viewer. Everybody else reads as before.
+static void test_open_reading_renews_the_admin(void){
+  hex2bin(userH1 = new uint8_t[16], calcH1("user", deviceName, "reader").c_str(), 16);
+  localIP = 0x0a00a8c0; subnetMask = 0x00ffffff;
+  const String gone("0123456789abcdef0123456789abcdef");
+  for(auto mode : {ReadMode::Open, ReadMode::Lan}){
+    auto reads = [&](const char* user, const char* pwd){
+      Login l; l.user = user; l.pwd = pwd;
+      const String header = *user ? digestHeader(gone, l) : String();
+      server.reset();
+      authDecide("GET", String("/status"), header, 0x4d00a8c0);
+      return auth(authUser);
+    };
+    authOptions.mode = mode;
+    TEST_ASSERT_FALSE(reads("admin", "secret"));
+    requestAuth();
+    TEST_ASSERT_TRUE(lastChallengeStale());
+    TEST_ASSERT_TRUE(reads("admin", "wrong"));
+    TEST_ASSERT_TRUE(reads("user", "reader"));
+    TEST_ASSERT_TRUE(reads("", ""));
+    Login l; TEST_ASSERT_TRUE(login(challenge(), l));
+  }
+  localIP = subnetMask = 0;
+}
+
 // S37: no admin password: everything is open, whatever is sent; the admin password is the master switch
 // (a user password alone, from a hand-edited file, opens nothing extra and closes nothing).
 static void test_no_admin_password_is_open(void){
@@ -1040,6 +1066,7 @@ int main(int, char**){
   RUN_TEST(test_hook_decision_reused);
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_modes_with_and_without_card);
+  RUN_TEST(test_open_reading_renews_the_admin);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
   RUN_TEST(test_damage_to_either_initial_copy_locks);

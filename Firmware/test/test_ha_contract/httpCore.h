@@ -667,6 +667,81 @@ static void test_core_remove(){
   TEST_ASSERT_EQUAL(200,answer("POST /api/v1/remove?path=/a.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1, 1\r\n\r\n"));
   TEST_ASSERT_FALSE(SD.exists("/a.txt"));
 }
+// The core decodes arguments, not the address. The end of a name must be the same for the checks and the card.
+static void test_encoded_names(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  auto put = [](const char* name){ auto f = SD.create(name); f->writeAt(0,(const uint8_t*)name,strlen(name)); f->size = strlen(name); };
+  const std::string own = " HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\n\r\n";
+  put(IOTA_HISTORY_LOG_PATH); put("/a.bin");
+  for(std::string request : {"POST /api/v1/remove?path=/iotawatt/histlog.log%00x","DELETE /edit?path=/iotawatt/histlog.log%00","PUT /edit?path=/config.txt%00x","GET /list?dir=/%00x"})
+    TEST_ASSERT_EQUAL_MESSAGE(400,answer(request+own),request.c_str());
+  TEST_ASSERT_TRUE(SD.exists(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_FALSE(SD.exists("/config.txt"));
+  // In an address it names no route, and is refused as a file.
+  TEST_ASSERT_EQUAL(400,answer("POST /auth%00 HTTP/1.1\r\nHost: m\r\nOrigin: http://evil.example\r\nContent-Length: 0\r\n\r\n"));
+  TEST_ASSERT_EQUAL(400,answer("GET /a.bin%00.txt"+own));
+
+  for(auto name : {"/backup/my a.txt","/backup/a+b.txt","/backup/5%.txt","/backup/50%25.txt"}) put(name);
+  const std::vector<std::pair<std::string,std::string>> names{{"/backup/my%20a.txt","/backup/my a.txt"},{"/backup/a%2Bb.txt","/backup/a+b.txt"},{"/backup/a+b.txt","/backup/a+b.txt"},
+    {"/backup/5%25.txt","/backup/5%.txt"},{"/backup/5%.txt","/backup/5%.txt"},{"/backup/50%2525.txt","/backup/50%25.txt"},{"/%62ackup%2Fmy%20a.txt","/backup/my a.txt"}};
+  for(auto& name : names){
+    const std::string line = "GET "+name.first+" HTTP/1.1\r\nHost: m\r\n", sign = login("GET",name.first);
+    TEST_ASSERT_EQUAL_MESSAGE(200,answer(line+sign+"\r\n"),name.first.c_str());
+    TEST_ASSERT_EQUAL_STRING(name.second.c_str(),server.content.c_str());
+    // However it is written, open reading doesn't include it.
+    authOptions.mode = ReadMode::Open;
+    TEST_ASSERT_EQUAL_MESSAGE(401,answer(line+"\r\n"),name.first.c_str());
+    authOptions = {};
+    logout();
+  }
+}
+
+// Who may not read a file hears that first, however the slash is written, and the card stays untouched.
+static void test_login_before_the_card(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  SD.create("/backup/a.txt")->size = 1; SD.create("/iotawatt/iotamsgs.txt")->size = 1; SD.create("/iotawatt/auth.a")->size = 1;
+  login("GET","/"); authOptions.mode = ReadMode::Open;
+  for(std::string uri : {"/iotawatt%2Fauth.a","/recovery%2Fx","/backup%2Fa.txt","/iotawatt%2Fiotamsgs.txt?textpos=0"})
+    TEST_ASSERT_EQUAL_MESSAGE(401,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+  authOptions = {}; logout();
+  for(std::string uri : {"/%","/%a","/a%2"}) TEST_ASSERT_EQUAL_MESSAGE(404,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+}
+
+static void test_head_requests(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  auto f = SD.create("/backup/a.txt"); f->writeAt(0,(const uint8_t*)"0123456789",10); f->size = 10;
+  for(std::string uri : {"/recovery","/backup/a.txt","/backup/a.txt?download=true","/backup/a.txt?textpos=0"}){
+    TEST_ASSERT_EQUAL_MESSAGE(200,answer("HEAD "+uri+" HTTP/1.1\r\nHost: m\r\nAccept-Encoding: gzip\r\n"+login("HEAD",uri)+"\r\n"),uri.c_str());
+    TEST_ASSERT_GREATER_THAN(9,server.contentLength);
+    TEST_ASSERT_EQUAL_MESSAGE(0,server.responses[0].body.size()+server.content.size(),uri.c_str());
+    TEST_ASSERT_EQUAL(401,answer("HEAD "+uri+" HTTP/1.1\r\nHost: m\r\n"+login("GET",uri)+"\r\n"));
+    logout();
+  }
+}
+
+// The name is part of the login. One that doesn't fit the challenge would lock everybody out.
+static void test_password_needs_a_usable_name(){
+  auto set = [](const char* json){
+    server.reset(); server.argv["plain"] = base64encode((const uint8_t*)json,strlen(json)).c_str();
+    handlePasswords();
+    return server.responses.at(0).code;
+  };
+  char* name = deviceName;
+  const std::string longest(49,'n'), over(50,'n');
+  for(const char* n : {"Kitchen \"main\"","back\\slash",over.c_str(),longest.c_str()}){
+    SD.reset(); hostFlashReset(); authSeen = 0; authOptions = {};
+    deviceName = const_cast<char*>(n);
+    const bool good = n == longest.c_str();
+    TEST_ASSERT_EQUAL_MESSAGE(good ? 200 : 400,set(R"({"newadmin":"fixture"})"),n);
+    TEST_ASSERT_EQUAL(good,adminH1 != nullptr);
+    TEST_ASSERT_EQUAL(200,set(good ? R"({"oldadmin":"fixture","newadmin":""})" : R"({"newadmin":""})"));
+  }
+  // A login that works with a longer name stays manageable.
+  deviceName = const_cast<char*>(over.c_str());
+  adminH1 = new uint8_t[16]; hex2bin(adminH1,calcH1("admin",deviceName,"fixture").c_str(),16);
+  TEST_ASSERT_EQUAL(200,set(R"({"oldadmin":"fixture","newadmin":"other"})"));
+  deviceName = name; logout(); authOptions = {};
+}
 static const std::string bigCookie = "other="+std::string(6000,'x');
 
 static void test_theme_cookie(){

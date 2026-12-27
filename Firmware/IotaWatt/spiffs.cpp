@@ -101,7 +101,7 @@ static bool removeMatching(const String& folder, bool stagesOnly){
             ++scanned;
             yield();
             if(!editStageName(dir.fileName().c_str())) continue;
-        }
+        } else if(!dir.fileName().startsWith(folder)) continue; // the core copies the prefix: a failed copy fits all
         if(SPIFFS.remove(dir.fileName())) removed = true;
     }
     return removed;
@@ -231,7 +231,7 @@ String spiffsRead(const char* path){
 }
 //************************************* remove a file from the SPIFFS ****************************************************
 bool spiffsRemove(const char* path, bool recursive){
-    if( ! spiffsBegin()) return false;
+    if( ! *path || (*path == '/' && ! path[1]) || ! spiffsBegin()) return false; // that would be all files
         // B140: openDir() matches every file whose name starts with path, so removing /table.txt also
         // removed /table.txt.bak. A file is removed by its own name. SPIFFS has no folders: the Files page
         // shows the names with a '/' in them as folders (spiffsDirectory), and deleting one of those takes
@@ -243,8 +243,9 @@ bool spiffsRemove(const char* path, bool recursive){
     if(!recursive) return false; // staging files never own a pseudo-directory
     String folder = path;
     folder += "/";
-    if(!removeMatching(folder, false)) return false;
-    removeMatching(String(F(EDIT_PARKED)) + folder, false);
+    if(folder.length() != strlen(path)+1 || !removeMatching(folder, false)) return false;
+    String parked = String(F(EDIT_PARKED)) + folder;
+    if(parked.length() == strlen(EDIT_PARKED)+folder.length()) removeMatching(parked, false);
     return true;
 }
 //************************************* does a SPIFFS path exist? ****************************************************
