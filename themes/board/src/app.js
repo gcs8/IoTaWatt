@@ -1,13 +1,16 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
 import {fingerprint, readings, wiring} from '../../_kit/power.js';
-import {fmt, duration, fault} from '../../_kit/format.js';
-import {$, el, link, list, draw, showLogs} from './board.js';
+import {fmt, duration} from '../../_kit/format.js';
+import {conditions, vitals} from '../../_kit/health.js';
+import {docs, statusReader} from '../../_kit/status.js';
+import {$, el, link, list, draw, showLogs, showTurned} from './board.js';
 import {follow} from './logs.js';
 import plotStyle from '../../_kit/plot.css';
 import {views} from './views.js';
 import {watch, reads} from '../../_kit/uploads.js';
-import {judge, troubles, names as integrators} from '../../_kit/integrators.js';
+import {judge, names as integrators} from '../../_kit/integrators.js';
 import {showUploads} from './uploads.js';
+import {showFlags, showStatus} from './status.js';
 
 function toggle(group, value, apply) {
   const buttons = document.querySelectorAll(group + ' button');
@@ -52,9 +55,9 @@ function showFlow() {
 showFlow();
 
 let device, read, frame, model, config, last, ready = false;
-let stats, logs, signal, statsRequested = false;
-let journal, skew = 0, identity;
+let journal, identity;
 let mounted, stop;
+const status = statusReader(get);
 // The integrators, read together with the uploads. One that is missing counts as
 // not running only if the meter was asked well after its settings were read.
 let summed, summedAt;
@@ -66,7 +69,7 @@ const uploads = watch(async path => {
   summedAt = Date.now();
   return reply;
 });
-const sending = () => uploads.list(clock(), stats?.tier ?? device?.info.tier);
+const sending = () => uploads.list(clock(), status.stats?.tier ?? device?.info.tier);
 const opened = new Set(); // modules of pages with their own file
 // The dashboard needs fresh readings. Other pages only need to know that the
 // meter still answers, so leave its time to their own requests.
@@ -95,62 +98,44 @@ login.onclick = async () => {
   login.disabled = false;
 };
 
+// The same list as Instrument. The dashboard names a problem, Status says what to do.
+const problems = () => conditions({frame, model, device, uploads: sending, turned: status.turned, stats: status.stats, statsAt: status.statsAt,
+  missed: status.missed, signal: status.signal, unlocked: status.unlocked, trust: status.trust, trouble: status.trouble, sums});
+
 function health() {
-  const h = frame.h || {};
-  const heap = h.heap ?? stats?.stack;
-  const age = h.log_age ?? stats?.log_age_s;
-  const tier = h.tier ?? stats?.tier ?? device.info.tier;
+  const {stats, logs} = status, {heap, rssi, logAge, up, tier} = vitals({frame, device, stats, statsAt: status.statsAt, signal: status.signal});
   const version = frame.meta.fw || stats?.version || device.info.fw;
   $('#firmware').textContent = version ? `V${version} · ESP8266` : 'ESP8266';
-  const pairs = [['Heap', heap == null ? '—' : fmt(heap / 1024, 'KiB', 1)],
-    ['Wi-Fi', fmt(h.rssi ?? signal, 'dBm')], ['Channels/s', fmt(stats?.chanrate, '', 1)],
-    ['Log age', duration(age)], ['Uptime', duration(frame.up ?? stats?.runseconds)]];
-  $('#health').replaceChildren(...list(pairs));
-  const warnings = [];
-  if (tier || stats?.safe_mode) warnings.push('Restricted boot · Some readings may be unavailable');
-  if (stats?.sd_ok === false) warnings.push('SD card unavailable');
-  if (stats?.sd_readonly) warnings.push('SD card is read-only');
-  if (stats?.log_failed || stats?.log_pending) warnings.push('Log writes interrupted');
-  if (age > 60) warnings.push(`Last log ${duration(age)} ago`);
-  if (stats?.pressure_degraded || h.pd) warnings.push('Memory pressure');
-  if (stats?.lowbat) warnings.push('Low clock battery');
-  if (h.ntp === 0) warnings.push('Time not synchronized');
-  const faults = new Set(model.inputs.filter(i => i.fault).map(i => fault(i.fault)));
-  if (faults.size) warnings.push('Input fault: ' + [...faults].join(', '));
-  for (const u of sending() ?? []) if (['warn', 'bad'].includes(u.level)) warnings.push(`${u.name}: ${u.state.toLowerCase()}`);
-  for (const i of troubles(sums())) warnings.push(`Integrator ${i.name}: ${i.state.toLowerCase()}`);
-  if (frame.trunc) warnings.push('Output list truncated by the meter');
-  // Readings without the live route say nothing about the firmware's age.
-  if (!device.info.api) warnings.push('Older firmware');
-  if (frame.legacy && !model.balance) warnings.push('Phase labels require configured wiring');
-  if (model.inputs.length && model.scope.startsWith('CT sum')) warnings.push('Inputs may overlap. The sum is not a service total.');
-  if (!stats) warnings.push('Device statistics unavailable');
-  if (device.info.theme?.reason === 'missing') warnings.push('Preferred theme not found. Choose another in Recovery.');
-  $('#alerts').textContent = warnings.join(' · ');
+  $('#docs').textContent = docs(version);
+  const free = heap === null ? '—' : fmt(heap / 1024, 'KiB', 1);
+  $('#health').replaceChildren(...list([['Heap', free], ['Wi-Fi', fmt(rssi, 'dBm')], ['Cycles/s', fmt(stats?.chanrate, '', 1)],
+    ['Log age', duration(logAge)], ['Uptime', duration(up)]]));
+  const flags = problems();
+  showFlags(flags);
   const size = logs?.reduce((bytes, log) => bytes + log.size, 0);
   $('#logs').textContent = [size != null && `${fmt(size / 1e9, 'GB', 2)} logs`,
-    age != null && `Log age ${duration(age)}`, pairs[0][1] !== '—' && `Heap ${pairs[0][1]}`].filter(Boolean).join(' · ');
-  return [...pairs, ['Firmware', version || '—'], ['Boot tier', fmt(tier)],
-    ['SD card', stats?.sd_readonly ? 'Read only' : stats?.sd_ok == null ? 'Not reported' : stats.sd_ok ? 'Mounted' : 'Unavailable'],
-    ...(logs || []).map((l, at) => {
-      const sum = at > 1 && sums()?.find(i => i.name === l.id), size = fmt(l.size / 1e6, 'MB', 1);
-      return sum ? [`Integrator ${l.id}`, `${sum.state} · ${size}`] : [l.id, `${size} · ${duration(l.interval)} interval`];
-    }),
-    // One that can't open its log is not among the logs.
-    ...(sums() ?? []).filter(i => !logs?.some(l => l.id === i.name)).map(i => [`Integrator ${i.name}`, i.state])];
+    logAge !== null && `Log age ${duration(logAge)}`, free !== '—' && `Heap ${free}`].filter(Boolean).join(' · ');
+  return {flags, notes: notes(), admin: device.admin, network: status.network, clock: clock(), offset: status.offset, logs, sums: sums(),
+    meter: [['Firmware', version || '—'], ['Uptime', duration(up)], ['Free memory', free], ['AC cycles sampled per second', fmt(stats?.chanrate, '', 1)],
+      ['Samples per AC cycle', fmt(stats?.cyclerate)], ['Boot tier', fmt(tier)], ['Statistics read', status.statsAt ? new Date(status.statsAt).toLocaleTimeString() : 'Not yet']],
+    signal: fmt(rssi, 'dBm'), age: duration(logAge),
+    card: stats?.sd_readonly ? 'Read only' : stats?.sd_ok == null ? 'Not reported' : stats.sd_ok ? 'Mounted' : 'Unavailable'};
 }
+// Not faults, and nothing to hurry about. Only Status shows them.
+const notes = () => [
+  !device.info.api && device.admin && ['Older firmware', 'It has no Recovery page and no themes of its own. An update adds them.', ['update']],
+  frame.legacy && !model.balance && model.inputs.length && device.admin && ['Phases are not known', 'Choose the electrical service under Setup, Device to see phases and their balance.', ['device']],
+  model.inputs.length && model.scope.startsWith('CT sum') && device.admin && ['The total adds up every CT', 'If your mains have clamps of their own, give those the role Grid in Setup. The total then counts only them.', ['inputs']],
+].filter(Boolean);
 
 // Seconds since 1970 by the meter's clock, which stamps the logs.
-const clock = () => Date.now() / 1000 + skew;
-function stamp(data) {
-  if (data.t) skew = data.t - Date.now() / 1000;
-  return {...data, t: Math.round(clock())};
-}
+const clock = () => Date.now() / 1000 + status.skew;
+const stamp = data => ({...data, t: Math.round(clock())});
 // Everything that gives a row in the logs its meaning, as far as this browser
 // can read it. A viewer cannot see formulas or calibration. The first row of
 // the Current log is no mark: after a year it moves on every five seconds.
 const version = data => fingerprint([device.name, data.cfg, data.meta.name, data.meta.in.map(i => [i.ch, i.n, i.t]),
-  data.meta.out, config?.mark, logs?.find(log => log.id === 'History')?.firstkey]);
+  data.meta.out, config?.mark, status.logs?.find(log => log.id === 'History')?.firstkey]);
 // Live metadata names each input's phase. Older firmware needs the config.
 function named(data) {
   data = {...data, version: version(data)};
@@ -164,6 +149,7 @@ function changed() {
   read.forget();
   uploads.changed();
   summed = undefined;
+  status.changed();
   identity = undefined;
   journal?.close(); // update() starts a new one
   journal = undefined;
@@ -218,14 +204,15 @@ function route() {
     if (anchor.hash === '#/' + path) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
   }
+  // Status says the same at length.
+  $('#alerts').hidden = path === 'status';
   $('#dashboard').hidden = !model || !board;
   $('#outputs').hidden = !model || !(board || path === 'outputs');
   journal?.active(board);
   page.hidden = board || view || path === 'outputs';
   if (page.hidden) return;
   if (path === 'status') {
-    if (frame) page.replaceChildren(el('h2', 'Device status'), el('dl', ...list(health())),
-      el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
+    if (frame) showStatus(page, health());
     return;
   }
   page.replaceChildren(el('h2', 'Page not found'), link('Return to Board', '#/'));
@@ -260,6 +247,7 @@ async function sample() {
   let reset = !frame || identity !== names;
   identity = names;
   if (reset) {
+    if (frame) status.changed(); // saved elsewhere
     config = undefined;
     uploads.plan();
     wiringAttempts = 0;
@@ -283,19 +271,7 @@ async function sample() {
       }
     }
   }
-  if (!statsRequested) {
-    statsRequested = true;
-    try {
-      stats = (await get('/status?stats')).stats;
-      // Older firmware puts no time in its readings.
-      if (!data.t && stats?.currenttime) skew = stats.currenttime - Date.now() / 1000;
-    } catch { /* Never poll stats. */ }
-    try {
-      const status = await get('/status?wifi&datalogs');
-      signal = status.wifi?.RSSI;
-      logs = status.datalogs;
-    } catch { /* Optional on older devices. */ }
-  }
+  await status.read(data, device);
   if (/^(#\/?|#\/status)?$/.test(location.hash)) await uploads.read(data.t ?? clock());
   return {data: stamp(data), reset, received};
 }
@@ -307,7 +283,6 @@ function loaded() {
   }
 }
 function update({data, reset, received}) {
-  if (data.stats) stats = data.stats;
   model = readings(data, config);
   frame = data;
   if (reset) {
@@ -321,10 +296,11 @@ function update({data, reset, received}) {
   freshness();
   if (location.hash !== '#/status') health();
   $('#summaries').hidden = !model.inputs.length;
-  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff, stats?.sd_ok !== false);
+  draw(model, reset, data, data.meta.ui?.tariff ?? config?.tariff, status.stats?.sd_ok !== false);
+  showTurned(status.turned());
   // Provisional names would be refused. A restricted boot has no logs.
   const pending = data.legacy && data.cfg.startsWith('pending:');
-  const restricted = device.info.tier || data.h?.tier || stats?.tier || stats?.safe_mode;
+  const restricted = device.info.tier || data.h?.tier || status.stats?.tier || status.stats?.safe_mode;
   if (reset && model.inputs.length) {
     if (pending || restricted) showLogs({...empty, note: pending ? 'Waiting for the input names' : 'No history during a restricted boot'});
     else {
@@ -349,6 +325,9 @@ function failed(error, delay, stopped) {
     for (const module of opened) module.forget?.();
     uploads.forget();
     summed = undefined;
+    status.forget();
+    page.replaceChildren();
+    showFlags([]);
     showUploads();
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
