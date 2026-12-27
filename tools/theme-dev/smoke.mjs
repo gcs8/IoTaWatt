@@ -87,7 +87,7 @@ async function visit(browser, origin, scenario, manifest, route, width, colorSch
     });
     await context.routeWebSocket('**/*', socket => { failures.push('websocket'); socket.close(); });
     const page = await context.newPage();
-    page.on('pageerror', () => failures.push('uncaught page error'));
+    page.on('pageerror', error => failures.push('uncaught page error: ' + error.stack));
     page.on('console', msg => {
       if (msg.type() !== 'error') return;
       const match = /^Failed to load resource: the server responded with a status of (\d+)/.exec(msg.text());
@@ -176,7 +176,7 @@ async function boardPage(browser, origin, visit, httpCredentials) {
     page.on('request', request => requests.add(request));
     for (const end of ['requestfinished', 'requestfailed']) page.on(end, request => requests.delete(request));
     page.setDefaultTimeout(5000);
-    page.on('pageerror', () => failures.push('uncaught page error'));
+    page.on('pageerror', error => failures.push('uncaught page error: ' + error.stack));
     await page.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
       failures.push('external request');

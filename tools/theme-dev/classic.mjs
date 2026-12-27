@@ -13,9 +13,9 @@ const start = {format: 2, timezone: 0, device: {name: 'Fixture', channels: 15, b
   influxdb: {type: 'influxdb', revision: 3, postInterval: 10, bulksend: 1, url: 'http://192.0.2.10:8086', database: 'iotawatt',
     tagset: [], outputs: [{name: 'Mains', units: 'Watts', script: '@1'}]}};
 
-async function open(browser, access, visit, burden = Promise.resolve()) {
+async function open(browser, access, visit, {burden = () => ({json: [0, ...Array(14).fill(24)]}), from = start, first = '#divStatus'} = {}) {
   const page = await browser.newPage(), asked = [], sent = [], faults = [];
-  let config = structuredClone(start), answer = true, gate = Promise.resolve();
+  let config = structuredClone(from), answer = true, gate = Promise.resolve();
   const saves = [];
   page.setDefaultTimeout(5000);
   page.on('pageerror', error => faults.push(error.message));
@@ -24,7 +24,7 @@ async function open(browser, access, visit, burden = Promise.resolve()) {
     const request = route.request(), {pathname} = new URL(request.url());
     if (new URL(request.url()).origin !== origin) { faults.push('external request'); return route.abort(); }
     if (pathname === '/config.txt') return gate.then(() => route.fulfill({json: config, headers: {'X-configSHA256': 'x'}}));
-    if (pathname === '/esp_spiffs/config/device/burden.txt') return burden.then(() => route.fulfill({json: [0, ...Array(14).fill(24)]}));
+    if (pathname === '/esp_spiffs/config/device/burden.txt') { const reply = burden(); return reply ? route.fulfill(reply) : route.abort(); }
     if (pathname === '/status') return route.fulfill({json: {passwords: access, inputs: [], outputs: [], stats: {version: '26_12_00', runseconds: 9, stack: 20000, cyclerate: 600, chanrate: 30, frequency: 60}}});
     if (pathname === '/auth') { sent.push(JSON.parse(Buffer.from(request.postData(), 'base64'))); return route.fulfill({body: 'Passwords reset.'}); }
     if (pathname === '/edit') {
@@ -37,7 +37,7 @@ async function open(browser, access, visit, burden = Promise.resolve()) {
   });
   try {
     await page.goto(origin + '/');
-    await page.locator('#divStatus').waitFor();
+    await page.locator(first).waitFor();
     const menu = async (group, name) => {
       await page.getByRole('button', {name: group, exact: true}).click();
       await page.getByRole('link', {name, exact: true}).click();
@@ -198,21 +198,39 @@ try {
     await page.locator('#calcSave').click();
     assert.equal(saves.at(-1).integrators[0].units, 'Wh');
   });
-  // The burden values arrive while a form is open: only they join what is kept.
-  let arrive;
-  await open(browser, {admin: false}, async ({page, menu, saves}) => {
-    await menu('Setup', 'Data uploaders');
-    await page.locator('#serverType').selectOption('InfluxDB_v1');
-    await page.locator('#serverURL').fill('http://203.0.113.9:8086');
-    const answer = page.waitForResponse(/burden/);
-    arrive();
-    await (await answer).finished();
-    await page.waitForFunction(() => config.device.burden[1] === 24);
-    await menu('Setup', 'Outputs');
-    await page.locator('#outputTable tr', {hasText: 'Total'}).getByRole('button').click();
-    await page.locator('#calcSave').click();
-    assert.deepEqual(saves.at(-1).influxdb, start.influxdb, 'a discarded change was saved');
-    assert.equal(saves.at(-1).device.burden[1], 24);
-  }, new Promise(done => { arrive = done; }));
   console.log('Classic forms: discarded changes stay discarded and a Wh output stays Wh');
+
+  // The values on the board live in flash. Setup leaves them out of the
+  // configuration. They are never guessed: 24 instead of 20 is 17 % off.
+  const flash = [0, ...Array(14).fill(20)], bare = structuredClone(start), nobody = {admin: false};
+  delete bare.device.burden;
+  const board = page => page.evaluate(() => config.device.burden);
+  await open(browser, nobody, async ({page, menu, saves}) => {
+    assert.deepEqual(await board(page), flash);
+    await page.waitForTimeout(200);
+    assert.deepEqual(saves, [], 'opening the page saved guessed values');
+    await menu('Setup', 'Inputs');
+    assert.equal(await page.evaluate(() => config.inputs[1].cal), 100);
+  }, {from: bare, burden: () => ({json: flash})});
+  // Refused or cut once: asked again.
+  for (const fault of [{status: 503, body: 'Busy'}, {status: 429}, null]) {
+    let count = 0;
+    await open(browser, nobody, async ({page, saves}) => {
+      assert.deepEqual([await board(page), count, saves], [flash, 2, []]);
+    }, {from: bare, burden: () => count++ ? {json: flash} : fault});
+  }
+  // Not readable at all: say so, and save nothing.
+  await open(browser, nobody, async ({page, saves}) => {
+    assert.match(await page.innerText('#panicList'), /burden/);
+    await page.evaluate(() => uploadConfig());
+    await page.waitForTimeout(200);
+    assert.deepEqual(saves, []);
+    assert.ok(await page.locator('#iotanav a[data-section=burden]').evaluate(a => a.classList.contains('disabled')));
+  }, {from: bare, burden: () => ({status: 503, body: 'Busy'}), first: '#panicMessageDiv'});
+  // Nothing in flash yet, or damaged there: the meter uses the list in the configuration, else 24.
+  for (const answer of [{status: 404, body: 'Not Found'}, {body: '[0,2'}]) {
+    await open(browser, nobody, async ({page}) => assert.deepEqual(await board(page), start.device.burden), {burden: () => answer});
+    await open(browser, nobody, async ({page}) => assert.deepEqual(await board(page), [0, ...Array(14).fill(24)]), {from: bare, burden: () => answer});
+  }
+  console.log('Classic burden values: read before anything is shown or saved, never guessed');
 } finally { await browser.close(); }

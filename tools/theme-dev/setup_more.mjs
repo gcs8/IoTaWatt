@@ -117,6 +117,20 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await page.locator('header h1, h1').filter({hasText: 'Meter2'}).first().waitFor();
     });
   });
+  // The burden values on the board are read or asked for again, never guessed.
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      const flash = origin + '/esp_spiffs/config/device/burden.txt', busy = route => route.fulfill({status: 503, headers: {'Retry-After': '1'}, body: 'Not now'});
+      await page.route(flash, busy);
+      await page.goto(origin + home + '#/setup/inputs/1');
+      await page.getByText('The configuration did not load').waitFor();
+      assert.equal(await page.locator('.su-editor').count(), 0);
+      await page.unroute(flash, busy);
+      await delay(1100);
+      await button(page, 'Try again').click();
+      await page.locator('.su-editor').first().waitFor();
+    });
+  });
   // A blank card: nothing is written before the save, and the file is complete.
   await preview(folder, 'fresh', null, async origin => {
     await boardPage(browser, origin, async page => {

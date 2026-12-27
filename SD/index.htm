@@ -3596,12 +3596,6 @@
 
         function checkConfig() {
             var rewrite = false;
-            readFile(burdenFileURL, function(response) {
-                config.device.burden = JSON.parse(response);
-                var kept = JSON.parse(keptConfig);      // a form may be open by now: keep only this
-                kept.device.burden = config.device.burden;
-                keptConfig = JSON.stringify(kept);
-            });
             if (config.device.channels === undefined) {
                 config.device.channels = 15;
                 rewrite = true;
@@ -3772,20 +3766,41 @@
                 if (response == undefined) {
                     panic("configuration not found.");
                 } else {
+                    var stored;
                     try {
-                        config = JSON.parse(response);
+                        stored = JSON.parse(response);
                     } catch (e) {
                         panic("configuration parse failed: " + e.message);
                         return;
                     }
-                    noConfig = false;
-                    checkConfig();
-                    keptConfig = JSON.stringify(config);
-                    iotanav.setName(config.device.name);
-                    if (callback !== undefined) callback();
-                    iotanav.configLoaded();
+                    getBurden(stored, 0, function() {
+                        config = stored;
+                        noConfig = false;
+                        checkConfig();
+                        keptConfig = JSON.stringify(config);
+                        iotanav.setName(config.device.name);
+                        if (callback !== undefined) callback();
+                        iotanav.configLoaded();
+                    });
                 }
             })
+        }
+
+        // The device's own burden values are in flash. Without them checkConfig would save its guess of
+        // 24 ohms, so read them first. Not there (404) or damaged: the device uses those in the configuration.
+        function getBurden(stored, tries, callback) {
+            readFile(burdenFileURL, function(response, status) {
+                if (response === undefined && status != 404) {
+                    if (tries < 2 && status != 401) setTimeout(function() { getBurden(stored, tries + 1, callback); }, 1500);
+                    else panic("the burden resistor values could not be read. Reload this page.");
+                    return;
+                }
+                try {
+                    var burden = JSON.parse(response);
+                    if (Array.isArray(burden)) stored.device.burden = burden;
+                } catch (e) {}
+                callback();
+            });
         }
 
         // S36: names and values from the config, the status and the Wi-Fi network went into innerHTML as
@@ -3827,7 +3842,7 @@
                         }
                         responseHandler(this.responseText);
                     } else {
-                        responseHandler(undefined);
+                        responseHandler(undefined, this.status);
                     }
                 }
             };

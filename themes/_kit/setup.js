@@ -191,9 +191,12 @@ export function setup(root, ctx) {
   }
   // What else the meter knows: sensor models, burden resistors, passwords.
   async function board(doc) {
-    s.tables = catalogue(await get('/tables.txt').catch(() => undefined));
+    // Missing or damaged is an answer. Busy or cut off is none: do not guess, or
+    // a calibration is computed with the wrong burden.
+    const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
+    s.tables = catalogue(await optional('/tables.txt'));
     // The board's burden values live in flash. The configuration's own list only seeds them.
-    const stored = await get('/esp_spiffs/config/device/burden.txt').catch(() => undefined);
+    const stored = await optional('/esp_spiffs/config/device/burden.txt');
     const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
     s.burdens = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;

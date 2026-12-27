@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "69fbbd6ae4f1f3d3337c6b0fd9a2a18e4add8e20d86590c4ee33d6720890b4d7",
+      "sha256": "1ec07b4810cd08f7be4370fae3d3f42050ed260c7246e399a436b19812c1e14e",
       "size": 5433
     },
     {
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-26qwuasb.js",
-      "sha256": "e011104473a64bc6d77593a8bf2fb081b4b44b21cb6ea7c7a4b6f49cc0eb88f6",
-      "size": 51222
+      "path": "setup-ojm3eziy.js",
+      "sha256": "481733ee46283defba45cdfed844a3cae6cbb41804e523831fca7041e8c14758",
+      "size": 51261
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 115395,
-    "raw": 297529
+    "gz": 115434,
+    "raw": 297572
   },
   "version": "0.2.0"
 }
