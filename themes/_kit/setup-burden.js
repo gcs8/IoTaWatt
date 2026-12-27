@@ -4,7 +4,7 @@
 import {equal} from './config-json.js';
 import {fmt} from './format.js';
 import {calibration, ctFactor, model, real, CHANNELS} from './setup-model.js';
-import {el, button, field, number, group, note} from './setup-ui.js';
+import {el, field, number, group, note, toggle} from './setup-ui.js';
 
 const num = value => value === undefined || value === null || value === '' ? NaN : Number(value);
 const ohms = value => value > 0 ? `${value} Ω` : value === 0 ? 'none' : 'not a number';
@@ -15,12 +15,15 @@ export const usual = [5, 900]; // amps per volt, as the built-in UI has it
 // the draft. A CT keeps its turns, so its calibration follows the resistor.
 const parked = new WeakMap();
 export function setBurden(s, channel, value) {
+  s.burdens[channel] = value === 0 ? 0 : value ?? NaN;
+  list(s);
+  applyBurden(s, channel);
+}
+function list(s) {
   const {tree, base} = s.doc;
-  s.burdens[channel] = value === undefined ? NaN : value;
   const device = tree.device ??= {}, listed = base.device?.burden;
   if (!plan(s)) { if (listed === undefined) delete device.burden; else device.burden = structuredClone(listed); }
   else device.burden = [...s.burdens];
-  applyBurden(s, channel);
 }
 // Restoring an input or its model must not undo a separate resistor edit.
 export function applyBurden(s, channel) {
@@ -37,13 +40,26 @@ export function applyBurden(s, channel) {
     delete x.cal;
   }
 }
-// What a save has to write besides the configuration, or undefined.
-export const plan = s => equal(s.burdens, s.fitted) ? undefined : {was: s.fitted, now: s.burdens};
-const changed = s => s.burdens.map((value, i) => i).filter(i => !Object.is(s.burdens[i], s.fitted[i]));
+const incomplete = s => s.damaged || s.known < CHANNELS;
+// Only roll back to a list that was actually in flash, never to assumptions.
+export function plan(s) {
+  if (incomplete(s) ? !s.checkedBurdens : equal(s.burdens, s.fitted)) return;
+  return {was: s.damaged || s.flash === null ? undefined : s.flash ?? s.fitted, now: s.burdens};
+}
+const changed = s => s.burdens.map((value, i) => i).filter(i => s.burdens[i] !== s.fitted[i]);
 
-export const burdenChanges = s => changed(s).map(i => ({page: 'inputs', at: 'burden', title: 'Burden resistors', what: `Input ${i}`, from: ohms(s.fitted[i]), to: ohms(s.burdens[i])}));
+export function burdenChanges(s) {
+  const changes = [], add = (what, from, to) => changes.push({page: 'inputs', at: 'burden', title: 'Burden resistors', what, from, to});
+  if (s.checkedBurdens && s.damaged) add('List in flash', 'damaged', 'stored again');
+  s.burdens.forEach((value, i) => {
+    const assumed = i >= s.known;
+    if (value !== s.fitted[i] || (s.checkedBurdens && assumed)) add(`Input ${i}`, ohms(s.fitted[i]) + (assumed ? ', assumed' : ''), ohms(value));
+  });
+  return changes;
+}
 export function burdenProblems(s) {
   const found = [], add = (at, text) => found.push({page: 'inputs', at, text});
+  if (incomplete(s) && !s.checkedBurdens && changed(s).length) add('burden', 'Check the burden of every input before saving the list.');
   for (const [i, now] of s.burdens.entries()) {
     const x = s.doc.tree.inputs?.[i];
     // The built-in UI can leave turns there. The meter ignores them, so what is stored may stay.
@@ -82,7 +98,7 @@ export function burdenView(s, back) {
       },
       help: () => {
         const now = s.burdens[i], was = s.fitted[i], input = tree.inputs?.[i];
-        const before = Object.is(now, was) ? i < s.known ? '' : 'Assumed, the meter has no value. ' : `It was ${ohms(was)}. `;
+        const before = i >= s.known ? `Assumed ${ohms(was)}. The meter has no value. ` : now === was ? '' : `It was ${ohms(was)}. `;
         if (!valid(now)) return before;
         if (input?.type === 'CT' && now > 0 && num(input.turns) >= 1) return `${before}${turnsWarning(input, now) || `${fmt(num(input.turns))} turns make ${fmt(calibration(input, now), 'A', 1)} per volt.`}`;
         if (input?.type === 'CT' && now === 0) return `${before}${model(s.tables, input)?.type === 'V' ? 'This CT has its own resistor.' : 'No resistor: for a CT with a voltage output.'}`;
@@ -94,6 +110,10 @@ export function burdenView(s, back) {
       el('p', {}, 'They sit inside the meter and turn the current of a CT into a voltage that it can measure. The factory values suit the usual CTs, and most people never change this page.'),
       el('p', {}, 'If a resistor was replaced, enter its new value in ohms. 0 means that the input has none, as for voltage inputs and CTs with a voltage output.'),
       el('p', {class: 'su-says', 'data-level': 'warn'}, 'A wrong value makes the power and energy of that input wrong from then on. It can’t be corrected later. The review shows each reading with the new values before you save.')),
+    incomplete(s) && group('Check the whole list',
+      s.damaged && note('The list in flash is damaged. Check every input, including any values taken from the configuration.', 'warn'),
+      s.known < CHANNELS && note(`No stored value for ${s.known === CHANNELS - 1 ? `input ${s.known}` : `inputs ${s.known} to ${CHANNELS - 1}`}. Saving this list stores a value for every input, even unused ones.`, 'warn'),
+      toggle('I checked the burden of every input', s.checkedBurdens, checked => { s.checkedBurdens = checked; list(s); s.touch(); })),
     el('div', {class: 'su-group su-ohms'}, ...rows));
   view.sync = () => rows.forEach(row => row.sync());
   view.sync();

@@ -25,7 +25,7 @@ export function inputsView(s, chosen) {
   const count = tree.inputs?.filter(Boolean).length ?? 0;
   const view = el('div', {class: 'su-split', 'data-open': n === undefined && chosen !== 'burden' ? undefined : ''},
     el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Inputs'), el('span', {}, `${count} of ${CHANNELS} in use`), el('a', {href: '#/setup/inputs/burden', 'aria-current': chosen === 'burden' ? 'true' : undefined}, 'Burden resistors')), list), side);
-  const burden = i => s.burdens[i], assumed = i => i < s.known ? '' : ' (assumed, the meter has no value)';
+  const burden = i => s.burdens[i], assumed = i => i < s.known || burden(i) !== s.fitted[i] ? '' : ' (assumed, the meter has no value)';
 
   const rows = Array.from({length: CHANNELS}, (_, i) => {
     const row = el('li');

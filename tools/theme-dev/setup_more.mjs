@@ -132,7 +132,7 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       // Cut off is no answer. Asked again, also more than once.
       const says = list => async route => { const next = list.length > 1 ? list.shift() : list[0]; await route.fulfill(typeof next === 'string' ? {body: next} : next); };
       const start = async (list, text) => {
-        await page.unrouteAll({behavior: 'wait'});
+        await page.unroute(flash);
         await page.route(flash, says(list));
         await page.reload();
         await page.locator('.su-editor').waitFor({timeout: 9000});
@@ -143,8 +143,42 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       assert.equal(await damaged.count(), 0);
       await start(['[0,2'], /turns with the \d+ Ω burden:/); // the list in the configuration
       await damaged.waitFor();
+      const burdens = origin + home + '#/setup/inputs/burden', review = button(page, 'Review and save');
+      const checked = page.getByRole('checkbox', {name: 'I checked the burden of every input'});
+      const write = async list => {
+        await page.unroute(flash);
+        const posted = page.waitForRequest(r => r.url() === origin + '/edit' && r.postData().includes('burden.txt'));
+        await button(page, 'Save to the meter').click();
+        await posted;
+        await ending(page, 'Saved and verified');
+        await button(page, 'Done').click();
+        assert.equal(await checked.count(), 0);
+        assert.deepEqual(await stored(page, origin, flash.slice(origin.length)), list);
+        assert.deepEqual((await stored(page, origin)).device.burden, list);
+        await page.goto(origin + home + '#/setup/inputs/1');
+      };
+      await page.goto(burdens);
+      await page.locator('[data-k=burden1]').waitFor();
+      assert.ok(await checked.isVisible(), 'repair even when the configuration already has the right values');
+      await checked.check();
+      await page.goto(origin + home + '#/');
+      await page.locator('.su-editor').waitFor({state: 'detached'});
+      await page.goto(burdens);
+      assert.ok(await checked.isChecked());
+      await review.click();
+      await page.locator('.su-sheet').getByText('stored again').waitFor();
+      await write((await stored(page, origin)).device.burden);
+      assert.equal(await damaged.count(), 0);
       // A short list: the rest is assumed, and said to be.
       await start(['[0]'], 'turns with the 24 Ω burden (assumed, the meter has no value):');
+      await page.goto(burdens);
+      await page.locator('[data-k=burden1]').fill('20');
+      assert.ok(await review.isDisabled(), 'the other burdens have not been checked');
+      assert.equal(await page.locator('.su-fix').getAttribute('href'), '#/setup/inputs/burden');
+      await checked.check();
+      await review.click();
+      assert.equal(await page.locator('.su-sheet del').filter({hasText: '24 Ω, assumed'}).count(), 14);
+      await write([0, 20, ...Array(13).fill(24)]);
       // The file has other values than the meter. The next save corrects it.
       await start([twenty.replace('20', '33')], 'turns with the 33 Ω burden:');
       await page.goto(origin + home + '#/setup/device');

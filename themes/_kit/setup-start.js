@@ -5,8 +5,7 @@ import {addInput} from './setup-model.js';
 import {restart} from './restart.js';
 import {el, button, link} from './setup-ui.js';
 
-// As the built-in UI makes it: one voltage input and 14 free ones. setup.js
-// adds the burden values that the meter has, or the usual ones.
+// One voltage input and 14 free ones. Leave the burden list to the meter.
 export function first(name = 'IotaWatt') {
   const tree = {format: 2, timezone: 0, device: {name, version: 3, channels: 15}, inputs: Array(15).fill(null), outputs: []};
   const zone = browserZone();

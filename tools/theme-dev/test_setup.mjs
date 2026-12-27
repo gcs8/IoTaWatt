@@ -856,6 +856,62 @@ async function bench(config = plain, fault) {
 }
 const issues = s => [...model.problems(s.doc, {turn: 360}, s.burdens), ...board.burdenProblems(s)].map(p => [p.at, p.text]);
 
+test('a damaged burden list can be stored again without changing any values', async () => {
+  const {s, m} = await bench();
+  m.files.set(BURDEN, '[0,2');
+  Object.assign(s, {known: 15, damaged: true});
+  assert.equal(board.plan(s), undefined);
+  assert.deepEqual(issues(s), []);
+  s.checkedBurdens = true;
+  assert.deepEqual(board.burdenChanges(s).map(c => [c.from, c.to]), [['damaged', 'stored again']]);
+  const result = await save(s.doc, board.plan(s));
+  assert.equal(result.state, 'saved');
+  assert.deepEqual(JSON.parse(m.loaded), s.burdens);
+  Object.assign(s, model.storedBurdens(s));
+  assert.ok(!s.damaged && !s.checkedBurdens && !board.plan(s));
+  assert.deepEqual(s.flash, s.burdens);
+});
+
+test('an edit cannot promote assumed burdens without checking every input', async () => {
+  const {s} = await bench();
+  s.flash = [0, 20];
+  Object.assign(s, model.burdensOf(s.flash));
+  s.fitted = [...s.burdens];
+  assert.deepEqual(issues(s), []);
+  assert.equal(board.plan(s), undefined);
+  board.setBurden(s, 1, 21);
+  assert.ok(issues(s).some(([at]) => at === 'burden'));
+  assert.equal(board.plan(s), undefined);
+  s.checkedBurdens = true;
+  board.setBurden(s, 1, 20);
+  assert.deepEqual(issues(s), []);
+  assert.deepEqual(board.burdenChanges(s).map(c => [c.what, c.from, c.to]),
+    Array.from({length: 13}, (_, i) => [`Input ${i + 2}`, '24 Ω, assumed', '24 Ω']));
+  assert.deepEqual(s.doc.tree.device.burden, board.plan(s).now);
+  assert.equal(model.storedBurdens(s).known, 15);
+});
+
+test('a refused save never puts assumed burdens in flash', async () => {
+  for (const flash of [null, undefined, [0, 20]]) {
+    const {m, s} = await bench(plain, path => isConfig(path) ? refuse(400)() : undefined);
+    Object.assign(s, model.burdensOf(flash), {flash, damaged: flash === undefined, checkedBurdens: true});
+    s.fitted = [...s.burdens];
+    if (flash === null) m.files.delete(BURDEN);
+    else m.files.set(BURDEN, flash ? JSON.stringify(flash) : '[0,2');
+    board.setBurden(s, 1, 21);
+    const result = await save(s.doc, board.plan(s));
+    assert.deepEqual([result.state, result.burden], ['unchanged', flash ? undefined : 'left']);
+    assert.deepEqual(JSON.parse(m.files.get(BURDEN)), flash ?? s.burdens);
+    assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, flash ? 2 : 1);
+  }
+});
+
+test('negative zero is not a burden change', async () => {
+  const {s} = await bench();
+  board.setBurden(s, 0, -0);
+  assert.deepEqual(board.burdenChanges(s), []);
+});
+
 test('a burden changes the calibration that depends on it, and trying one leaves no trace', async () => {
   const {s} = await bench(), {tree, base} = s.doc;
   board.setBurden(s, 1, 25);

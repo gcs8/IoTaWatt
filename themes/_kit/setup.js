@@ -175,6 +175,7 @@ export function setup(root, ctx) {
     if (state === 'saved') {
       const live = ctx.device.info.api >= 1; // takes a new name without a restart
       const factors = replaced(result.before, result.doc.base);
+      if (s.damaged && s.checkedBurdens) notice.replaceChildren();
       Object.assign(s, {doc: result.doc, ...storedBurdens(s), calibrate: undefined, changes: [], problems: []});
       cfg = undefined;
       trust = Date.now() + 8000; // a reading can still be from before the save
@@ -209,7 +210,7 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
   // Missing is an answer. Busy or cut off is none: do not guess.
   const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
@@ -228,9 +229,9 @@ export function setup(root, ctx) {
   async function board(doc) {
     s.tables = catalogue(await optional('/tables.txt'));
     s.flash = await flashBurdens();
-    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {calibrate: undefined});
+    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, calibrate: undefined});
     s.fitted = [...s.burdens]; // what the meter has. burdens is the draft
-    if (s.flash === undefined) notice.replaceChildren(note('The burden values in the meter are damaged. It uses those in its configuration, or 24 Ω. Enter them again under Inputs, Burden resistors.', 'warn'));
+    if (s.damaged) notice.replaceChildren(note('The burden values in the meter are damaged. Check them under Inputs, Burden resistors.', 'warn'));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;
     s.locked = s.access?.admin !== false;
   }
