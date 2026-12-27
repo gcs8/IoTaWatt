@@ -11,7 +11,7 @@ import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
 import {CHANNELS, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
-import {recall, remember as keep, forget, busy, launch, attach} from './setup-session.js';
+import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
@@ -157,7 +157,7 @@ export function setup(root, ctx) {
       say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', copy], fresh, keep);
     } else if (state === 'unknown') {
       const locked = ['auth', 'forbidden'].includes(kind);
-      say(locked ? 'Log in to check the last save' : 'The meter does not answer', ['The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
+      say(locked ? 'Log in to check the last save' : 'The meter does not answer', [result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
         locked && 'The meter wants the admin login before it says more. Check again and enter it when the browser asks.', copy],
         result.again ? button('Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
     } else {
@@ -278,6 +278,7 @@ export function setup(root, ctx) {
   addEventListener('beforeunload', leave);
   if (!ctx.admin) route();
   else if (kept) { route(); s.touch(); window.sf?.ready?.(); }
+  else if (running) running.then(() => { if (!closed) reload(); });
   else reload();
   // A save from an earlier visit may still run, or have ended in between.
   if (ctx.admin && kept && busy()) working('Saving. Keep this page open.');

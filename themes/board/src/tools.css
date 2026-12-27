@@ -1,0 +1,43 @@
+/* The Tools pages. They share setup.css with Setup. */
+.to-status:empty {display:none}
+.to-status {font-size:.8125rem;line-height:1.55;color:var(--muted);flex:1 1 16rem}
+.to-status[data-level=ok] {color:var(--flow)}
+.to-status[data-level=warn] {color:var(--warn)}
+.to-status[data-level=warn]:before {content:'▲ '}
+.su .to-facts {grid-template-columns:minmax(7.5rem,30%) minmax(0,1fr);font-size:.875rem}
+.to-facts dd {text-align:left}
+.su [type=password] {letter-spacing:.1em}
+.su [type=file] {min-height:2.75rem}
+.su-columns .su-panel>.su-group {padding:0}
+.su-group>button {justify-self:start}
+.to-form {display:grid;gap:.8125rem}
+.to-lines {display:grid;gap:.625rem;font-size:.875rem;line-height:1.55}
+.su .to-steps {display:grid;gap:.375rem;padding-left:1.5rem;list-style:decimal;font-size:.8125rem;line-height:1.55}
+.to-steps b {color:var(--b)}
+.to-networks {border:1px solid var(--line);border-radius:.1875rem;max-height:18.75rem;overflow:auto}
+.to-networks:empty {display:none}
+.to-networks li+li {border-top:1px solid var(--line)}
+.to-networks button {display:grid;grid-template-columns:minmax(0,1fr) auto 4.5rem;gap:.75rem;align-items:center;width:100%;min-height:2.75rem;padding:.625rem .75rem;border:0;border-radius:0;background:none;text-align:left;font-weight:400}
+.to-networks button:focus-visible {outline-offset:-3px}
+.to-networks button[aria-pressed=true] {background:var(--tint);box-shadow:inset .1875rem 0 var(--a)}
+.to-networks span {font-size:.75rem;color:var(--muted)}
+.to-networks output {text-align:right}
+.to-find {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;padding:0 .9375rem .75rem}
+.su .to-find input {flex:0 1 25rem}
+.to-log {font-size:.8125rem;line-height:1.55;border-top:1px solid var(--line);background:var(--inset)}
+.to-log li {display:grid;grid-template-columns:8.5rem minmax(0,1fr);gap:.75rem;padding:.25rem .9375rem}
+.to-log li:hover {background:var(--tint)}
+.to-log time {color:var(--muted);white-space:nowrap}
+.to-log mark {background:var(--c);color:var(--bg)}
+.to-log .to-day {display:block;background:var(--panel);padding-block:.5rem;border-block:1px solid var(--line)}
+.to-day h4 {margin:0;font-size:.8125rem}
+.to-log .to-restart {display:flex;align-items:center;gap:.75rem;color:var(--b);font-weight:600}
+.to-restart:after {content:'';flex:1;border-top:1px dashed}
+@media (max-width:600px) {
+  .to-log li {grid-template-columns:minmax(0,1fr);gap:0;padding-inline:.8125rem}
+  .to-log time {font-size:.75rem}
+  .to-find {padding-inline:.8125rem}
+  .su .to-find input {flex:1 0 100%}
+  .su-title {flex-wrap:wrap}
+  .su-title span {flex:1 0 50%}
+}

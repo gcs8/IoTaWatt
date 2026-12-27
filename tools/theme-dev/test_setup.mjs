@@ -242,6 +242,14 @@ test('a read-back that fails, differs or never comes is reported as such', async
   let reads = 0;
   const once = await attempt((p, method, m) => p === '/config.txt' && m.writes && !reads++ ? 'drop' : undefined);
   assert.equal(once.result.state, 'saved');
+  // The upload succeeded but Setup cannot open the read-back without a checksum.
+  let missing = true;
+  const unchecked = await attempt((p, method, m) => p === '/config.txt' && m.writes && missing ? new Response(m.config) : undefined);
+  assert.equal(unchecked.result.state, 'unknown');
+  assert.ok(unchecked.result.written && unchecked.m.files.has(unchecked.result.backup));
+  missing = false;
+  assert.equal((await unchecked.result.again()).state, 'saved');
+  assert.equal(unchecked.m.writes, 1);
   // The meter stored something else.
   const wrong = await attempt((p, method, m) => { if (p === '/config.txt' && m.writes) m.config = '{}'; });
   assert.equal(wrong.result.state, 'different');

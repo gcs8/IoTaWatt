@@ -28,6 +28,7 @@ sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
 from access import Access
 from history import History
+from wifi_mock import LOG, Radio, files, tail
 
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
 ID = re.compile('[a-z][a-z0-9-]{1,22}')
@@ -36,7 +37,6 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CONFIG = '/config+1.txt'
 BURDEN = '/esp_spiffs/config/device/burden.txt'
-LOG = '/iotawatt/iotamsgs.txt'
 GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">'
         '<title>Theme not found</title><h1>Theme not found</h1><p><a href=/>Open the current theme</a>'
         '<p><a href=/recovery>Recovery</a></html>')
@@ -172,7 +172,8 @@ class Device:
             row = json.loads(line)
             self.routes.setdefault(row['path'], []).append(row)
         self.history = History(self.routes)
-        self.files = {LOG: b'12/22/26 07:00:00z ** Restart **\n12/22/26 07:00:04z <b>Mock</b> log\n'}
+        self.files = files(b'12/22/26 23:10:04 <b>Mock</b> log\n')
+        self.radio = Radio(args.fast)
         self.removed = set()
         self.update_mode = 'signed'
         if args.fault == 'corrupt-theme':
@@ -497,6 +498,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, 'Image rejected. Check format, signature and policy.')
             dev.update_mode = parse_qs(payload.decode())['mode'][0]
             return self.reply(200, 'OK')
+        elif path == '/wifi' and self.command == 'POST':
+            fields = parse_qs(payload.decode(), keep_blank_values=True)
+            name = dev.radio.name or dev.routes['/status?wifi'][0]['body']['wifi']['SSID']
+            return self.reply(*dev.radio.change(*(fields.get(k, [''])[0] for k in ('ssid', 'psk')), dev.now(), name))
         elif path not in (CONFIG, '/auth', '/command'):
             return self.reply(404)
         headers = {}
@@ -541,6 +546,10 @@ class Handler(BaseHTTPRequestHandler):
                 dev.restricted = False
             if 'restart' in self.query:
                 dev.restart()
+                if not dev.args.fast:
+                    dev.radio.away(8)
+            if 'disconnect' in self.query:
+                dev.radio.away(600)
         elif path == '/auth':
             return self.reply(*dev.access.change(payload))
         if dev.record:
@@ -606,7 +615,7 @@ class Handler(BaseHTTPRequestHandler):
             if folder:
                 return self.static(folder, rel or 'index.htm')
             return self.reply(404) if rel not in ('', 'index.htm') else self.reply(404, GONE, {'Content-Type': 'text/html'})
-        if args.fault == 'offline':
+        if args.fault == 'offline' or dev.radio.silent():
             self.close_connection = True
             return
         command = path == '/command'
@@ -627,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
                          ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
                           path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
         if (writing or command or password_request or legacy_admin
-                or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal')
+                or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal', '/wifi/scan')
                 or path.startswith(('/backup/', '/iotawatt/', '/esp_spiffs/'))) and not admin:
             return self.challenge()
         if path in ('/recovery/login', '/login'):
@@ -661,7 +670,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/config.txt' and dev.config is not None:
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
-            return self.reply(200, dev.files[path])
+            data = dev.files[path]
+            return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data)
+        if path == '/wifi/scan':
+            return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
         if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
             return self.reply(200, json.loads(dev.config).get('device', {}).get('burden', []))
         if path == '/list':
@@ -710,6 +722,8 @@ class Handler(BaseHTTPRequestHandler):
                                         for o in json.loads(dev.config).get('outputs') or []]
                 else:
                     merged.update(body)
+            if 'wifi' in merged:
+                merged['wifi'] = dev.radio.status(merged['wifi'])
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
                 merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
                 merged.setdefault('update_mode', dev.update_mode)
