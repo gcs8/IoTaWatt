@@ -26,7 +26,8 @@ export function launch(work, changed) {
       if (!kept) return result;
       kept = {...kept, settling: result.state === 'unknown' ? result : undefined};
       if (result.state === 'saved') {
-        result = {...result, renamed: kept.doc.base.device?.name !== result.doc.base.device?.name};
+        const name = kept.doc.named ?? kept.doc.base.device?.name;
+        result = {...result, renamed: name !== result.doc.base.device?.name && (name || true)};
         kept = {...kept, doc: result.doc, cfg: undefined};
       }
       if (screen) screen(result);

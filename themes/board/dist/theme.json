@@ -20,8 +20,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "05d479a7c6c637da2c4c58f217e9a0153bd6b99a41a2c01ca765a25ad5de5493",
-      "size": 4861
+      "sha256": "0cb21fa34b3e33d7da9360181b1eba144fae714e8de458ac1536f87760f0b18b",
+      "size": 4860
     },
     {
       "gz": true,
@@ -55,9 +55,9 @@
     },
     {
       "gz": true,
-      "path": "setup-nci7dk3b.js",
-      "sha256": "02560a2eac79f18d39c6dba5c8feab176ce9e7e9fc449be53f508902cf04220b",
-      "size": 35940
+      "path": "setup-h2w333ao.js",
+      "sha256": "12e61ca7cacbd0ad90aba5781954e1b643cd0ee2c62a11d22070205c12cad602",
+      "size": 38717
     },
     {
       "gz": true,
@@ -97,8 +97,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 78093,
-    "raw": 199110
+    "gz": 80869,
+    "raw": 206495
   },
   "version": "0.2.0"
 }

@@ -21,13 +21,16 @@ globalThis.location = {origin: 'http://meter.test', href: 'http://meter.test/', 
 globalThis.document = {hidden: false, addEventListener() {}, removeEventListener() {}};
 
 const {parse: parseJson} = await import(kit + 'config-json.js');
-const {openConfig, save} = await import(kit + 'config.js');
+const {openConfig, startConfig, save} = await import(kit + 'config.js');
+const {restart} = await import(kit + 'restart.js');
+const {first, says} = await import(kit + 'setup-start.js');
 const flash = await import('../../recovery/steadfast-api.v1.js');
 const script = await import(kit + 'script.js');
 const phases = await import(kit + 'phases.js');
 const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
+const extras = await import(kit + 'setup-extras.js');
 const session = await import(kit + 'setup-session.js');
 const {parsed, hint} = await import(kit + 'setup-ui.js');
 const {reader} = await import(kit + 'api.js');
@@ -695,6 +698,109 @@ test('a flat price is edited, everything else in ui stays', async () => {
     model.setTariff(doc, {...price, ...wrong});
     assert.equal(model.problems(doc, model.support()).length, 1, JSON.stringify(wrong));
   }
+});
+
+// ---- Device: time servers, interval, roaming, pages from the card ----
+
+test('the interval is what the firmware makes of it', () => {
+  // timeSynchInterval in setConfig.cpp
+  for (const [stored, used] of [[undefined, 3600], [0, 3600], ['0', 3600], [null, 3600], ['x', 3600], [1, 300], [-5, 300], [300, 300], [450.9, 450], ['900', 900], [86400, 86400], [90000, 86400]]) {
+    assert.equal(extras.interval(stored), used, `${stored}`);
+  }
+});
+
+test('time servers, interval and switches are stored as the built-in UI stores them', async () => {
+  const start = device => { meter(JSON.stringify({device: {name: 'Meter1', future: {x: 1}, ...device}, inputs: [], outputs: []})); return openConfig(); };
+  const what = doc => model.changes(doc).map(c => [c.what, c.from, c.to]);
+  let doc = await start();
+  extras.setServers(doc, ' 192.0.2.1, pool.example.org ');
+  extras.setInterval(doc, 7.5);
+  extras.setFlag(doc, 'roam', true);
+  extras.setFlag(doc, 'sdwebui', true);
+  assert.deepEqual(doc.tree.device, {name: 'Meter1', future: {x: 1}, ntp: '192.0.2.1, pool.example.org', ntpinterval: 450, roam: true, sdwebui: true});
+  assert.deepEqual(what(doc), [['Time servers', 'automatic', '192.0.2.1, pool.example.org'], ['Time sync interval', '60 minutes', '7.5 minutes'],
+    ['Move to the strongest access point', 'off', 'on'], ['Built-in pages from the SD card', 'off', 'on']]);
+  assert.deepEqual(model.problems(doc, model.support()), []);
+  for (const undo of [() => extras.setServers(doc, ''), () => extras.setInterval(doc, undefined), () => extras.setFlag(doc, 'roam', false), () => extras.setFlag(doc, 'sdwebui', false)]) undo();
+  assert.equal(doc.print(), doc.text, 'no trace of settings that were tried');
+  // Other forms of the same value keep their bytes, and off is a missing key.
+  const odd = {ntp: ' a.example ;b.example', ntpinterval: '600', roam: 1, sdwebui: 'true'};
+  doc = await start(odd);
+  extras.setServers(doc, 'x');
+  extras.setServers(doc, 'a.example ;b.example');
+  extras.setInterval(doc, 11);
+  extras.setInterval(doc, 10);
+  for (const name of ['roam', 'sdwebui']) { extras.setFlag(doc, name, false); assert.ok(!(name in doc.tree.device)); extras.setFlag(doc, name, true); }
+  assert.equal(doc.print(), doc.text);
+  assert.deepEqual(what(doc), []);
+});
+
+test('what the meter would skip or change is refused, what was there before is not', async () => {
+  const count = async (change, device = {}) => { meter(JSON.stringify({device, inputs: [], outputs: []})); const doc = await openConfig(); change(doc); return model.problems(doc, model.support()).length; };
+  for (const good of ['', 'time.example.org', '192.0.2.1 192.0.2.2;ntp_1', 'a,b,c', 'x'.repeat(79)]) assert.equal(await count(d => extras.setServers(d, good)), 0, good);
+  for (const bad of ['a,b,c,d', 'http://a', 'a/b', '2001:db8::1', ',', 'x'.repeat(80), 'zeit.\u00e9']) assert.equal(await count(d => extras.setServers(d, bad)), 1, bad);
+  for (const good of [5, 60, 1440, undefined, 5.5]) assert.equal(await count(d => extras.setInterval(d, good)), 0, `${good}`);
+  for (const bad of [0, 4.9, 1441, -60, NaN]) assert.equal(await count(d => extras.setInterval(d, bad)), 1, `${bad}`);
+  // An old file with odd values can still be saved after another edit.
+  assert.equal(await count(d => { d.tree.timezone = 1; }, {ntp: 'a,b,c,d,e', ntpinterval: 60}), 0);
+});
+
+test('a blank card gets its first configuration, and only one', async () => {
+  const m = meter(''), doc = await startConfig(first('Meter1'));
+  assert.equal(m.writes, 0);
+  assert.deepEqual(model.problems(doc, model.support()), []);
+  assert.ok(!('burden' in doc.tree.device), 'nobody has said what is on the board');
+  const result = await save(doc);
+  assert.equal(result.state, 'saved');
+  assert.equal(m.files.size, 0, 'there was nothing to copy');
+  const {inputs, outputs, device, format} = JSON.parse(m.config);
+  assert.deepEqual([inputs.length, inputs[0], outputs, device.name, format], [15, {channel: 0, name: 'Input_0', type: 'VT', model: 'generic', phase: 2, cal: 10}, [], 'Meter1', 2]);
+  await assert.rejects(startConfig(first()), {kind: 'conflict'});
+  // Someone else was faster.
+  const late = meter(''), mine = await startConfig(first());
+  late.config = '{}';
+  assert.equal((await save(mine)).state, 'conflict');
+  assert.equal(late.config, '{}');
+});
+
+test('under the old name the page says that its own address stops working', () => {
+  const {hostname} = location;
+  for (const [host, stops] of [['meter1.local', true], ['METER1', true], ['meter1.lan', true], ['192.0.2.72', false], ['other.local', false], ['meter10.local', false]]) {
+    location.hostname = host;
+    assert.equal(/stops working/.test(says('Meter2', 'Meter1', true)), stops, host);
+    assert.equal(/Until then the meter stays at/.test(says('Meter2', 'Meter1', false)), stops, `${host}, older firmware`);
+  }
+  location.hostname = hostname;
+});
+
+test('a restart is sent once, and believed only if the meter ran for less time', async () => {
+  const run = async (answer, follow) => {
+    const sent = [];
+    let asked = 0;
+    globalThis.fetch = async (url, {headers}) => {
+      const {pathname, search} = new URL(url);
+      sent.push(pathname + search);
+      assert.equal(headers['X-IotaWatt-Request'], '1');
+      return answer(pathname, asked += pathname === '/status');
+    };
+    const {state} = await quick(() => restart(follow));
+    assert.equal(sent.filter(x => x === '/command?restart').length, 1);
+    return [state, asked];
+  };
+  const up = runseconds => Response.json({stats: {runseconds}}), gone = () => { throw new TypeError('network'); };
+  assert.deepEqual(await run((path, n) => path === '/command' ? new Response('ok') : n < 3 ? gone() : up(0)), ['back', 3]);
+  assert.deepEqual(await run((path, n) => path === '/command' ? gone() : up(0)), ['back', 1], 'the answer got lost');
+  assert.deepEqual(await run((path, n) => path === '/command' ? new Response('ok') : new Response('', {status: 401})), ['back', 1]);
+  // A lost command and a 401 say nothing, until the meter was away in between.
+  const locked = () => new Response('', {status: 401});
+  assert.deepEqual(await run(path => path === '/command' ? gone() : locked()), ['same', 3]);
+  assert.deepEqual(await run((path, n) => path === '/command' || n === 1 ? gone() : locked()), ['back', 2]);
+  // From an address that ends with the restart nobody waits for an answer.
+  assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : gone(), false), ['sent', 0]);
+  assert.deepEqual(await run(path => path === '/command' ? new Response('no', {status: 401}) : up(0), false), ['refused', 0]);
+  assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : up(5000)), ['same', 3]);
+  assert.deepEqual(await run(path => path === '/command' ? new Response('no', {status: 401}) : up(0)), ['refused', 0]);
+  assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : gone()), ['silent', 36]);
 });
 
 // What setConfig.cpp does with each number: turns uint16_t, the rest float.

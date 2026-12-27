@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {access} from './access.mjs';
 import {recovery} from './recovery.mjs';
+import {deviceTrip} from './setup_more.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
 const scenarios = ['mains-72', 'main-73', 'fresh', 'busy', 'restricted', 'legacy-fw', 'single', 'three-wye'];
@@ -699,6 +700,7 @@ async function setupTrip(browser, folder, manifest) {
         assert.deepEqual(broken, []);
       });
     });
+    if (manifest.id === 'board') await deviceTrip(browser, {preview, boardPage, folder, home});
     // A viewer sees readings, is never asked to log in and has nothing to save with.
     await preview(folder, 'mains-72', null, async origin => {
       await boardPage(browser, origin, async page => {
