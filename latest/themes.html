@@ -223,7 +223,8 @@ without credentials or custom headers. Discover peers through
 <li><p>Admin routes include <code class="docutils literal notranslate"><span class="pre">/config.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">/edit</span></code>, <code class="docutils literal notranslate"><span class="pre">/api/v1/remove</span></code>, <code class="docutils literal notranslate"><span class="pre">/list</span></code>, <code class="docutils literal notranslate"><span class="pre">/command</span></code>,
 <code class="docutils literal notranslate"><span class="pre">/vcal</span></code>, <code class="docutils literal notranslate"><span class="pre">/auth</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/wifi/scan</span></code> and the three update
 routes <code class="docutils literal notranslate"><span class="pre">/update/upload</span></code>, <code class="docutils literal notranslate"><span class="pre">/update/mode</span></code> and <code class="docutils literal notranslate"><span class="pre">/update/sd</span></code>. Limit
-message reads to <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt?textpos=-10000</span></code>. Burden data
+message reads to <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt?textpos=-10000</span></code>. For older ones ask
+for a longer tail and close the connection where the known part begins. Burden data
 lives at <code class="docutils literal notranslate"><span class="pre">/esp_spiffs/config/device/burden.txt</span></code>. Calibration and phase
 checks run only on request. Do not use diagnostics, compatibility feeds,
 metrics, lab import routes or undocumented flags.</p></li>

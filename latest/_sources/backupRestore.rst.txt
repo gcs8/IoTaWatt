@@ -42,3 +42,7 @@ backup's device name. With passwords set, the device name is bound to the
 Digest hash, so a backup naming a different device returns HTTP 409 and leaves
 settings unchanged. To move a configuration across different device names,
 remove passwords first, restore, and set passwords again.
+
+Board has the same under **Tools -> Backup**. It also lists the names and
+integrator logs that would go, and copies the old configuration to ``/backup``
+on the SD card first.

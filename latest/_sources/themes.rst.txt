@@ -122,7 +122,8 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
 * Admin routes include ``/config.txt``, ``/edit``, ``/api/v1/remove``, ``/list``, ``/command``,
   ``/vcal``, ``/auth``, ``/wifi``, ``/wifi/scan`` and the three update
   routes ``/update/upload``, ``/update/mode`` and ``/update/sd``. Limit
-  message reads to ``/iotawatt/iotamsgs.txt?textpos=-10000``. Burden data
+  message reads to ``/iotawatt/iotamsgs.txt?textpos=-10000``. For older ones ask
+  for a longer tail and close the connection where the known part begins. Burden data
   lives at ``/esp_spiffs/config/device/burden.txt``. Calibration and phase
   checks run only on request. Do not use diagnostics, compatibility feeds,
   metrics, lab import routes or undocumented flags.
