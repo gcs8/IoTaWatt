@@ -20,14 +20,22 @@
     "tools.messages",
     "tools.wifi",
     "tools.backup",
+    "tools.files",
+    "tools.update",
     "tools.restart"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "d9d148d49297781d641b8631e67535894e08c83badc9d044987490e18303918f",
-      "size": 9940
+      "sha256": "3df35d95d0647459e0d688f2a67a3ef9d72ae8fb24af31da108a037a5a169688",
+      "size": 9949
+    },
+    {
+      "gz": true,
+      "path": "chunk-2vmh2rqj.js",
+      "sha256": "1ccc6b31230d2203abc86ea08f57e87c62077e46e6500141aca7abe749fd79d1",
+      "size": 26863
     },
     {
       "gz": true,
@@ -37,21 +45,21 @@
     },
     {
       "gz": true,
-      "path": "chunk-6wohquxa.js",
-      "sha256": "a72c8a36a41eb7a2895964b75c3fbaecddb2b8e954f811ffc21fb2bf88d0de48",
-      "size": 6073
-    },
-    {
-      "gz": true,
-      "path": "chunk-7rzgbzv5.js",
-      "sha256": "f243262fda095afb358e556563efcc898dacd2e1d43256a15008dbfdbb557456",
-      "size": 6143
+      "path": "chunk-okbga4in.js",
+      "sha256": "903e2f8900dcf3f6cf128c5ceba644b711f3e9436fc2249e6b422758b945c975",
+      "size": 5480
     },
     {
       "gz": true,
       "path": "chunk-qv6rodpq.js",
       "sha256": "4c617f224ecab33df3f6fe1df1b925c44af8cbffb53e7a0e57a11ed13e7fba26",
       "size": 2330
+    },
+    {
+      "gz": true,
+      "path": "chunk-xdsfy26a.js",
+      "sha256": "4bc459b0af219257d98d5e5785230f0e98b2df11a4e83388730e153cff7e4be1",
+      "size": 762
     },
     {
       "gz": true,
@@ -73,9 +81,9 @@
     },
     {
       "gz": true,
-      "path": "setup-mxjgaq3f.js",
-      "sha256": "e4c3428cb6c194a822ead5d21ceb41deb1d566b2036395aa56fc7eb61f69ccdb",
-      "size": 56787
+      "path": "setup-7uixfsgq.js",
+      "sha256": "fcd8f7612f3f921af857c5d0c389cab04d34a96966474608da5314447a738f65",
+      "size": 46111
     },
     {
       "gz": true,
@@ -91,9 +99,9 @@
     },
     {
       "gz": true,
-      "path": "tools-xadpk4e6.js",
-      "sha256": "311aa4a0cf443b57031795f7b70b28c7935cc4ed682d063d4a84b6dd4a307de9",
-      "size": 11299
+      "path": "tools-6chkfogi.js",
+      "sha256": "621bd65d8eb05ad3e46f2e361573f161014bd435f1d3aa29074736b6becdacdb",
+      "size": 18494
     }
   ],
   "id": "board",
@@ -123,13 +131,15 @@
     "#/tools/messages",
     "#/tools/wifi",
     "#/tools/backup",
+    "#/tools/files",
+    "#/tools/update",
     "#/tools/restart"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 126270,
-    "raw": 325534
+    "gz": 143687,
+    "raw": 371485
   },
   "version": "0.2.0"
 }

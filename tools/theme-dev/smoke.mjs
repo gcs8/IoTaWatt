@@ -16,6 +16,7 @@ import {integrators} from './integrators.mjs';
 import {recovery} from './recovery.mjs';
 import {deviceTrip, measureTrip} from './setup_more.mjs';
 import {toolsTrip} from './tools.mjs';
+import {firmwareTrip} from './firmware.mjs';
 import {replay} from './replay.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
@@ -424,7 +425,7 @@ async function boardOthers(browser, folder) {
       await page.locator('#page li', {hasText: 'no reference voltage'}).waitFor();
       assert.match(await page.innerText('#page'), /Older firmware/);
       await page.goto(origin + '/themes/board/#/tools');
-      await page.locator('#stage a[href="/recovery"]').waitFor();
+      await page.locator('#stage a[href="/recovery#themes"]').waitFor();
       const note = async () => {
         await page.locator('.graphs .plot svg .line').first().waitFor();
         await page.locator('.graphs .note', {hasNotText: 'Reading the logs'}).waitFor();
@@ -1061,7 +1062,9 @@ try {
     await setupTrip(browser, folder, load(join(folder, 'theme.json')));
   } else if (process.argv[2] === 'access') await access(browser, preview, join(themes, 'board'));
   else if (process.argv[2] === 'integrators') await integrators(browser, preview, join(themes, 'board'));
-  else if (process.argv[2] === 'tools') { // the Tools pages alone
+  else if (process.argv[2] === 'firmware') {
+    await firmwareTrip(browser, preview, join(themes, 'board'), boardPage);
+  } else if (process.argv[2] === 'tools') { // the Tools pages alone
     await toolsTrip(browser, preview, join(themes, 'board'), boardPage);
   } else await recovery(browser, preview, themes, shots, process.argv[3]);
   // node smoke.mjs recovery [group]: skip the slower theme matrix.
@@ -1080,6 +1083,7 @@ try {
       await boardStatus(browser, folder);
       await toolsTrip(browser, preview, folder, boardPage);
       await integrators(browser, preview, folder);
+      await firmwareTrip(browser, preview, folder, boardPage);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
