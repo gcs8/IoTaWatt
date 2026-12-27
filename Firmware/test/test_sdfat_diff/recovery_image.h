@@ -19,7 +19,6 @@ static bool webuiFromSD;
 static ScriptSet* outputs;
 enum class MetricsAccess { Off };
 static MetricsAccess& metricsAccess(){ static MetricsAccess access; return access; }
-static struct { void end(){} } *PVoutput;
 static char** get_uploader_list(){ static char name[] = "Emoncms"; static char* names[] = {name,nullptr}; return names; }
 static void delete_uploader(const char*){ if(emoncms) emoncms->end(); }
 static void authPublishLegacy(){ TEST_ASSERT_EQUAL(SdMedia::Idle,SdMedia::stage); }

@@ -123,6 +123,7 @@ public:
 
         // Methods available
 
+    void invalidateBase(){ _baseTime = 0; }
     bool config(const char* jsonText);                  // Process configuration as a string of Json
     void stop();                                        // stop the state machine ASAP
     void end();                                         // Destroy this instance of the class ASAP
@@ -232,6 +233,7 @@ private:
     int         _reqEntries;                // Output or status entries in reqData
     double      _baseConsumption;           // Energy consumption at start of current reporting day
     double      _baseGeneration;            // Energy generation at start of current reporting day
+    uint32_t    _noEnergyUntil = 0;         // End (local) of the rows PVOutput refused: sent again without energy
     uint32_t    _baseTime;                  // Local date (UNIXtime 00:00:00) of above base values
 
 };
