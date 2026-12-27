@@ -5,6 +5,8 @@ import {$, el, link, list, draw, showLogs} from './board.js';
 import {follow} from './logs.js';
 import plotStyle from '../../_kit/plot.css';
 import {views} from './views.js';
+import {watch, reads} from '../../_kit/uploads.js';
+import {showUploads} from './uploads.js';
 
 function toggle(group, value, apply) {
   const buttons = document.querySelectorAll(group + ' button');
@@ -52,6 +54,8 @@ let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
 let journal, skew = 0, identity;
 let mounted, stop;
+const uploads = watch(get);
+const sending = () => uploads.list(clock(), stats?.tier ?? device?.info.tier);
 const opened = new Set(); // modules of pages with their own file
 // The dashboard needs fresh readings. Other pages only need to know that the
 // meter still answers, so leave its time to their own requests.
@@ -102,6 +106,7 @@ function health() {
   if (h.ntp === 0) warnings.push('Time not synchronized');
   const faults = new Set(model.inputs.filter(i => i.fault).map(i => fault(i.fault)));
   if (faults.size) warnings.push('Input fault: ' + [...faults].join(', '));
+  for (const u of sending() ?? []) if (['warn', 'bad'].includes(u.level)) warnings.push(`${u.name}: ${u.state.toLowerCase()}`);
   if (frame.trunc) warnings.push('Output list truncated by the meter');
   // Readings without the live route say nothing about the firmware's age.
   if (!device.info.api) warnings.push('Older firmware');
@@ -140,6 +145,7 @@ function named(data) {
 // the history under the old names, belong to the one before.
 function changed() {
   read.forget();
+  uploads.changed();
   identity = undefined;
   journal?.close(); // update() starts a new one
   journal = undefined;
@@ -189,7 +195,7 @@ function route() {
   const view = Object.prototype.hasOwnProperty.call(views, path);
   if (view && frame) show(path);
   else unmount();
-  $('#uploads').hidden = path !== 'status' || !frame;
+  showUploads(frame && (board || path === 'status') ? sending() : undefined, {all: path === 'status', admin: device?.admin, extra: config?.reads, missing: uploads.missing});
   for (const anchor of document.querySelectorAll('nav a, .strip a')) {
     if (anchor.hash === '#/' + path) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
@@ -205,22 +211,10 @@ function route() {
     return;
   }
   page.replaceChildren(...path === 'tools' ? [el('h2', 'Tools'),
-    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Messages, Wi-Fi, uploaders, integrators and passwords are in the built-in UI.'),
+    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Messages, Wi-Fi, integrators and passwords are in the built-in UI.'),
     link('Open Recovery', '/recovery'), ' · ', link('Open the built-in UI', '/?ui=classic'), ' · '] : [el('h2', 'Page not found')],
   link('Return to Board', '#/'));
 }
-// The uploader document is relatively expensive. Only read it on demand.
-const check = $('#uploads button');
-check.onclick = async () => {
-  check.disabled = true;
-  const message = $('#uploads p');
-  message.textContent = 'Checking…';
-  try {
-    const {uploaders} = await get('/status?uploaders');
-    message.textContent = uploaders.map(row => `${row.id}: ${row.status}`).join(' · ') || 'No uploaders configured.';
-  } catch { message.textContent = 'Uploader status unavailable.'; }
-  setTimeout(() => { check.disabled = false; }, 30000);
-};
 window.addEventListener('hashchange', route);
 route();
 
@@ -252,6 +246,7 @@ async function sample() {
   identity = names;
   if (reset) {
     config = undefined;
+    uploads.plan();
     wiringAttempts = 0;
     wiringDue = device.admin && data.meta.in.length ? 0 : Infinity;
   }
@@ -262,6 +257,8 @@ async function sample() {
       const tree = await get('/config.txt');
       if (tree) {
         config = wiring(tree);
+        uploads.plan(tree);
+        config.reads = reads(tree);
         reset = true; // Rebuild phase labels and invalidate energy for the old scope.
       }
     } catch (error) {
@@ -284,6 +281,7 @@ async function sample() {
       logs = status.datalogs;
     } catch { /* Optional on older devices. */ }
   }
+  if (/^(#\/?|#\/status)?$/.test(location.hash)) await uploads.read(data.t ?? clock());
   return {data: stamp(data), reset, received};
 }
 const empty = {note: '', step: 300, begin: 0, end: 1, offset: () => 0, total: [], trends: new Map(), today: new Map(), day: null, month: null};
@@ -320,7 +318,7 @@ function update({data, reset, received}) {
     }
   }
   if (reset && mounted) dispatchEvent(new Event('boardconfig'));
-  if (reset || location.hash === '#/status') route();
+  if (reset || /^(#\/?|#\/status)?$/.test(location.hash)) route();
   journal?.live(model.inputs);
   loaded();
 }
@@ -334,7 +332,8 @@ function failed(error, delay, stopped) {
     model = frame = config = identity = null;
     unmount();
     for (const module of opened) module.forget?.();
-    $('#uploads').hidden = true;
+    uploads.forget();
+    showUploads();
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
     $('#start').textContent = 'Use the browser login prompt, then reload Board. Close the browser to end the login.';

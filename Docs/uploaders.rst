@@ -26,9 +26,28 @@ In this fork, all uploaders share these safeguards:
   prefix, and skip a bad range only when the log tail is proven healthy.
   Values are never fabricated from stale accumulators.
 
-To add, edit, or delete an uploader, open **Setup -> Data uploaders** and
-choose a service from the dropdown. For ``https://`` destinations, configure
-:doc:`HTTPSproxy`.
+To add, edit, or delete an uploader in the built-in UI, open **Setup -> Data
+uploaders** and choose a service from the dropdown. In the Board theme it is
+**Setup -> Uploads**. Both write the same settings. For ``https://``
+destinations, configure :doc:`HTTPSproxy`.
+
+What the theme shows
+--------------------
+
+* **Sending.** The newest value sent is as recent as the interval allows.
+* **Catching up / Behind.** Values are missing on the server. It is catching up
+  if the backlog gets shorter between two looks, 30 seconds apart.
+* **Retrying / Not sending.** The last attempt failed. The meter's own message
+  is shown with it.
+* **Refused.** The settings are stored, but the meter does not accept them. The
+  message log names the reason.
+* **Stopped by the meter.** For example after a refused login. **Start it
+  again** loads the same settings once more.
+* **Paused.** The meter runs in safe mode.
+
+Before a save the theme says if the meter would skip values, send them again or
+start a new series. A stored password, token or key is never shown. Leave it
+unchanged, replace it or clear it.
 
 Supported services
 ------------------

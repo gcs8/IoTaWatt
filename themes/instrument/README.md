@@ -3,6 +3,7 @@
 An instrument panel for the meter: a warning bar that stays quiet until
 something is wrong, a sortable channel table, phase balance and virtual outputs.
 It only reads. Graphs, Setup and Tools link to the built-in UI for now.
+Health shows how the uploads are doing, and the bar flags one that fails.
 
 Run `python3 tools/theme-dev/serve.py themes/instrument --scenario mains-72`
 from the repository root to preview the committed `dist/`. After editing `src/`,

@@ -13,14 +13,15 @@
     "graphs",
     "setup.device",
     "setup.inputs",
-    "setup.outputs"
+    "setup.outputs",
+    "setup.uploaders"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "489fc186969c1222dca4faf9a1521c5526b2d0fda7d28f5cc221dba1c5470869",
-      "size": 4851
+      "sha256": "29f3b7fe148c225ad7bdf8e258847aacbba709f7b4bf913ad64b732083835686",
+      "size": 5318
     },
     {
       "gz": true,
@@ -30,15 +31,15 @@
     },
     {
       "gz": true,
-      "path": "chunk-fm3wx55z.js",
-      "sha256": "35d2ca18759cc7b476891c9d87f565b681d433bfc043cf7c7057c3f141116231",
-      "size": 2646
-    },
-    {
-      "gz": true,
       "path": "chunk-ph65ycnz.js",
       "sha256": "d24f461aee173d0994a4dfa73bb564a578acb469e1fd7d90522cebd9ef4d1790",
       "size": 13850
+    },
+    {
+      "gz": true,
+      "path": "chunk-vtffdpm7.js",
+      "sha256": "4e65bf62634af24d1548370c8da143def4ee5971fa04a93f2586a8e3a5c9939d",
+      "size": 4571
     },
     {
       "gz": true,
@@ -49,26 +50,26 @@
     {
       "gz": true,
       "path": "index.htm",
-      "sha256": "ccf11b88bc027c28dbe8583d9ed589a52ffcaa926392fe49ad4e05881084940d",
-      "size": 1581
+      "sha256": "a143362c102bedc29ade5530088c20a5d83576abbc33ffe1bccb239d0de20877",
+      "size": 1580
     },
     {
       "gz": true,
-      "path": "setup-cqq5yetj.js",
-      "sha256": "d7e0d8d9ee46c7544ff306e4985ecc71788252a000174dc1ad79555ae0ecb6c0",
-      "size": 29986
+      "path": "setup-p7ldqxq6.js",
+      "sha256": "ef4c105b0c23de342aef6fb26a94c8c7a2214ad14f99d20696a8dd224e2c12e9",
+      "size": 42764
     },
     {
       "gz": true,
       "path": "setup.css",
-      "sha256": "3b8bb471dfcdf2f316dd6c1b15a65376a64e408a5ae5f2a718b87bb676f36b79",
-      "size": 3536
+      "sha256": "6c112a18a4e14bd87f95599794b4eb8d8dcda7a7e6f29b6c19e6aaba1113c3c0",
+      "size": 3833
     },
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "1453b65e3b4488d3294cc5948fc45c8e85e8453521acca68022c33901f2530b6",
-      "size": 4830
+      "sha256": "bd9cb32100a8613f1ae7470872fc99855ba608abb74767c547eed66244ba9cb2",
+      "size": 5010
     }
   ],
   "id": "board",
@@ -90,13 +91,15 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/uploaders",
+    "#/setup/uploaders/influxdb",
     "#/tools"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 71993,
-    "raw": 180754
+    "gz": 87639,
+    "raw": 224472
   },
   "version": "0.2.0"
 }

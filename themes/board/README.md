@@ -16,7 +16,7 @@ Use a new archive name and remove obsolete files from `dist/` before committing.
 C2 checks the entire committed directory against a fresh build.
 
 This preview doesn't change firmware defaults. Setup changes the device, the
-inputs and the virtual outputs. Tools points to Recovery and the built-in UI. The browser handles login; close it to
+inputs, the virtual outputs and the uploads. Tools points to Recovery and the built-in UI. The browser handles login; close it to
 end a Digest login.
 
 ## Pages
@@ -68,12 +68,12 @@ that ships inside its own file.
 
 ## Setup
 
-`#/setup/device`, `#/setup/inputs` and `#/setup/outputs` are the
+`#/setup/device`, `#/setup/inputs`, `#/setup/outputs` and `#/setup/uploaders` are the
 [shared Setup pages](../_kit/README.md#change-a-configuration) with Board's
 style sheet. Changes collect until you choose **Review and save**, which lists
 them with what happens to the sensors in Home Assistant. A viewer sees readings
-and no save button. Uploaders, integrators, burden values, voltage calibration
-and passwords are still in the built-in UI. The price of electricity is on the
+and no save button. Integrators, burden values, voltage calibration and
+passwords are still in the built-in UI. The price of electricity is on the
 Device page. A price with periods is shown as set elsewhere and kept.
 
 ## Dashboard
@@ -121,6 +121,7 @@ row on the bench, not measured on a device with this many columns.
 | Nine circuits, one day | 2 totals, 4 of rows | 2 + 576 | 25 KB | about 1 s |
 
 Live polling comes on top: `/status?inputs&outputs` every 5 seconds, about
-1.3 KB each. Once a minute the list of names follows. It slows to 30 seconds while another page is open. The small
+1.3 KB each. Once a minute the list of names follows, and every 30 seconds the state of the
+uploads. It slows to 30 seconds while another page is open. The small
 graphs use five minute averages. Ten minutes would need half the rows, but a
 kettle that runs for four minutes would lose more than half its height.

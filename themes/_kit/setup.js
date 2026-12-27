@@ -1,12 +1,12 @@
-// Device, inputs and virtual outputs of one meter, for any theme:
+// Device, inputs, virtual outputs and uploads of one meter, for any theme:
 //   const stop = setup(element, ctx)
 // ctx is {device, reader, admin, navigate, changed}. The pages live at #/setup/device,
-// #/setup/inputs/3 and #/setup/outputs/0. Edits collect in one draft, which
+// #/setup/inputs/3, #/setup/outputs/0 and #/setup/uploaders/influxdb/2. Edits collect in one draft, which
 // survives a visit to another page and reaches the meter in one save.
 // changed() tells the theme to read names and wiring again.
 import {get, poll} from './api.js';
 import {readings, wiring} from './power.js';
-import {fmt, watts} from './format.js';
+import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
@@ -17,8 +17,11 @@ import {el, button, link, note, swap, phase} from './setup-ui.js';
 import {deviceView, serviceNames} from './setup-device.js';
 import {inputsView} from './setup-inputs.js';
 import {outputsView, show} from './setup-outputs.js';
+import {uploadsView} from './setup-uploads.js';
+import {settle, tidy, uploadProblems, uploadChanges, uploadWarnings} from './setup-uploads-model.js';
+import {watch} from './uploads.js';
 
-const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView]};
+const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView], uploaders: ['Uploads', uploadsView]};
 export {forget};
 
 export function setup(root, ctx) {
@@ -29,6 +32,9 @@ export function setup(root, ctx) {
   s.find = name => [...stage.querySelectorAll('[data-k]')].find(x => x.dataset.k === name);
   s.live = channel => s.inputs?.find(i => i.ch === channel);
   s.output = name => s.outputs?.find(o => o.name === name)?.value;
+  // How the uploads are doing, by the meter's clock and against what it has stored.
+  const sends = watch(get);
+  s.sends = () => sends.list(frame?.t ?? Date.now() / 1000, ctx.device.info.tier);
   s.wrong = (page, at) => s.problems.some(p => p.page === page && p.at === at);
   let view, closed = false, frame, cfg = kept?.cfg, base, trust = 0;
 
@@ -38,11 +44,11 @@ export function setup(root, ctx) {
   const spoken = el('p', {class: 'su-spoken', role: 'status'}), sheet = el('div', {class: 'su-sheet'});
   const dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-review'}, spoken, sheet);
   root.replaceChildren(el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Setup'), tabs,
-    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Uploaders, integrators, burden values, voltage calibration and passwords'})), notice, stage, bar, dialog));
+    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Integrators, burden values, voltage calibration and passwords'})), notice, stage, bar, dialog));
 
   const where = () => {
-    const [, , page, item] = location.hash.split('/');
-    return [Object.hasOwn(pages, page ?? '') ? page : 'inputs', item];
+    const [, , page, item, sub] = location.hash.split('/');
+    return [Object.hasOwn(pages, page ?? '') ? page : 'inputs', item, sub];
   };
   function drawTabs() {
     const [page] = where();
@@ -53,22 +59,25 @@ export function setup(root, ctx) {
   let shown;
   function route() {
     if (closed || !/^#\/setup(\/|$)/.test(location.hash)) return;
-    const [page, item] = where();
+    const [page, item, sub] = where();
     drawTabs();
     if (!s.doc) return ctx.admin ? undefined : viewer(page);
     const from = shown;
-    shown = `${page}/${item}`;
+    shown = [page, item, sub].join('/');
     if (from === shown) return;
-    view = pages[page][1](s, item);
+    view = pages[page][1](s, item, sub);
     swap(stage, view);
     stage.inert = busy() || Boolean(s.settling);
     // On a narrow screen the editor replaces the list, so start at its top.
     if (from && item !== undefined && getComputedStyle(root.firstChild).getPropertyValue('--su-narrow').trim() === '1') root.scrollIntoView();
   }
 
+  let planned;
   s.touch = () => {
-    s.changes = changes(s.doc);
-    s.problems = problems(s.doc, s.can, s.burdens);
+    if (planned !== s.doc.base) sends.plan(planned = s.doc.base);
+    settle(s.doc);
+    s.changes = [...changes(s.doc), ...uploadChanges(s.doc)];
+    s.problems = [...problems(s.doc, s.can, s.burdens), ...uploadProblems(s.doc)];
     view?.sync();
     drawTabs();
     const n = s.changes.length, bad = s.problems.length;
@@ -78,7 +87,7 @@ export function setup(root, ctx) {
     let bytes = 0;
     try { bytes = size(s.doc.print()); } catch { /* listed under problems */ }
     swap(bar, el('p', {}, el('b', {}, s.settling ? 'The last save is not confirmed' : `${n} change${n === 1 ? '' : 's'} not saved`),
-      bad ? el('a', {class: 'su-fix', href: `#/setup/${s.problems[0].page}${s.problems[0].at === undefined ? '' : '/' + s.problems[0].at}`}, s.problems[0].text)
+      bad ? el('a', {class: 'su-fix', href: '#/setup/' + [s.problems[0].page, s.problems[0].at, s.problems[0].sub].filter(x => x !== undefined).join('/')}, s.problems[0].text)
         : bytes > LIMIT * 0.9 && el('span', {}, `Uses ${fmt(bytes / 1024, 'KiB', 1)} of 16 KiB`)),
     button('Discard', () => { if (confirm('Discard all changes that are not saved?')) reload(); }, {disabled: busy() || Boolean(s.settling)}),
     button(s.settling ? 'Check the last save' : 'Review and save', review, {class: 'su-primary', disabled: busy() || (bad > 0 && !s.settling)}));
@@ -88,16 +97,19 @@ export function setup(root, ctx) {
 
   function review() {
     if (s.settling) return outcome(s.settling);
+    tidy(s.doc);
+    s.touch();
     const all = s.changes, names = entities(s.doc), groups = Map.groupBy ? Map.groupBy(all, c => c.title) : all.reduce((m, c) => m.set(c.title, [...m.get(c.title) ?? [], c]), new Map());
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
-    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings);
+    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc);
     const go = button('Save to the meter', send, {class: 'su-primary'});
     spoken.textContent = '';
     sheet.replaceChildren(el('h2', {id: 'su-review'}, 'Review changes'),
       el('div', {class: 'su-scroll', tabIndex: 0}, ...[...groups].map(([title, list]) => el('section', {}, el('h3', {}, title), el('dl', {}, ...list.flatMap(c => [el('dt', {}, c.what),
         el('dd', {}, c.from !== undefined && el('del', {}, c.from), c.from !== undefined && ' → ', c.to !== undefined && el('ins', {}, c.to))])))),
       odd.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these first'), el('ul', {}, ...odd.map(x => el('li', {}, el('b', {}, x.name), ': ', explain(svc, x, vtOf(tree, x), labelsOf(tree.device)))))) : null,
+      sending.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Uploads: what this means'), el('ul', {}, ...sending.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text)))) : null,
       names.length ? el('section', {class: 'su-ha', 'data-level': names.every(e => e.what === 'label') ? 'info' : 'warn'}, el('h3', {}, 'Home Assistant'),
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
@@ -119,7 +131,7 @@ export function setup(root, ctx) {
   function track(title, work) {
     working(title);
     keepDraft();
-    launch(work, ctx.changed);
+    launch(work, () => { sends.changed(); ctx.changed(); });
     s.touch();
   }
   dialog.addEventListener('cancel', e => { if (busy()) e.preventDefault(); });
@@ -164,7 +176,7 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, locked: s.locked, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
   const problem = (title, lines, ...actions) => stage.replaceChildren(el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), ...lines.map(l => el('p', {}, l)), el('div', {class: 'su-actions'}, ...actions)));
   async function reload() {
@@ -187,7 +199,8 @@ export function setup(root, ctx) {
         const stored = await get('/esp_spiffs/config/device/burden.txt').catch(() => undefined);
         const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
         s.burdens = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
-        s.locked = (await get('/status?passwords').catch(() => undefined))?.passwords?.admin !== false;
+        s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;
+        s.locked = s.access?.admin !== false;
       }
     } catch (error) {
       if (closed) return;
@@ -220,16 +233,17 @@ export function setup(root, ctx) {
   let viewed;
   function viewer(page) {
     const {meta = {}} = frame ?? {}, svc = meta.svc;
-    const sign = JSON.stringify([page, meta, s.outputs?.map(o => o.value), s.inputs?.map(i => i.value)]);
+    const sign = JSON.stringify([page, meta, s.outputs?.map(o => o.value), s.inputs?.map(i => i.value), page === 'uploaders' && s.sends()]);
     if (viewed === sign) return;
     viewed = sign;
     const rows = page === 'device' ? [['Name', meta.name ?? ctx.device.name ?? '—'], ['Service', serviceNames[svc] ?? 'Not set'], ['Phase labels', (meta.ph_labels?.length ? meta.ph_labels : services[svc] ?? []).join(', ') || '—']]
       .map(([a, b]) => el('li', {}, el('b', {}, a), el('span'), el('output', {}, b)))
+      : page === 'uploaders' ? (s.sends() ?? []).map(u => el('li', {}, el('b', {}, u.name), el('span', {}, u.lag === null ? '' : `last sent: ${duration(u.lag)} ago`), el('output', {'data-level': u.level}, u.state)))
       : page === 'inputs' ? (s.inputs ?? []).map(i => el('li', {}, el('span', {class: 'su-ch'}, String(i.ch)), el('b', {}, i.name), i.phaseName ? phase(i.phase, i.phaseName) : el('span'), el('output', {}, i.vt ? fmt(i.value, 'V', 1) : watts(i.value))))
         : (s.outputs ?? []).map(o => el('li', {}, el('b', {}, o.name), el('span'), el('output', {}, show(o.value, o.unit))));
     swap(stage, el('div', {class: 'su-panel su-viewer'}, el('div', {class: 'su-title'}, el('h3', {}, pages[page][0]), el('span', {}, 'View only')),
-      el('p', {class: 'su-help'}, 'Sensor models, calibration and calculations are part of the configuration, which only an admin can read or change.'), el('div', {class: 'su-actions'}, loginButton()),
-      el('ul', {class: 'su-list'}, ...rows, rows.length ? null : el('li', {class: 'su-none'}, 'Nothing set up yet.'))));
+      el('p', {class: 'su-help'}, page === 'uploaders' ? 'Servers, keys and what is sent are part of the configuration, which only an admin can read or change.' : 'Sensor models, calibration and calculations are part of the configuration, which only an admin can read or change.'), el('div', {class: 'su-actions'}, loginButton()),
+      el('ul', {class: 'su-list'}, ...rows, rows.length ? null : el('li', {class: 'su-none'}, page === 'uploaders' && !s.sends() ? 'Not read yet.' : 'Nothing set up yet.'))));
   }
 
   // ---- Live readings beside the editors ----
@@ -239,6 +253,7 @@ export function setup(root, ctx) {
     frame = data;
     if (s.doc && base?.of !== s.doc.base) base = {of: s.doc.base, wiring: wiring(s.doc.base)};
     ({inputs: s.inputs, outputs: s.outputs} = readings(data, base?.wiring));
+    if (where()[0] === 'uploaders') sends.read(data.t ?? Date.now() / 1000).then(news => { if (news && !closed) { if (s.doc) view?.sync(); else if (!ctx.admin) route(); } });
     if (!s.doc) { if (!ctx.admin) route(); return; }
     // The meter names each configuration. Say early that ours is out of date.
     if (cfg !== undefined && data.cfg !== cfg && !data.legacy && !busy() && !notice.firstChild) {

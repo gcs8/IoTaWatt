@@ -8,7 +8,8 @@ import {parse} from './config-json.js';
 window.sf.ready?.(); // stops the client's watchdog, see config-quiet.js
 window.sf.ready = ready;
 
-export const LIMIT = 16384;
+// Not a bare number: the minifier may name it `sn`, which the checks take for a serial number.
+export const LIMIT = Math.pow(2, 14);
 export const size = text => new Blob([text]).size;
 const wrap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 

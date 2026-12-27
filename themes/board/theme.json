@@ -23,7 +23,8 @@
     "graphs",
     "setup.device",
     "setup.inputs",
-    "setup.outputs"
+    "setup.outputs",
+    "setup.uploaders"
   ],
   "entry": "index.htm",
   "routes": [
@@ -35,6 +36,8 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/uploaders",
+    "#/setup/uploaders/influxdb",
     "#/tools"
   ],
   "screenshots": [],

@@ -106,6 +106,11 @@ BLOCK = re.compile(r"""(?ix)
 """)
 
 
+# Setup shows or stores these. They are never requested: a default server, two
+# examples in empty fields and the address that Prometheus asks for.
+SHOWN = re.compile(r"""\b(?:url|placeholder)\s*:\s*(['"])http://(?:emoncms\.org|192\.168\.1\.\d+:\d+)\1|\$\{location\.origin\}/metrics(?=`)""")
+
+
 def lint(name, content, recovery=False):
     if name.endswith(('.png', '.webp', '.woff2', '.jpg', '.ico')):
         signatures = {'.png': b'\x89PNG', '.webp': b'RIFF', '.woff2': b'wOF2',
@@ -132,6 +137,7 @@ def lint(name, content, recovery=False):
     elif name.endswith('.css'):
         text = BLOCK_COMMENTS.sub(lambda m: m[1] or '', text)
     text = html.unescape(text).replace('http://${peer}/api/v1/summary', '')
+    text = SHOWN.sub('', text)
     if recovery:
         text = text.replace('https://gcs8.github.io/IoTaWatt/themes/catalog.json', '')
     sources = [text]

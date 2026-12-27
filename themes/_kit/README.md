@@ -164,8 +164,8 @@ it does correct a shift other than 0° or 180° there.
 
 ## Change a configuration
 
-`setup.js` is the whole Setup area: device, inputs with phases and virtual
-outputs. `const stop = setup(element, ctx)` takes Board's view context
+`setup.js` is the whole Setup area: device, inputs with phases, virtual
+outputs and uploads. `const stop = setup(element, ctx)` takes Board's view context
 (`device`, `reader`, `admin`, `navigate`, `changed`) and listens to
 `#/setup/...` itself. It calls `ctx.changed()` when a save may have changed the
 meter. Drop everything derived from the configuration there: `read.forget()`,
@@ -198,10 +198,21 @@ A theme with its own forms can use the parts:
 - `setup-phases.js` explains what a CT's phase, shift, scale and Reverse add up
   to. It offers other settings only if the line or scale is wrong, never for
   a half turn alone. Use this rather than `suggestion()` in new code.
+- `uploads.js` judges `/status?uploaders`. `watch(get)` returns a reader: give it
+  the configuration with `plan(tree)` if an admin looks, call `read(now)` with
+  each poll, `changed()` after a save, and draw `list(now, tier)`. Each entry has
+  `state`, `level`, `note` and `message`. The message can come from the remote
+  server, so insert it as text. `reads(tree)` lists Prometheus and syslog.
+- `setup-uploads-model.js` has the rules for the upload sections, the metrics
+  switch, syslog and the HTTPS proxy. `settle(doc)` raises a section's
+  `revision`, without which the meter ignores a change. Call it after each edit
+  and `tidy(doc)` before a save. Its changes, warnings and errors never contain
+  a secret.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.
   `support(info)` says what the firmware accepts.
 
 The document holds uploader credentials. Do not show, log or store it.
-`node tools/theme-dev/test_setup.mjs` tests these rules without a browser.
+`node tools/theme-dev/test_setup.mjs` and `test_uploads.mjs` test these rules
+without a browser.
