@@ -25,7 +25,7 @@ This fork (`gcs8/IoTaWatt`) branches from IoTaWatt Reimagined `57e33067` with gi
 
 ## Status and known limits
 
-Everything in this fork has been verified on host models, native unit tests under AddressSanitizer and UndefinedBehaviorSanitizer, fault-injection probes, headless browser checks, and CI. **It has not yet run on a real IoTaWatt device.** Bench hardware tests and a canary run of at least two weeks on one unit are pending (see open issue [#18](https://github.com/gcs8/IoTaWatt/issues/18) and the remaining tracked follow-up issues [#4](https://github.com/gcs8/IoTaWatt/issues/4), [#5](https://github.com/gcs8/IoTaWatt/issues/5), [#6](https://github.com/gcs8/IoTaWatt/issues/6), [#11](https://github.com/gcs8/IoTaWatt/issues/11), and [#12](https://github.com/gcs8/IoTaWatt/issues/12)).
+Everything in this fork has been verified on host models, native unit tests under AddressSanitizer and UndefinedBehaviorSanitizer, fault-injection probes, headless browser checks, and CI. It runs on bare ESP8266 boards with an SD card and a clock. **It has not yet measured with a real IoTaWatt's ADCs.** That test and a canary run of at least two weeks on one unit are pending (see open issue [#18](https://github.com/gcs8/IoTaWatt/issues/18) and the remaining tracked follow-up issues [#4](https://github.com/gcs8/IoTaWatt/issues/4), [#5](https://github.com/gcs8/IoTaWatt/issues/5), [#6](https://github.com/gcs8/IoTaWatt/issues/6), [#11](https://github.com/gcs8/IoTaWatt/issues/11), and [#12](https://github.com/gcs8/IoTaWatt/issues/12)).
 
 Accepted residual risks that affect operation:
 
@@ -82,7 +82,7 @@ These figures come from host test models and synthetic replays, not live ESP8266
 - **Home Assistant.** Works with Home Assistant's built-in `iotawatt` integration (`ha-iotawattpy 0.3.0`). Host replays verify byte-identical responses to the integration's `/status` and `/query` requests (PRs #10, #20, #23, #25), preserving positional input order, MAC/channel/unit IDs, output names and units, daily local resets, and cumulative Wh. See [Docs/homeAssistant.rst](Docs/homeAssistant.rst).
 - **SD card data.** Existing `config.txt`, `auth.txt`, `tables.txt`, and Current/History data logs are preserved. Boot imports `config.txt` and `auth.txt` into `/iotawatt/config.a`/`.b` and `/iotawatt/auth.a`/`.b`; the old files are not updated afterward. Always export backups via **Tools -> Backup and restore** or `GET /config.txt`.
 - **Uploaders and HTTP API.** InfluxDB v1, InfluxDB v2, Emoncms, PVOutput, `/status`, `/query`, and `/feed/*` remain supported. See [Docs/uploaders.rst](Docs/uploaders.rst) and [Docs/api.rst](Docs/api.rst).
-- **Removed graphing.** Graph+, uPlot, and `/graph*` endpoints return HTTP 404. Existing files under `/graphs` on the SD card are not deleted. See [Docs/dataVisualization.rst](Docs/dataVisualization.rst).
+- **Removed graphing.** Graph+, uPlot, and `/graph*` endpoints return HTTP 404. Existing files under `/graphs` on the SD card are not deleted. The Board theme has its own graphs. See [Docs/dataVisualization.rst](Docs/dataVisualization.rst).
 - **Firmware images.** Stock IoTaWatt (`02_08_xx`) and IoTaWatt Reimagined images are rejected by signature in default `signed` mode. First installation from stock or Reimagined firmware requires USB flashing.
 
 ## Installing and first flash
