@@ -49,6 +49,11 @@ accuracy or firmware compatibility. The native contract test owns response shape
 - `single`, `three-wye`, `three-direct`: **synthetic** wiring examples.
   Select delta in Setup to compare it with wye.
 
+`--fault uploaders` and `--fault uploaders-bad` add the invented upload sections
+and states from `uploaders.json` to any scenario with a configuration. Names that
+the private data check takes for credentials are stored as pairs. After a save
+a section with a new `revision` runs without a fault.
+
 The mock combines status flags, serves the recorded graph query and replies
 404 for unknown data routes. Other history queries get **synthetic** data from
 [`history.py`](../../tools/theme-dev/history.py), marked `X-Fixture: synthetic`.

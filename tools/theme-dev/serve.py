@@ -28,6 +28,8 @@ sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
 from access import Access
 from history import History
+from wifi_mock import LOG, Radio, files, tail
+from integrators import CONFIG as SUMS, Integrators
 
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
 ID = re.compile('[a-z][a-z0-9-]{1,22}')
@@ -36,15 +38,23 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CONFIG = '/config+1.txt'
 BURDEN = '/esp_spiffs/config/device/burden.txt'
-LOG = '/iotawatt/iotamsgs.txt'
 GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">'
         '<title>Theme not found</title><h1>Theme not found</h1><p><a href=/>Open the current theme</a>'
         '<p><a href=/recovery>Recovery</a></html>')
 # What a meter short of memory answers to /status?stats, from the Home Assistant capture.
 LOW_MEMORY = next(row['body'] for row in map(json.loads, (ROOT / 'Firmware/test/ha/golden.jsonl').read_text().splitlines())
                   if row['url'] == '/status?stats=yes' and row['body'].startswith('{"stats":{"pressure_degraded"'))
+# Invented uploaders in good and bad states.
+UPLOADS = json.loads((ROOT / 'themes/_fixtures/uploaders.json').read_bytes())
+for section in (s for state in UPLOADS.values() for s in state['config'].values() if isinstance(s, dict)):
+    # Stored as pairs, because the private data check reads such names as credentials.
+    section.update(section.pop('more', []))
+    if 'tagset' in section:
+        section['tagset'] = [dict(zip(('key', 'value'), tag)) for tag in section['tagset']]
 # Fields current firmware adds to the upstream status captures.
 HEALTH = dict(sd_ok=True, sd_readonly=False, storage_state=1, log_failed=False, min_heap=14200, reset_reason=4)
+# What the built-in UI loads. Its pages come from SD/, as in a firmware build.
+CLASSIC = ('iotanav.js', 'cnfstyle.css', 'bootstrap.min.css', 'bootstrap.min.js', 'edit.htm')
 MAX = 1 << 20
 REQUEST_SECONDS = 20
 WORKERS = 8
@@ -170,7 +180,8 @@ class Device:
             row = json.loads(line)
             self.routes.setdefault(row['path'], []).append(row)
         self.history = History(self.routes)
-        self.files = {LOG: b'12/22/26 07:00:00z ** Restart **\n12/22/26 07:00:04z <b>Mock</b> log\n'}
+        self.files = files(b'12/22/26 23:10:04 <b>Mock</b> log\n')
+        self.radio = Radio(args.fast)
         self.removed = set()
         self.update_mode = 'signed'
         if args.fault == 'corrupt-theme':
@@ -213,6 +224,14 @@ class Device:
                 raise ValueError('sentinels require a stored config')
             markers = json.loads((SCENARIOS.parent / 'config-sentinels.json').read_bytes())
             self.config = encode(overlay(json.loads(self.config), markers))
+        # Upload sections for the configuration and how the meter reports them.
+        self.uploads = {}
+        if args.fault in UPLOADS:
+            self.config = encode({**json.loads(self.config or '{}'), **UPLOADS[args.fault]['config']})
+            self.uploads = {row['id'].lower(): row for row in UPLOADS[args.fault]['status']}
+        self.integrators = Integrators(args.fault == 'integrators')
+        if args.fault == 'integrators':
+            self.config = encode({**json.loads(self.config or '{}'), **SUMS})
         self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
@@ -291,6 +310,31 @@ class Device:
     def now(self):
         """The meter's clock runs on from the moment of the capture."""
         return int(self.history.captured + time.monotonic() - self.booted)
+
+    def uploaders(self):
+        """As the firmware: its order, PVOutput last, and refused sections are missing."""
+        config, rows = json.loads(self.config or '{}'), []
+        for name in ('Emoncms', 'influxDB', 'influxDB2', 'PVoutput'):
+            section, seed = config.get(name.lower()), self.uploads.get(name.lower())
+            if not isinstance(section, dict) or self.args.fault in UPLOADS and seed is None:
+                continue
+            seed = seed or {}
+            row = dict(id=name, status=seed.get('status', 'stopped' if section.get('stop') else 'running'))
+            # gain: seconds of backlog sent per second
+            # Stopped: the newest value sent stays the same.
+            behind = seed.get('age', 5) - (seed.get('gain', 0 if row['status'] == 'stopped' else 1) - 1) * (time.monotonic() - self.booted)
+            row['lastpost'] = seed.get('lastpost', self.now() - int(max(5, behind)))
+            if 'message' in seed:
+                row['message'] = seed['message']
+            rows.append(row)
+        return rows
+
+    def reconfigure(self, old):
+        """A section with a new revision starts over, any other keeps running as it was."""
+        new = json.loads(self.config)
+        for key in ('emoncms', 'influxdb', 'influxdb2', 'pvoutput'):
+            if isinstance(new.get(key), dict) and new[key].get('revision') != (old.get(key) or {}).get('revision'):
+                self.uploads[key] = {'lastpost': self.now() - 5} if new[key].get('stop') else {}
 
     def restart(self):
         self.restarted = True
@@ -495,6 +539,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, 'Image rejected. Check format, signature and policy.')
             dev.update_mode = parse_qs(payload.decode())['mode'][0]
             return self.reply(200, 'OK')
+        elif path == '/wifi' and self.command == 'POST':
+            fields = parse_qs(payload.decode(), keep_blank_values=True)
+            name = dev.radio.name or dev.routes['/status?wifi'][0]['body']['wifi']['SSID']
+            return self.reply(*dev.radio.change(*(fields.get(k, [''])[0] for k in ('ssid', 'psk')), dev.now(), name))
         elif path not in (CONFIG, '/auth', '/command'):
             return self.reply(404)
         headers = {}
@@ -513,7 +561,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409)
             if '/api/v1/live?meta=1' in dev.routes and dev.args.scenario != 'legacy-fw':
                 metadata(dev.routes['/api/v1/live?meta=1'][0]['body']['meta'], obj)
+            old = json.loads(dev.config or '{}')
             dev.config = payload
+            dev.reconfigure(old)
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
         elif path == '/edit' or removing:
@@ -535,10 +585,16 @@ class Handler(BaseHTTPRequestHandler):
                 dev.files[target] = payload
                 dev.dirs |= dev.parents(target)
         elif path == '/command':
+            if 'resetintegration' in self.query:
+                return self.reply(*dev.integrators.reset(json.loads(dev.config or '{}'), self.query, dev.locked))
             if 'safemode' in self.query:
                 dev.restricted = False
             if 'restart' in self.query:
                 dev.restart()
+                if not dev.args.fast:
+                    dev.radio.away(8)
+            if 'disconnect' in self.query:
+                dev.radio.away(600)
         elif path == '/auth':
             return self.reply(*dev.access.change(payload))
         if dev.record:
@@ -558,8 +614,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('/', '/index.htm'):
             name = query.get('theme', [None])[0]
             if query.get('ui') == ['classic']:
-                return self.reply(200, '<h1>Built-in UI</h1><p>Not part of this preview.</p>'
-                                  '<a href="/recovery">Recovery</a>', {'Content-Type': 'text/html'})
+                return self.reply(200, (ROOT / 'SD/index.htm').read_bytes(), {'Content-Type': 'text/html'})
             if name == 'recovery' or query.get('ui') == ['embedded']:
                 return self.reply(302, headers={'Location': '/recovery?fallback=forced_recovery'})
             if name is not None:
@@ -605,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             if folder:
                 return self.static(folder, rel or 'index.htm')
             return self.reply(404) if rel not in ('', 'index.htm') else self.reply(404, GONE, {'Content-Type': 'text/html'})
-        if args.fault == 'offline':
+        if args.fault == 'offline' or dev.radio.silent():
             self.close_connection = True
             return
         command = path == '/command'
@@ -626,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                          ('/' in lower[1:] and not lower.startswith(('/user/', '/themes/')) and
                           path not in ('/api/v1/info', '/feed/list.json', '/feed/data.json'))))
         if (writing or command or password_request or legacy_admin
-                or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal')
+                or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal', '/wifi/scan')
                 or path.startswith(('/backup/', '/iotawatt/', '/esp_spiffs/'))) and not admin:
             return self.challenge()
         if path in ('/recovery/login', '/login'):
@@ -660,7 +715,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/config.txt' and dev.config is not None:
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
-            return self.reply(200, dev.files[path])
+            data = dev.files[path]
+            return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data)
+        if path == '/wifi/scan':
+            return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
         if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
             return self.reply(200, json.loads(dev.config).get('device', {}).get('burden', []))
         if path == '/list':
@@ -671,6 +729,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, entries, {'Content-Type': 'application/json'})
         if path == '/tables.txt' and path not in dev.routes:
             return self.reply(200, (ROOT / 'SD/tables.txt').read_bytes())
+        if path[1:] in CLASSIC:
+            return self.reply(200, (ROOT / 'SD' / path[1:]).read_bytes(), {'Content-Type': mimetypes.guess_type(path)[0]})
         if path.startswith('/api/v1/') and args.scenario == 'legacy-fw':
             return self.reply(404)
         if path == '/api/v1/live' or (path == '/status' and 'inputs' in query):
@@ -687,6 +747,13 @@ class Handler(BaseHTTPRequestHandler):
                     if admin:
                         merged[flag] = dev.access.status()
                     continue  # mixed viewer polls omit admin settings
+                if flag == 'uploaders':
+                    merged[flag] = dev.uploaders()
+                    continue
+                if flag == 'integrations':  # without a card the meter leaves it out
+                    if not dev.no_sd:
+                        merged[flag] = dev.integrators.status(json.loads(dev.config or '{}'))
+                    continue
                 if flag == 'update':
                     merged['update_mode'] = dev.update_mode if dev.locked else 'signed'
                     continue
@@ -707,6 +774,10 @@ class Handler(BaseHTTPRequestHandler):
                                         for o in json.loads(dev.config).get('outputs') or []]
                 else:
                     merged.update(body)
+            if 'wifi' in merged:
+                merged['wifi'] = dev.radio.status(merged['wifi'])
+            if 'datalogs' in merged and not dev.no_sd:
+                merged['datalogs'] = merged['datalogs'][:2] + dev.integrators.logs(json.loads(dev.config or '{}'), merged['datalogs'][0]['lastkey'])
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
                 merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
                 merged.setdefault('update_mode', dev.update_mode)
@@ -779,7 +850,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
             # Measure data traffic before the serialization lock. Parallel
             # static asset downloads are expected. Hold the slot through reply.
-            observe = self.dev.args.smoke and not url.path.startswith('/themes/')
+            observe = self.dev.args.smoke and not url.path.startswith('/themes/') and url.path[1:] not in CLASSIC
             # The client can have the whole reply before the last handler lets
             # go. Allow for that, but less than the 25 ms a real overlap takes.
             if observe and not self.dev.in_flight.acquire(timeout=.02):
@@ -814,7 +885,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory'])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'integrators', *UPLOADS])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

@@ -9,6 +9,9 @@ Open **Tools -> Message Log** to view the last 10,000 bytes of the log in the
 browser. To read the full file, download ``/iotawatt/iotamsgs.txt`` through
 :doc:`fileManager`.
 
+In Board, **Tools -> Messages** shows the newest messages first, loads older ones
+on request, searches what is loaded and downloads the file.
+
 Log rotation and fallback
 -------------------------
 

@@ -337,6 +337,51 @@ static void test_bad_configs(void){
   }
 }
 
+// PVOutput has one slot per wall time. Check every five-minute label,
+// cumulative Wh and midnight reset, both live and reloading the same History.
+static void checkClockChange(uint32_t midnight, const char* date, int hours, bool reload){
+  setUp();
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  timezoneRule = &eastern; localTimeDiff = -300;
+  Current_log.end(); History_log.end(); SD.reset(); History_log.begin("/history.log");
+  JsonDocument doc; deserializeJson(doc, CFG); doc["reload"] = reload;
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+  hostHttpReplies.push_back({200, std::string(date) + (reload ? ",23:55,0,0" : ",00:00,0,0")});
+  for(int i = 0; i < 310; ++i) hostHttpReplies.push_back({200, "1"});
+  for(int m = 0; m <= hours*60 + 5; ++m){
+    IotaLogRecord r; hostUTC = r.UNIXtime = midnight + m*60; hostLocalTime = UTC2Local(hostUTC);
+    r.logHours = m/60.0; r.accum1[1] = m*20; // 1200 W
+    TEST_ASSERT_EQUAL(0, History_log.write(&r));
+    if(!reload && m%5 == 0) runSteps(sb, 25);
+  }
+  runSteps(sb, 600);
+  std::string sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += q.body.substr(5) + ";";
+  PVoutput->end(); runSteps(sb, 1); delete sb;
+  timezoneRule = nullptr; localTimeDiff = 0;
+  for(auto& msg : hostLog) TEST_ASSERT_TRUE_MESSAGE(msg.find("unreadable") == std::string::npos, msg.c_str());
+  size_t pos = 0;
+  for(int m = 0; m <= 1440; m += 5){
+    if(hours == 23 && m >= 120 && m < 180) continue;
+    int end = m + 5;
+    if(hours == 23 && m >= 180) end -= 60;
+    if(hours == 25 && end >= 60) end += 60; // 00:55 ends at second 01:00
+    char row[64];
+    snprintf(row, sizeof row, "%08d,%02d:%02d,%d,1200,,,,;", atoi(date) + m/1440,
+             m/60%24, m%60, m == 1440 ? 100 : end*20);
+    TEST_ASSERT_EQUAL_STRING(row, sent.substr(pos, strlen(row)).c_str());
+    pos += strlen(row);
+  }
+  TEST_ASSERT_EQUAL(pos, sent.size());
+}
+static void test_fall_back(){ for(bool reload : {false,true}) checkClockChange(1793505600,"20261101",25,reload); }
+static void test_spring_forward(){ for(bool reload : {false,true}) checkClockChange(1772946000,"20260308",23,reload); }
+
 // P0-6: a garbled PVOutput date with month 0 read kMonth2Date[-1]; day 0 gave the previous day.
 static void test_unixtime_rejects_month_or_day_zero(void){
   TEST_ASSERT_EQUAL_UINT32(0, YYYYMMDD2Unixtime("20260015"));
@@ -653,6 +698,8 @@ int main(int, char**){
   RUN_TEST(test_lookback_limit);
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
+  RUN_TEST(test_fall_back);
+  RUN_TEST(test_spring_forward);
   RUN_TEST(test_unixtime_rejects_month_or_day_zero);
   RUN_TEST(test_changed_script_gets_its_own_midnight);
   RUN_TEST(test_directional_day_totals);

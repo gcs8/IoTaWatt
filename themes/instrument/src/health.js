@@ -61,6 +61,9 @@ export function conditions(feed) {
   if (stats?.pressure_degraded || frame.h?.pd) add('pressure', 'warn', 'Memory pressure', 'The meter restarted for lack of memory and is limiting its work.');
   if (rssi !== null && rssi <= weakSignal) add('rssi', 'warn', 'Wi-Fi weak', `${fmt(rssi, 'dBm')} at the meter. Readings can be slow or drop out.`);
   if (clock?.[0] === 'warn') add('clock', ...clock);
+  for (const u of feed.uploads?.() ?? []) {
+    if (['warn', 'bad'].includes(u.level)) add('upload ' + u.kind, u.level, `${u.name}: ${u.state.toLowerCase()}`, [u.note, u.message && `The meter says: ${u.message}`].filter(Boolean).join(' '));
+  }
   if (frame.trunc) add('trunc', 'warn', 'Outputs cut short', 'The meter sent only part of its output list.');
   if (feed.missed > 1) add('stats', 'warn', 'Status not read', 'The meter does not answer. SD card, log and clock faults may be missing here.');
   return list;

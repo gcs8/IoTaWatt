@@ -164,8 +164,8 @@ it does correct a shift other than 0° or 180° there.
 
 ## Change a configuration
 
-`setup.js` is the whole Setup area: device, inputs with phases and virtual
-outputs. `const stop = setup(element, ctx)` takes Board's view context
+`setup.js` is the whole Setup area: device, inputs with phases, virtual
+outputs, integrators and uploads. `const stop = setup(element, ctx)` takes Board's view context
 (`device`, `reader`, `admin`, `navigate`, `changed`) and listens to
 `#/setup/...` itself. It calls `ctx.changed()` when a save may have changed the
 meter. Drop everything derived from the configuration there: `read.forget()`,
@@ -180,13 +180,17 @@ tells it that the list and the editor are shown one at a time. Load it with
 A theme with its own forms can use the parts:
 
 - `config.js` is the only way to write. `openConfig()` returns a document, or
-  null on a blank card. Edit `doc.tree` in place, so moved and renamed entries
+  null on a blank card, where `startConfig(tree)` begins the first one. Edit `doc.tree` in place, so moved and renamed entries
   keep their identity. `save(doc)` checks for a conflict, copies the old file
   to `/backup/` on the card, uploads, reads back, compares and only then
   removes copies beyond the newest five. It never throws. Handle all five states it can return: `saved`, `conflict`,
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.
+- `setup-extras.js` has the time servers, the sync interval, roaming and the
+  switch for pages from the card, with the limits the firmware applies.
+- `restart.js` restarts the meter and waits until it answers again. It holds the
+  request queue meanwhile and never sends the command twice.
 - `setup-session.js` keeps the document and the outcome of a save while the
   reader looks at another page. Start saves with its `launch()`.
 - `config-json.js` prints an edited tree. Values nobody touched keep their
@@ -198,16 +202,59 @@ A theme with its own forms can use the parts:
 - `setup-phases.js` explains what a CT's phase, shift, scale and Reverse add up
   to. It offers other settings only if the line or scale is wrong, never for
   a half turn alone. Use this rather than `suggestion()` in new code.
+- `uploads.js` judges `/status?uploaders`. `watch(get)` returns a reader: give it
+  the configuration with `plan(tree)` if an admin looks, call `read(now)` with
+  each poll, `changed()` after a save, and draw `list(now, tier)`. Each entry has
+  `state`, `level`, `note` and `message`. The message can come from the remote
+  server, so insert it as text. `reads(tree)` lists Prometheus and syslog.
+- `setup-uploads-model.js` has the rules for the upload sections, the metrics
+  switch, syslog and the HTTPS proxy. `settle(doc)` raises a section's
+  `revision`, without which the meter ignores a change. Call it after each edit
+  and `tidy(doc)` before a save. Its changes, warnings and errors never contain
+  a secret. `loginOf`, `typeAddress` and `dropLogin` handle an address that
+  may carry a login.
 - `setup-access.js` is the Passwords page: both logins, who may read and the
   metrics token. None of it is configuration, so it has no part in the draft
   and sends each change by itself. After a new admin password it keeps the
   request queue closed until the page loads again, or the browser would ask for
   a login in between. `setup-access-model.js` decides what is sent: an empty
   `newadmin` removes both passwords. `tools/theme-dev/access.mjs` tests it.
+- `integrators.js` puts `/status?integrations` into plain words. `troubles(list)`
+  is what a dashboard should mention.
+- `setup-integrators-model.js` has the rules for integrators. The meter knows
+  them by name alone: `rename()` takes everyone along who refers to one,
+  `integratorWarnings(doc)` says which logs a save deletes, and
+  `integratorProblems(doc)` stops a save while something uses a removed one.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.
   `support(info)` says what the firmware accepts.
 
 The document holds uploader credentials. Do not show, log or store it.
-`node tools/theme-dev/test_setup.mjs` tests these rules without a browser.
+
+## Messages, Wi-Fi, backup and restart
+
+`tools.js` is the Tools area: `const stop = tools(element, ctx)` with the context
+that `setup()` takes, plus `login()`, which sends a viewer to the login. It
+listens to `#/tools/...` and uses the same style sheet as Setup, with a few `to-`
+classes of its own in [Board's](../board/src/tools.css). A new page is a function
+in a file of its own and one line in `pages`. Call `forget()` when the meter
+refuses the login. Nothing here asks the meter on a timer. Only a change of the
+network and a restart wait for the meter, for up to three minutes.
+
+- `tools-io.js` sends through the shared queue. `explain(error)` says what to do.
+  `stream()` reads a file and closes the connection as soon as it has enough.
+- `tools-messages.js` reads the message log in pieces of 10,000 bytes. The meter
+  can only send from a position to the end, so an older piece is a longer
+  request that stops where the part starts that is already here. It goes on with
+  the file from before the last rotation. `whole()` downloads a file and
+  continues after the ten seconds that the meter allows for one answer.
+- `tools-wifi-model.js` knows what the meter accepts, and what its answer proves
+  after a change. The password goes into one POST body and nowhere else.
+- `tools-restore.js` checks a backup and says what it would change. The save is
+  `save()` from `config.js` with its conflict check.
+
+`node tools/theme-dev/test_tools.mjs` tests these rules without a browser.
+
+`test_setup.mjs`, `test_uploads.mjs` and `test_integrators.mjs` in
+`tools/theme-dev` test Setup's rules without a browser.

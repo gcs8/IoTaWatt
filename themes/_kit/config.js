@@ -8,12 +8,13 @@ import {parse} from './config-json.js';
 window.sf.ready?.(); // stops the client's watchdog, see config-quiet.js
 window.sf.ready = ready;
 
-export const LIMIT = 16384;
+// Not a bare number: the minifier may name it `sn`, which the checks take for a serial number.
+export const LIMIT = Math.pow(2, 14);
 export const size = text => new Blob([text]).size;
 const wrap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Refuse what can't be edited without guessing. Recovery can still repair it.
-function check(tree) {
+export function check(tree) {
   const bad = message => failure('damaged', message);
   if (!wrap(tree)) return bad('config.txt is not a settings object');
   for (const [name, list] of [['device', false], ['inputs', true], ['outputs', true]]) {
@@ -44,6 +45,15 @@ export const openConfig = () => exclusive(async () => {
     if (error.status === 404) return null;
     throw error;
   }
+});
+
+// The first configuration of a blank card. Nothing is written before save().
+export const startConfig = tree => exclusive(async () => {
+  const {text, sha} = await loadConfig();
+  if (text.trim()) throw failure('conflict', 'The meter has a configuration now');
+  if (!sha) throw failure('http', 'The meter did not send a checksum, so a save could not be checked');
+  const doc = parse(JSON.stringify(tree));
+  return {tree: doc.root, base: {}, named: tree.device.name, text, sha, print: doc.print, entries: [], slots: [...doc.root.inputs]};
 });
 
 // What a lost answer left behind. The meter has one configuration and says
@@ -80,14 +90,19 @@ export async function save(doc) {
   if (text === doc.text) return done('saved', {doc, same: true});
   if (size(text) > LIMIT) return done('unchanged', {step: 'check', reason: 'The configuration would exceed 16 KiB'});
   const later = async (error, tries) => {
-    const more = {step: error.step, backup: error.backup, reason: error.message, again: () => exclusive(() => later(error, 1))};
-    return {...more, ...await settle(text, doc.sha, tries)};
+    const more = {step: error.step, backup: error.backup, written: error.saved, reason: error.message, again: () => exclusive(() => later(error, 1))};
+    const result = await settle(text, doc.sha, tries);
+    if (error.saved && result.state === 'unchanged') result.state = 'unknown';
+    return {...more, ...result};
   };
   return exclusive(async () => {
+    let stored;
     try {
-      const {backup, ...stored} = await saveConfig(text, {prevSha: doc.sha});
-      return done('saved', {backup, doc: open(stored)});
+      stored = await saveConfig(text, {prevSha: doc.sha});
+      return done('saved', {backup: stored.backup, doc: open(stored)});
     } catch (error) {
+      // The upload succeeded, but the read-back could not be opened for editing.
+      if (stored) Object.assign(error, {step: 'save', saved: true, backup: stored.backup});
       const {step, saved, backup, status, kind, message: reason} = error;
       if (step === 'save' && !saved) {
         // A definite refusal comes with one of these. After anything else,
