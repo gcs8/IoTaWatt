@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
 sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
 from access import Access
+from firmware_mock import FILES, Firmware, create, guard, stamp
 from history import History
 from wifi_mock import LOG, Radio, files, tail
 from integrators import CONFIG as SUMS, Integrators
@@ -183,7 +184,10 @@ class Device:
         self.files = files(b'12/22/26 23:10:04 <b>Mock</b> log\n')
         self.radio = Radio(args.fast)
         self.removed = set()
-        self.update_mode = 'signed'
+        self.firmware = Firmware(args.fault)
+        if args.fault == 'files':
+            self.files.update(FILES)
+            self.files['/tables.txt'] = (ROOT / 'SD/tables.txt').read_bytes()
         if args.fault == 'corrupt-theme':
             self.files.update({
                 '/themes/torn/theme.json': b'{"id": "torn", "name": "To',
@@ -445,7 +449,8 @@ class Handler(BaseHTTPRequestHandler):
         if code != 304:
             self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
-        self.wfile.write(payload)
+        if self.command != 'HEAD':
+            self.wfile.write(payload)
 
     def static(self, folder, name):
         plain = asset(folder, name)
@@ -507,6 +512,14 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def install(self, image):
+        dev = self.dev
+        status, text, build = dev.firmware.install(image, self.query.get('older') == ['yes'])
+        if build:
+            dev.firmware.build = build
+            dev.restart()
+        self.reply(status, text, {'X-IotaWatt-Build': build} if build else None)
+
     def write_mock(self, path):
         dev = self.dev
         payload = self.body
@@ -524,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
         elif path == '/edit' or removing:
             target = self.query.get('path', [''])[0]
-        elif path in ('/update/mode', '/update/upload'):
+        elif path in ('/update/mode', '/update/upload', '/update/sd'):
             if not dev.locked or self.headers.get('X-IotaWatt-Update') != '1':
                 return self.refuse(428 if dev.locked else 423, 'Set an admin password before using local updates.')
             if path == '/update/upload':
@@ -536,9 +549,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200, 'Firmware installed, restarting.')
                     self.close_connection = True
                     return
-                return self.reply(400, 'Image rejected. Check format, signature and policy.')
-            dev.update_mode = parse_qs(payload.decode())['mode'][0]
-            return self.reply(200, 'OK')
+                match = re.search(rb'\r\n\r\n(.*)\r\n--', payload, re.S)
+                return self.install(match[1] if match else b'')
+            form = {k: v[0] for k, v in parse_qs(payload.decode()).items()}
+            if path == '/update/sd':
+                return self.install(dev.files.get(form.get('path', ''), b''))
+            return self.reply(*dev.firmware.change(form))
         elif path == '/wifi' and self.command == 'POST':
             fields = parse_qs(payload.decode(), keep_blank_values=True)
             name = dev.radio.name or dev.routes['/status?wifi'][0]['body']['wifi']['SSID']
@@ -567,8 +583,11 @@ class Handler(BaseHTTPRequestHandler):
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
         elif path == '/edit' or removing:
-            if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
-                return self.refuse(423)
+            if dev.args.fault == 'files' and guard(target) or dev.args.fault != 'files' and (
+                    not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target):
+                return self.refuse(*(guard(target) or (423,)))
+            if self.command == 'PUT':
+                return self.reply(*create(target, dev.files, dev.dirs))
             if removing or self.command == 'DELETE':
                 gone = [k for k in (*dev.files, *dev.dirs) if (k + '/').lower().startswith(target.lower() + '/')]
                 for key in gone:
@@ -667,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
         diagnostic = command and self.command == 'GET' and (
             query.keys() == {'sample'} or
             ('vtphase' in query and query.keys() <= {'vtphase', 'refchan', 'shift'}))
-        writing = self.command != 'GET' or (command and not diagnostic)
+        writing = self.command not in ('GET', 'HEAD') or (command and not diagnostic)
         preflighted = path == '/edit' and self.command in ('PUT', 'DELETE')
         if writing and not preflighted and self.headers.get('X-IotaWatt-Request') != '1':
             return self.refuse(428)
@@ -716,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
             data = dev.files[path]
-            return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data)
+            return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data, {'ETag': stamp(data)})
         if path == '/wifi/scan':
             return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
         if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
@@ -724,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)
+            if prefix == '/' and args.fault == 'files':
+                entries.insert(0, dict(type='dir', name='esp_spiffs'))
             if not entries and prefix != '/' and prefix[:-1] not in dev.dirs:
                 return self.reply(500, 'BAD PATH')
             return self.reply(200, entries, {'Content-Type': 'application/json'})
@@ -755,7 +776,7 @@ class Handler(BaseHTTPRequestHandler):
                         merged[flag] = dev.integrators.status(json.loads(dev.config or '{}'))
                     continue
                 if flag == 'update':
-                    merged['update_mode'] = dev.update_mode if dev.locked else 'signed'
+                    merged.update(dev.firmware.status())
                     continue
                 keypath = '/status?inputs&outputs' if flag in ('inputs', 'outputs') else '/status?' + flag
                 if keypath not in dev.routes:
@@ -780,7 +801,8 @@ class Handler(BaseHTTPRequestHandler):
                 merged['datalogs'] = merged['datalogs'][:2] + dev.integrators.logs(json.loads(dev.config or '{}'), merged['datalogs'][0]['lastkey'])
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
                 merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
-                merged.setdefault('update_mode', dev.update_mode)
+                merged = {**dev.firmware.status(), **merged}
+                merged['stats']['build'] = dev.firmware.build or merged['stats'].get('build', 'mock')
                 if dev.restarted:
                     merged['stats']['runseconds'] = int(time.monotonic() - dev.started)
                 if args.fault == 'corrupt-theme':
@@ -814,7 +836,7 @@ class Handler(BaseHTTPRequestHandler):
                 if args.scenario == 'peers':
                     caps.extend(('peers', 'summary'))
             info = dict(body, level='admin' if admin else 'user', theme=selected,
-                        tier=int(dev.restricted), caps=caps)
+                        tier=int(dev.restricted), caps=caps, build=dev.firmware.build or body.get('build', 'mock'))
             return self.reply(row['status'], info, row['headers'])
         if path == '/api/v1/live':
             frames = dev.routes[path]
@@ -835,9 +857,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
         try:
             url = urlsplit(self.path)
-            if url.scheme or url.netloc or '%' in url.path or not url.path.startswith('/'):
+            if url.scheme or url.netloc or '%2f' in url.path.lower() or not url.path.startswith('/'):
                 return self.reply(400)
-            self.route_path = url.path
+            self.route_path = unquote(url.path)
             self.query = parse_qs(url.query, keep_blank_values=True)
             size = int(self.headers.get('Content-Length', '0'))
             if url.path == '/update/upload' and size > MAX:
@@ -877,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.dev.lock.release()
 
-    do_POST = do_PUT = do_DELETE = do_GET
+    do_POST = do_PUT = do_DELETE = do_HEAD = do_GET
 
 
 def main():
@@ -885,7 +907,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'integrators', *UPLOADS])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'integrators', 'files', *UPLOADS])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

@@ -33,6 +33,23 @@ to preview it. Right-click an entry for actions:
 Deletes ask for confirmation. The delete guard refuses to unlink paths that
 share a starting FAT sector with an active log or sibling directory entry.
 
+Files in the Board theme
+------------------------
+
+**Tools -> Files** in Board shows the same card. The meter's list has no sizes, so
+Board asks for them one by one, for up to 60 files at a time.
+
+* Text files of up to 32 KB open in the editor. Of a larger one you see the last
+  10,000 bytes, and it can't be edited.
+* Before a save Board reads the file again. If someone else changed or deleted
+  it, Board asks. After a save it reads the file back and compares it.
+* These are locked: everything in ``/iotawatt``, ``/esp_spiffs`` and
+  ``/themes``, the configuration files in the main folder, and the pages of the
+  built-in UI. ``tables.txt`` can be edited, but not deleted. This is stricter
+  than the meter itself, which would delete an integration log.
+* A new folder can't have a point in its name or above it. The meter would make
+  a file instead.
+
 Uploading and creating files
 ----------------------------
 

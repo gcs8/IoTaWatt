@@ -30,6 +30,8 @@
     "tools.messages",
     "tools.wifi",
     "tools.backup",
+    "tools.files",
+    "tools.update",
     "tools.restart"
   ],
   "entry": "index.htm",
@@ -50,6 +52,8 @@
     "#/tools/messages",
     "#/tools/wifi",
     "#/tools/backup",
+    "#/tools/files",
+    "#/tools/update",
     "#/tools/restart"
   ],
   "screenshots": [],

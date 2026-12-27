@@ -20,20 +20,22 @@
     "tools.messages",
     "tools.wifi",
     "tools.backup",
+    "tools.files",
+    "tools.update",
     "tools.restart"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "69fbbd6ae4f1f3d3337c6b0fd9a2a18e4add8e20d86590c4ee33d6720890b4d7",
-      "size": 5433
+      "sha256": "5a9c4c30b5ed3953fe2192f7dcd8d0735031bef72786940b68582fa0c54e491d",
+      "size": 5444
     },
     {
       "gz": true,
-      "path": "chunk-apjb23yr.js",
-      "sha256": "52efc51805dd33bb32dab25d5424d093ac23eab13e602e706245f3b424206a0e",
-      "size": 6137
+      "path": "chunk-4oeswh3h.js",
+      "sha256": "7ed91fb4e3cac8cddddbfc6223bb85bafd9e37b2791e941d37a72f7529ff2b23",
+      "size": 5446
     },
     {
       "gz": true,
@@ -43,15 +45,21 @@
     },
     {
       "gz": true,
-      "path": "chunk-jdzycxop.js",
-      "sha256": "99bdab1f51063aaf74236c8aaec38f1ae7d9587c3af94da593acd670201fe790",
-      "size": 6037
-    },
-    {
-      "gz": true,
       "path": "chunk-op7hbxkb.js",
       "sha256": "8b92bf7bb87a74d59cc38be286693cc935597e612d49349bbfb39e835c3deaf3",
       "size": 13861
+    },
+    {
+      "gz": true,
+      "path": "chunk-pcq57s2l.js",
+      "sha256": "798d0caf56ac15d0635b59c937c9813bcdf9ad57db87aa1b804fb921f6870de0",
+      "size": 17795
+    },
+    {
+      "gz": true,
+      "path": "chunk-xdsfy26a.js",
+      "sha256": "4bc459b0af219257d98d5e5785230f0e98b2df11a4e83388730e153cff7e4be1",
+      "size": 762
     },
     {
       "gz": true,
@@ -73,9 +81,9 @@
     },
     {
       "gz": true,
-      "path": "setup-26qwuasb.js",
-      "sha256": "e011104473a64bc6d77593a8bf2fb081b4b44b21cb6ea7c7a4b6f49cc0eb88f6",
-      "size": 51222
+      "path": "setup-etkkxasc.js",
+      "sha256": "acb2d776f7bf2028f95502d867abfd814c5ab810e924fa0b62919e68da3b2c13",
+      "size": 40550
     },
     {
       "gz": true,
@@ -91,9 +99,9 @@
     },
     {
       "gz": true,
-      "path": "tools-cz4fjn2o.js",
-      "sha256": "5de059188a43429a86ca0f31769f9932c7698883bdc30f5e0df940ca7a8c96d5",
-      "size": 11298
+      "path": "tools-vkq4nxky.js",
+      "sha256": "b87c782a229555e6d9f378996a2f084a37674de1e3032e1ec141469ed6d54739",
+      "size": 25575
     }
   ],
   "id": "board",
@@ -123,13 +131,15 @@
     "#/tools/messages",
     "#/tools/wifi",
     "#/tools/backup",
+    "#/tools/files",
+    "#/tools/update",
     "#/tools/restart"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 115395,
-    "raw": 297529
+    "gz": 130840,
+    "raw": 339219
   },
   "version": "0.2.0"
 }

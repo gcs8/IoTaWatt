@@ -17,7 +17,8 @@ C2 checks the entire committed directory against a fresh build.
 
 This preview doesn't change firmware defaults. Setup changes the device, the
 inputs, the virtual outputs, the integrators and the uploads. Tools has the
-messages, Wi-Fi, backup and restart. Files, themes and firmware are in Recovery. The browser handles login; close it to
+messages, Wi-Fi, backup, files, firmware and restart. Themes are in Recovery.
+The browser handles login; close it to
 end a Digest login.
 
 ## Pages
@@ -83,8 +84,9 @@ Device page. A price with periods is shown as set elsewhere and kept.
 
 ## Tools
 
-`#/tools/messages`, `#/tools/wifi`, `#/tools/backup` and `#/tools/restart` are the
-[shared Tools pages](../_kit/README.md#messages-wi-fi-backup-and-restart). They are
+`#/tools/messages`, `#/tools/wifi`, `#/tools/backup`, `#/tools/files`,
+`#/tools/update` and `#/tools/restart` are the
+[shared Tools pages](../_kit/README.md#messages-wi-fi-backup-files-firmware-and-restart). They are
 only for admins. A viewer sees a login button, and nothing is asked of the meter.
 
 - **Messages** shows the last 10,000 bytes, newest first, and loads older ones on

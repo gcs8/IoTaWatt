@@ -2,8 +2,8 @@
 Firmware update
 ===============
 
-**Tools -> Firmware update** requires a configured admin password and an admin
-login. Back up the SD card and keep a known-good USB flash backup before
+**Tools -> Firmware update** in the built-in UI and **Tools -> Firmware** in the
+Board theme require a configured admin password and an admin login. Back up the SD card and keep a known-good USB flash backup before
 updating. Sampling and logging pause during transfer and verification. Do not
 disconnect power during installation or restart.
 
@@ -92,6 +92,26 @@ Choose a ``.bin`` file in the browser or enter its absolute SD path (ending in
 on :doc:`status` or in :doc:`messageLog`. The message log and RTC planned
 restart receipt record source, policy, signer fingerprint (or ``unsigned``),
 and build ID. An SD image file is kept after installation.
+
+The Board theme checks a chosen file before it sends anything: whether it is a
+complete image for this meter, its checksum, its build and whether it has a
+signature. It can't check who signed it. Only the meter does that. A file that
+looks like a private key is never sent.
+
+After an install Board waits for the meter and compares the build that runs with
+the one that was sent:
+
+* **Installed.** The meter restarted and runs that build.
+* **Not installed.** The meter said no, or it answers without a restart, or it
+  restarted with its old build.
+* **Not known.** The connection broke and the meter doesn't answer. **Look again**
+  asks once more and sends nothing. Or the meter is back, but its build doesn't
+  tell: it is one that nobody expected, or a file on the card may hold the build
+  that ran before. Then read the message log.
+
+Nothing else in Tools can start while an install runs. Other tabs of the same
+browser wait too. While the outcome is not known, only the messages open. The
+browser remembers that across a reload.
 
 For scripted automation, all three endpoints require admin Digest
 authentication and the header ``X-IotaWatt-Update: 1``:
