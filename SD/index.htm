@@ -948,7 +948,8 @@
                 request.newadmin = admin || authReq.oldadmin;
                 request.newuser = user;
             }
-            if (lan !== (pwdSettings.localAccess === true)) request.readMode = lan ? "lan" : "login";
+            // Without passwords the device doesn't say which mode it still has from before: send the choice.
+            if (lan !== (pwdSettings.localAccess === true) || (!set && admin)) request.readMode = lan ? "lan" : "login";
             return request;
         }
 

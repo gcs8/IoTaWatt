@@ -97,6 +97,12 @@ try {
     await save(page);
     assert.deepEqual(fields(sent), [[['newadmin', 'first'], ['newuser', 'reader'], ['readMode', 'lan']]]);
   });
+  // The device keeps its read mode without passwords, and doesn't report it.
+  await passwords({admin: false}, async ({page, sent}) => {
+    await page.locator('#newAdminPwd').fill('first');
+    await save(page);
+    assert.deepEqual(sent.map(request => request.readMode), ['login'], 'reading could stay open');
+  });
   // A browser can fill in a login without a key stroke, also one the pattern refuses.
   for (const [state, name] of [[locked, '#newAdminPwd'], [locked, '#newUserPwd'], [{admin: false}, '#newAdminPwd']]) {
     await passwords(state, async ({page, sent, asked, say}) => {
