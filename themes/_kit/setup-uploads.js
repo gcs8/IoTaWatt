@@ -262,7 +262,7 @@ export function uploadsView(s, chosen, sub) {
       span.textContent = v !== null ? 'from the current readings' : energy(u) ? 'energy is counted in the meter’s logs' : '';
       heading.textContent = o.name === '' ? 'No name' : String(o.name);
     };
-    const box = el('div', {class: 'su-group'}), wrong = energyNote(kind, o);
+    const box = el('div', {class: 'su-group'}), wrong = energyNote(kind, o, s.can);
     const undo = old && button('Undo changes here', () => again(() => restore(o, old)));
     if (undo) undo.sync = () => { undo.hidden = s.same(o, old); };
     panel(back(up, kinds[kind].name), el('div', {class: 'su-head'}, el('div', {}, el('small', {}, `Value for ${kinds[kind].name}`), heading), now), el('div', {class: 'su-pair'}, name, what, wrong), box,

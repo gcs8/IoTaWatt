@@ -40,6 +40,7 @@ export async function integrators(browser, preview, folder) {
     await page.getByText('No integrators yet.').waitFor();
     await button('Add an integrator').click();
     assert.equal(await field('Name').inputValue(), 'Net');
+    assert.match(await page.getByText(/^Nothing yet\./).innerText(), /Watts/);
     await field('Name').fill('Volt age');
     await page.locator('.su-error', {hasText: 'Use only letters'}).waitFor();
     await field('Name').fill('Grid');
@@ -55,6 +56,7 @@ export async function integrators(browser, preview, folder) {
     await go('#/setup/outputs');
     await button('Add an output').click();
     await field('Name').fill('Imported');
+    assert.equal(await field('Unit').inputValue(), 'Watts');
     await page.locator('.su-picks').getByRole('button', {name: /Grid positive/}).click();
     assert.match(await review(), /Integrator · Grid[^]*Added[^]*takes about 10 minutes/);
     await save();
@@ -109,14 +111,15 @@ export async function integrators(browser, preview, folder) {
     await button('Discard').click();
     await page.getByRole('region', {name: 'Changes'}).waitFor({state: 'hidden'});
 
-    // PVOutput gets a warning where the value is made.
+    // A single direction is fine. Applying max to a sum can give a wrong daily total.
     await go('#/setup/uploaders/pvoutput');
     await button('Add PVOutput').click();
     await button('Add a value').click();
     await field('Name').selectOption('consumption');
-    assert.ok(await page.getByText(/wrong energy total/).isHidden());
     await page.locator('.su-picks').getByRole('button', {name: /Mains positive/}).click();
-    await page.getByText(/wrong energy total/).waitFor();
+    assert.ok(await page.getByText(/wrong energy total|daily energy/).isHidden());
+    await field('Script as stored').fill('(!+Mains+@1)>#0');
+    await page.getByText(/daily energy/).waitFor();
     await button('Discard').click();
     await page.getByRole('region', {name: 'Changes'}).waitFor({state: 'hidden'});
 

@@ -117,10 +117,13 @@ export function filesView(s) {
     let problem;
     try { await exclusive(() => remove(f.path, {unsafe: true})); } catch (error) { problem = error; }
     // Ask the card, whatever the answer was.
-    if (!await again(true)) return news.say(`It is not known whether ${f.path} was deleted. ${problem ? explain(problem) : ''} Open the folder again to see.`, 'warn');
+    const refreshed = await again(true);
+    if (problem?.status === 409 && problem.message.startsWith('Nothing deleted:')) return news.say(problem.message, 'warn');
+    if (!refreshed) return news.say(`It is not known whether ${f.path} was deleted. ${problem ? explain(problem) : ''} Open the folder again to see.`, 'warn');
     const gone = !found.some(x => x.name.toLowerCase() === f.name.toLowerCase());
     if (gone) { if (draft && !dirty() && (draft.path + '/').toLowerCase().startsWith(f.path.toLowerCase() + '/')) { draft = undefined; edit(); } return news.say(`${f.path} is deleted.`, 'ok'); }
-    news.say(`Not deleted. ${problem?.status === 409 ? 'The meter found that this file shares space with another one on the card, and left it.' : problem ? explain(problem) : ''}${f.folder ? ' Some files in the folder may be gone.' : ''}`, 'warn');
+    const partial = f.folder && (problem?.kind === 'offline' || (problem?.status === 409 && problem.message === 'Unsafe SD delete'));
+    news.say(`Not deleted. ${problem ? explain(problem) : ''}${partial ? ' Some files in the folder may be gone.' : ''}`, 'warn');
   });
 
   // One line for a name. kind: folder or text.

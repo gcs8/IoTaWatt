@@ -41,7 +41,8 @@ export function support(info = {}) {
   const phases = Boolean(info.caps?.includes('phases'));
   const [major = 0, minor = 0] = String(info.fw ?? '').split('_').map(Number);
   // Older releases replace a shift beyond ±90° with 0 and only log it.
-  return {phases, turn: phases || major > 26 || (major === 26 && minor >= 12) ? 360 : 90};
+  const steadfast = major > 26 || (major === 26 && minor >= 12);
+  return {phases, turn: phases || steadfast ? 360 : 90, legacyEnergy: info.api === 0 || (major > 0 && !steadfast)};
 }
 
 // ---- Sensors ----
