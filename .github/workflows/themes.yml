@@ -80,6 +80,10 @@ jobs:
           CHROMIUM_PATH: ${{ runner.temp }}/chrome-headless-shell-linux64/chrome-headless-shell
           THEME_SCREENSHOTS: ${{ runner.temp }}/theme-shots
         run: node tools/theme-dev/smoke.mjs
+      - name: Classic UI saves only what was entered
+        env:
+          CHROMIUM_PATH: ${{ runner.temp }}/chrome-headless-shell-linux64/chrome-headless-shell
+        run: node tools/theme-dev/classic.mjs
       - name: What Chromium sends a LAN address from other sites (#140)
         env:
           CHROMIUM_PATH: ${{ runner.temp }}/chrome-headless-shell-linux64/chrome-headless-shell

@@ -141,7 +141,8 @@ password, choose whether to enable **Unrestricted LAN access**, and click
 **Save**. Changes take effect immediately.
 
 Once an admin password is set, changing or clearing passwords requires the
-current admin password. Leaving the new admin password blank disables
-passwords. While passwords are set, the device name cannot be changed because
-it is part of the Digest realm hash. Remove passwords, rename the device, and
-set passwords again.
+current admin password. A blank field changes nothing. To turn passwords off,
+check **Remove both passwords**. A new admin password with a blank user
+password removes the user login, and the page asks first. While passwords are
+set, the device name cannot be changed because it is part of the Digest realm
+hash. Remove passwords, rename the device, and set passwords again.
