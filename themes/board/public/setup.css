@@ -184,6 +184,7 @@
 .su-access .su-columns .su-group {padding:1rem 1.125rem;margin:0}
 .su-access .su-panel>.su-group:first-child {border:0}
 .su-access .su-cards {grid-template-columns:minmax(0,1fr)}
+.su-host {display:contents}
 .su-copied {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .su-copied input {flex:1 1 20rem}
 .su-open {font:normal .6875rem var(--mono);color:var(--warn)}

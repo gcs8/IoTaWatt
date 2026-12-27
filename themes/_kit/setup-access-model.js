@@ -19,6 +19,17 @@ export function wrong(text, {other, optional} = {}) {
   if (other !== undefined && text === other) return 'Use a different one for each login. Whoever reads could change settings otherwise.';
 }
 
+// The meter compares the bytes of UTF-8, and this page can't send all of them.
+// So say so, instead of "wrong password" or worse.
+export const unsendable = text => { const odd = /[^ -~]/u.exec(text)?.[0]; return odd && `This page can’t send “${odd}”. Check what you typed. If the password really has this character, only a program that sends JSON can change it.`; };
+
+// Is this what the page showed? now is missing when the browser is no longer
+// logged in as admin.
+export const same = (a, b) => Boolean(b) && Boolean(a.admin) === Boolean(b.admin) && (!a.admin || (Boolean(a.user) === Boolean(b.user) && a.readMode === b.readMode));
+// What should be in force after a change.
+export const after = (state, {remove, admin, reader, mode}) => remove ? {admin: false}
+  : {admin: true, user: admin || reader !== undefined ? Boolean(reader) : Boolean(state.user), readMode: mode ?? state.readMode};
+
 // What to send. An empty new admin password means "remove both" to the meter,
 // and a new admin password without a user password removes the user login. So
 // a change of one thing never sends the others by accident.

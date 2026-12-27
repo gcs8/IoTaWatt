@@ -9,7 +9,7 @@ const kit = '../../themes/_kit/setup-access-model.js';
 
 // What a change must never send along. An empty newadmin removes both passwords.
 async function rules() {
-  const {pairs, wrong, readers, ending} = await import(kit), names = (...given) => pairs(...given).map(([name, value]) => name + (value === '' ? ' empty' : ''));
+  const {pairs, wrong, unsendable, same, after, readers, ending} = await import(kit), names = (...given) => pairs(...given).map(([name, value]) => name + (value === '' ? ' empty' : ''));
   const locked = {admin: true};
   assert.deepEqual(names(locked, 'now', {mode: 'lan'}), ['oldadmin', 'readMode']);
   assert.deepEqual(names(locked, 'now', {metrics: 'rotate'}), ['oldadmin', 'metricsToken']);
@@ -20,9 +20,173 @@ async function rules() {
   for (const text of ['', 'grün', ' lead', 'trail ', 'x'.repeat(65)]) assert.ok(wrong(text), text);
   assert.ok(wrong('same', {other: 'same'}));
   for (const text of ['a', '"\\:\'&%', 'x'.repeat(64)]) assert.equal(wrong(text), undefined);
+  assert.match(unsendable('a€b'), /“€”/);
+  assert.match(unsendable('é'), /“é”/);
+  assert.equal(unsendable('%"\\~ '), undefined);
+  assert.ok(!same({admin: true, user: false, readMode: 'lan'}, {admin: true, user: true, readMode: 'lan'}));
+  assert.ok(!same({admin: false}, undefined), 'no answer about it means no admin login');
+  assert.deepEqual(after({admin: true, user: true, readMode: 'lan'}, {admin: 'x', reader: ''}), {admin: true, user: false, readMode: 'lan'});
   assert.match(readers('lan', 'login', false), /stop getting data.*only the admin login/);
   assert.equal(ending({status: 503, text: 'Busy'}), 'refused');
   assert.equal(ending({status: 0}), 'unknown');
+}
+
+// What goes wrong around a change: another tab, Back, a lost or odd answer.
+async function awkward(browser, preview, folder) {
+  const home = '/themes/board/', view = '#/setup/passwords';
+  const meter = visit => preview(folder, 'mains-72', null, async origin => {
+    const context = await browser.newContext({serviceWorkers: 'block'}), page = await context.newPage(), failures = [], sent = [];
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', error => failures.push(error.message));
+    page.on('dialog', dialog => dialog.accept());
+    page.on('request', request => { if (request.method() === 'POST') sent.push(Object.keys(JSON.parse(Buffer.from(request.postData(), 'base64')))); });
+    const t = {origin, page, sent, field: (name, at = 0) => page.getByLabel(name, {exact: true}).nth(at), button: name => page.getByRole('button', {name, exact: true}),
+      told: page.locator('dialog[aria-labelledby=su-told]'), said: page.locator('.su-access > [role=status]'), now: page.getByLabel('Current admin password', {exact: true}),
+      go: hash => page.evaluate(to => { location.hash = to; }, hash),
+      // Another program with the same login.
+      elsewhere: async (...list) => {
+        const status = await page.evaluate(async body => {
+          for (;;) {
+            const reply = await fetch('/auth', {method: 'POST', body, headers: {'X-IotaWatt-Request': '1'}});
+            if (reply.status !== 429) return reply.status;
+            await new Promise(done => setTimeout(done, 50));
+          }
+        }, btoa(JSON.stringify(Object.fromEntries(list))));
+        assert.equal(status, 200);
+        sent.length = 0;
+      },
+      setUp: async (admin, reader = '', mode = /^Anyone in the same network/) => {
+        await t.field('New admin password').fill(admin);
+        await t.field('Repeat it').fill(admin);
+        await t.field('User password').fill(reader);
+        await page.getByLabel(mode).check();
+        await page.getByLabel(/^I have written the admin password down/).check();
+        await t.button('Set the passwords').click();
+      },
+      carryOn: async () => { await t.told.getByRole('button', {name: 'Continue'}).click(); await t.now.waitFor(); sent.length = 0; }};
+    try {
+      // Two entries in the history, so that Back stays in Board.
+      await page.goto(origin + home + '#/setup/device');
+      await page.getByLabel('Name', {exact: true}).waitFor();
+      await t.go(view);
+      await t.button('Set the passwords').waitFor();
+      await visit(t);
+      assert.deepEqual(failures, []);
+    } finally { await context.close(); }
+  });
+  const slowly = (t, act) => t.page.route(t.origin + '/auth', async route => { await delay(600); await act(route); }, {times: 1});
+
+  // A password with % and two digits is not decoded on the way.
+  for (const word of ['foo%20bar', '100%25']) {
+    await meter(async t => {
+      await t.setUp(word);
+      await t.told.getByText('This browser is logged in with the new password.').waitFor();
+      await t.carryOn();
+      assert.equal(await t.page.locator('#access').innerText(), 'Admin');
+    });
+  }
+
+  await meter(async t => {
+    const {page, field, button, told, said, now, sent, go} = t, admin = randomUUID(), reader = randomUUID();
+    const stale = async () => { await said.getByText('The settings changed since this page read them', {exact: false}).waitFor(); assert.deepEqual(sent, [], 'a change meant for the old state was sent'); };
+    // Set elsewhere while this page still says that nothing is set.
+    await t.elsewhere(['newadmin', admin], ['newuser', ''], ['readMode', 'open']);
+    await t.setUp(randomUUID());
+    await said.or(page.getByText('Only an admin can see')).first().waitFor();
+    assert.deepEqual(sent, []);
+    await page.goto('about:blank');
+    { const [username, password] = ['admin', admin]; await page.context().setHTTPCredentials({username, password}); }
+    await page.goto(t.origin + '/recovery/login?to=' + encodeURIComponent(home + view));
+    await now.waitFor();
+    // A user login added elsewhere would be removed by a new admin password.
+    await t.elsewhere(['oldadmin', admin], ['newadmin', admin], ['newuser', reader]);
+    await now.fill(admin);
+    await field('New admin password').fill(randomUUID());
+    await field('Repeat it').fill(await field('New admin password').inputValue());
+    await page.getByLabel(/^I have written the admin password down/).check();
+    await button('Change the admin password').click();
+    await stale();
+    await page.getByText('There is a user login.', {exact: false}).waitFor();
+    // Passwords removed elsewhere would come back with a change of the user login.
+    await t.elsewhere(['oldadmin', admin], ['newadmin', ''], ['newuser', '']);
+    await now.fill(admin);
+    await button('Remove the user login').click();
+    await stale();
+    await page.getByText(/^No admin password is set/).waitFor();
+  });
+
+  await meter(async t => {
+    const {page, field, button, told, said, now, sent, go} = t, admin = randomUUID();
+    // Back on the last dialog: it stays, and its button leads on.
+    await t.setUp(admin, randomUUID());
+    await told.getByText('This browser is logged in').waitFor();
+    assert.ok(!(await told.innerText()).includes('Set a user password too'), 'one was just set');
+    await page.goBack();
+    await page.waitForFunction(() => location.hash === '#/setup/device');
+    await told.getByText('This browser is logged in').waitFor();
+    await told.getByRole('button', {name: 'Continue'}).click();
+    await page.getByText('The name is part of the login.', {exact: false}).waitFor();
+    await go(view);
+    await now.waitFor();
+    sent.length = 0;
+
+    // Characters that would arrive as something else are refused here.
+    for (const odd of ['€', 'é']) {
+      await now.fill(admin + odd);
+      await button('Clear the token').click();
+      await page.locator('.su-error', {hasText: `can’t send “${odd}”`}).waitFor();
+    }
+    assert.deepEqual(sent, []);
+
+    // Whatever comes of a save reaches a reader who has left.
+    const leave = async (press, act, text) => {
+      await now.fill(admin);
+      await slowly(t, act);
+      await press();
+      await told.getByText('Keep this page open.').waitFor();
+      await go('#/setup/device');
+      await told.getByText(text, {exact: false}).waitFor();
+      await told.getByRole('button', {name: 'Close'}).click();
+      assert.equal(await page.locator('.su-host').count(), 0);
+      await go(view);
+      await now.waitFor();
+    };
+    const open = async () => { await page.getByLabel(/^Anyone who can reach it/).check(); await button('Save who may read').click(); };
+    await leave(open, route => route.fulfill({status: 400, body: 'Error saving passwords.'}), 'Nothing was changed. The meter said: Error saving passwords.');
+    await leave(open, route => route.fulfill({status: 400, body: 'Current admin password invalid.'}), 'That is not the current admin password.');
+    await leave(open, route => route.continue(), 'Now reading works like this: anyone who can reach it.');
+    await leave(async () => { await field('New user password').fill(randomUUID()); await button('Change the user password').click(); }, route => route.abort('connectionreset'), 'It is not known whether it has the new user password.');
+
+    // An answer without a token is no new token.
+    await now.fill(admin);
+    await page.route(t.origin + '/auth', route => route.fulfill({status: 200, body: 'Passwords reset.'}), {times: 1});
+    await button('Make a new token').click();
+    await said.getByText('No new token arrived.', {exact: false}).waitFor();
+    assert.ok(await told.isHidden());
+
+    // Stored on the card only: in force, and it can be saved again.
+    const once = () => page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (...given) => { const reply = await real(...given); if (given[0] !== '/auth') return reply; window.fetch = real; return new Response('Saved on SD only. Keep card installed and retry.', {status: 503}); };
+    });
+    await once();
+    await now.fill(admin);
+    await page.getByLabel(/^Anyone in the same network/).check();
+    sent.length = 0;
+    await button('Save who may read').click();
+    await told.getByRole('button', {name: 'Save it again'}).click();
+    await said.getByText('Now reading works like this: anyone in the same network.').waitFor();
+    assert.deepEqual(sent.splice(0), [['oldadmin', 'readMode'], ['oldadmin', 'readMode']]);
+    await once();
+    await now.fill(admin);
+    await button('Remove all passwords').click();
+    await told.getByRole('button', {name: 'Save it again'}).click();
+    await told.getByText('Anyone who reaches the meter can now change it.').waitFor();
+    await page.waitForFunction(() => !document.querySelector('dialog[aria-labelledby=su-told]').textContent.includes('SD card'));
+    assert.deepEqual(sent, [['oldadmin', 'newadmin', 'newuser'], ['newadmin', 'newuser']]);
+    await told.getByRole('button', {name: 'Continue'}).click();
+    await page.getByText(/^No admin password is set/).waitFor();
+  });
 }
 
 export async function access(browser, preview, folder) {
@@ -97,7 +261,7 @@ export async function access(browser, preview, folder) {
       await page.getByText('Enter the current admin password first.').waitFor();
       await now.fill('wrong one');
       await button('Save who may read').click();
-      await page.getByText('That is not the current admin password.').waitFor();
+      await page.locator('.su-error', {hasText: 'That is not the current admin password.'}).waitFor();
       await now.fill(admin);
       await button('Save who may read').click();
       await said.getByText('Now reading works like this: anyone in the same network.').waitFor();
@@ -171,6 +335,7 @@ export async function access(browser, preview, folder) {
       await page.evaluate(() => {
         const real = window.fetch;
         window.fetch = async (...given) => {
+          if (given[0] !== '/auth') return real(...given);
           window.fetch = real;
           return new Response((await real(...given)).ok ? 'Saved on SD only. Keep card installed and retry.' : 'refused', {status: 503});
         };
@@ -183,6 +348,9 @@ export async function access(browser, preview, folder) {
       await now.waitFor({state: 'detached'});
       await told.getByText(/not in the meter’s own memory/).waitFor();
       await clean(old, admin, next);
+      await told.getByRole('button', {name: 'Save it again'}).click();
+      await told.getByText('This browser is logged in with the new password.').waitFor();
+      assert.ok(!(await told.innerText()).includes('SD card'));
       await told.getByRole('button', {name: 'Continue'}).click();
       await page.getByText('The name is part of the login.', {exact: false}).waitFor();
       await page.goto(origin + home);
@@ -208,6 +376,7 @@ export async function access(browser, preview, folder) {
       assert.deepEqual(failures, []);
     } finally { await context.close(); }
   });
+  await awkward(browser, preview, folder);
   // A viewer sees no settings and is not asked for a login.
   await preview(folder, 'mains-72', null, async origin => {
     const page = await browser.newPage(), denied = [];
