@@ -10,7 +10,7 @@ import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
-import {CHANNELS, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {burdensOf, staleBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
@@ -128,12 +128,14 @@ export function setup(root, ctx) {
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
         el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
+      !plan(s) && staleBurdens(s.doc, s.flash) && el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.'),
       s.doc.text && el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
       el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
     if (!dialog.open) dialog.showModal();
     go.focus();
   }
-  const send = () => track('Saving. Keep this page open.', () => save(s.doc, plan(s)));
+  // An edit writes the whole list. Without one, correct what the file says about flash.
+  const send = () => track('Saving. Keep this page open.', () => { const board = plan(s); if (!board) correctBurdens(s.doc, s.flash); return save(s.doc, board); });
   function working(title) {
     spoken.textContent = title;
     dialog.dataset.state = 'busy';
@@ -207,26 +209,28 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, unsure: s.unsure, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
-  // The burden values live in flash. The configuration's own list only seeds
-  // them, and counts if there is no file or a damaged one. Any other failure
-  // says nothing about the values, so they can't be edited then (unsure).
-  s.readBurden = async (doc = s.doc) => {
-    let stored;
-    s.unsure = false;
-    try { stored = await get('/esp_spiffs/config/device/burden.txt'); }
-    catch (error) { s.unsure = error.status !== 404 && error.kind !== 'invalid'; }
-    const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
-    s.fitted = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
-    s.burdens = [...s.fitted];
-  };
-  s.redraw = () => { shown = undefined; route(); s.touch(); };
+  // Missing is an answer. Busy or cut off is none: do not guess.
+  const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
+  // The list in flash. null: there is none. undefined: damaged, also when asked again.
+  async function flashBurdens() {
+    for (let tries = 0; tries < 3; tries++) {
+      if (tries) await new Promise(done => setTimeout(done, 1000));
+      const list = await get('/esp_spiffs/config/device/burden.txt').catch(error => {
+        if (error.status === 404) return null;
+        if (error.kind !== 'invalid') throw error;
+      });
+      if (list === null || Array.isArray(list)) return list;
+    }
+  }
   // What else the meter knows: sensor models, burden resistors, passwords.
   async function board(doc) {
-    s.tables = catalogue(await get('/tables.txt').catch(() => undefined));
-    await s.readBurden(doc);
-    s.calibrate = undefined;
+    s.tables = catalogue(await optional('/tables.txt'));
+    s.flash = await flashBurdens();
+    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {calibrate: undefined});
+    s.fitted = [...s.burdens]; // what the meter has. burdens is the draft
+    if (s.flash === undefined) notice.replaceChildren(note('The burden values in the meter are damaged. It uses those in its configuration, or 24 Ω. Enter them again under Inputs, Burden resistors.', 'warn'));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;
     s.locked = s.access?.admin !== false;
   }
@@ -236,7 +240,6 @@ export function setup(root, ctx) {
       const doc = await startConfig(first(frame?.meta?.name ?? ctx.device.name));
       await board(doc);
       if (closed) return;
-      if (!s.unsure) doc.tree.device.burden = [...s.fitted]; // the built-in UI fails without the list, then writes one unasked
       s.doc = doc;
       keepDraft();
       s.go('#/setup/inputs/0');

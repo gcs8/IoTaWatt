@@ -17,7 +17,7 @@ const parked = new WeakMap();
 export function setBurden(s, channel, value) {
   const {tree, base} = s.doc;
   s.burdens[channel] = value === undefined ? NaN : value;
-  const device = tree.device ??= {}, listed = base.device ? base.device.burden : s.fitted; // no device: a blank card
+  const device = tree.device ??= {}, listed = base.device?.burden;
   if (!plan(s)) { if (listed === undefined) delete device.burden; else device.burden = structuredClone(listed); }
   else device.burden = [...s.burdens];
   applyBurden(s, channel);
@@ -75,31 +75,25 @@ export function burdenView(s, back) {
   const {tree} = s.doc;
   const rows = Array.from({length: CHANNELS}, (_, i) => {
     const x = tree.inputs?.[i];
-    return field(`Input ${i}${x ? ` · ${x.name}` : ''}`, number(Number.isFinite(s.burdens[i]) ? s.burdens[i] : undefined, value => { setBurden(s, i, value); s.touch(); }, {disabled: Boolean(s.unsure)}), {focus: 'burden' + i,
+    return field(`Input ${i}${x ? ` · ${x.name}` : ''}`, number(Number.isFinite(s.burdens[i]) ? s.burdens[i] : undefined, value => { setBurden(s, i, value); s.touch(); }), {focus: 'burden' + i,
       error: () => {
         const found = s.problems.find(p => p.page === 'inputs' && (p.at === 'burden' ? p.text.includes(`input ${i} `) : p.at === i && s.burdens[i] !== s.fitted[i]));
         return found?.at === i && s.burdens[i] === 0 && tree.inputs[i].cal === undefined ? 'The CT here needs a resistor. Choose one with a voltage output under this input first.' : found?.text;
       },
       help: () => {
         const now = s.burdens[i], was = s.fitted[i], input = tree.inputs?.[i];
-        const before = Object.is(now, was) ? '' : `It was ${ohms(was)}. `;
+        const before = Object.is(now, was) ? i < s.known ? '' : 'Assumed, the meter has no value. ' : `It was ${ohms(was)}. `;
         if (!valid(now)) return before;
         if (input?.type === 'CT' && now > 0 && num(input.turns) >= 1) return `${before}${turnsWarning(input, now) || `${fmt(num(input.turns))} turns make ${fmt(calibration(input, now), 'A', 1)} per volt.`}`;
         if (input?.type === 'CT' && now === 0) return `${before}${model(s.tables, input)?.type === 'V' ? 'This CT has its own resistor.' : 'No resistor: for a CT with a voltage output.'}`;
         return before;
       }});
   });
-  const again = button('Read them again', async () => {
-    again.disabled = true;
-    await s.readBurden();
-    if (view.isConnected) s.redraw();
-  });
   const view = el('div', {class: 'su-panel su-editor'}, back,
     group('Burden resistors',
       el('p', {}, 'They sit inside the meter and turn the current of a CT into a voltage that it can measure. The factory values suit the usual CTs, and most people never change this page.'),
       el('p', {}, 'If a resistor was replaced, enter its new value in ohms. 0 means that the input has none, as for voltage inputs and CTs with a voltage output.'),
-      el('p', {class: 'su-says', 'data-level': 'warn'}, 'A wrong value makes the power and energy of that input wrong from then on. It can’t be corrected later. The review shows each reading with the new values before you save.'),
-      ...s.unsure ? [note('The meter did not answer with its stored values. Below are the usual or configured ones. They can’t be changed until the stored ones are known.', 'warn'), el('div', {class: 'su-actions'}, again)] : []),
+      el('p', {class: 'su-says', 'data-level': 'warn'}, 'A wrong value makes the power and energy of that input wrong from then on. It can’t be corrected later. The review shows each reading with the new values before you save.')),
     el('div', {class: 'su-group su-ohms'}, ...rows));
   view.sync = () => rows.forEach(row => row.sync());
   view.sync();

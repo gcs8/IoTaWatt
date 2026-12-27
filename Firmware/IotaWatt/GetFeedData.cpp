@@ -191,7 +191,7 @@ uint32_t getFeedData(){
           trace(T_GFD,4);
           if(type == 'V') value = cur->output->run(lastRecord.get(), logRecord.get(), Volts);
           else if(type == 'P') value = cur->output->run(lastRecord.get(), logRecord.get(), Watts);
-          else if(type == 'E') value = cur->output->run(nullptr, logRecord.get(), kWh);
+          else if(type == 'E') value = cur->output->totalWh(logRecord.get()) / 1000.0;
           else if(type == 'O'){
             value = cur->output->run(lastRecord.get(), logRecord.get());
             precision = cur->output->precision();

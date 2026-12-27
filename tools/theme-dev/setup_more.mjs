@@ -117,6 +117,46 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await page.locator('header h1, h1').filter({hasText: 'Meter2'}).first().waitFor();
     });
   });
+  // The burden values on the board are read or asked for again, never guessed.
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      const flash = origin + '/esp_spiffs/config/device/burden.txt', busy = route => route.fulfill({status: 503, headers: {'Retry-After': '1'}, body: 'Not now'});
+      await page.route(flash, busy);
+      await page.goto(origin + home + '#/setup/inputs/1');
+      await page.getByText('The configuration did not load').waitFor();
+      assert.equal(await page.locator('.su-editor').count(), 0);
+      await page.unroute(flash, busy);
+      await delay(1100);
+      await button(page, 'Try again').click();
+      await page.locator('.su-editor').first().waitFor();
+      // Cut off is no answer. Asked again, also more than once.
+      const says = list => async route => { const next = list.length > 1 ? list.shift() : list[0]; await route.fulfill(typeof next === 'string' ? {body: next} : next); };
+      const start = async (list, text) => {
+        await page.unrouteAll({behavior: 'wait'});
+        await page.route(flash, says(list));
+        await page.reload();
+        await page.locator('.su-editor').waitFor({timeout: 9000});
+        await page.locator('.su-editor').getByText(text).waitFor();
+      };
+      const twenty = JSON.stringify([0, ...Array(14).fill(20)]), damaged = page.getByText('The burden values in the meter are damaged');
+      await start(['', '[0,2', twenty], 'turns with the 20 Ω burden:');
+      assert.equal(await damaged.count(), 0);
+      await start(['[0,2'], /turns with the \d+ Ω burden:/); // the list in the configuration
+      await damaged.waitFor();
+      // A short list: the rest is assumed, and said to be.
+      await start(['[0]'], 'turns with the 24 Ω burden (assumed, the meter has no value):');
+      // The file has other values than the meter. The next save corrects it.
+      await start([twenty.replace('20', '33')], 'turns with the 33 Ω burden:');
+      await page.goto(origin + home + '#/setup/device');
+      await page.getByLabel('Time servers', {exact: true}).fill('192.0.2.1');
+      await button(page, 'Review and save').click();
+      await page.locator('.su-sheet').getByText('This save corrects them.').waitFor();
+      await button(page, 'Save to the meter').click();
+      await ending(page, 'Saved and verified');
+      assert.deepEqual((await stored(page, origin)).device.burden, JSON.parse(twenty.replace('20', '33')));
+      await button(page, 'Done').click();
+    });
+  });
   // A blank card: nothing is written before the save, and the file is complete.
   await preview(folder, 'fresh', null, async origin => {
     await boardPage(browser, origin, async page => {
@@ -131,7 +171,7 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await save(page);
       const {device, inputs, outputs} = await stored(page, origin);
       assert.deepEqual([device.name, inputs.length, inputs[0], outputs], ['Iotw01', 15, {channel: 0, name: 'Input_0', type: 'VT', model: 'Jameco/112336', phase: 0.6, cal: 11.43}, []]);
-      assert.deepEqual([device.burden, await stored(page, origin, '/esp_spiffs/config/device/burden.txt')], [[0, ...Array(14).fill(24)], [0, ...Array(14).fill(24)]]);
+      assert.equal(device.burden, undefined, 'the meter has no value, so the file has none');
       assert.equal(await button(page, 'Restart the meter').count(), 0, 'the name did not change');
       await button(page, 'Done').click();
       await classic(page, origin, 'inputs');
@@ -272,18 +312,14 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       await delay(1800);
       assert.ok(sent.length <= count + 1, 'still sampling');
 
-      // Burden: values that could not be read can't be edited, or one edit would
-      // replace the whole list in flash with assumed values.
-      const first = page.getByLabel('Input 1 · Main_Phase_1', {exact: true}), deaf = route => route.request().method() === 'GET' ? route.fulfill({status: 503, body: 'Busy'}) : route.continue();
-      await page.route('**' + burden, deaf);
+      // Burden: deviceTrip has the values that can't be read.
+      // Flash differs from the file for input 14. An edit of input 1 must keep that value.
+      const first = page.getByLabel('Input 1 · Main_Phase_1', {exact: true}), flash = await stored(page, origin, burden);
+      flash[14] = 33;
+      assert.ok((await page.request.post(origin + '/edit', {headers: {'X-IotaWatt-Request': '1'}, multipart: {file: {name: burden, mimeType: 'text/plain', buffer: Buffer.from(JSON.stringify(flash))}}})).ok());
       await page.goto(origin + home);
       await show(page, origin, 'burden', 'Burden resistors');
-      await page.getByText('The meter did not answer with its stored values.').waitFor();
-      assert.ok(await first.isDisabled());
-      await page.unroute('**' + burden, deaf);
-      await button(page, 'Read them again').click();
-      await page.getByText('The meter did not answer with its stored values.').waitFor({state: 'detached'});
-      assert.ok(await first.isEnabled());
+      want.device.burden[14] = 33;
       assert.equal(await first.inputValue(), '20');
       // Stored before the configuration that makes the meter load it.
       await first.fill('');

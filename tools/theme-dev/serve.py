@@ -350,6 +350,17 @@ class Device:
             if isinstance(new.get(key), dict) and new[key].get('revision') != (old.get(key) or {}).get('revision'):
                 self.uploads[key] = {'lastpost': self.now() - 5} if new[key].get('stop') else {}
 
+    def attention(self, status):
+        """--fault attention: things that work, but need someone."""
+        for row in status.get('inputs', []):
+            if row['channel'] == 3:
+                row['reversed'] = True
+        if 'stats' in status:
+            status.update(update_mode='unsigned', update_persistent_unsigned=True, update_warning='Firmware signatures not required')
+            status['stats'] = {**status['stats'], 'lowbat': True}
+        if 'wifi' in status:
+            status['wifi'] = {**status['wifi'], 'RSSI': -81}
+
     def restart(self):
         self.restarted = True
         self.started = time.monotonic()
@@ -810,6 +821,8 @@ class Handler(BaseHTTPRequestHandler):
                     merged['stats']['runseconds'] = int(time.monotonic() - dev.started)
                 if args.fault == 'corrupt-theme':
                     merged['stats']['history_damaged'] = 1797037275
+            if args.fault == 'attention':
+                dev.attention(merged)
             if 'outputs' in merged and dev.restricted:
                 merged['outputs'] = [dict(o, value=None) for o in merged['outputs']]
             return self.reply(200, merged, {'Content-Type': 'application/json'})
@@ -910,7 +923,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'integrators', *UPLOADS])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'attention', 'integrators', *UPLOADS])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')
