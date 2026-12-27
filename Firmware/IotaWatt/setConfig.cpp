@@ -771,12 +771,12 @@ struct  modelTable {
   int16_t*  p60_ptr;
 };
 
+        // 0 if the array can't be read to its "]". After a failed read, available() stays positive.
 int arraySize(SdMedia::Stream tableFile){
-    int commas = 0;
-    char in = tableFile.read();
-    while(tableFile.available() && in != ']'){
+    int commas = 0, in;
+    while((in = tableFile.read()) != ']'){
+      if(in < 0) return 0;
       if(in == ',') commas++;
-      in = tableFile.read();
     }
     return commas + 2;
 }
@@ -791,7 +791,11 @@ bool arrayCopy(SdMedia::Stream tableFile, int16_t** entry, int capacity){
       return false;
     }
     int count = 0;
-    int len = tableFile.readBytesUntil(']', buf, sizeof(buf) - 1);   // was 100: buf[len] = 0 wrote past the end
+    int len = 0, in;
+    while((in = tableFile.read()) != ']' && len < int(sizeof buf) - 1){
+      if(in < 0) return false;                // half a value is worse than none
+      buf[len++] = in;
+    }
     buf[len] = 0;
     char* pos = buf;
     int16_t* start = *entry;
@@ -844,9 +848,11 @@ bool configMasterPhaseArray(){
   SdMedia::Stream tableFile;
   tableFile = SdMedia::open(F(IOTA_TABLE_PATH), FILE_READ);
   if(!tableFile) return false;
+  tableFile.setTimeout(0);              // or find() waits a second at the end and at an unreadable sector
 
   trace(T_CONFIG, 20, 3);
   int totalEntries = 0;
+  bool unread = false;
   char p50[8], p60[8], brace[2] = {'}', 0};
   strcpy_P(p50, PSTR("\"p50\":"));
   strcpy_P(p60, PSTR("\"p60\":"));
@@ -860,15 +866,19 @@ bool configMasterPhaseArray(){
       if(tableFile.findUntil(p50, 6, brace, 1)){
         table[t].p50_pos = tableFile.position();
         table[t].p50_n = arraySize(tableFile);
+        unread |= !table[t].p50_n;
         totalEntries += table[t].p50_n;
       }
       tableFile.seek(pos);
       if(tableFile.findUntil(p60, 6, brace, 1)){
         table[t].p60_pos = tableFile.position();
         table[t].p60_n = arraySize(tableFile);
+        unread |= !table[t].p60_n;
         totalEntries += table[t].p60_n;
       }
+      else unread |= tableFile.available() && tableFile.read() < 0;
     }
+    else unread |= tableFile.available() > 0;   // stopped before the end of the file
   }
 
   // allocate master array to contain all of the individual arrays.
@@ -883,18 +893,20 @@ bool configMasterPhaseArray(){
 
   trace(T_CONFIG, 20, 5);
   for(int t=0; t<models; t++){
-    if(table[t].p50_pos){
+    if(table[t].p50_n){
       table[t].p50_ptr = nextArray;
       tableFile.seek(table[t].p50_pos);
       if( ! arrayCopy(tableFile, &nextArray, table[t].p50_n)){
         table[t].p50_ptr = nullptr;
+        unread = true;
       }
     }
-    if(table[t].p60_pos){
+    if(table[t].p60_n){
       table[t].p60_ptr = nextArray;
       tableFile.seek(table[t].p60_pos);
       if( ! arrayCopy(tableFile, &nextArray, table[t].p60_n)){
         table[t].p60_ptr = nullptr;
+        unread = true;
       }
     }
   }
@@ -919,5 +931,6 @@ bool configMasterPhaseArray(){
     
   trace(T_CONFIG, 20, 7);
   tableFile.close();
+  if(unread) log("Config: can't read all of " IOTA_TABLE_PATH ", phase corrections are missing.");
   return true;
 }

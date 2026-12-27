@@ -226,6 +226,7 @@ class File {
   File openNextFile() { return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
   void rewindDirectory() { _next = 0; _entries = hostListDir(_name); }
   // Arduino Stream search helpers (no timeouts on a file)
+  void setTimeout(unsigned long) {}
   bool findUntil(const char* target, size_t tlen, const char* term, size_t termlen) {
     // Exact: compares the end of what was read with the target and the terminator, so overlapping
     // prefixes ("aab" in "aaab") match as Arduino's findMulti() does (B94).

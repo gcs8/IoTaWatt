@@ -4,6 +4,7 @@
 #include <atomic>
 #include <new>
 #include <fstream>
+#include <unistd.h>
 
 // The harness re-creates globals per test without freeing them; exit-time leak reports would be noise.
 // test_reload_does_not_leak measures the firmware's own allocations instead.
@@ -339,6 +340,24 @@ static void test_tables_hostile(void){
   TEST_ASSERT_EQUAL_INT16(150, p60[0]);
   TEST_ASSERT_EQUAL_INT16_MESSAGE(0, p60[1], "an even-length array must end after an odd number of values");
   TEST_ASSERT_FLOAT_WITHIN(0.01, 1.5, inputChannel[1]->lookupPhase(p60, 50));
+}
+
+// A sector of tables.txt that can't be read inside an array hung every boot: the scan for its "]" never
+// ended. The model in it has no table then, the others keep theirs, and one message says so.
+static void test_tables_unreadable_sector(void){
+  putFile("/tables.txt", "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"AcuCT-H040-50\",\"p60\":[1.5]}," + std::string(380, ' ') +
+                         "{\"model\":\"SCT013-000\",\"p60\":[2.7," + std::string(100, ' ') + "4,2.6]}]}");
+  putFile("/config.txt", FULL);
+  SD.data("/tables.txt")->badSectors.insert(1);
+  alarm(10);                                                                 // it hung here
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
+  alarm(0);
+  TEST_ASSERT_TRUE(inputChannel[1]->isActive());
+  TEST_ASSERT_NULL(inputChannel[1]->_p60);
+  TEST_ASSERT_EQUAL_INT16(150, inputChannel[2]->_p60[0]);
+  int said = 0;
+  for(auto& l : hostLog) said += l.find("tables.txt") != std::string::npos;
+  TEST_ASSERT_EQUAL_INT(1, said);
 }
 
 // B137: a config whose inputs array gets shorter leaves the channels past its end measuring with their old
@@ -922,6 +941,7 @@ int main(int, char**){
   RUN_TEST(test_minimal_and_wrong_types);
   RUN_TEST(test_tables_array_longer_than_100_chars);
   RUN_TEST(test_tables_hostile);
+  RUN_TEST(test_tables_unreadable_sector);
   RUN_TEST(test_name_kept_while_passwords_set);
   RUN_TEST(test_blank_name_is_ignored);
   RUN_TEST(test_channels_is_the_board_count);

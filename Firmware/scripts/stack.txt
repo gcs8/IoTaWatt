@@ -1,9 +1,9 @@
 # .su reports only the fixed part of dynamic frames. Xtensa rounds VLAs
 # up to 16 bytes. configDevice fixes maxInputs at MAXINPUTS=15, configInputs
 # ignores extra channels. modelTable has seven 4-byte fields: 15 x 28 = 420,
-# add 432 to 208 = 640. loadConfig + activate + this + arrayCopy <=1920.
+# add 432 to 224 = 656. loadConfig + activate + this + arrayCopy <=1936.
 # Recheck objdump on changes to the model, input count, ABI or compiler.
-208 dynamic IotaWatt/setConfig.cpp: bool configMasterPhaseArray()
+224 dynamic IotaWatt/setConfig.cpp: bool configMasterPhaseArray()
 # Pinned framework: formulas below are additional bytes, rounded up per
 # array. Not linked in core3 or xfer at either clock: both HMACs (+hmacLength,
 # <=64 for supported digests), setTZ (+strlen_P(tz)+1), WiFiMulti (+two
