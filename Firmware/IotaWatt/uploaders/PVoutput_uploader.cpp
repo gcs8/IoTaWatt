@@ -381,10 +381,11 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         if( ! oldRecord){
             oldRecord = new IotaLogRecord;
         }
-        oldRecord->UNIXtime = local2UTC(dayStart);
+        const uint32_t midnight = local2UTC(dayStart);
         // The first retained day may start after midnight.
-        oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
-        if(History_log.readKey(oldRecord)){
+        oldRecord->UNIXtime = MAX(midnight, History_log.firstKey());
+        uint32_t storedKey;
+        if(History_log.readKey(oldRecord, &storedKey)){
             oldRecord->UNIXtime = 0;
             if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
             if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
@@ -394,20 +395,24 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             _baseTime = dayStart;
             return 1;
         }
+        // Never call a partial day a daily total. Keep the existing first-day
+        // behaviour for configurations without integrations.
+        const bool integrated = integrations && integrations->count();
         bool validBase = true;
         Script* script = _outputs->first();
         while(script){
             if(strcmp_P(script->name(), PSTR("generation")) == 0){
-                _baseGeneration = script->run(nullptr, oldRecord, Wh);
+                _baseGeneration = integrated && storedKey != midnight ? NAN : script->totalWh(oldRecord);
                 if(!isfinite(_baseGeneration)) validBase = false;
             }
             else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
-                _baseConsumption = script->run(nullptr, oldRecord, Wh);
+                _baseConsumption = integrated && storedKey != midnight ? NAN : script->totalWh(oldRecord);
                 if(!isfinite(_baseConsumption)) validBase = false;
             }
             script = script->next();
         }
-        if(validBase) _baseTime = dayStart;
+        // Don't reread an absent midnight on every row. Catch-up invalidates this base.
+        if(validBase || integrated) _baseTime = dayStart;
     }
 
             // Get the bracketing history log records (careful to convert to UTC)
@@ -486,11 +491,11 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,88);
     while(script){
         if(strcmp_P(script->name(), PSTR("generation")) == 0){
-            energyGeneration = script->run(nullptr, newRecord, Wh) - _baseGeneration;
+            energyGeneration = script->totalWh(newRecord) - _baseGeneration;
             powerGeneration = script->run(oldRecord, newRecord, Watts);
         }
         else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
-            energyConsumption = script->run(nullptr, newRecord, Wh) - _baseConsumption;
+            energyConsumption = script->totalWh(newRecord) - _baseConsumption;
             powerConsumption = script->run(oldRecord, newRecord, Watts);  
         }
         else if(strcmp_P(script->name(), PSTR("voltage")) == 0){
@@ -852,6 +857,7 @@ bool PVoutput_uploader::config(const char* configObj){
         return true;                        // B124: also rebuilt when the integration list changed
     }
     _revision = jInt<int32_t>(config[F("revision")]);
+    if(_integrationsGeneration != integrationsGeneration || (integrations && integrations->count())) invalidateBase();
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
     if(_reload && _started){

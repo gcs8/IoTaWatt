@@ -2,6 +2,7 @@
 // through its real state machine with the recording fake HTTP client.
 #include <unity.h>
 #include <new>
+#define IOTAWATT_HOST_INTEGRATOR
 #include "host_uploader_deps.h"
 #include "host_recovery.h"
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
@@ -11,7 +12,9 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "utilities.cpp"
 #include "xurl.cpp"
 #include "splitstr.cpp"
+#define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "uploaders/PVoutput_uploader.cpp"
+#include "integrator.cpp"
 static long hostArrayNews = 0;                 // live new[] allocations (B110: peek() leaked one per call)
 void* operator new[](size_t n){ hostArrayNews++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n, const std::nothrow_t&) noexcept { void* p = malloc(n ? n : 1); if(p) hostArrayNews++; return p; }   // PVresponse
@@ -343,6 +346,63 @@ static void test_unixtime_rejects_month_or_day_zero(void){
   TEST_ASSERT_EQUAL_UINT32(1835395200u, YYYYMMDD2Unixtime("20280229"));
 }
 
+// #142: replay across local midnight and the repeated hour, then rotate the
+// integration without restarting PVOutput. The rebuilt log loses its oldest hour.
+static void test_directional_day_totals(){
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  timezoneRule = &eastern; localTimeDiff = -300;
+  const uint32_t midnight = 1793505600; // Nov 1 2026, Eastern
+  Current_log.end(); History_log.end(); SD.reset();
+  Current_log.begin("/current.log"); History_log.begin("/history.log");
+  IotaLogRecord r; r.UNIXtime = midnight-86400; History_log.write(&r);
+  r.UNIXtime = midnight-8*3600; Current_log.write(&r);
+  JsonDocument doc;
+  deserializeJson(doc, R"([{"name":"grid","script":"@1"}])");
+  integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator grid; grid.config(integrations->first()); integrations->first()->setParm(&grid);
+  auto sync = []{
+    auto sb = hostServices.back(); sb->service(sb); TEST_ASSERT_EQUAL(0, sb->service(sb));
+    delete sb; hostServices.pop_back();
+  };
+  sync();
+  auto advance = [&](uint32_t end, double watts){
+    while(r.UNIXtime < end){
+      auto old = r; r.UNIXtime += 5; r.logHours += 1.0/720; r.accum1[1] += watts/720;
+      Current_log.write(&r); grid.newLogEntry(&old, &r);
+      if(r.UNIXtime % 60 == 0) History_log.write(&r);
+    }
+    hostUTC = end; hostLocalTime = UTC2Local(end);
+  };
+  advance(midnight, 1200);
+  advance(midnight+11*3600, 2000);
+  advance(midnight+17*3600, -1500);
+  deserializeJson(doc, CFG); doc["reload"] = true; doc["begdate"] = UTC2Local(midnight)-300;
+  doc["outputs"][0]["script"] = "!-grid|";
+  doc["outputs"][1]["name"] = "consumption"; doc["outputs"][1]["script"] = "!+grid";
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+  hostHttpReplies.push_back({200, "20261101,16:00,100,100"});
+  for(int i=0; i<30; ++i) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 500);
+  TEST_ASSERT_EQUAL(integrator::resetStarted, grid.resetLog());
+  advance(r.UNIXtime+300, 1200); runSteps(sb, 40); // still catching up
+  advance(r.UNIXtime+300, 1200); sync(); runSteps(sb, 40);
+  std::string sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += q.body;
+
+  PVoutput->end(); runSteps(sb, 1); delete sb;
+  delete integrations; integrations = nullptr; timezoneRule = nullptr; localTimeDiff = 0;
+  TEST_ASSERT_TRUE(sent.find("20261101,15:55,9000,1500,22000,0,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261031,23:55,,0,,1200,") != std::string::npos); // log starts after midnight
+  TEST_ASSERT_TRUE(sent.find("20261101,00:00,0,0,167,2000,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261101,16:00,,,,,,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261101,16:05,9000,0,22200,1200,") != std::string::npos);
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -368,5 +428,6 @@ int main(int, char**){
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
   RUN_TEST(test_unixtime_rejects_month_or_day_zero);
+  RUN_TEST(test_directional_day_totals);
   return UNITY_END();
 }

@@ -123,6 +123,7 @@ public:
 
         // Methods available
 
+    void invalidateBase(){ _baseTime = 0; }
     bool config(const char* jsonText);                  // Process configuration as a string of Json
     void stop();                                        // stop the state machine ASAP
     void end();                                         // Destroy this instance of the class ASAP

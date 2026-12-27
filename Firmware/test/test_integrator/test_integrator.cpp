@@ -10,12 +10,12 @@
 #include "timeRules.cpp"
 #include "utilities.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
-#include "integrator.cpp"
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #include "logRotation.h"
 #define IOTAWATT_HOST_WEB
 #include "CSVquery.cpp"
+#include "integrator.cpp"
 
 static long arrays = 0;                          // live new[] allocations
 void* operator new[](size_t n, const std::nothrow_t&) noexcept {
