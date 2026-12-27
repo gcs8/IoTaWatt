@@ -21,6 +21,7 @@ export function rules(path) {
   if (/^\/iotawatt(?:\/|$)/.test(p)) return locked('The energy logs and settings of the meter.', {read: true});
   if (/^\/config[^/]*$/.test(p)) return locked('The configuration, with the passwords of your uploads.', {to: ['Backup', '#/tools/backup']});
   if (/^\/themes(?:\/|$)/.test(p)) return locked('The files of a theme belong together, and this page may be one of them.', {read: true, to: ['Themes in Recovery', '/recovery#themes']});
+  if (p === '/tables.txt.gz') return locked('Browsers would get it instead of tables.txt, but the meter would not.', {read: true});
   if (p === '/tables.txt') return {read: true, edit: true, remove: false, why: 'The sensor models. The meter needs this file.'};
   if (/^\/backup\/./.test(p)) return {read: true, edit: false, remove: true, why: 'A copy of the configuration.', to: ['Backup', '#/tools/backup']};
   if (p === '/download/upload.tmp') return locked('The meter uses it during a firmware update.');
@@ -50,11 +51,16 @@ export const join = (folder, name) => (folder === '/' ? '/' : folder + '/') + na
 // The address of a file. Names can have signs that mean something in one.
 export const address = path => path.split('/').map(encodeURIComponent).join('/');
 
-// Size and change of a file on the card, from the answer to HEAD. Null if the
-// answer was about something else: a page in the firmware or a packed sibling.
-export function facts(headers) {
-  const [, size] = /^W\/"(\d+)-\d+-\d+-[\da-f]+"$/.exec(headers.get('ETag') ?? '') ?? [];
-  return size === undefined || headers.get('Content-Encoding') ? null : {size: Number(size)};
+// The file itself, as a download: never a packed sibling or the firmware's own copy.
+export const raw = path => address(path) + '?download=true';
+
+// The ETag of a file on the card is its size, time and place, and a number that
+// is new after every start of the meter. Undefined if the answer was about
+// something else, such as a packed sibling, or the firmware has no such ETag.
+export const bootOf = headers => facts(headers, true)?.boot;
+export function facts(headers, packed) {
+  const [, version, size, boot] = /^W\/"((\d+)-\d+-\d+)-([\da-f]+)"$/.exec(headers.get('ETag') ?? '') ?? [];
+  return version && (packed || !headers.get('Content-Encoding')) ? {version, size: Number(size), boot} : undefined;
 }
 export const bytes = n => n === undefined || n === null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 

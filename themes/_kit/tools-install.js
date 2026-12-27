@@ -2,10 +2,11 @@
 // at another one, and a second one can't start. What the meter does decides how
 // it ends. A broken connection alone is neither success nor failure.
 import {exclusive} from './api.js';
-import {ask, explain, sleep, failure} from './tools-io.js';
+import {ask, head, explain, sleep, failure} from './tools-io.js';
 import {busy as saving} from './setup-session.js';
 import {restarting} from './tools-restart.js';
 import {refusal, verdict} from './tools-firmware-model.js';
+import {bootOf} from './tools-files-model.js';
 
 const PLACE = 'sf.install', OPEN = 'sf.install.open', RUNNING = ['start', 'send', 'check', 'restart'];
 let job, beat, expiry;
@@ -13,6 +14,8 @@ const listeners = new Set();
 export const current = () => job;
 export const installing = () => RUNNING.includes(job?.phase);
 export const pending = () => job?.phase === 'unknown';
+// Nothing else may change or restart the meter now: Tools and Setup both ask.
+export const blocked = () => installing() || elsewhere() || pending();
 export const watch = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const dismiss = () => { if (!installing()) tell(undefined); };
 function tell(next) {
@@ -32,17 +35,17 @@ export function elsewhere() {
   expiry = setTimeout(notice, 90100 - age);
   return true;
 }
-const mark = () => { try { localStorage.setItem(PLACE, Date.now()); } catch { /* then other tabs don't know */ } };
+const claim = () => { try { localStorage.setItem(PLACE, Date.now()); } catch { /* then other tabs don't know */ } };
 const hold = event => event.preventDefault(); // a reload would lose the outcome
 // What was sent and not settled yet, for a page that is loaded again and for the
 // other tabs. Build numbers and times, no secrets. undefined: can't be read here.
 function unsettled() {
   try {
     const kept = JSON.parse(localStorage.getItem(OPEN));
-    return kept && typeof kept.before === 'string' && Number.isFinite(kept.begun) ? kept : null;
+    return kept && typeof kept.before === 'string' ? kept : null;
   } catch { return undefined; }
 }
-const keep = () => { const {name, before, was, wanted, installed, begun} = job; try { localStorage.setItem(OPEN, JSON.stringify({name, before, was, wanted, installed, begun})); } catch { /* then only this page knows */ } };
+const keep = () => { const {name, before, was, mark, wanted, installed} = job; try { localStorage.setItem(OPEN, JSON.stringify({name, before, was, mark, wanted, installed})); } catch { /* then only this page knows */ } };
 // Take over what another page left behind, and let go of what another one settled.
 function adopt() {
   if (installing()) return;
@@ -57,13 +60,13 @@ function notice() {
   for (const listener of [...listeners]) listener(job);
 }
 adopt();
-addEventListener('storage', notice);
+globalThis.addEventListener?.('storage', notice); // Setup's rule tests have no window
 const free = () => { try { localStorage.removeItem(PLACE); } catch { /* as above */ } };
-addEventListener('pagehide', () => { if (installing()) free(); });
+globalThis.addEventListener?.('pagehide', () => { if (installing()) free(); });
 function begin() {
   clearInterval(beat);
-  mark();
-  beat = setInterval(mark, 5000);
+  claim();
+  beat = setInterval(claim, 5000);
   addEventListener('beforeunload', hold);
 }
 function end(phase, text, more) {
@@ -75,10 +78,23 @@ function end(phase, text, more) {
   tell({phase, text, ...more});
 }
 
+// The meter puts a number into the ETag of a file on the card that is new after
+// every start. This theme's own list is always there. The mark comes first: a
+// restart in between then shows in the numbers that follow.
 async function look(timeout) {
+  let mark;
+  try { mark = bootOf((await head(new URL('theme.json', document.baseURI))).headers); }
+  catch (error) { if (error.kind === 'offline') throw error; }
   const {stats} = JSON.parse((await ask('/status?stats', {timeout})).text);
-  return {build: stats.build, up: stats.runseconds};
+  return {build: stats.build, up: stats.runseconds, mark};
 }
+// Something else can hold the queue. Don't wait for it longer than for the meter,
+// and don't line up behind it more than once.
+let asking;
+const peek = timeout => {
+  asking ??= look(timeout).finally(() => { asking = undefined; });
+  return Promise.race([asking, sleep(2 * timeout).then(() => { throw failure('offline'); })]);
+};
 // The whole answer, or {lost: true}. fetch can't show the progress of a body.
 const transfer = ({file, path, older}) => exclusive(() => new Promise(done => {
   const request = new XMLHttpRequest(), sent = () => tell({phase: 'check'});
@@ -108,11 +124,15 @@ export async function install({name, file, path, older, wanted}) {
   tell({phase: 'start', name, wanted, part: 0});
   begin();
   try {
-    // Also gives the browser a fresh login for the upload.
     let seen;
-    try { seen = await look(15000); if (!seen.build || typeof seen.up !== 'number') throw failure('busy', '', 503, 30); }
-    catch (error) { return end('refused', `Not installed. Nothing was sent. ${explain(error)}`); }
-    tell({phase: file ? 'send' : 'check', before: seen.build, was: seen.up, begun: Date.now(), installed: false});
+    try {
+      seen = await peek(15000);
+      // Only for admins, also where reading is open. An old login gets renewed
+      // here, and not after a megabyte that the meter would throw away.
+      await ask('/status?passwords');
+      if (!seen.build || typeof seen.up !== 'number') throw failure('busy', '', 503, 30);
+    } catch (error) { return end('refused', `Not installed. Nothing was sent. ${explain(error)}`); }
+    tell({phase: file ? 'send' : 'check', before: seen.build, was: seen.up, mark: seen.mark, installed: false});
     keep();
     const reply = await transfer({file, path, older});
     if (reply.status && reply.status !== 200) return end('refused', refusal(reply));
@@ -128,23 +148,24 @@ async function follow() {
   for (let same = 0; Date.now() < limit;) {
     await sleep(4000);
     let seen;
-    try { seen = await look(5000); }
+    try { seen = await peek(5000); }
     catch (error) {
       if (!['auth', 'forbidden'].includes(error.kind)) continue;
       return end('unknown', 'The meter answers, but wants the admin login before it says what it runs. Log in, then look again.');
     }
     if (typeof seen.up !== 'number' || !seen.build) continue; // short of memory
-    const found = verdict(job, seen, Date.now());
-    if (found === 'waiting') {
+    const found = verdict(job, seen);
+    if (found === 'waiting' || found === 'blind') {
       // It answers one request at a time, so it isn't busy with an image now.
       if (++same < (installed ? 6 : 3)) continue;
+      if (found === 'blind' && !installed) return end('unclear', `It is not known whether the firmware was installed. The connection broke, and the meter runs build ${seen.build}, as before. This page can’t tell whether it has restarted. Its messages say it.`);
       // It has done all it will do by itself.
-      return installed ? end('unclear', 'The meter said that it installed the firmware, but it has not restarted. Read its messages, then restart it. After that this page shows which build runs.')
+      return installed ? end('unclear', 'The meter said that it installed the firmware, but nothing shows that it has restarted since. Read its messages, then restart it. After that this page shows which build runs.')
         : end('refused', `Not installed. The connection broke on the way. The meter has not restarted and goes on with its old firmware, build ${seen.build}.`);
     }
     const runs = {runs: seen.build};
     if (found === 'proved') return end('done', `Installed. The meter restarted and runs build ${seen.build}, the one that was sent.`, runs);
-    if (found === 'same') return end('done', `The meter restarted and runs build ${seen.build}, the one that was sent. It ran that before too, and its answer got lost, so this page can’t tell whether it was installed again.`, runs);
+    if (found === 'same') return end('unclear', `The meter restarted and runs build ${seen.build}, the one that was sent. It ran that before too, and its answer got lost, so this page can’t tell whether it was installed again.`, runs);
     if (found === 'kept') return end('refused', installed ? `The meter accepted the firmware and restarted, but still runs its old build ${before}. Read the messages before you try again.`
       : `Not installed. The connection broke, and the meter restarted with its old firmware, build ${before}.`, runs);
     // The meter is back and asking again would not tell more, so this is over.

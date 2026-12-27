@@ -244,6 +244,8 @@ network and a restart wait for the meter, for up to three minutes.
 
 - `tools-io.js` sends through the shared queue. `explain(error)` says what to do.
   `stream()` reads a file and closes the connection as soon as it has enough.
+  `head()` does that at once, for the size or the ETag. Don't use `HEAD`:
+  firmware up to 26.12 refuses every login for it.
 - `tools-messages.js` reads the message log in pieces of 10,000 bytes. The meter
   can only send from a position to the end, so an older piece is a longer
   request that stops where the part starts that is already here. It goes on with
@@ -256,10 +258,11 @@ network and a restart wait for the meter, for up to three minutes.
   says what an answer proves. It follows `updateImage.h` and `updateTrust.h`:
   change them together.
 - `tools-install.js` is the one install that can run. It outlives the page that
-  started it, and `installing()` tells the others to wait. A lost connection ends
-  as `unknown` until the meter itself shows what it runs.
+  started it. `blocked()` tells every page that could change or restart the
+  meter to wait, also Setup and other tabs. A lost connection ends as `unknown`
+  until the meter itself shows what it runs.
 - `tools-files-model.js` says whose a file is. `rules(path)` locks more than the
-  firmware refuses. `facts(headers)` reads a size from the answer to `HEAD`.
+  firmware refuses. `facts(headers)` reads the version of a file from its ETag.
 - `tools-restore.js` checks a backup and says what it would change. The save is
   `save()` from `config.js` with its conflict check.
 

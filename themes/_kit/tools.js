@@ -3,6 +3,7 @@
 // ctx is what setup() takes. The pages live at #/tools/messages and so on.
 // A new page is one line in `pages`. Everything here needs an admin.
 import {el, button, link} from './setup-ui.js';
+import {waiting} from './tools-ui.js';
 import {logView} from './tools-log.js';
 import {wifiView, forget as forgetWifi} from './tools-wifi.js';
 import {backupView, forget as forgetBackup} from './tools-backup.js';
@@ -33,14 +34,12 @@ export function tools(root, ctx) {
     tabs.replaceChildren(...Object.entries(pages).map(([id, [title]]) => el('li', {}, el('a', {href: '#/tools/' + id, 'aria-current': id === page ? 'page' : undefined}, title))));
     leave();
     visit = new AbortController();
-    stage.replaceChildren(wait ? waiting() : ctx.admin ? pages[page][1]({ctx, name, root: box, signal: visit.signal}) : viewer(pages[page][0]));
+    stage.replaceChildren(wait ? waiting(pending(), installing()) : ctx.admin ? pages[page][1]({ctx, name, root: box, signal: visit.signal}) : viewer(pages[page][0]));
   }
   // Stop what the page was reading and answer an open question with no.
   const leave = () => { visit?.abort(); for (const dialog of box.querySelectorAll('dialog')) dialog.close(); };
   const viewer = title => el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), el('p', {}, 'The messages, the Wi-Fi network, the configuration, the files, the firmware and a restart are only for admins.'),
     el('div', {class: 'su-actions'}, button('Log in as admin', ctx.login, {class: 'su-primary'})));
-
-  const waiting = () => el('div', {class: 'su-panel su-blank'}, el('h3', {}, pending() ? 'The last update is not settled' : 'The meter is being updated'), el('p', {}, pending() ? 'It is not known how it ended. Find that out first. Leave the power on.' : installing() ? 'Leave this page open and the power on. The other tools are back when it is done.' : 'Another tab installs firmware, or waits to learn how that ended. Leave the power on. The other tools are back when that is settled.'), el('div', {class: 'su-actions'}, link('See how far it is', '#/tools/update')));
 
   const stop = watch(route);
   addEventListener('hashchange', route);

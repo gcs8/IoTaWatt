@@ -57,7 +57,7 @@ export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusiv
       if (!data.length || signal?.aborted) throw error;
       cut = true;
     }
-    return {data, cut, size: Number(reply.headers.get('Content-Length'))};
+    return {data, cut, size: Number(reply.headers.get('Content-Length')), headers: reply.headers};
   } catch (error) {
     throw error.kind ? error : failure(signal?.aborted ? 'cancelled' : 'offline');
   } finally {
@@ -65,6 +65,10 @@ export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusiv
     signal?.removeEventListener('abort', abort);
   }
 });
+
+// Only the start of an answer, for its headers. Not HEAD: firmware up to 26.12
+// refuses every login for that, and the browser would ask for it again and again.
+export const head = (path, signal) => stream(path, {signal, enough: () => true});
 
 export function download(name, data, type = 'text/plain') {
   const href = URL.createObjectURL(new Blob([data], {type}));

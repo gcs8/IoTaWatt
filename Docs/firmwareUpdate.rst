@@ -109,9 +109,10 @@ the one that was sent:
   tell: it is one that nobody expected, or a file on the card may hold the build
   that ran before. Then read the message log.
 
-Nothing else in Tools can start while an install runs. Other tabs of the same
-browser wait too. While the outcome is not known, only the messages open. The
-browser remembers that across a reload.
+Setup and the other pages of Tools wait while an install runs, also in other
+tabs of the same browser. While the outcome is not known, only the messages
+open. The browser remembers that across a reload. What was typed in Setup and
+not saved stays in the tab where it was typed.
 
 For scripted automation, all three endpoints require admin Digest
 authentication and the header ``X-IotaWatt-Update: 1``:

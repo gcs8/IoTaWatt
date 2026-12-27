@@ -1,8 +1,8 @@
-import {ask, explain} from './tools-io.js';
+import {ask, head, explain} from './tools-io.js';
 import {el, button, link, field, text, toggle, group, note, swap} from './setup-ui.js';
 import {question, status, single, facts} from './tools-ui.js';
 import {MAX, image, unwanted, key, policy, accepts, choices, applied} from './tools-firmware-model.js';
-import {rules, facts as seen, address, bytes} from './tools-files-model.js';
+import {rules, bytes, raw} from './tools-files-model.js';
 import {install, again, current, installing, elsewhere, watch, dismiss} from './tools-install.js';
 
 const day = date => date.toLocaleDateString([], {dateStyle: 'medium'});
@@ -52,9 +52,10 @@ export function firmwareView(s) {
     about.replaceChildren();
     chosen.say();
     if (!one) return;
-    const found = one.size > MAX ? {problem: 'This file is too large for firmware of this meter.'} : image(new Uint8Array(await one.arrayBuffer()));
+    const data = one.size <= MAX && new Uint8Array(await one.arrayBuffer());
+    const found = data ? image(data) : {problem: 'This file is too large for firmware of this meter.'};
     if (found.problem) return chosen.say(`${found.problem} Nothing was sent.`, 'warn');
-    file = {...found, data: one};
+    file = {...found, name: one.name, data: new Blob([data])}; // what was checked, whatever happens to the file on the disk
     about.replaceChildren(facts([['Build', found.build + (found.build === running.dataset.build ? ', the one that runs now' : '')], ['Made on', found.date ? day(found.date) : 'not in the file'], ['Signed', found.signed ? 'yes, the meter checks by whom' : 'no'], ['Size', bytes(one.size)]]));
     const no = unwanted(found, rule);
     if (no) chosen.say(no, 'warn');
@@ -65,10 +66,10 @@ export function firmwareView(s) {
   const go = job => install(job).catch(error => sure.say(`Not started. ${explain(error)}`, 'warn'));
   const fromHere = () => run(async () => {
     if (!file) { chosen.say('Choose a firmware file first.', 'warn'); return input.focus(); }
-    const no = unwanted(file, rule), {data, build, date} = file;
+    const no = unwanted(file, rule), {data, name, build, date} = file;
     if (no) return chosen.say(`${no} Nothing was sent.`, 'warn');
     if (!await question(s.root, {title: `Install build ${build}${date ? ` of ${day(date)}` : ''}?`, go: 'Install', lines: danger()})) return;
-    await go({name: data.name, file: data, wanted: build, older: older.here});
+    await go({name, file: data, wanted: build, older: older.here});
   });
   const place = field('File on the card', text(picked, () => sure.say(), {placeholder: '/firmware.bin'}), {help: 'The whole path. Copy the file to the card with a computer: over the network the meter takes only small files.'});
   const fromCard = () => run(async () => {
@@ -77,9 +78,9 @@ export function firmwareView(s) {
     if (!/^\/.+\.bin$/i.test(path) || !rules(path).read) return wrong('Enter the path of a .bin file on the card, for example /firmware.bin.');
     sure.say('Looking for the file…');
     let size;
-    try { ({size} = seen((await ask(address(path), {method: 'HEAD', signal})).headers) ?? {}); }
+    try { ({size} = await head(raw(path), signal)); }
     catch (error) { return error.kind === 'cancelled' ? undefined : wrong(error.status === 404 ? 'There is no such file on the card.' : `Not started. ${explain(error)}`); }
-    if (size !== undefined && (size < 4128 || size > MAX)) return wrong(`This file has ${bytes(size)}, which can’t be firmware for this meter.`);
+    if (size < 4128 || size > MAX) return wrong(`This file has ${bytes(size)}, which can’t be firmware for this meter.`);
     sure.say();
     if (!await question(s.root, {title: `Install ${path}?`, go: 'Install', lines: ['This page can’t look into a file on the card. The meter checks it and then says which build it is.', ...danger()]})) return;
     await go({name: path, path, older: older.card});
@@ -131,13 +132,17 @@ export function firmwareView(s) {
     if (!await question(s.root, {title: `${title}?`, go: 'Change the rule', danger: ['once', 'lasting'].includes(want), lines: [line, want === 'pinned' && `Its fingerprint is SHA-256 ${mine.print}. Compare it with your own.`, rule.pin && want !== 'once' && !(want === 'pinned' && mine.print === rule.pin) && 'The key that is stored now is forgotten.']})) return;
     if (want === 'lasting' && !await question(s.root, {title: 'Really for good?', go: 'Never check again', danger: true, lines: ['This stays so after a restart and a power cut, until someone changes it here. For a single install, 15 minutes are enough.']})) return;
     said.say('Changing the rule…');
-    let problem, lost;
+    let problem, lost, had;
     try {
       if (want === 'signed') await send({mode: 'signed'});
       else if (want === 'pinned') await send([['mode', 'pinned'], ['pem', mine.pem], ...also ? [['also_release', 'yes']] : []]);
       else {
-        if (!rule.window) await send({mode: 'unsigned'});
-        if (want === 'lasting') await send({mode: 'unsigned', persistent: 'yes', confirm: 'unsigned'});
+        // What this page knows can be old: the 15 minutes may be over, or someone
+        // else changed the rule. The first request also starts the time again.
+        const fresh = policy(JSON.parse((await ask('/status?update')).text));
+        had = fresh.window;
+        if (!fresh.lasting) await send({mode: 'unsigned'});
+        if (want === 'lasting' && !fresh.lasting) await send({mode: 'unsigned', persistent: 'yes', confirm: 'unsigned'});
       }
     } catch (error) {
       lost = error.kind === 'offline';
@@ -145,6 +150,7 @@ export function firmwareView(s) {
     }
     // Whatever it answered: what counts is the rule it has now.
     if (!await load()) return said.say(`It is not known which rule is in force. ${lost ? '' : problem ?? ''} Load this page again to see it.`, 'warn');
+    if (want === 'once' && problem && had && rule.window) return said.say(`It is not known whether the 15 minutes started again. ${problem} Try again before you install.`, 'warn');
     if (applied(rule, want, mine?.print, also)) {
       own = undefined;
       pem.value = print.textContent = '';

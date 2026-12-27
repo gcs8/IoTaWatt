@@ -217,6 +217,7 @@ class Device:
         self.theme = 'template' if args.theme.name == '_template' else args.theme.name
         self.restricted = args.scenario == 'restricted' or args.fault == 'restricted'
         self.no_sd = args.scenario == 'no-sd'
+        self.boot = 42
         self.access = Access(args.digest, args.scenario == 'locked')
         self.config = None
         for item in self.routes.get('/config.txt', []):
@@ -342,6 +343,7 @@ class Device:
 
     def restart(self):
         self.restarted = True
+        self.boot += 1
         self.started = time.monotonic()
 
     def throttle(self):
@@ -462,6 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(406, 'gzip required') if gz else self.reply(404)
         data = file.read_bytes()
         etag = 'W/"' + digest(data) + '"'
+        if name == 'theme.json':  # as the meter: size, time, place, and a number for this start
+            etag = f'W/"{len(data)}-1-1-{self.dev.boot:x}"'
         hashed = re.search(r'-[a-f0-9]{8}\.', name)
         headers = {'ETag': etag, 'Vary': 'Accept-Encoding',
                    'Cache-Control': 'public, max-age=31536000, immutable' if hashed else 'no-cache',
@@ -735,6 +739,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dev.config, {'X-configSHA256': digest(dev.config)})
         if path in dev.files:
             data = dev.files[path]
+            if path + '.gz' in dev.files and not query:
+                return self.reply(200, dev.files[path + '.gz'], {'ETag': stamp(dev.files[path + '.gz']), 'Content-Encoding': 'gzip'})
             return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data, {'ETag': stamp(data)})
         if path == '/wifi/scan':
             return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})

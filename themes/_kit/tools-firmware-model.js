@@ -26,8 +26,9 @@ export function image(data) {
   const signed = extra > 0;
   // Made without this project's tools. The meter then goes by the checksum.
   if (!stamp) return {build: sha256(data.subarray(0, size)).slice(0, 8), signed, foreign: true};
+  if (stamp + 16 > size) return bad('This file is damaged: its build number can’t be read.');
   const text = String.fromCharCode(...data.subarray(stamp + 4, stamp + 16)), build = text.split('\0')[0], date = view.getUint32(stamp, true);
-  if (stamp + 16 > size || !date || !build || !text.endsWith('\0') || !/^[A-Za-z\d+-]+$/.test(build)) return bad('This file is damaged: its build number can’t be read.');
+  if (!date || !build || !text.endsWith('\0') || !/^[A-Za-z\d+-]+$/.test(build)) return bad('This file is damaged: its build number can’t be read.');
   return {build, date: new Date(1000 * date), signed};
 }
 // Would the meter refuse it by its policy? Sending takes minutes, so say it first.
@@ -108,20 +109,22 @@ export function refusal({status, text = ''}) {
               : status === 503 ? 'The meter had too little memory or could not use its SD card. Restart it and try again.' : text ? `The meter said: ${text.slice(0, 200)}` : `The meter answered ${status}.`;
   return `Not installed. ${why} The meter goes on with its old firmware.`;
 }
-// seen is {build, up} from the meter, up in seconds, and was is its `up` from
-// before. begun is when the request started, by this computer's clock. wanted is the build that was sent, if known.
-// installed: the meter itself said so before it restarted.
+// seen is {build, up, mark} from the meter: up in seconds, and mark is new after
+// every start, if the firmware has one. before, was and mark are the same from
+// before the install. No clock of this computer: it can sleep or be set.
+// wanted is the build that was sent, if known. installed: the meter itself said
+// so before it restarted.
 //   waiting   it has not restarted
+//   blind     nothing shows a restart, but without a mark that proves nothing
 //   proved    it restarted and runs what was sent, and did not before
 //   same      it restarted and runs what was sent, but it ran that before too
 //   kept      it restarted, but runs its old firmware
 //   other     it runs something that is neither
 //   changed   it runs something new, and nobody knows what was sent
 //   unclear   it restarted and runs the same as before, and nobody knows what was sent
-export function verdict({before, was, wanted, installed, begun}, seen, now) {
-  // Another build or a lower count is proof without any clock. This computer may
-  // have slept or set its time meanwhile.
-  if (seen.build === before && !(seen.up < was) && !(1000 * seen.up <= now - begun)) return 'waiting';
+export function verdict({before, was, mark, wanted, installed}, seen) {
+  const marks = Boolean(mark && seen.mark);
+  if (seen.build === before && !(seen.up < was) && !(marks && mark !== seen.mark)) return marks ? 'waiting' : 'blind';
   if (!wanted) return seen.build === before ? 'unclear' : 'changed';
   if (seen.build === wanted) return wanted !== before || installed ? 'proved' : 'same';
   return seen.build === before ? 'kept' : 'other';

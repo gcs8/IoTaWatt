@@ -28,6 +28,7 @@ test('an image is read as the meter reads it', () => {
   assert.ok(image(Buffer.alloc(100)).problem);
   for (const build of ['bad build', 'a_b', '']) assert.ok(image(make({build})).problem, build);
   assert.ok(image(Buffer.from('PK\x03\x04'.padEnd(9000))).problem);
+  assert.match(image(make({cut: true})).problem, /build number/);
 });
 
 test('what the rule would refuse is said before it is sent', () => {
@@ -81,12 +82,16 @@ test('the rule in force, in words, and whether it is the one that was asked for'
 });
 
 test('only what the meter runs after a restart proves an install', () => {
-  const begun = 1e6, at = (seen, more) => verdict({before: 'old', wanted: 'new', installed: true, begun, ...more}, seen, begun + 60000);
-  assert.equal(at({build: 'old', up: 5000}), 'waiting');
+  const at = (seen, more) => verdict({before: 'old', was: 9000, mark: 'a', wanted: 'new', installed: true, ...more}, seen);
+  assert.equal(at({build: 'old', up: 9004, mark: 'a'}), 'waiting');
+  // A meter that had just started, hours later or after this computer slept.
+  assert.equal(at({build: 'old', up: 15, mark: 'a'}, {was: 15}), 'waiting', 'the clock of this computer is no proof');
+  assert.equal(at({build: 'old', up: 9999, mark: 'b'}, {was: 15}), 'kept', 'it restarted long ago');
+  assert.equal(at({build: 'old', up: 9999}, {was: 15}), 'blind', 'nothing tells the two apart');
   assert.equal(at({build: 'new', up: 5000}), 'proved', 'only a restart changes the build, whatever this clock says');
   assert.equal(at({build: 'old', up: 70}, {was: 9000}), 'kept', 'the count went down, but this computer slept');
-  assert.equal(at({build: 'old', up: 9060}, {was: 9000}), 'waiting');
-  assert.equal(at({build: 'new', up: 9060}, {was: 9000, before: 'new'}), 'waiting', 'the same build proves nothing');
+  assert.equal(at({build: 'old', up: 9060, mark: 'a'}), 'waiting');
+  assert.equal(at({build: 'new', up: 9060, mark: 'a'}, {before: 'new'}), 'waiting', 'the same build proves nothing');
   assert.equal(at({build: 'new', up: 20}), 'proved');
   assert.equal(at({build: 'new', up: 20}, {installed: false}), 'proved', 'the answer got lost, the build did not');
   assert.equal(at({build: 'old', up: 20}), 'kept');
@@ -111,7 +116,7 @@ test('the meter’s own files are locked, whatever the case', () => {
   for (const path of ['/config.txt', '/CONFIG.TXT', '/config+1.txt', '/iotawatt/auth.a', '/IotaWatt/Config.b', '/iotawatt/trust.a', '/iotawatt/iotamsgs.txt', '/index.htm', '/INDEX.HTM.GZ', '/download/upload.tmp', '/a~1.txt', '/a.', '/x /b', '/a//b']) assert.equal(may(path), '000', path);
   for (const path of ['/iotawatt', '/iotawatt/iotalog.log', '/iotawatt/histlog.log', '/iotawatt/integrations/Net.log', '/esp_spiffs', '/esp_spiffs/config/device/burden.txt', '/themes', '/themes/board/app.js']) assert.equal(may(path), '100', path);
   assert.deepEqual(['/tables.txt', '/backup/config-1.txt', '/backup', '/notes.txt', '/data/iotawatt/x.txt', '/user/config.txt', '/recovery.js', '/notes.txt.src'].map(may), ['110', '101', '111', '111', '111', '111', '001', '001']);
-  for (const path of ['/config.txt', '/iotawatt', '/themes', '/tables.txt', '/a~1']) assert.ok(rules(path).why, path);
+  for (const path of ['/config.txt', '/iotawatt', '/themes', '/tables.txt', '/tables.txt.gz', '/a~1']) assert.ok(rules(path).why, path);
 });
 test('at least what the firmware refuses to delete is locked here', () => {
   const source = readFileSync(new URL('../../Firmware/IotaWatt/webServer.cpp', import.meta.url), 'utf8');
@@ -147,4 +152,30 @@ test('a size only from an answer about the file itself', () => {
   assert.equal(size({ETag: '"0123456789abcdef-3"', 'Content-Length': '99'}), undefined, 'a page in the firmware');
   assert.equal(size({ETag: 'W/"1234-99-7-2a"', 'Content-Encoding': 'gzip'}), undefined, 'the packed sibling');
   assert.deepEqual([files.bytes(0), files.bytes(1023), files.bytes(2048), files.bytes(5 * 1048576), files.bytes(null)], ['0 B', '1023 B', '2.0 KB', '5.0 MB', '']);
+});
+
+// tools-install.js with a meter of a few lines. Something else holds the queue
+// that all requests share, as a changed password did: the install must still end.
+test('an install ends although no request gets through any more', async t => {
+  const stored = new Map();
+  Object.assign(globalThis, {window: globalThis, addEventListener() {}, removeEventListener() {}, location: new URL('http://m/themes/board/'), document: {baseURI: 'http://m/themes/board/'},
+    localStorage: {getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, String(v)), removeItem: k => stored.delete(k)}});
+  globalThis.fetch = async url => String(url).includes('theme.json') ? new Response('{}', {headers: {ETag: 'W/"2-1-1-a"'}}) : Response.json({stats: {build: 'old', runseconds: 9}});
+  const {exclusive} = await import(kit + 'api.js'), {install, current} = await import(kit + 'tools-install.js');
+  const block = () => { let free; exclusive(() => new Promise(done => { free = done; })); return () => free(); };
+  globalThis.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} getResponseHeader() { return 'new'; } send() { this.status = 200; this.responseText = 'OK'; block(); this.onload(); } };
+  t.mock.timers.enable({apis: ['setTimeout', 'setInterval', 'Date'], now: 1.8e12});
+  const wait = async seconds => { for (let i = 0; i < seconds * 2; i++) { t.mock.timers.tick(500); for (let j = 0; j < 20; j++) await null; await new Promise(setImmediate); } };
+  const free = block();
+  install({name: 'a.bin', file: new Blob(['a']), wanted: 'new'});
+  await wait(40);
+  assert.equal(current().phase, 'refused', 'waits for ever before it starts');
+  assert.equal(stored.size, 0);
+  free();
+  await wait(5);
+  install({name: 'a.bin', file: new Blob(['a']), wanted: 'new'});
+  await wait(20);
+  assert.equal(current().phase, 'restart');
+  await wait(200);
+  assert.equal(current().phase, 'unknown', 'waits for ever after the upload');
 });

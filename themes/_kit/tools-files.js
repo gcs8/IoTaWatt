@@ -1,13 +1,13 @@
-import {ask, stream, explain, download} from './tools-io.js';
+import {ask, stream, head, failure, explain, download} from './tools-io.js';
 import {whole} from './tools-messages.js';
 import {exclusive} from './api.js';
-import {list as entries, remove, upload} from '../../recovery/steadfast-api.v1.js';
+import {remove, upload} from '../../recovery/steadfast-api.v1.js';
 import {el, button, link, field, text, group, note, swap} from './setup-ui.js';
 import {question, status, single} from './tools-ui.js';
 import {pick} from './tools-firmware.js';
 import {recall, remember} from './setup-session.js';
 import {catalogue} from './setup-model.js';
-import {LIMIT, TAIL, UPLOAD, rules, isText, isJson, nameProblem, join, address, facts, bytes, equal, decode, encode} from './tools-files-model.js';
+import {LIMIT, TAIL, UPLOAD, rules, isText, isJson, nameProblem, join, address, raw, facts, bytes, equal, decode, encode} from './tools-files-model.js';
 
 let dir = '/', draft; // draft: a file in the editor. It survives a visit to another page
 export const forget = () => { dir = '/'; draft = undefined; };
@@ -20,8 +20,7 @@ function renew(path, data) {
   const kept = isTables(path) && recall();
   if (kept) remember({...kept, tables: catalogue(JSON.parse(new TextDecoder().decode(data)))});
 }
-const inFlash = path => path.toLowerCase().startsWith('/esp_spiffs'); // it knows no partial reads and no HEAD
-const raw = path => address(path) + '?download=true';
+const inFlash = path => path.toLowerCase().startsWith('/esp_spiffs'); // it knows no partial reads
 
 export function filesView(s) {
   const {signal} = s, root = el('div', {class: 'to-stack'}), run = single(root), news = status();
@@ -39,21 +38,25 @@ export function filesView(s) {
   });
 
   // A click while the page is reading waits for its turn.
-  const soon = async action => { while (root.hasAttribute('aria-busy') && !signal.aborted) await new Promise(done => setTimeout(done, 60)); if (!signal.aborted) action(); };
+  const soon = async action => { while (root.hasAttribute('aria-busy') && !signal.aborted) await new Promise(done => setTimeout(done, 60)); if (!signal.aborted) return action(); };
 
   // ---- The folder ----
 
-  async function open(path, focus) {
-    const all = await exclusive(() => entries(path));
+  // What was changed gets its size again, the rest keeps the one it has. quiet: a
+  // look at the names alone.
+  async function open(path, focus, {changed, quiet} = {}) {
+    const all = JSON.parse((await ask('/list?dir=' + encodeURIComponent(path), {signal})).text);
+    if (signal.aborted) throw failure('cancelled');
+    const known = new Map(path === dir ? found.filter(f => f.name.toLowerCase() !== changed).map(f => [f.name, f.size]) : []);
     dir = path;
     visit.abort();
     visit = new AbortController();
-    found = all.filter(f => typeof f?.name === 'string').map(f => ({name: f.name, folder: f.type === 'dir', path: join(path, f.name)}))
+    found = all.filter(f => typeof f?.name === 'string').map(f => ({name: f.name, folder: f.type === 'dir', path: join(path, f.name), size: known.get(f.name)}))
       .sort((a, b) => b.folder - a.folder || a.name.localeCompare(b.name));
     draw();
     if (focus) heading.querySelector('[aria-current]').focus();
     news.say();
-    sizes(visit.signal);
+    if (!quiet) sizes(visit.signal);
   }
   const enter = path => soon(() => act('Reading the folder…', () => open(path, true)));
   function draw() {
@@ -66,7 +69,7 @@ export function filesView(s) {
     why.textContent = edit || dir === '/' ? '' : `Nothing can be added here. ${rules(dir).why ?? ''}`;
   }
   function row(f) {
-    const r = rules(f.path), view = !f.folder && r.read && isText(f.name), size = el('output', {}, ''), name = f.folder || view ? button(f.name, () => f.folder ? enter(f.path) : act('Reading the file…', () => show(f)), {class: 'to-name'}) : el('span', {class: 'to-name'}, f.name);
+    const r = rules(f.path), view = !f.folder && r.read && isText(f.name), size = el('output', {}, bytes(f.size)), name = f.folder || view ? button(f.name, () => f.folder ? enter(f.path) : act('Reading the file…', () => show(f)), {class: 'to-name'}) : el('span', {class: 'to-name'}, f.name);
     f.output = size;
     const actions = [
       !f.folder && r.read && button('Download', () => fetchFile(f), {'aria-label': `Download ${f.name}`}),
@@ -75,12 +78,13 @@ export function filesView(s) {
     return el('li', {'data-folder': f.folder ? '' : undefined}, name, size, el('div', {class: 'to-do'}, ...actions),
       r.why && el('p', {class: 'su-help'}, r.why, ...r.to ? [' ', link(r.to[0], r.to[1])] : []));
   }
-  // The list has no sizes. Ask for each, one after the other, while the reader stays.
+  // The list has no sizes. Ask for each, one after the other, while the reader
+  // stays. head() leaves the meter a moment after each: it measures meanwhile.
   async function sizes(signal) {
     const open = found.filter(f => !f.folder && f.size === undefined && rules(f.path).read && !inFlash(f.path)), now = open.slice(0, 60); // each size is a request
     more.replaceChildren();
     for (const f of now) {
-      try { f.size = facts((await ask(address(f.path), {method: 'HEAD', signal})).headers)?.size ?? null; }
+      try { f.size = (await head(raw(f.path), signal)).size; }
       catch (error) {
         if (signal.aborted) return;
         if (error.kind === 'busy' || error.kind === 'offline' || error.kind === 'auth') break; // the names are enough
@@ -91,7 +95,7 @@ export function filesView(s) {
     const left = found.filter(f => open.includes(f) && f.size === undefined).length;
     if (left && !signal.aborted) more.replaceChildren(button(`Show the size of ${left} more`, () => sizes(visit.signal)));
   }
-  const again = async focus => { try { await open(dir, focus); return true; } catch { return false; } };
+  const again = async (focus, options) => { try { await open(dir, focus, options); return true; } catch { return false; } };
 
   // ---- Download, delete, add ----
 
@@ -156,21 +160,34 @@ export function filesView(s) {
       try { if (data.length > LIMIT) throw new Error('It is too large.'); JSON.parse(new TextDecoder().decode(data)); }
       catch (error) { return news.say(`Not uploaded. The meter could not read its sensor models then. ${error.message}`, 'warn'); }
     }
-    if (!await again()) return news.say('Not uploaded. The meter does not answer.', 'warn');
+    if (!await again(false, {quiet: true})) return news.say('Not uploaded. The meter does not answer.', 'warn');
     const there = found.find(f => f.name.toLowerCase() === value);
     if (there?.folder) return news.say(`Not uploaded. ${path} is a folder.`, 'warn');
-    if (there && !await question(s.root, {title: `Replace ${path}?`, go: 'Replace', danger: true, lines: ['A file with this name is there already. Its content is lost.']})) return news.say();
+    if (there && !await question(s.root, {title: `Replace ${path}?`, go: 'Replace', danger: true, lines: ['A file with this name is there already. Its content is lost.']})) { sizes(visit.signal); return news.say(); }
     news.say(`Uploading ${value}…`);
-    let problem;
-    try { await exclusive(() => upload(path, file, {unsafe: true})); } catch (error) { problem = error; }
+    // Small files are read back. Of a large one only the meter can say that it is
+    // another file than before.
+    const small = data.length <= 4 * LIMIT, look = async () => facts((await head(address(path), signal)).headers);
+    let problem, before;
+    try {
+      if (there && !small) before = await look();
+      await exclusive(() => upload(path, data, {unsafe: true}));
+    } catch (error) { problem = error; }
+    if (problem?.kind === 'cancelled') return;
     if (problem?.status) return news.say(`Not uploaded. ${/transfer limit/i.test(problem.message) ? 'It took longer than the ten seconds the meter allows. Copy the file to the card with a computer.' : explain(problem)}`, 'warn');
-    // Read it back if it is small, else compare the size.
-    let same;
-    try { same = data.length <= 4 * LIMIT ? equal((await stream(raw(path), {signal, timeout: 25000})).data, data) : facts((await ask(address(path), {method: 'HEAD', signal})).headers)?.size === data.length; } catch { /* not known */ }
-    await again();
-    if (same) renew(path, data);
-    if (same) return news.say(`${path} is on the card, ${bytes(data.length)}${data.length <= 4 * LIMIT ? ', and reads back the same' : ''}.`, 'ok');
-    news.say(same === false ? `${path} is not what was sent. Upload it again.` : `It is not known whether ${path} was stored. The meter does not answer.`, 'warn');
+    let same; // undefined: not known
+    try {
+      if (small) same = equal((await stream(raw(path), {signal, timeout: 25000})).data, data);
+      else {
+        const now = await look();
+        if (now && now.size !== data.length || now && now.version === before?.version) same = false;
+        else if (now && (!there || before)) same = true;
+      }
+    } catch (error) { if (error.status === 404) same = false; }
+    await again(false, {changed: value});
+    if (same || same === undefined && !problem) renew(path, data); // Setup would go on with the old one
+    if (same) return news.say(`${path} is on the card, ${bytes(data.length)}${small ? ', and reads back the same' : ''}.`, 'ok');
+    news.say(same === false ? `${path} is not what was sent. Upload it again.` : !problem ? `The meter took ${path} without a complaint. This page couldn’t check whether it is stored as it was sent.` : `It is not known whether ${path} was stored. The connection broke. Upload it again.`, 'warn');
   });
 
   // ---- A text file ----
@@ -200,7 +217,9 @@ export function filesView(s) {
   function edit(focus) {
     if (!draft) return stage.replaceChildren();
     const said = status(), area = el('textarea', {id: 'to-text', rows: 18, spellcheck: false, autocapitalize: 'none', autocomplete: 'off', wrap: 'off', readOnly: Boolean(draft.closed), value: draft.text, 'aria-describedby': 'to-about', oninput: () => { draft.text = area.value; said.say(); sync(); }});
-    const keep = button('Save', () => soon(() => run(async () => { if (draft && (dirty() || draft.bytes === null)) await store(said, sync); })), {class: 'su-primary'}), drop = button('Undo all changes', () => { area.value = draft.text = draft.was; sync(); }), state = el('span', {class: 'su-help'});
+    let saving = false; // a second click must not save again after a no to the first
+    const save = async () => { if (saving) return; saving = true; try { await soon(() => run(async () => { if (draft && (dirty() || draft.bytes === null)) await store(said, sync); })); } finally { saving = false; } };
+    const keep = button('Save', save, {class: 'su-primary'}), drop = button('Undo all changes', () => { area.value = draft.text = draft.was; sync(); }), state = el('span', {class: 'su-help'});
     function sync() {
       keep.disabled = drop.disabled = !dirty() && draft.bytes !== null;
       state.textContent = draft.closed ? '' : draft.bytes === null ? 'New, not saved yet' : dirty() ? 'Not saved' : '';
@@ -227,7 +246,8 @@ export function filesView(s) {
     said.say('Checking that nobody else changed the file…');
     let there;
     try { there = await now(); } catch (error) { return error.kind === 'cancelled' ? undefined : said.say(`Not saved. ${explain(error)}`, 'warn'); }
-    const as = mine.bytes === null ? there === undefined : Boolean(there && equal(there, mine.bytes));
+    // Or it is there already: this page was left before it could see that.
+    const as = there && equal(there, data) || (mine.bytes === null ? there === undefined : Boolean(there && equal(there, mine.bytes)));
     if (!as && !await question(s.root, {title: mine.bytes === null ? 'A file with this name is there now' : there === undefined ? 'Someone deleted this file' : 'Someone else changed this file', go: there === undefined ? 'Save it again' : 'Replace it with mine', danger: true,
       lines: [there === undefined ? 'It is no longer on the card.' : 'It is not what this page opened. Saving replaces the other version, and it is lost.', 'Cancel keeps your text here.']})) return said.say('Not saved. Your text is still here.', 'warn');
     said.say('Saving…');

@@ -1,5 +1,5 @@
 // What the Tools pages share on screen. Markup only, like setup-ui.js.
-import {el, button} from './setup-ui.js';
+import {el, button, link} from './setup-ui.js';
 
 // A question before something that can't be taken back. Resolves to true only
 // for the button that says so. Cancel has the focus, and Escape is Cancel.
@@ -36,4 +36,6 @@ export function single(node) {
     finally { busy = false; node.removeAttribute('aria-busy'); }
   };
 }
+// What stands in for a page that could change or restart the meter meanwhile.
+export const waiting = (pending, here) => el('div', {class: 'su-panel su-blank'}, el('h3', {}, pending ? 'The last update is not settled' : 'The meter is being updated'), el('p', {}, pending ? 'It is not known how it ended. Find that out first. Leave the power on.' : here ? 'Leave this page open and the power on. This page is back when it is done.' : 'Another tab installs firmware, or waits to learn how that ended. Leave the power on. This page is back when that is settled.'), el('div', {class: 'su-actions'}, link('See how far it is', '#/tools/update')));
 export const facts = rows => el('dl', {class: 'to-facts'}, ...rows.filter(row => row[1] !== undefined && row[1] !== '').flatMap(([name, value]) => [el('dt', {}, name), el('dd', {}, value)]));

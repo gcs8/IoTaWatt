@@ -1,7 +1,10 @@
 // Tools / Firmware and Files in a real browser. firmware_mock.py plays the meter.
 import assert from 'node:assert/strict';
 import {createHash, generateKeyPairSync, randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {gzipSync} from 'node:zlib';
 import {make} from './firmware-image.mjs';
 
 const home = '/themes/board/#/tools/', username = 'admin';
@@ -30,6 +33,8 @@ async function firmware(browser, preview, folder, boardPage) {
   const input = page => page.getByLabel('Firmware file', {exact: true});
 
   await meter(async (page, sent, origin) => {
+    const all = [];
+    page.on('request', r => all.push(`${r.method()} ${r.url().slice(origin.length)}`));
     // Refused here, before a byte leaves this computer.
     const bad = make({signer: 'R'});
     bad[6000] ^= 1;
@@ -68,8 +73,24 @@ async function firmware(browser, preview, folder, boardPage) {
     await page.getByRole('link', {name: 'See how far it is'}).click();
     go();
     await says(page, 'Installed. The meter restarted and runs build older001, the one that was sent.');
+    // The last thing before the file is a question that only an admin gets answered.
+    assert.equal(all[all.findIndex(r => r.startsWith('POST /update/upload')) - 1], 'GET /status?passwords');
     assert.equal(await page.evaluate(() => localStorage.getItem('sf.install')), null);
     assert.equal(sent.length, 2);
+  });
+
+  // The file on the disk changes after it was checked. What was checked is sent.
+  await meter(async page => {
+    const temp = mkdtempSync(join(tmpdir(), 'image-')), path = join(temp, 'fw.bin');
+    try {
+      writeFileSync(path, make({signer: 'R', build: 'first001'}));
+      await input(page).setInputFiles(path);
+      await page.locator('.to-facts', {hasText: 'first001'}).waitFor();
+      writeFileSync(path, make({signer: 'R', build: 'second02', size: 12288}));
+      await button(page, 'Install…').click();
+      await yes(page, 'Install');
+      await says(page, 'Installed. The meter restarted and runs build first001');
+    } finally { rmSync(temp, {recursive: true}); }
   });
 
   // Another tab of this browser is at it.
@@ -99,6 +120,30 @@ async function firmware(browser, preview, folder, boardPage) {
     await page.evaluate(() => { location.hash = '#/tools/files'; });
     await page.waitForTimeout(200);
     assert.equal(await page.locator('.to-files').count(), 0);
+    // Setup too, and what was typed there stays.
+    await set(null);
+    const setup = hash => page.evaluate(to => { location.hash = '#/setup/' + to; }, hash), title = page.getByLabel('Name', {exact: true}), review = button(page, 'Review and save');
+    await setup('inputs/0');
+    await title.fill('Renamed');
+    await review.click();
+    await button(page, 'Save to the meter').waitFor();
+    await set(0);
+    await page.getByText('Another tab installs firmware, or waits').waitFor();
+    assert.ok(!await button(page, 'Save to the meter').isVisible() && !await review.isVisible());
+    await setup('passwords');
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('[data-pw]').count(), 0);
+    await setup('inputs/0');
+    await set(null);
+    await review.waitFor();
+    assert.equal(await title.inputValue(), 'Renamed');
+    page.once('dialog', d => d.accept());
+    await button(page, 'Discard').click();
+    await review.waitFor({state: 'hidden'});
+    await page.evaluate(() => { location.hash = '#/tools/files'; });
+    await page.locator('.to-files').waitFor();
+    await set(0);
+    await page.getByText('Another tab installs firmware, or waits').waitFor();
     // That tab was closed long ago.
     await set(95000);
     await page.locator('.to-files').waitFor();
@@ -119,7 +164,7 @@ async function firmware(browser, preview, folder, boardPage) {
     XMLHttpRequest.prototype.send = function(body) { XMLHttpRequest.prototype.send = send; const {onerror} = this; this.onload = () => { window.dropped = true; onerror(); }; return send.call(this, body); };
   });
   const lose = (page, origin, arrives) => arrives ? deaf(page) : page.route(origin + '/update/upload', route => route.abort('connectionreset'), {times: 1});
-  const start = async (page, options) => { await input(page).setInputFiles(bin({signer: 'R', ...options})); await page.locator('.to-facts', {hasText: options.build}).waitFor(); await button(page, 'Install…').click(); await yes(page, 'Install'); };
+  const start = async (page, options) => { await input(page).setInputFiles(bin({signer: 'R', ...options})); await page.locator('.to-facts', {hasText: 'Made on'}).filter({hasText: options.build}).waitFor(); await button(page, 'Install…').click(); await yes(page, 'Install'); };
   await meter(async (page, sent, origin) => {
     await lose(page, origin, false);
     await start(page, {build: 'lost0001'});
@@ -131,6 +176,13 @@ async function firmware(browser, preview, folder, boardPage) {
     await says(page, 'Installed. The meter restarted and runs build lost0002');
     assert.ok(await page.evaluate(() => window.dropped));
     assert.equal(sent.length, 2, 'nothing is sent twice by itself');
+    // The same build again, and no answer: that it restarted does not say why.
+    await page.reload();
+    await deaf(page);
+    await start(page, {build: 'lost0002'});
+    await says(page, 'this page can’t tell whether it was installed again');
+    assert.equal(await page.locator('.to-install .to-status').getAttribute('data-level'), 'warn');
+    await button(page, 'Close').click();
   });
   // It never answers: not known, and no second install until it does.
   await meter(async (page, sent, origin) => {
@@ -147,6 +199,11 @@ async function firmware(browser, preview, folder, boardPage) {
     // Nothing else that changes the meter until that is settled. The messages may help.
     const go = hash => page.evaluate(to => { location.hash = '#/tools/' + to; }, hash);
     for (const name of ['restart', 'files', 'wifi', 'backup']) { await go(name); await page.getByText('The last update is not settled').waitFor(); }
+    for (const name of ['inputs/0', 'passwords']) {
+      await page.evaluate(to => { location.hash = '#/setup/' + to; }, name);
+      await page.getByText('The last update is not settled').waitFor();
+      assert.equal(await page.locator('.su input').count(), 0);
+    }
     await page.unrouteAll({behavior: 'wait'});
     await go('messages');
     await page.getByRole('searchbox').waitFor();
@@ -241,8 +298,17 @@ async function firmware(browser, preview, folder, boardPage) {
     answer();
     await says(page, 'Changed. Any firmware, for at most 15 minutes');
     assert.ok(!sent.some(r => r.body.includes('persistent')), 'for good, without the second question');
+    // Once more: the time starts again, so it has to be sent.
+    let before = sent.length;
+    await rule(/^Any firmware, for 15 minutes/).check();
+    await change.click();
+    await yes(page, 'Change the rule');
+    await page.waitForFunction(() => !document.querySelector('.to-stack').hasAttribute('aria-busy'));
+    assert.equal(sent.length, before + 1, 'said to be changed, but nothing was sent');
+    // Meanwhile they are over, and this page doesn't know.
+    await page.evaluate(() => fetch('/update/mode', {method: 'POST', headers: {'X-IotaWatt-Update': '1', 'X-IotaWatt-Request': '1'}, body: new URLSearchParams({mode: 'signed'})}));
     // For good, with a second one. No to that sends nothing.
-    const before = sent.length;
+    before = sent.length;
     await rule(/^Any firmware, for good/).check();
     await change.click();
     await yes(page, 'Change the rule');
@@ -314,7 +380,15 @@ async function firmware(browser, preview, folder, boardPage) {
 async function files(browser, preview, folder, boardPage) {
   await preview(folder, 'mains-72', null, origin => boardPage(browser, origin, async page => {
     const sent = writes(page), asked = [];
-    page.on('request', request => { if (request.method() === 'HEAD') asked.push(new URL(request.url()).pathname); });
+    // A size is a download that stops after its start. Nothing here may use HEAD:
+    // the meter refuses every login for it.
+    const times = [];
+    page.on('request', request => {
+      assert.notEqual(request.method(), 'HEAD');
+      if (request.method() !== 'GET' || !request.url().endsWith('?download=true')) return;
+      asked.push(decodeURIComponent(new URL(request.url()).pathname));
+      times.push(Date.now());
+    });
     const row = name => page.locator('.to-files li').filter({has: page.locator('.to-name', {hasText: new RegExp(`^${name.replaceAll('.', '\\.')}$`)})});
     const area = page.getByRole('textbox', {name: /^\//}), enter = async name => { await button(page, name).click(); await page.locator('.to-crumbs [aria-current]', {hasText: name}).waitFor(); };
     const other = (path, body) => page.evaluate(async ([path, body]) => { // someone else, past the page's queue
@@ -330,6 +404,8 @@ async function files(browser, preview, folder, boardPage) {
     // Sizes come one by one. Names are text, and what the meter needs is locked.
     await row('notes.txt').getByText('25 B').waitFor();
     await page.getByText('<b>odd name.txt', {exact: true}).waitFor();
+    await row('tables.txt').getByText(/KB$/).waitFor();
+    assert.ok(asked.length > 2 && times.every((t, i) => !i || t - times[i - 1] >= 240), 'no pause for the meter between the sizes');
     for (const name of ['iotawatt', 'themes', 'esp_spiffs']) { await row(name).getByText('Locked').waitFor(); assert.equal(await row(name).getByRole('button', {name: /^Delete/}).count(), 0); }
     await enter('iotawatt');
     await row('iotalog.log').getByText('4.9 KB').waitFor();
@@ -351,10 +427,12 @@ async function files(browser, preview, folder, boardPage) {
     // Someone else changed it since. Ask, and keep both versions until then.
     await area.fill('mine\n');
     assert.equal(await other('/notes.txt', 'theirs'), 200);
-    await button(page, 'Save').click();
+    await button(page, 'Save').evaluate(node => { node.click(); node.click(); });
     await page.getByText('Someone else changed this file').waitFor();
     await yes(page, 'Cancel');
     await says(page, 'Not saved. Your text is still here.');
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator('dialog').count(), 0, 'the second click asks again after a no');
     assert.equal(await stored('/notes.txt'), 'theirs');
     // A visit to another page does not lose it.
     await page.evaluate(() => { location.hash = '#/tools/restart'; });
@@ -414,7 +492,27 @@ async function files(browser, preview, folder, boardPage) {
     await page.getByText('Replace /data/sub/note.txt?').waitFor();
     await yes(page, 'Replace');
     await says(page, '/data/sub/note.txt is on the card, 8 B, and reads back the same.');
-    await page.getByLabel('File to upload').setInputFiles({name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1048577)});
+    // Too large to read back. Only a new version on the card counts, not the size.
+    const large = (name, fill) => ({name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(200000, fill)}), chooser = page.getByLabel('File to upload');
+    await chooser.setInputFiles(large('two.bin', 1));
+    await says(page, '/data/sub/two.bin is on the card, 195 KB.');
+    asked.length = 0;
+    await page.route(origin + '/edit', route => route.abort('connectionreset'), {times: 1});
+    await chooser.setInputFiles(large('two.bin', 2));
+    await yes(page, 'Replace');
+    await says(page, '/data/sub/two.bin is not what was sent. Upload it again.');
+    await row('two.bin').getByText('195 KB').waitFor();
+    assert.deepEqual(asked, ['/data/sub/two.bin'], 'sizes that were known are asked again');
+    await chooser.setInputFiles(large('two.bin', 2));
+    await yes(page, 'Replace');
+    await says(page, '/data/sub/two.bin is on the card, 195 KB.');
+    // With a packed file next to it the meter shows that one, so nothing is proved.
+    await chooser.setInputFiles({name: 'two.bin.gz', mimeType: 'application/gzip', buffer: gzipSync('x')});
+    await says(page, '/data/sub/two.bin.gz is on the card');
+    await chooser.setInputFiles(large('two.bin', 3));
+    await yes(page, 'Replace');
+    await says(page, 'This page couldn’t check whether it is stored as it was sent.');
+    await chooser.setInputFiles({name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1048577)});
     await says(page, 'the meter takes at most 1 MB');
     await button(page, 'data').click();
     await row('sub').getByRole('button', {name: 'Delete sub'}).click();
@@ -448,6 +546,21 @@ async function files(browser, preview, folder, boardPage) {
     await page.getByLabel('File to upload').setInputFiles({name: 'tables.txt', mimeType: 'text/plain', buffer: Buffer.from('{"VT": [')});
     await says(page, 'Not uploaded. The meter could not read its sensor models then.');
     await enter('data');
+
+    // Gone before the list has come: nothing goes on behind the next page.
+    let list;
+    const slow = new Promise(done => { list = done; });
+    await page.route('**/list?dir=*', async route => { await slow; await route.continue().catch(() => {}); }, {times: 1});
+    await button(page, 'SD card').click();
+    await says(page, 'Reading the folder…');
+    asked.length = 0;
+    await go('#/tools/restart');
+    await button(page, 'Restart…').waitFor();
+    list();
+    await page.waitForTimeout(1500);
+    assert.deepEqual(asked, []);
+    await go('#/tools/files');
+    await row('raw.bin').getByText('2.0 KB').waitFor();
 
     // The meter refuses: this page's list still has it.
     await page.route('**/api/v1/remove*', route => route.fulfill({status: 409, body: 'Unsafe SD delete'}), {times: 1});
