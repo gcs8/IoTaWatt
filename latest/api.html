@@ -262,7 +262,10 @@ This is also the usual answer for <code class="docutils literal notranslate"><sp
 settings elsewhere, so there is normally no such file on the card.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">423</span></code>: a protected file, such as the logs.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">428</span></code>: the header is missing.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">409</span></code>: the card’s file table looks damaged there, so nothing more was deleted.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">409</span></code>: the card’s file table looks damaged there, so nothing more was deleted.
+Or the folder holds more than 100 files and folders, subfolders included, has more
+than six levels, or can’t be read to its end. Then nothing was deleted, as that could
+stop logging for minutes. The text says which of the two.</p></li>
 </ul>
 </section>
 <section id="metrics">
