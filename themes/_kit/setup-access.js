@@ -4,6 +4,7 @@
 import {get, exclusive} from './api.js';
 import {modes, wrong, unsendable, pairs, same, after, readers, readersOf, ending, metrics} from './setup-access-model.js';
 import {el, button, link, field, group, note, toggle} from './setup-ui.js';
+import {blocked} from './tools-install.js';
 
 const reason = 'Anyone who reaches the meter can change its settings, delete its logs and set a password of their own. Another web site that you have open can do the same through your browser. An admin password stops both.';
 const lost = 'Nobody can read a lost password back. Then only the SD card in a computer and a USB cable get you in again.';
@@ -19,6 +20,7 @@ async function ask(path, init) {
 // What was meant for the old state could remove a login or set one again. With
 // "device" a browser that is no longer logged in gets no prompt here.
 async function deliver(list, from) {
+  if (blocked()) return {end: 'update'};
   const body = btoa(JSON.stringify(Object.fromEntries(list))), seen = await ask('/status?device&passwords');
   if (seen.status !== 200) return {end: 'unread'};
   let now;
@@ -166,6 +168,7 @@ export function accessView(s) {
     const nothing = {
       current: 'Nothing was changed. That is not the current admin password.',
       changed: 'Nothing was changed. The settings changed since this page read them, in another tab or program. Look at them again first.',
+      update: 'Nothing was sent. A firmware update is not finished. Look at Tools, Firmware.',
       unread: 'Nothing was sent, because the meter did not say what is set now. Try again.',
       refused: `Nothing was changed. ${text ? `The meter said: ${text.slice(0, 200)}` : ''}`,
     }[end];

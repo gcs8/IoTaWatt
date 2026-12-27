@@ -3,6 +3,7 @@
 import {browserZone, useZone} from './setup-zones.js';
 import {addInput} from './setup-model.js';
 import {restart} from './restart.js';
+import {blocked} from './tools-install.js';
 import {el, button, link} from './setup-ui.js';
 
 // As the built-in UI makes it: one voltage input and 14 free ones. The burden
@@ -37,7 +38,7 @@ export function afterRename(sheet, name, old, live, changed) {
   const go = async () => {
     dialog.dataset.state = 'busy'; // stays open, see setup.js
     const waiting = show('Restarting', ['The meter does not measure for about half a minute. Nothing is lost that it has stored.'], el('progress', {'aria-labelledby': 'su-review'}));
-    const {state, reason} = await restart(!gone);
+    const {state, reason} = blocked() ? {state: 'refused', reason: 'a firmware update is not finished'} : await restart(!gone);
     if (!waiting.isConnected) return; // another page took over
     dialog.dataset.state = state;
     if (state !== 'sent') changed();

@@ -2,6 +2,7 @@
 // restarted, with every warning before the log is lost. integrators.py plays
 // the meter.
 import assert from 'node:assert/strict';
+import {replay} from './replay.mjs';
 import {randomUUID} from 'node:crypto';
 
 export async function integrators(browser, preview, folder) {
@@ -121,7 +122,7 @@ export async function integrators(browser, preview, folder) {
 
     // One that only waits recovers by itself. A restart would delete its log.
     const answer = async (change, times) => page.route(url => url.pathname === '/status' && url.searchParams.has('integrations'), async route => {
-      const reply = await route.fetch(), body = await reply.json();
+      const reply = await replay(route), body = await reply.json();
       if (reply.status() === 200) Object.assign(body.integrations.find(i => i.name === 'Barn') ?? {}, change);
       await route.fulfill({response: reply, json: body});
     }, times && {times});
@@ -141,6 +142,16 @@ export async function integrators(browser, preview, folder) {
     await page.getByText('does not report this integrator as stuck any more').waitFor();
     assert.deepEqual(commands, []);
     await page.unrouteAll({behavior: 'wait'});
+
+    // Another tab starts a firmware update while the question is open.
+    await go('#/');
+    await go(list + '/1');
+    await button('Restart this integrator').waitFor();
+    await page.evaluate(() => { const real = window.confirm; window.confirm = () => { window.confirm = real; localStorage.setItem('sf.install', Date.now()); return true; }; });
+    await button('Restart this integrator').click();
+    await page.waitForTimeout(500);
+    assert.deepEqual(commands, []);
+    await page.evaluate(() => localStorage.removeItem('sf.install'));
 
     // The stuck one. While the command is on its way, no second one can start,
     // also not after the page was left or drawn again.
@@ -172,7 +183,7 @@ export async function integrators(browser, preview, folder) {
   await preview(folder, 'mains-72', null, origin => open(origin, async ({page}) => {
     await page.clock.install();
     await page.route(url => url.pathname === '/status' && url.searchParams.has('integrations'), async route => {
-      const reply = await route.fetch(), body = await reply.json().catch(() => undefined);
+      const reply = await replay(route), body = await reply.json().catch(() => undefined);
       if (body?.integrations) body.integrations = body.integrations.filter(i => i.name !== 'Pool');
       await route.fulfill(body ? {response: reply, json: body} : {response: reply});
     });

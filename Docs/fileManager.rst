@@ -35,6 +35,26 @@ share a starting FAT sector with an active log or sibling directory entry.
 A folder with more than 100 files and folders in it, or more than six levels,
 is not deleted. Delete parts of it first, or use a card reader.
 
+Files in the Board theme
+------------------------
+
+**Tools -> Files** in Board shows the same card. The meter's list has no sizes, so
+Board asks for them one by one, for up to 60 files at a time.
+
+* Text files of up to 32 KB open in the editor. Of a larger one you see the last
+  10,000 bytes, and it can't be edited.
+* Before a save Board reads the file again. If someone else changed or deleted
+  it, Board asks. After a save it reads the file back and compares it.
+* After an upload of more than 128 KB Board looks whether the meter shows a new
+  version of that size. If the meter doesn't show that, for example because
+  there is a ``.gz`` file next to it, Board says that it couldn't check.
+* These are locked: everything in ``/iotawatt``, ``/esp_spiffs`` and
+  ``/themes``, the configuration files in the main folder, and the pages of the
+  built-in UI. ``tables.txt`` can be edited, but not deleted. This is stricter
+  than the meter itself, which would delete an integration log.
+* A new folder can't have a point in its name or above it. The meter would make
+  a file instead.
+
 Uploading and creating files
 ----------------------------
 

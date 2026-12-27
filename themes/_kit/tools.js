@@ -1,41 +1,49 @@
-// Messages, Wi-Fi, backup and restart, for any theme:
+// Messages, Wi-Fi, backup, files, firmware and restart, for any theme:
 //   const stop = tools(element, ctx)
 // ctx is what setup() takes. The pages live at #/tools/messages and so on.
 // A new page is one line in `pages`. Everything here needs an admin.
 import {el, button, link} from './setup-ui.js';
+import {waiting} from './tools-ui.js';
 import {logView} from './tools-log.js';
 import {wifiView, forget as forgetWifi} from './tools-wifi.js';
 import {backupView, forget as forgetBackup} from './tools-backup.js';
 import {restartView, forget as forgetRestart} from './tools-restart.js';
+import {filesView, forget as forgetFiles} from './tools-files.js';
+import {firmwareView, forget as forgetFirmware} from './tools-firmware.js';
+import {installing, elsewhere, pending, watch} from './tools-install.js';
 
-const pages = {messages: ['Messages', logView], wifi: ['Wi-Fi', wifiView], backup: ['Backup', backupView], restart: ['Restart', restartView]};
-export const forget = () => { forgetWifi(); forgetBackup(); forgetRestart(); };
+const pages = {messages: ['Messages', logView], wifi: ['Wi-Fi', wifiView], backup: ['Backup', backupView], files: ['Files', filesView], update: ['Firmware', firmwareView], restart: ['Restart', restartView]};
+export const forget = () => { forgetWifi(); forgetBackup(); forgetFiles(); forgetFirmware(); forgetRestart(); };
 
 export function tools(root, ctx) {
   const {info} = ctx.device, name = info.name ?? ctx.device.name;
   const tabs = el('ul', {class: 'su-tabs'}), stage = el('div', {class: 'su-stage'});
   const box = el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Tools'), tabs,
-    el('p', {class: 'su-else'}, link('Files, themes and firmware in Recovery ↗', '/recovery'))), stage);
+    el('p', {class: 'su-else'}, link('Themes in Recovery ↗', '/recovery#themes'))), stage);
   let shown, visit;
   root.replaceChildren(box);
 
   function route() {
     if (!/^#\/tools(\/|$)/.test(location.hash)) return;
     const part = location.hash.split('/')[2], page = Object.hasOwn(pages, part ?? '') ? part : 'messages';
-    if (page === shown) return;
-    shown = page;
+    // The meter can do nothing else during an install, and must not restart.
+    // Not knowing how one ended is no better. Only its messages may help then.
+    const wait = page !== 'update' && (installing() || elsewhere() || pending() && page !== 'messages'), next = page + (wait ? ' waits' : '');
+    if (next === shown) return;
+    shown = next;
     tabs.replaceChildren(...Object.entries(pages).map(([id, [title]]) => el('li', {}, el('a', {href: '#/tools/' + id, 'aria-current': id === page ? 'page' : undefined}, title))));
     leave();
     visit = new AbortController();
-    stage.replaceChildren(ctx.admin ? pages[page][1]({ctx, name, root: box, signal: visit.signal}) : viewer(pages[page][0]));
+    stage.replaceChildren(wait ? waiting(pending(), installing()) : ctx.admin ? pages[page][1]({ctx, name, root: box, signal: visit.signal}) : viewer(pages[page][0]));
   }
   // Stop what the page was reading and answer an open question with no.
   const leave = () => { visit?.abort(); for (const dialog of box.querySelectorAll('dialog')) dialog.close(); };
-  const viewer = title => el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), el('p', {}, 'The messages, the Wi-Fi network, the configuration and a restart are only for admins.'),
+  const viewer = title => el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), el('p', {}, 'The messages, the Wi-Fi network, the configuration, the files, the firmware and a restart are only for admins.'),
     el('div', {class: 'su-actions'}, button('Log in as admin', ctx.login, {class: 'su-primary'})));
 
+  const stop = watch(route);
   addEventListener('hashchange', route);
   route();
   window.sf?.ready?.();
-  return () => { leave(); removeEventListener('hashchange', route); };
+  return () => { leave(); stop(); removeEventListener('hashchange', route); };
 }

@@ -6,7 +6,7 @@ import {el, field, text, number, toggle, link} from './setup-ui.js';
 // What the firmware does (setConfig.cpp, ntpCheck.h, wifiRoam.h): the interval
 // is in seconds, nothing or 0 means an hour, and anything else is moved into
 // 5 minutes to a day. Names over 79 characters are skipped.
-const HOUR = 3600, LEAST = 300, MOST = 86400, SERVERS = 3, LONGEST = 79;
+const HOUR = 3600, LEAST = 300, MOST = 86400, SERVERS = 3;
 export const interval = value => {
   const seconds = Math.trunc(Number(value)) || 0;
   return seconds ? Math.min(MOST, Math.max(LEAST, seconds)) : HOUR;
@@ -31,7 +31,7 @@ export const setFlag = (doc, name, value) => put(doc, name, value || undefined, 
 export function extraProblems({tree, base}) {
   const found = [], now = tree.device ?? {}, old = base.device ?? {};
   if (!equal(now.ntp, old.ntp)) {
-    const list = servers(now.ntp), wrong = list.find(name => !/^[\w.-]+$/.test(name) || name.length > LONGEST);
+    const list = servers(now.ntp), wrong = list.find(name => !/^[\w.-]+$/.test(name) || name.length > 79);
     if (wrong) found.push(`"${wrong.length > 30 ? wrong.slice(0, 30) + '…' : wrong}" is not a time server name. Use host names or IPv4 addresses.`);
     else if (now.ntp !== undefined && !list.length) found.push('Enter a time server name, or leave the field empty.');
     else if (list.length > SERVERS) found.push(`Use at most ${SERVERS} time servers.`);

@@ -4,6 +4,7 @@ import {question, status, single} from './tools-ui.js';
 
 let sent; // Keep the start, not the poll, while the reader visits another page.
 export const forget = () => { sent = undefined; };
+export const restarting = () => performance.now() - sent < 60000;
 
 export function restartView(s) {
   const {signal} = s, news = status(), root = el('div', {class: 'su-panel su-blank'}), run = single(root);

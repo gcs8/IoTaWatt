@@ -11,6 +11,8 @@ import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
 import {burdensOf, staleBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {blocked, installing, pending, watch as follow} from './tools-install.js';
+import {waiting} from './tools-ui.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
@@ -62,11 +64,24 @@ export function setup(root, ctx) {
       title, s.changes.some(c => c.page === id) && el('i', {class: 'su-dot', title: 'Not saved yet'}), id === 'passwords' && openTab(s)))));
   }
   // The editor belongs to the address, so Back and links work.
+  const WAITS = 'waits';
   let shown;
   function route() {
     if (closed || !/^#\/setup(\/|$)/.test(location.hash)) return;
     const [page, item, sub] = where();
     drawTabs();
+    // A save or a restart in the middle of a firmware update can cost the meter.
+    // What was typed stays in the draft.
+    if (ctx.admin && blocked()) {
+      if (shown === WAITS) return;
+      shown = WAITS;
+      view = undefined;
+      if (!held()) dialog.close();
+      swap(stage, waiting(pending(), installing()));
+      stage.inert = false;
+      bar.hidden = true;
+      return;
+    }
     if (!s.doc) return ctx.admin ? undefined : viewer(page);
     const from = shown;
     shown = [page, item, sub].join('/');
@@ -88,9 +103,9 @@ export function setup(root, ctx) {
     view?.sync();
     drawTabs();
     const n = s.changes.length, bad = s.problems.length;
-    bar.hidden = !n && !s.settling;
+    bar.hidden = !n && !s.settling || shown === WAITS;
     // Until the meter says what it stored, more edits would have no base.
-    stage.inert = busy() || Boolean(s.settling);
+    stage.inert = shown !== WAITS && (busy() || Boolean(s.settling));
     let bytes = 0;
     try { bytes = size(s.doc.print()); } catch { /* listed under problems */ }
     swap(bar, el('p', {}, el('b', {}, s.settling ? 'The last save is not confirmed' : `${n} change${n === 1 ? '' : 's'} not saved`),
@@ -143,6 +158,7 @@ export function setup(root, ctx) {
     heading.focus();
   }
   function track(title, work) {
+    if (blocked()) return route();
     working(title);
     keepDraft();
     launch(work, () => { sends.changed(); ctx.changed(); });
@@ -236,8 +252,14 @@ export function setup(root, ctx) {
     }
   }
   const problem = (title, lines, ...actions) => stage.replaceChildren(el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), ...lines.map(l => el('p', {}, l)), el('div', {class: 'su-actions'}, ...actions)));
+  function waits() {
+    shown = undefined;
+    route();
+    window.sf?.ready?.();
+  }
   async function reload() {
     if (busy()) return; // the running save still needs its document
+    if (blocked()) return waits(); // it reads when that is over
     forget();
     s.doc = view = shown = undefined;
     Object.assign(s, {changes: [], problems: [], settling: undefined});
@@ -253,6 +275,7 @@ export function setup(root, ctx) {
       if (doc) await board(doc);
     } catch (error) {
       if (closed) return;
+      if (blocked()) return waits();
       const again = button('Try again', reload), recovery = link('Open Recovery', '/recovery');
       if (error.kind === 'damaged') problem('This configuration can’t be edited here', [`${error.message}.`, 'Nothing was changed. Repair it in Recovery.'], recovery, again);
       else if (error.kind === 'auth' || error.kind === 'forbidden') problem('Admin login needed', ['The meter did not accept the login.'], loginButton());
@@ -318,6 +341,12 @@ export function setup(root, ctx) {
   const leave = event => { if (s.changes.length || s.settling) event.preventDefault(); };
   addEventListener('hashchange', route);
   addEventListener('beforeunload', leave);
+  const unfollow = follow(() => {
+    const waited = shown === WAITS;
+    route();
+    if (waited && shown !== WAITS && s.doc) s.touch(); // the bar comes back
+    else if (waited && !blocked()) { shown = undefined; if (ctx.admin && !s.doc && !busy()) reload(); }
+  });
   if (!ctx.admin) route();
   else if (kept) { route(); s.touch(); window.sf?.ready?.(); }
   else if (running) running.then(() => { if (!closed) reload(); });
@@ -330,6 +359,7 @@ export function setup(root, ctx) {
     closed = true;
     if (s.doc && recall()) keepDraft();
     detach();
+    unfollow();
     stop();
     dialog.close?.();
     removeEventListener('hashchange', route);
