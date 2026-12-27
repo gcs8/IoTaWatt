@@ -163,8 +163,9 @@ Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.
 ``/metrics``
 ^^^^^^^^^^^^
 
-Disabled by default. Add ``"metrics": true`` at the top level of ``config.txt``
-to stream Prometheus text format 0.0.4. Use HTTP GET, for example:
+Disabled by default. Turn it on in the Board theme under **Setup -> Uploads ->
+Prometheus**, or add ``"metrics": true`` at the top level of ``config.txt``, to
+stream Prometheus text format 0.0.4. Use HTTP GET, for example:
 
 .. code-block:: yaml
 
@@ -372,7 +373,10 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   integrator. The age is in seconds, or ``null`` before the first failure
   since startup. See :doc:`integrators` for recovery instructions.
 * ``uploaders``. Array of ``id``, ``status`` (``running`` or ``stopped``),
-  ``lastpost``, and optional ``message``.
+  ``lastpost``, and optional ``message``. ``running`` includes an uploader that
+  retries, fails or waits for safe mode to end. One with settings the meter
+  refused is missing. ``lastpost`` is the time of the newest value sent, in UTC
+  seconds. Before the first answer of PVOutput it can be in 1970 or 2106.
 * ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
   (always ``NONE``).
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``

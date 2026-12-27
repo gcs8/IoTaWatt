@@ -14,6 +14,7 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
+    "setup.uploaders",
     "setup.passwords",
     "tools.messages",
     "tools.wifi",
@@ -24,14 +25,14 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "9f10d375c9b760c181b32125641974e83a1f04df5ea1944c99f7792045af95bf",
-      "size": 4743
+      "sha256": "7105f9ce54a7e23c9c9f27e1ad48d31e716f9a2de99b797f825a83ff570b73e8",
+      "size": 5201
     },
     {
       "gz": true,
-      "path": "chunk-27zclaqr.js",
-      "sha256": "18e4abca92dd68b0d10881f7e416be153aaf17c29b9b2541d3b359bc4bcf3788",
-      "size": 6132
+      "path": "chunk-apjb23yr.js",
+      "sha256": "52efc51805dd33bb32dab25d5424d093ac23eab13e602e706245f3b424206a0e",
+      "size": 6137
     },
     {
       "gz": true,
@@ -47,15 +48,15 @@
     },
     {
       "gz": true,
-      "path": "chunk-w2czuwyl.js",
-      "sha256": "859e7b869e32c02962e043a28de789bc9f87a360c1470ea091c3cfd42e725945",
-      "size": 2647
-    },
-    {
-      "gz": true,
       "path": "chunk-ztn5dlab.js",
       "sha256": "15a0bda0cca0c2fb6cfbedac4b5e53faf22f2323fe11907de4d4f0c547a3f9c1",
       "size": 726
+    },
+    {
+      "gz": true,
+      "path": "chunk-zzuoazn6.js",
+      "sha256": "b17d7d879710ff65267f7365f75afdd3ed9eeecedd9d7dc1b6c1ba15ab1f2dad",
+      "size": 5298
     },
     {
       "gz": true,
@@ -66,32 +67,32 @@
     {
       "gz": true,
       "path": "index.htm",
-      "sha256": "ccf11b88bc027c28dbe8583d9ed589a52ffcaa926392fe49ad4e05881084940d",
-      "size": 1581
+      "sha256": "a143362c102bedc29ade5530088c20a5d83576abbc33ffe1bccb239d0de20877",
+      "size": 1580
     },
     {
       "gz": true,
-      "path": "setup-piy7lvep.js",
-      "sha256": "144e384dabb8d4f39873b43b4bf208ce8f98c84a015662e1d4958695f30c4ad2",
-      "size": 33562
+      "path": "setup-4dt5qqzp.js",
+      "sha256": "966291a48b2dc8ca03f9c77a303113dc21550d6199bf70b326b03f7be2173c01",
+      "size": 46754
     },
     {
       "gz": true,
       "path": "setup.css",
-      "sha256": "74fb2e23acefaa197360223b631569a356340684869b8b6410df86e4ffa9c158",
-      "size": 3672
+      "sha256": "170a43296986f53a87539184611dd279f9af24669860da7082c20e200930fee7",
+      "size": 3962
     },
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "1453b65e3b4488d3294cc5948fc45c8e85e8453521acca68022c33901f2530b6",
-      "size": 4830
+      "sha256": "bd9cb32100a8613f1ae7470872fc99855ba608abb74767c547eed66244ba9cb2",
+      "size": 5010
     },
     {
       "gz": true,
-      "path": "tools-akmxinkh.js",
-      "sha256": "be400db32f3af88baacc352462dbb896c7741a5a597950556819f906d2663479",
-      "size": 11297
+      "path": "tools-cz4fjn2o.js",
+      "sha256": "5de059188a43429a86ca0f31769f9932c7698883bdc30f5e0df940ca7a8c96d5",
+      "size": 11298
     }
   ],
   "id": "board",
@@ -113,6 +114,8 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/uploaders",
+    "#/setup/uploaders/influxdb",
     "#/setup/passwords",
     "#/tools",
     "#/tools/messages",
@@ -123,8 +126,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 93145,
-    "raw": 234942
+    "gz": 109921,
+    "raw": 281786
   },
   "version": "0.2.0"
 }
