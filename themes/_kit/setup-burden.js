@@ -46,7 +46,9 @@ export function burdenProblems(s) {
   const found = [], add = (at, text) => found.push({page: 'inputs', at, text});
   for (const [i, now] of s.burdens.entries()) {
     const x = s.doc.tree.inputs?.[i];
-    if (now === 0 && x?.type === 'CT' && x.turns !== undefined) add(i, 'A CT with turns needs a burden resistor. Choose a CT with a voltage output or check the burden.');
+    // The built-in UI can leave turns there. The meter ignores them, so what is stored may stay.
+    const stored = now === s.fitted[i] && equal(x?.turns, s.doc.base.inputs?.[i]?.turns);
+    if (!stored && now === 0 && x?.type === 'CT' && x.turns !== undefined) add(i, 'A CT with turns needs a burden resistor. Choose a CT with a voltage output or check the burden.');
     if (now === s.fitted[i]) continue;
     if (!valid(now)) add('burden', `Enter the burden of input ${i} in ohms, 0 or more.${Number.isNaN(now) ? ' Write decimals with a point.' : ''}`);
     else if (now > 0 && x?.type === 'CT' && !(num(x.turns) >= 1)) add(i, 'This input has a burden now. Choose a CT with a current output or enter the turns.');

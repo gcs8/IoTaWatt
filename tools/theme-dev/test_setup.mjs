@@ -870,6 +870,15 @@ test('a CT restored beside a different burden cannot keep its old factor', async
   assert.deepEqual([zero, issues(s)].map(list => list.some(([at]) => at === 1)), [true, true]);
 });
 
+test('turns the built-in UI left on an input without a burden do not block other changes', async () => {
+  const {s} = await bench(), x = s.doc.tree.inputs[1];
+  s.fitted[1] = s.burdens[1] = 0;
+  x.name = 'Other';
+  assert.deepEqual(issues(s), []);
+  x.turns = 100;
+  assert.ok(issues(s).some(([at]) => at === 1));
+});
+
 test('typing the old turns again uses the new burden', async () => {
   const {s} = await bench(), x = s.doc.tree.inputs[1];
   board.setBurden(s, 1, 24);
