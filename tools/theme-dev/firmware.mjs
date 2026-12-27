@@ -1,5 +1,6 @@
 // Tools / Firmware and Files in a real browser. firmware_mock.py plays the meter.
 import assert from 'node:assert/strict';
+import {replay} from './replay.mjs';
 import {createHash, generateKeyPairSync, randomUUID} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -500,7 +501,7 @@ async function files(browser, preview, folder, boardPage) {
     await page.evaluate(() => { location.hash = '#/tools/files'; });
     assert.equal(await area.inputValue(), 'mine\n');
     // The answer gets lost, but the card has it.
-    await page.route(origin + '/edit', async route => { await route.fetch(); await route.abort('connectionreset'); }, {times: 1});
+    await page.route(origin + '/edit', async route => { await replay(route); await route.abort('connectionreset'); }, {times: 1});
     await button(page, 'Save').click();
     await yes(page, 'Replace it with mine');
     await says(page, 'Saved. The meter returned exactly what was sent.');
@@ -578,7 +579,7 @@ async function files(browser, preview, folder, boardPage) {
     await row('sub').getByRole('button', {name: 'Delete sub'}).click();
     assert.match(await page.locator('dialog').innerText(), /Everything in this folder goes with it/);
     // The answer gets lost. The card says that it is gone.
-    await page.route('**/api/v1/remove*', async route => { await route.fetch(); await route.abort('connectionreset'); }, {times: 1});
+    await page.route('**/api/v1/remove*', async route => { await replay(route); await route.abort('connectionreset'); }, {times: 1});
     await yes(page, 'Delete');
     await says(page, '/data/sub is deleted.');
     assert.deepEqual([...new Set(sent.map(r => r.path.replace(/\?.*/, '')))].sort(), ['POST /api/v1/remove', 'POST /edit', 'PUT /edit']);

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <new>
 #include <fstream>
+#include <unistd.h>
 
 // The harness re-creates globals per test without freeing them; exit-time leak reports would be noise.
 // test_reload_does_not_leak measures the firmware's own allocations instead.
@@ -11,15 +12,19 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+static bool noMemory;
 void* operator new[](size_t n, const std::nothrow_t&) noexcept {
-  void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p;
+  void* p = noMemory ? nullptr : malloc(n ? n : 1); if(p) liveAllocs++; return p;
 }
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 #include <sstream>
+#include "trace.h"
+#include "serviceBlock.h"
 #include "host_config_deps.h"
+#include "host_recovery.h"
 #include "jsonSplit.cpp"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -313,15 +318,36 @@ static void test_minimal_and_wrong_types(void){
   TEST_ASSERT_EQUAL_INT(15, maxInputs);
 }
 
+// What doesn't fit, is empty or can't be read to its end is no table: half of one is a wrong phase.
 static void test_tables_array_longer_than_100_chars(void){
   // configMasterPhaseArray copies each array into a 100-byte buffer (B44).
-  std::string arr; for(int i = 0; i < 40; i++) arr += (i ? "," : "") + std::to_string(1.25 + i);
-  std::string t = "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"Long\",\"p60\":[" + arr + "]}]}";
-  putFile("/tables.txt", t);
   std::string c = FULL; c.replace(c.find("\"SCT013-000\""), 12, "\"Long\"");
-  putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(activate(Legacy, false, false));
-  TEST_ASSERT_NOT_NULL(inputChannel[1]->_p60);
+  const std::string head = "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"Long\",\"p60\":[";
+  const std::string fits = std::string(95, ' ') + "2.75";                      // 99 characters
+  auto phase = [&](const std::string& arr, bool badEnd = false){
+    setUp();
+    std::string t = arr + "]}]}";
+    if(badEnd) t = std::string(512 - head.size() - 99, ' ').append(head) + t;  // the 100th begins a sector
+    else t = head + t;
+    putFile("/tables.txt", t);
+    if(badEnd) SD.data("/tables.txt")->badSectors.insert(1);
+    putFile("/config.txt", c);
+    TEST_ASSERT_TRUE(activate(Legacy, false, false));
+    int said = 0;
+    for(auto& l : hostLog) said += l.find("tables.txt") != std::string::npos;
+    TEST_ASSERT_EQUAL_INT(inputChannel[1]->_p60 ? 0 : 1, said);
+    return inputChannel[1]->_p60 ? inputChannel[1]->_p60[0] : -1;
+  };
+  TEST_ASSERT_EQUAL_INT(275, phase(fits));
+  TEST_ASSERT_EQUAL_INT(-1, phase(" " + fits));
+  TEST_ASSERT_EQUAL_INT(-1, phase(fits, true));
+  TEST_ASSERT_EQUAL_INT(-1, phase(""));
+  TEST_ASSERT_EQUAL_INT(-1, phase(std::string(25000, ',')));                   // 50 KB: no memory, every boot
+  TEST_ASSERT_EQUAL_INT(275, phase(fits));
+  noMemory = true;
+  TEST_ASSERT_TRUE(configMasterPhaseArray());
+  noMemory = false;
+  TEST_ASSERT_NULL(inputChannel[1]->_p60);
 }
 
 // B126: a tables.txt whose "p50": isn't followed by its own array: the size was counted up to the first
@@ -339,6 +365,24 @@ static void test_tables_hostile(void){
   TEST_ASSERT_EQUAL_INT16(150, p60[0]);
   TEST_ASSERT_EQUAL_INT16_MESSAGE(0, p60[1], "an even-length array must end after an odd number of values");
   TEST_ASSERT_FLOAT_WITHIN(0.01, 1.5, inputChannel[1]->lookupPhase(p60, 50));
+}
+
+// A sector of tables.txt that can't be read inside an array hung every boot: the scan for its "]" never
+// ended. The model in it has no table then, the others keep theirs, and one message says so.
+static void test_tables_unreadable_sector(void){
+  putFile("/tables.txt", "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"AcuCT-H040-50\",\"p60\":[1.5]}," + std::string(380, ' ') +
+                         "{\"model\":\"SCT013-000\",\"p60\":[2.7," + std::string(100, ' ') + "4,2.6]}]}");
+  putFile("/config.txt", FULL);
+  SD.data("/tables.txt")->badSectors.insert(1);
+  alarm(10);                                                                 // it hung here
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
+  alarm(0);
+  TEST_ASSERT_TRUE(inputChannel[1]->isActive());
+  TEST_ASSERT_NULL(inputChannel[1]->_p60);
+  TEST_ASSERT_EQUAL_INT16(150, inputChannel[2]->_p60[0]);
+  int said = 0;
+  for(auto& l : hostLog) said += l.find("tables.txt") != std::string::npos;
+  TEST_ASSERT_EQUAL_INT(1, said);
 }
 
 // B137: a config whose inputs array gets shorter leaves the channels past its end measuring with their old
@@ -692,6 +736,63 @@ static void test_legacy_limit_and_slot_read_fallback(){
   TEST_ASSERT_TRUE(noted);
 }
 
+// The real loop around the real updateConfig(). Nothing is sampled or served.
+static serviceBlock* serviceQueue;
+static uint32_t lastCrossUs, bingoTime;
+static bool sampling, serverAvailable;
+static void samplePower(int,int){}
+static void setLedState(){}
+static void authConsole(){}
+static void authRequestReset(){}
+static void wifiPortalPoll(){}
+static void wifiRefreshName(){}
+static struct { void handleClient(){} } server;
+uint32_t UTCtime(){ return 0; }
+uint64_t millisAtUTCTime(uint32_t){ return 0; }
+#define IotaWatt_h
+#include "Loop.cpp"
+
+// A saved configuration whose first read failed was never applied: the request was cleared before the try.
+// Fail each read in turn. Either nothing is applied yet and a later pass does it, or it's never repeated.
+static void test_saved_config_survives_a_read_error(){
+  const String next = R"({"device":{"name":"new"},"inputs":[{"channel":0,"type":"VT","cal":12}]})";
+  int retried = 0, dropped = 0;
+  for(unsigned n = 1; n < 400; ++n){
+    setUp();
+    putFile("/config.txt", FULL);
+    TEST_ASSERT_TRUE(loadConfig());
+    metricsAccess() = MetricsAccess::User;
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
+    auto slot = SD.data(configSource() ? "/iotawatt/config.a" : "/iotawatt/config.b");
+    slot->failRead = slot->reads + n;
+    getNewConfig = true;
+    loop();
+    slot->failRead = 0;
+    const bool pending = getNewConfig;
+    if(pending) TEST_ASSERT_EQUAL_STRING("house", deviceName);
+    TEST_ASSERT_TRUE(metricsAccess() == (pending ? MetricsAccess::User : MetricsAccess::Off));
+    hostMillis += 1999; loop();
+    TEST_ASSERT_EQUAL(pending, getNewConfig != 0);               // a pause between tries
+    hostMillis += 1; hostLog.clear(); loop();
+    TEST_ASSERT_FALSE(getNewConfig);
+    if(pending) TEST_ASSERT_EQUAL_STRING("new", deviceName);
+    else TEST_ASSERT_TRUE(hostLog.empty());
+    pending ? ++retried : ++dropped;
+  }
+  TEST_ASSERT_TRUE(retried && dropped);                          // the reads before and after the start
+  // One that stays unreadable is given up.
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
+  for(auto name : {"/iotawatt/config.a", "/iotawatt/config.b"}) SD.data(name)->badSectors.insert(0);
+  getNewConfig = true;
+  auto fails = [](int tries){
+    for(int i = 0; i < tries; ++i){ TEST_ASSERT_TRUE(getNewConfig); loop(); hostMillis += 2000; }
+  };
+  fails(4);
+  getNewConfig = true;                                           // saved again: that one gets all five
+  fails(5);
+  TEST_ASSERT_FALSE(getNewConfig);
+}
+
 static void test_metrics_opt_in(){
   for(auto json : {R"({"metrics":true})", R"({"metrics":"open"})", R"({"metrics":"open\u0000no"})",
                    R"({"metrics":1})", R"({"metrics":false})", "{}"}){
@@ -897,6 +998,7 @@ int main(int, char**){
   RUN_TEST(test_current_upgrade_retries_short_read);
   RUN_TEST(test_config_commit_cuts);
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
+  RUN_TEST(test_saved_config_survives_a_read_error);
   RUN_TEST(test_metrics_opt_in);
   RUN_TEST(test_syslog_config);
   RUN_TEST(test_private_config);
@@ -922,6 +1024,7 @@ int main(int, char**){
   RUN_TEST(test_minimal_and_wrong_types);
   RUN_TEST(test_tables_array_longer_than_100_chars);
   RUN_TEST(test_tables_hostile);
+  RUN_TEST(test_tables_unreadable_sector);
   RUN_TEST(test_name_kept_while_passwords_set);
   RUN_TEST(test_blank_name_is_ignored);
   RUN_TEST(test_channels_is_the_board_count);

@@ -5,6 +5,7 @@ import {readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync} from 'nod
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {deflateRawSync} from 'node:zlib';
+import {replay} from './replay.mjs';
 
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const note = (page, text) => page.locator('#note').filter({hasText: text}).waitFor().catch(async error => {
@@ -858,7 +859,7 @@ async function refused(browser, preview, theme) {
       await page.waitForLoadState('networkidle');
       for (const path of ['/list?dir=%2Fthemes', '/status?passwords']) assert.equal(requests.filter(r => r === 'GET ' + path).length, 1, path);
     }, {settle: page => late && page.route('**/api/v1/info', async route => {
-      const reply = await route.fetch(), info = await reply.json();
+      const reply = await replay(route), info = await reply.json();
       return route.fulfill({response: reply, json: {...info, theme: {...info.theme, reason: 'no_sd'}}});
     })});
     // An action in the middle of Health's second read: it is read again after it.
@@ -875,7 +876,7 @@ async function refused(browser, preview, theme) {
       assert.ok(await page.isHidden('#repairs'));
       assert.deepEqual(requests, ['GET /recovery', 'GET /api/v1/info', 'GET /status?stats']);
     }, {settle: page => page.route('**/status?stats', async route => {
-      const reply = await route.fetch(), status = await reply.json();
+      const reply = await replay(route), status = await reply.json();
       return route.fulfill({response: reply, json: {...status, stats: {...status.stats, sd_ok: false}}});
     })});
   });

@@ -32,6 +32,8 @@ to preview it. Right-click an entry for actions:
 
 Deletes ask for confirmation. The delete guard refuses to unlink paths that
 share a starting FAT sector with an active log or sibling directory entry.
+A folder with more than 100 files and folders in it, or more than six levels,
+is not deleted. Delete parts of it first, or use a card reader.
 
 Files in the Board theme
 ------------------------
@@ -77,15 +79,19 @@ when 1.5 ms or less remains before sampling. A single card operation, flash
 erase or settings validation can still delay a sample. Other HTTP requests
 wait for this upload to finish. A disconnect or timeout before publication
 cancels the staged upload. A failed or removed card can leave a ``.part``
-file; the meter does not remove it from a replacement card. If the reply is
+file; the meter does not remove it from a replacement card. If the complete
+new file can't take its name, the reply is 500 and the file stays on the card
+as ``<name>.part`` until the next upload under that name. If the reply is
 lost, check the destination before retrying.
 
 Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must
 have room for **both the old and new copies** plus filesystem overhead.
-Keep a separate backup: a power cut between renames can lose the destination.
-At boot, the meter checks up to 32 names starting with ``/.edit-`` on flash
-and removes reserved staging files named ``/.edit-xxxxxxxx`` or
-``/.edit-xxxxxxxx.old`` (eight lowercase hexadecimal digits).
+While the new file takes its place, the old one waits as ``/~/<its name>``.
+After a power cut the next boot puts it back. A file can be replaced only if
+its path on flash has at most 29 characters. The boot also checks up to 32
+names starting with ``/.edit-`` on flash and removes staging files named
+``/.edit-xxxxxxxx`` (eight lowercase hexadecimal digits). Both kinds of name
+are reserved.
 
 SD downloads (including text previews) still pause sampling. They close
 early after a 3-second write stall or 10 seconds total. Check the received
