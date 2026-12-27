@@ -20,7 +20,7 @@ globalThis.window = globalThis;
 globalThis.location = {origin: 'http://meter.test', href: 'http://meter.test/', pathname: '/', hash: ''};
 globalThis.document = {hidden: false, addEventListener() {}, removeEventListener() {}};
 
-const {parse: parseJson} = await import(kit + 'config-json.js');
+const {parse: parseJson, equal} = await import(kit + 'config-json.js');
 const {openConfig, startConfig, save} = await import(kit + 'config.js');
 const {restart} = await import(kit + 'restart.js');
 const {first, says} = await import(kit + 'setup-start.js');
@@ -31,6 +31,8 @@ const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
 const extras = await import(kit + 'setup-extras.js');
+const calibrate = await import(kit + 'setup-calibrate.js');
+const {effects} = await import(kit + 'setup-effect.js');
 const session = await import(kit + 'setup-session.js');
 const {parsed, hint} = await import(kit + 'setup-ui.js');
 const {reader} = await import(kit + 'api.js');
@@ -838,6 +840,147 @@ test('a restart is sent once, and believed only if the meter ran for less time',
   assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : up(5000)), ['same', 3]);
   assert.deepEqual(await run(path => path === '/command' ? new Response('no', {status: 401}) : up(0)), ['refused', 0]);
   assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : gone()), ['silent', 36]);
+});
+
+// ---- Calibration ----
+
+async function bench() {
+  const m = meter(plain), doc = await openConfig();
+  return {m, s: {doc, tables, burdens: doc.tree.device.burden, same: equal}};
+}
+
+test('turns the built-in UI left on an input without a burden do not block other changes', async () => {
+  const {s} = await bench(), x = s.doc.tree.inputs[1];
+  s.burdens[1] = 0;
+  x.name = 'Other';
+  assert.deepEqual(model.problems(s.doc, {turn: 360}, s.burdens), []);
+  x.turns = 100;
+  assert.ok(model.problems(s.doc, {turn: 360}, s.burdens).some(p => p.at === 1));
+});
+
+test('turns far from the usual are allowed with a warning, but not for models from the list', () => {
+  const warn = (turns, burden, name = 'generic') => Boolean(calibrate.turnsWarning({type: 'CT', model: name, turns}, burden));
+  for (const [turns, burden, odd] of [[100, 20, false], [99, 20, true], [18000, 20, false], [18001, 20, true], [2000, 24, false], [2000, 2.4, false], [2000, 0.24, true]]) assert.equal(warn(turns, burden), odd, `${turns} ${burden}`);
+  assert.equal(warn(40000, 20, 'ECS120-2000'), false);
+});
+
+test('readings count once they are steady. No voltage and no answer are told apart', () => {
+  const g = calibrate.gauge();
+  assert.equal(g.state, 'waiting');
+  for (let i = 0; i < 7; i++) g.add(120, 10);
+  assert.ok(!g.steady);
+  g.add(120.6, 10);
+  assert.equal(g.state, 'steady');
+  assert.ok(Math.abs(g.mean - 12.0075) < 1e-9);
+  g.add(125, 10); // a jump
+  assert.equal(g.state, 'waiting');
+  for (let i = 0; i < 12; i++) g.add(125, 10);
+  assert.equal(g.mean, 12.5);
+  for (let i = 0; i < 4; i++) g.add(-1, 10);
+  assert.equal(g.state, 'steady');
+  for (const odd of [-1, undefined]) g.add(odd, 10);
+  assert.equal(g.state, 'failed');
+  g.add(120, 10);
+  assert.equal(g.state, 'waiting');
+  g.add(0, 10);
+  assert.deepEqual([g.state, g.count, g.steady], ['silent', 0, false]);
+  g.add(120, 10);
+  assert.equal(g.state, 'waiting');
+});
+
+test('empty voltage answers are not samples of zero volts', () => {
+  const g = calibrate.gauge();
+  for (const value of [null, '', ' ']) g.add(value, 10);
+  assert.equal(g.count, 0);
+});
+
+test('old readings do not count, whether the meter was away or the page was', () => {
+  let now = 0;
+  const g = calibrate.gauge(() => now), fill = n => { for (let i = 0; i < n; i++) { now += 1000; g.add(120, 10); } };
+  fill(8);
+  now += 10000;
+  assert.ok(g.steady, 'one lost answer is no outage');
+  now += 1;
+  assert.deepEqual([g.steady, g.count, g.mean, g.state], [false, 0, NaN, 'waiting']);
+  fill(7);
+  assert.ok(!g.steady, 'it starts over');
+  fill(1);
+  assert.ok(g.steady);
+  now += 60000;
+  g.add(120, 10);
+  assert.equal(g.count, 1, 'also if nobody looked in between');
+});
+
+test('the factor comes from both readings, and a strange one needs a second look', () => {
+  const {solve} = calibrate, mean = 122.4 / 10.64;
+  assert.deepEqual(solve(121, mean, {listed: 10.79, stored: 10.64}), {factor: 10.52});
+  assert.deepEqual([solve(undefined, mean), solve(121, NaN)], [{}, {}]);
+  for (const bad of [NaN, 0, -120, 49.9, 601, 1210]) assert.ok(solve(bad, mean).reason, `${bad}`);
+  assert.match(solve(NaN, mean).reason, /Write decimals/);
+  assert.match(solve(120, 0.3).reason, /would need a factor of 400/);
+  assert.match(solve(240, mean, {listed: 10.79}).odd, /93 % more than usual for this model\. About double/);
+  assert.match(solve(61, mean, {stored: 10.64}).odd, /50 % less than before\. About double or half/);
+  assert.match(solve(100, mean, {listed: 10.79}).odd, /^This is 19 % less than usual for this model\. Check/);
+  assert.equal(solve(240, mean, {}).odd, undefined, 'nothing to compare a new generic transformer with');
+});
+
+test('typed factors far from the usual are pointed out in the review', async () => {
+  const warn = async (cal, name) => { const {s} = await bench(), vt = s.doc.tree.inputs[0]; vt.cal = cal; if (name) vt.model = name; return calibrate.calibrationWarnings(s).length; };
+  for (const [cal, count] of [[10.64, 0], ['10.64', 0], [10.5, 0], [12.3, 0], [12.5, 1], [21, 1], [4, 1], [301, 1]]) assert.equal(await warn(cal), count, `${cal}`);
+  assert.equal(await warn(20.5, 'generic240V'), 0);
+  assert.equal(await warn(20, 'generic'), 0);
+});
+
+test('the effect on every reading and output is what the meter would then report', async () => {
+  const {s} = await bench(), {tree} = s.doc, status = body('mains-72', '/status?inputs&outputs');
+  const frame = {legacy: true, meta: {in: status.inputs.map(i => ({ch: i.channel, t: 'Vrms' in i ? 'V' : 'P', n: tree.inputs[i.channel].name})), out: []}, in: status.inputs.map(i => [i.channel, i.Vrms ?? i.Watts, i.Hz, undefined, i.Pf])};
+  assert.deepEqual(effects(s), [], 'nothing read yet');
+  ({inputs: s.inputs} = readings(frame, seen(s.doc.base)));
+  assert.deepEqual(effects(s), []);
+  const digits = text => Number(text.replace(/[^\d.-]/g, '')), get = name => { const row = effects(s).find(r => r.name === name); return row && digits(row.to) / digits(row.from); };
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} instead of ${b}`);
+  tree.inputs[0].cal = 10.64 * 1.1; // power follows, current does not
+  for (const name of ['Input_0', 'Main_Phase_1', 'Main_Phase_2', 'Total_Power', 'Phase_1_VA']) near(get(name), 1.1);
+  assert.equal(get('Phase_1_Amps'), undefined);
+  assert.equal(get('iottawatt_1_Hz'), undefined);
+  // The unsigned reading hid the polarity. Neither its watts nor their sum is known.
+  delete s.doc.base.inputs[1].signed;
+  tree.inputs[1].signed = true;
+  assert.deepEqual([get('Main_Phase_1'), get('Total_Power')], [undefined, undefined]);
+  near(get('Main_Phase_2'), 1.1);
+  delete tree.inputs[1].signed;
+  model.setTurns(tree.inputs[1], 2000, s.burdens[1]); // half the amps per volt
+  near(get('Main_Phase_1'), 0.55);
+  near(get('Phase_1_Amps'), 0.5);
+  near(get('Main_Phase_2'), 1.1);
+  tree.inputs[0].cal = s.doc.base.inputs[0].cal;
+  near(get('Main_Phase_1'), 0.5);
+  assert.equal(get('Main_Phase_2'), undefined);
+  // Reverse on the voltage input: signed CTs change their sign, the rest does not.
+  model.restore(tree.inputs[1], s.doc.base.inputs[1]);
+  for (const t of [tree, s.doc.base]) Object.assign(t.inputs[1], {signed: true}), delete t.inputs[2].signed;
+  assert.deepEqual(effects(s), []);
+  tree.inputs[0].reverse = !s.doc.base.inputs[0].reverse;
+  const flipped = name => { const row = effects(s).find(r => r.name === name); return row && [row.from, row.to].map(text => Number(text.replace('−', '-').replace(/[^\d.-]/g, ''))); };
+  const [from, to] = flipped('Main_Phase_1');
+  assert.ok(from > 0 && to === -from, `${from} to ${to}`);
+  for (const name of ['Input_0', 'Main_Phase_2', 'Phase_1_VA', 'Phase_1_Amps']) assert.equal(flipped(name), undefined, name);
+  assert.ok(flipped('Total_Power')[1] < flipped('Total_Power')[0]);
+  tree.inputs[0].cal = 10.64 * 2;
+  assert.ok(Math.abs(flipped('Main_Phase_1')[1] + 2 * from) <= 1);
+});
+
+test('earlier factors come from the copies on the card', async () => {
+  const {m, s} = await bench();
+  for (const [day, cal] of [[1, 9], [2, 11], [3, 11], [4, 10.64], [5, 12], [6, 13]]) m.files.set(`/backup/config-2026010${day}000000-0000000${day}.txt`, plain.replace('"cal":10.64', `"cal":${cal}`));
+  m.files.set('/backup/config-20260107000000-00000007.txt', '{broken');
+  m.files.set('/backup/mine.txt', 'x');
+  const {fetch} = globalThis;
+  globalThis.fetch = (url, init) => { const path = new URL(url).pathname; return path.startsWith('/backup/') ? Promise.resolve(new Response(m.files.get(path))) : fetch(url, init); };
+  assert.equal(s.doc.base.inputs[0].cal, 10.64);
+  assert.deepEqual((await calibrate.earlier(0)).map(f => [f.cal, f.until.toISOString().slice(0, 10)]), [[13, '2026-01-06'], [12, '2026-01-05'], [10.64, '2026-01-04'], [11, '2026-01-03']]);
+  assert.deepEqual(await calibrate.earlier(1), [], 'a CT has none');
+  assert.deepEqual(calibrate.replaced(s.doc.base, {inputs: [{type: 'VT', name: 'V', cal: 12}]}), [{channel: 0, name: 'V', cal: 10.64, now: 12}]);
 });
 
 // What setConfig.cpp does with each number: turns uint16_t, the rest float.

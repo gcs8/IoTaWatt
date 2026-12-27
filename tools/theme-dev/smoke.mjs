@@ -14,7 +14,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {access} from './access.mjs';
 import {integrators} from './integrators.mjs';
 import {recovery} from './recovery.mjs';
-import {deviceTrip} from './setup_more.mjs';
+import {deviceTrip, measureTrip} from './setup_more.mjs';
 import {toolsTrip} from './tools.mjs';
 import {replay} from './replay.mjs';
 
@@ -1032,7 +1032,7 @@ async function setupTrip(browser, folder, manifest) {
         assert.deepEqual(broken, []);
       });
     });
-    if (manifest.id === 'board') await deviceTrip(browser, {preview, boardPage, folder, home});
+    if (manifest.id === 'board') for (const trip of [deviceTrip, measureTrip]) await trip(browser, {preview, boardPage, folder, home});
     // A viewer sees readings, is never asked to log in and has nothing to save with.
     await preview(folder, 'mains-72', null, async origin => {
       await boardPage(browser, origin, async page => {

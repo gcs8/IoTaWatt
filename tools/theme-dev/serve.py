@@ -232,6 +232,8 @@ class Device:
         self.integrators = Integrators(args.fault == 'integrators')
         if args.fault == 'integrators':
             self.config = encode({**json.loads(self.config or '{}'), **SUMS})
+        self.factors = {x['channel']: float(x.get('cal') or 0) for x in json.loads(self.config or '{}').get('inputs') or []
+                        if x and x.get('type') == 'VT'}
         self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
@@ -254,6 +256,15 @@ class Device:
         for o in outputs:
             channels = [int(ch) for ch in re.findall(r'@(\d+)', str(o['script']))]
             self.history.names[o['name']] = [ch for ch in channels if ch in self.history.inputs] or [0]
+
+    def volts(self, channel, factor):
+        """/vcal: the recorded voltage with another factor. 0 on an input without a transformer."""
+        rows = self.routes['/status?inputs&outputs'][0]['body']['inputs'] if '/status?inputs&outputs' in self.routes else []
+        volts = next((row['Vrms'] for row in rows if row['channel'] == channel and 'Vrms' in row), 0)
+        self.looks = getattr(self, 'looks', 0) + 1
+        if not volts or not self.factors.get(channel):
+            return 0
+        return round(volts * factor / self.factors[channel] * (1 + .001 * (self.looks % 3 - 1)), 5)
 
     @staticmethod
     def parents(path):
@@ -733,6 +744,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
             burden = json.loads(dev.config).get('device', {}).get('burden')
             return self.reply(404) if burden is None else self.reply(200, burden)
+        if path == '/vcal':
+            if not {'channel', 'cal'} <= query.keys():
+                return self.reply(400, 'Missing parameters')
+            channel = int(query['channel'][0] or 0)
+            if not 0 <= channel < 15:
+                return self.reply(400, 'Invalid channel')
+            return self.reply(200, {'vrms': dev.volts(channel, float(query['cal'][0]))}, {'Content-Type': 'application/json'})
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)

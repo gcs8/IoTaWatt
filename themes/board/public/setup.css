@@ -177,6 +177,24 @@
 .su-picks .su-phase small {display:none}
 .su pre {margin:0;padding:.75rem;background:var(--mask);border:1px solid var(--line);font:.8125rem/1.5 var(--mono);white-space:pre-wrap}
 
+/* Calibration and burden */
+.su-title a {font-size:.75rem}
+.su-title a[aria-current] {color:var(--a)}
+.su ol.su-steps {display:grid;gap:.375rem;list-style:decimal;padding-left:1.375rem;font-size:.8125rem;line-height:1.5}
+.su-meter {display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .75rem;padding:.6875rem .8125rem;background:var(--inset);border:1px solid var(--line);border-radius:.1875rem}
+.su-meter small {flex:1 0 100%}
+.su-meter strong {font-size:1.875rem;line-height:1.2;letter-spacing:-.03em;color:var(--a)}
+.su-meter span {font-size:.8125rem;color:var(--muted)}
+.su-calibrate .su-actions .su-help {flex:0 1 auto}
+.su-calibrate .su-toggle {margin-top:.5rem;align-items:center;color:var(--ink)}
+.su-calibrate .su-toggle input {margin:0}
+.su-effect {width:100%;border-collapse:collapse;font-size:.8125rem;margin-top:.4375rem}
+.su-effect th,.su-effect td {padding:.3125rem .5rem;text-align:right;border-bottom:1px solid var(--line);font-weight:400}
+.su-effect th:first-child {width:55%;text-align:left;padding-left:0;overflow-wrap:anywhere}
+.su-effect thead th {color:var(--muted);font-size:.75rem}
+.su-effect td {white-space:nowrap}
+.su-effect td:last-child {color:var(--flow);font-weight:600}
+
 /* Unsaved changes stay in view wherever the page is scrolled. */
 .su-bar {position:sticky;bottom:.75rem;z-index:5;display:flex;align-items:center;gap:.625rem;padding:.625rem .75rem .625rem 1rem;background:var(--panel);border:1px solid var(--a);border-radius:.25rem;box-shadow:0 .375rem 1.375rem #0006}
 .su-bar p {display:flex;flex-wrap:wrap;gap:2px .875rem;margin-right:auto;align-items:baseline}
@@ -247,6 +265,12 @@
   .su-tabs a {min-height:2.75rem}
 }
 @media (max-width:600px) {
+  /* Board turns its own tables into cards here. These stay tables. */
+  .su-effect {table-layout:auto}
+  .su-effect thead {position:static;width:auto;height:auto;clip-path:none}
+  .su-effect tbody tr {display:table-row;background:none}
+  .su-effect tbody th,.su-effect tbody td {padding:.3125rem .25rem;border-bottom:1px solid var(--line)}
+  .su-effect tbody th {padding-left:0}
   .su-top h2 {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .su-tabs {width:100%;flex-wrap:wrap}
   .su-access .su-toggle {align-items:center}

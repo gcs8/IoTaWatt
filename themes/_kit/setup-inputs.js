@@ -3,8 +3,9 @@ import {refs as places, tags, tag, label, infer} from './phases.js';
 import {wiring, explain, direct, names, degrees} from './setup-phases.js';
 import {CHANNELS, roles, models, model, useModel, setTurns, addInput, changeType, calibration, users, vts, vtOf, put, set, restore, preview, entities, consequence} from './setup-model.js';
 import {fmt} from './format.js';
+import {calibrator, turnsWarning} from './setup-calibrate.js';
 import {stray} from './setup-device.js';
-import {el, field, text, number, select, toggle, group, note, button, swap, phase} from './setup-ui.js';
+import {el, link, field, text, number, select, toggle, group, note, button, swap, phase} from './setup-ui.js';
 
 const unit = x => x?.type === 'VT' ? 'V' : 'W';
 const digits = x => x?.type === 'VT' ? 1 : 0;
@@ -21,8 +22,8 @@ export function inputsView(s, chosen) {
   const n = /^\d+$/.test(chosen ?? '') && Number(chosen) < CHANNELS ? Number(chosen) : undefined;
   const list = el('ol', {class: 'su-list su-inputs'}), side = el('div', {class: 'su-side'});
   const count = tree.inputs?.filter(Boolean).length ?? 0;
-  const view = el('div', {class: 'su-split', 'data-open': n === undefined ? undefined : ''},
-    el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Inputs'), el('span', {}, `${count} of ${CHANNELS} in use`)), list), side);
+  const view = el('div', {class: 'su-split', 'data-open': n === undefined && chosen !== 'burden' ? undefined : ''},
+    el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Inputs'), el('span', {}, `${count} of ${CHANNELS} in use`), el('a', {href: '#/setup/inputs/burden', 'aria-current': chosen === 'burden' ? 'true' : undefined}, 'Burden resistors')), list), side);
   const burden = i => s.burdens[i], assumed = i => i < s.known ? '' : ' (assumed, the meter has no value)';
 
   const rows = Array.from({length: CHANNELS}, (_, i) => {
@@ -90,6 +91,9 @@ export function inputsView(s, chosen) {
     summary.sync = () => {
       const cal = calibration(x, burdened);
       summary.textContent = turns ? `${fmt(x.turns)} turns with the ${burdened} Ω burden${assumed(x.channel)}: ${fmt(cal, 'A', cal < 100 ? 1 : 0)} per volt.` : '';
+      const slip = turnsWarning(x, burdened);
+      if (slip) summary.textContent = slip;
+      summary.className = slip ? 'su-error' : 'su-help';
       summary.hidden = !turns || !Number.isFinite(cal);
     };
     return [pick, ...values, summary];
@@ -166,6 +170,16 @@ export function inputsView(s, chosen) {
   }
 
   function editor() {
+    if (chosen === 'burden') {
+      const values = s.burdens.flatMap((value, i) => [
+        el('dt', {}, `Input ${i} · ${tree.inputs?.[i]?.name || 'Not set up'}`),
+        el('dd', {}, `${value} Ω${i < s.known ? '' : ' (assumed)'}`)]);
+      swap(side, el('div', {class: 'su-panel su-editor'}, back(), group('Burden resistors',
+        el('p', {}, 'These resistors turn the current from a CT into a voltage the meter can measure.'),
+        el('p', {}, 'To change a value, open the ', link('built-in UI', '/?ui=classic'), ' and choose Burden resistors.'),
+        el('dl', {}, ...values))));
+      return;
+    }
     if (n === undefined) {
       swap(side, el('div', {class: 'su-panel su-hint'}, el('p', {}, 'Choose an input to see and change its settings.')));
       parts = [];
@@ -198,7 +212,11 @@ export function inputsView(s, chosen) {
     swap(side, el('div', {class: 'su-panel su-editor'}, back(),
       el('div', {class: 'su-head'}, el('div', {}, el('small', {}, `Input ${n} · ${isCt ? 'CT' : 'Voltage input'}`), el('h3', {}, x.name || 'No name')), live),
       group('Name and role', name, role, place), group(isCt ? 'Sensor' : 'Transformer', ...sensors),
-      isCt && group('Phase and voltage', ...wires), group('Options', ...flags),
+      isCt ? group('Phase and voltage', ...wires) : calibrator(s, n, x, stored, factor => {
+        put(x, old, 'cal', factor);
+        side.querySelector('[data-k=Calibration]').value = x.cal;
+        s.touch();
+      }), group('Options', ...flags),
       refs.length ? el('p', {class: 'su-help'}, `Voltage reference for ${refs.length} CT${refs.length > 1 ? 's' : ''}: ${refs.join(', ')}.`) : null,
       el('div', {class: 'su-actions su-end'},
         stored && button('Undo changes here', () => again(() => restore(x, stored))),

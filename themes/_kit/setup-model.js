@@ -195,7 +195,8 @@ export function problems(doc, can, burdens = []) {
       // The meter keeps turns in 16 bits and drops a fraction. A CT with a
       // burden needs them, unless the file had only a calibration before.
       const turns = num(x.turns), must = x.type === 'CT' && burdens[i] > 0 && old?.type !== 'CT';
-      if ((must || !equal(x.turns, old?.turns)) && x.type === 'CT' && (burdens[i] > 0 || x.turns !== undefined) && !(Number.isInteger(turns) && turns >= 1 && turns <= 65535)) say('Enter the turns as a whole number from 1 to 65535.');
+      if (x.type === 'CT' && burdens[i] === 0 && x.turns !== undefined && !equal(x.turns, old?.turns)) say('A CT with turns needs a burden resistor.');
+      else if ((must || !equal(x.turns, old?.turns)) && x.type === 'CT' && (burdens[i] > 0 || x.turns !== undefined) && !(Number.isInteger(turns) && turns >= 1 && turns <= 65535)) say('Enter the turns as a whole number from 1 to 65535.');
       else if (!(real(cal) && cal > 0)) say('Enter a calibration above 0.' + typed(x.cal));
       if (x.phase !== old?.phase && x.phase !== undefined && !(Math.abs(num(x.phase)) <= 90)) say('The sensor phase must be between −90° and +90°.' + typed(x.phase));
       if (x.type === 'CT') {
