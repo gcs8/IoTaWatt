@@ -6,6 +6,7 @@ import {restore, set} from './setup-model.js';
 import {calculator, valueOf, show} from './setup-outputs.js';
 import * as script from './script.js';
 import {duration} from './format.js';
+import {energyNote} from './setup-integrators.js';
 import {el, field, text, select, number, group, note, button, link, swap, toggle} from './setup-ui.js';
 
 const others = {prometheus: 'Prometheus', syslog: 'Syslog', proxy: 'HTTPS proxy'};
@@ -261,17 +262,17 @@ export function uploadsView(s, chosen, sub) {
       span.textContent = v !== null ? 'from the current readings' : energy(u) ? 'energy is counted in the meter’s logs' : '';
       heading.textContent = o.name === '' ? 'No name' : String(o.name);
     };
-    const box = el('div', {class: 'su-group'});
+    const box = el('div', {class: 'su-group'}), wrong = energyNote(kind, o);
     const undo = old && button('Undo changes here', () => again(() => restore(o, old)));
     if (undo) undo.sync = () => { undo.hidden = s.same(o, old); };
-    panel(back(up, kinds[kind].name), el('div', {class: 'su-head'}, el('div', {}, el('small', {}, `Value for ${kinds[kind].name}`), heading), now), el('div', {class: 'su-pair'}, name, what), box,
+    panel(back(up, kinds[kind].name), el('div', {class: 'su-head'}, el('div', {}, el('small', {}, `Value for ${kinds[kind].name}`), heading), now), el('div', {class: 'su-pair'}, name, what, wrong), box,
       el('div', {class: 'su-actions su-end'}, link('Done', up, {class: 'su-done'}), undo, button('Remove', () => {
         if (!confirm(`Remove ${o.name === '' ? 'this value' : o.name}?`)) return;
         node.outputs.splice(node.outputs.indexOf(o), 1);
         s.touch();
         s.go(up);
       }, {class: 'su-danger'})));
-    parts = [now, name, ...(what.sync ? [what] : []), ...(undo ? [undo] : []), ...calculator(s, o, box, edit, build, fixed())];
+    parts = [now, name, wrong, ...(what.sync ? [what] : []), ...(undo ? [undo] : []), ...calculator(s, o, box, edit, build, fixed())];
   }
 
   // ---- Prometheus, syslog, proxy ----

@@ -24,6 +24,7 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
+    "setup.integrators",
     "setup.uploaders",
     "setup.passwords"
   ],
@@ -37,6 +38,7 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/integrators",
     "#/setup/uploaders",
     "#/setup/uploaders/influxdb",
     "#/setup/passwords",

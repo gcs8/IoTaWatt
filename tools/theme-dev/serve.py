@@ -28,6 +28,7 @@ sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
 from access import Access
 from history import History
+from integrators import CONFIG as SUMS, Integrators
 
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
 ID = re.compile('[a-z][a-z0-9-]{1,22}')
@@ -225,6 +226,9 @@ class Device:
         if args.fault in UPLOADS:
             self.config = encode({**json.loads(self.config or '{}'), **UPLOADS[args.fault]['config']})
             self.uploads = {row['id'].lower(): row for row in UPLOADS[args.fault]['status']}
+        self.integrators = Integrators(args.fault == 'integrators')
+        if args.fault == 'integrators':
+            self.config = encode({**json.loads(self.config or '{}'), **SUMS})
         self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
@@ -574,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 dev.files[target] = payload
                 dev.dirs |= dev.parents(target)
         elif path == '/command':
+            if 'resetintegration' in self.query:
+                return self.reply(*dev.integrators.reset(json.loads(dev.config or '{}'), self.query, dev.locked))
             if 'safemode' in self.query:
                 dev.restricted = False
             if 'restart' in self.query:
@@ -729,6 +735,10 @@ class Handler(BaseHTTPRequestHandler):
                 if flag == 'uploaders':
                     merged[flag] = dev.uploaders()
                     continue
+                if flag == 'integrations':  # without a card the meter leaves it out
+                    if not dev.no_sd:
+                        merged[flag] = dev.integrators.status(json.loads(dev.config or '{}'))
+                    continue
                 if flag == 'update':
                     merged['update_mode'] = dev.update_mode if dev.locked else 'signed'
                     continue
@@ -749,6 +759,8 @@ class Handler(BaseHTTPRequestHandler):
                                         for o in json.loads(dev.config).get('outputs') or []]
                 else:
                     merged.update(body)
+            if 'datalogs' in merged and not dev.no_sd:
+                merged['datalogs'] = merged['datalogs'][:2] + dev.integrators.logs(json.loads(dev.config or '{}'), merged['datalogs'][0]['lastkey'])
             if 'stats' in merged and not dev.no_sd and args.scenario != 'legacy-fw':
                 merged['stats'] = {**HEALTH, 'tier': int(dev.restricted), 'safe_mode': dev.restricted, **merged['stats']}
                 merged.setdefault('update_mode', dev.update_mode)
@@ -856,7 +868,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', *UPLOADS])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', 'integrators', *UPLOADS])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

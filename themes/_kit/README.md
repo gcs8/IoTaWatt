@@ -165,7 +165,7 @@ it does correct a shift other than 0° or 180° there.
 ## Change a configuration
 
 `setup.js` is the whole Setup area: device, inputs with phases, virtual
-outputs and uploads. `const stop = setup(element, ctx)` takes Board's view context
+outputs, integrators and uploads. `const stop = setup(element, ctx)` takes Board's view context
 (`device`, `reader`, `admin`, `navigate`, `changed`) and listens to
 `#/setup/...` itself. It calls `ctx.changed()` when a save may have changed the
 meter. Drop everything derived from the configuration there: `read.forget()`,
@@ -215,11 +215,17 @@ A theme with its own forms can use the parts:
   request queue closed until the page loads again, or the browser would ask for
   a login in between. `setup-access-model.js` decides what is sent: an empty
   `newadmin` removes both passwords. `tools/theme-dev/access.mjs` tests it.
+- `integrators.js` puts `/status?integrations` into plain words. `troubles(list)`
+  is what a dashboard should mention.
+- `setup-integrators-model.js` has the rules for integrators. The meter knows
+  them by name alone: `rename()` takes everyone along who refers to one,
+  `integratorWarnings(doc)` says which logs a save deletes, and
+  `integratorProblems(doc)` stops a save while something uses a removed one.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.
   `support(info)` says what the firmware accepts.
 
 The document holds uploader credentials. Do not show, log or store it.
-`node tools/theme-dev/test_setup.mjs` and `test_uploads.mjs` test these rules
-without a browser.
+`test_setup.mjs`, `test_uploads.mjs` and `test_integrators.mjs` in
+`tools/theme-dev` test these rules without a browser.

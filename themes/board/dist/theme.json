@@ -14,6 +14,7 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
+    "setup.integrators",
     "setup.uploaders",
     "setup.passwords"
   ],
@@ -21,8 +22,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "81fecc517be7aa2777f3121d2944515530fd5f5995da810e9e69518803869ff8",
-      "size": 5325
+      "sha256": "1006d0dbfe2d4e0f149d423d10da59fb66447ae6c75ddc636b4cdf5e2a889c72",
+      "size": 5555
     },
     {
       "gz": true,
@@ -38,9 +39,9 @@
     },
     {
       "gz": true,
-      "path": "chunk-tv7bwgtv.js",
-      "sha256": "44b37501d0868ad2be4ea90df3de351411f91f65138f922a0e9562cf9538ec8c",
-      "size": 5299
+      "path": "chunk-uf3lojzv.js",
+      "sha256": "ece6ceffbd423f46bc93422243d226deb9d8a90d67ba875c55d53756170a2d68",
+      "size": 6039
     },
     {
       "gz": true,
@@ -56,15 +57,15 @@
     },
     {
       "gz": true,
-      "path": "setup-6lumks4f.js",
-      "sha256": "197292b5bd9802e4a2db580729ab0302c58299ee861a2a72bc645d1ed715454c",
-      "size": 49123
+      "path": "setup-po42zt27.js",
+      "sha256": "1af57206b4ba77c30a5dc81468e89a1ef564097fc39246287df5a3693ffad5da",
+      "size": 53678
     },
     {
       "gz": true,
       "path": "setup.css",
-      "sha256": "170a43296986f53a87539184611dd279f9af24669860da7082c20e200930fee7",
-      "size": 3962
+      "sha256": "5478cdc1fb137e9746af58c5afcb70a0a65eb778cdf3ff9470754773b8d10035",
+      "size": 3997
     },
     {
       "gz": true,
@@ -92,6 +93,7 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/integrators",
     "#/setup/uploaders",
     "#/setup/uploaders/influxdb",
     "#/setup/passwords",
@@ -100,8 +102,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 94862,
-    "raw": 245967
+    "gz": 100422,
+    "raw": 261699
   },
   "version": "0.2.0"
 }

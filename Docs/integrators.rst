@@ -45,6 +45,33 @@ the integration log as an atomic operation when writing new datalog entries.
 When the log is synchronized, 
 the integrated results are available for use in output Scripts (calculator)
 
+What the Board theme shows
+--------------------------
+
+* **Up to date.** The log is current.
+* **Catching up.** It is reading the Current log.
+* **Waiting.** It could not read or write its log and tries again by itself.
+  Give it a few minutes.
+* **Stuck.** That failed seven times in a row or more. If other logs are fine,
+  **Restart this integrator** starts a new log. It needs an admin password, and
+  the totals start again.
+* **Set aside.** The old log was saved as a copy, and a new one is being built.
+
+The meter knows an integrator by its name. **A new name or a removal deletes its
+log with all totals.** Only about the last 24 hours are read again. Board asks
+first, says it again in the review, and changes the name in the outputs and
+uploads that use it. It doesn't save while something still uses a removed
+integrator, because the meter would count it as 0. A changed calculation keeps
+the log: the old totals stay, and the new calculation counts from then on.
+
+Known fault: energy for PVOutput and ``/feed``
+----------------------------------------------
+
+PVOutput's ``generation`` and ``consumption``, and ``/feed`` with type ``E``, get a
+wrong energy total from the ``.pos`` and ``.neg`` parts of an integrator. They get
+the net total instead of the sum of that direction. ``.net``, power, ``/query``,
+InfluxDB and Emoncms are not affected.
+
 Recovering an integration log
 -----------------------------
 
@@ -58,7 +85,7 @@ is separate and does not count toward these failures.
 Wait for a transient error to clear. After 40 consecutive failed recovery
 scans of an open file, the device automatically saves the old log and starts
 over. If one integration stays in backoff but Current is recording normally,
-you can start that recovery yourself. **This resets the active totals.**
+you can start that recovery yourself, in Board or as below. **This resets the active totals.**
 Only the last 24 hours of available Current data are replayed, using the
 current script. Older totals remain in the backup, not in the new log.
 
@@ -79,7 +106,9 @@ message log rather than repeating the reset.
 Creating an Integrator
 -----------------------
 
-Hover over Setup and click Integrations in the dropdown buttons.
+In the Board theme, open **Setup -> Integrators** and choose **Add an
+integrator**. In the built-in UI, hover over Setup and click Integrations in the
+dropdown buttons.
 
 This will list any integrations that you have already configured, 
 and allow you to click Add to create a new one.  

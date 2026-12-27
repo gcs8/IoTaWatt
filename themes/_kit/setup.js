@@ -1,4 +1,4 @@
-// Device, inputs, virtual outputs and uploads of one meter, for any theme:
+// Device, inputs, virtual outputs, integrators and uploads of one meter, for any theme:
 //   const stop = setup(element, ctx)
 // ctx is {device, reader, admin, navigate, changed}. The pages live at #/setup/device,
 // #/setup/inputs/3, #/setup/outputs/0 and #/setup/uploaders/influxdb/2. Edits collect in one draft, which
@@ -21,8 +21,10 @@ import {uploadsView} from './setup-uploads.js';
 import {settle, tidy, uploadProblems, uploadChanges, uploadWarnings} from './setup-uploads-model.js';
 import {watch} from './uploads.js';
 import {accessView, accessViewer, openTab} from './setup-access.js';
+import {integratorsView, integratorStates, integratorRows} from './setup-integrators.js';
+import {integratorProblems, integratorChanges, integratorWarnings} from './setup-integrators-model.js';
 
-const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView], uploaders: ['Uploads', uploadsView], passwords: ['Passwords', accessView]};
+const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView], integrators: ['Integrators', integratorsView], uploaders: ['Uploads', uploadsView], passwords: ['Passwords', accessView]};
 export {forget};
 
 export function setup(root, ctx) {
@@ -45,7 +47,7 @@ export function setup(root, ctx) {
   const spoken = el('p', {class: 'su-spoken', role: 'status'}), sheet = el('div', {class: 'su-sheet'});
   const dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-review'}, spoken, sheet);
   root.replaceChildren(el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Setup'), tabs,
-    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Integrators, burden values and voltage calibration'})), notice, stage, bar, dialog));
+    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Burden values and voltage calibration'})), notice, stage, bar, dialog));
 
   const where = () => {
     const [, , page, item, sub] = location.hash.split('/');
@@ -77,8 +79,8 @@ export function setup(root, ctx) {
   s.touch = () => {
     if (planned !== s.doc.base) sends.plan(planned = s.doc.base);
     settle(s.doc);
-    s.changes = [...changes(s.doc), ...uploadChanges(s.doc)];
-    s.problems = [...problems(s.doc, s.can, s.burdens), ...uploadProblems(s.doc)];
+    s.changes = [...changes(s.doc), ...integratorChanges(s.doc), ...uploadChanges(s.doc)];
+    s.problems = [...problems(s.doc, s.can, s.burdens), ...integratorProblems(s.doc), ...uploadProblems(s.doc)];
     view?.sync();
     drawTabs();
     const n = s.changes.length, bad = s.problems.length;
@@ -104,13 +106,14 @@ export function setup(root, ctx) {
     const all = s.changes, names = entities(s.doc), groups = Map.groupBy ? Map.groupBy(all, c => c.title) : all.reduce((m, c) => m.set(c.title, [...m.get(c.title) ?? [], c]), new Map());
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
-    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc);
+    const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc), summing = integratorWarnings(s.doc);
     const go = button('Save to the meter', send, {class: 'su-primary'});
     spoken.textContent = '';
     sheet.replaceChildren(el('h2', {id: 'su-review'}, 'Review changes'),
       el('div', {class: 'su-scroll', tabIndex: 0}, ...[...groups].map(([title, list]) => el('section', {}, el('h3', {}, title), el('dl', {}, ...list.flatMap(c => [el('dt', {}, c.what),
         el('dd', {}, c.from !== undefined && el('del', {}, c.from), c.from !== undefined && ' → ', c.to !== undefined && el('ins', {}, c.to))])))),
       odd.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these first'), el('ul', {}, ...odd.map(x => el('li', {}, el('b', {}, x.name), ': ', explain(svc, x, vtOf(tree, x), labelsOf(tree.device)))))) : null,
+      summing.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Integrators: what this means'), el('ul', {}, ...summing.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text)))) : null,
       sending.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Uploads: what this means'), el('ul', {}, ...sending.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text, w.fix && ' ', w.fix && button(w.fix.label, () => { w.fix.run(); s.touch(); shown = undefined; route(); if (s.changes.length) review(); else dialog.close(); }))))) : null,
       names.length ? el('section', {class: 'su-ha', 'data-level': names.every(e => e.what === 'label') ? 'info' : 'warn'}, el('h3', {}, 'Home Assistant'),
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
@@ -235,12 +238,13 @@ export function setup(root, ctx) {
   let viewed;
   function viewer(page) {
     const {meta = {}} = frame ?? {}, svc = meta.svc;
-    const sign = JSON.stringify([page, meta, s.outputs?.map(o => o.value), s.inputs?.map(i => i.value), page === 'uploaders' && s.sends()]);
+    const sign = JSON.stringify([page, meta, s.outputs?.map(o => o.value), s.inputs?.map(i => i.value), page === 'uploaders' && s.sends(), page === 'integrators' && integratorStates(s)]);
     if (viewed === sign) return;
     viewed = sign;
     const rows = page === 'device' ? [['Name', meta.name ?? ctx.device.name ?? '—'], ['Service', serviceNames[svc] ?? 'Not set'], ['Phase labels', (meta.ph_labels?.length ? meta.ph_labels : services[svc] ?? []).join(', ') || '—']]
       .map(([a, b]) => el('li', {}, el('b', {}, a), el('span'), el('output', {}, b)))
       : page === 'uploaders' ? (s.sends() ?? []).map(u => el('li', {}, el('b', {}, u.name), el('span', {}, u.lag === null ? '' : `last sent: ${duration(u.lag)} ago`), el('output', {'data-level': u.level}, u.state)))
+      : page === 'integrators' ? integratorRows(integratorStates(s))
       : page === 'inputs' ? (s.inputs ?? []).map(i => el('li', {}, el('span', {class: 'su-ch'}, String(i.ch)), el('b', {}, i.name), i.phaseName ? phase(i.phase, i.phaseName) : el('span'), el('output', {}, i.vt ? fmt(i.value, 'V', 1) : watts(i.value))))
         : (s.outputs ?? []).map(o => el('li', {}, el('b', {}, o.name), el('span'), el('output', {}, show(o.value, o.unit))));
     if (page === 'passwords') return swap(stage, accessViewer(loginButton()));
