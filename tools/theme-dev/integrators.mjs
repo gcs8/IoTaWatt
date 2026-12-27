@@ -3,6 +3,7 @@
 // the meter.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {replay} from './replay.mjs';
 
 export async function integrators(browser, preview, folder) {
   const home = '/themes/board/', list = '#/setup/integrators';
@@ -121,7 +122,7 @@ export async function integrators(browser, preview, folder) {
 
     // One that only waits recovers by itself. A restart would delete its log.
     const answer = async (change, times) => page.route(url => url.pathname === '/status' && url.searchParams.has('integrations'), async route => {
-      const reply = await route.fetch(), body = await reply.json();
+      const reply = await replay(route), body = await reply.json();
       if (reply.status() === 200) Object.assign(body.integrations.find(i => i.name === 'Barn') ?? {}, change);
       await route.fulfill({response: reply, json: body});
     }, times && {times});
@@ -172,7 +173,7 @@ export async function integrators(browser, preview, folder) {
   await preview(folder, 'mains-72', null, origin => open(origin, async ({page}) => {
     await page.clock.install();
     await page.route(url => url.pathname === '/status' && url.searchParams.has('integrations'), async route => {
-      const reply = await route.fetch(), body = await reply.json().catch(() => undefined);
+      const reply = await replay(route), body = await reply.json().catch(() => undefined);
       if (body?.integrations) body.integrations = body.integrations.filter(i => i.name !== 'Pool');
       await route.fulfill(body ? {response: reply, json: body} : {response: reply});
     });
