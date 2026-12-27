@@ -14,7 +14,8 @@ python3 tools/theme-dev/check.py
 ```
 
 Use Python 3.12. The preview listens only on loopback and uses local files
-unless you explicitly pass `--device`. The Python-only static check accepts
+unless you explicitly pass `--device`. `/?ui=classic` opens the built-in UI from
+`SD/` on the same simulated meter. The Python-only static check accepts
 licence URLs in leading JS comments. For mid-file comments and the full gate
 tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
@@ -71,6 +72,7 @@ CHROMIUM_PATH=/path/to/chrome-headless-shell node tools/theme-dev/smoke.mjs
   and verify the archive digests as in CI.
   Run `make -C tools/theme-dev contract`. See [fixture notes](_fixtures/SCHEMA.md)
   for handling API changes. This job does not depend on the firmware workflow.
+- **Tools:** `node tools/theme-dev/smoke.mjs tools` runs only Board's Tools pages.
 - **C9:** `recovery.mjs` opens the joined Recovery page over a missing card,
   a corrupt theme, broken `sdwebui` files and safe mode, then drives login,
   config, theme packages, files and the client module. Run it alone with

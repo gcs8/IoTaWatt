@@ -1,5 +1,6 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
 import {fingerprint, readings, wiring} from '../../_kit/power.js';
+import {watch, reads} from '../../_kit/uploads.js';
 
 const MINUTE = 60000;
 
@@ -10,6 +11,9 @@ export function createFeed(cadence) {
     device: null, frame: null, model: null, logs: null, signal: null, last: 0, error: null,
     // The last answer to /status?stats, when it came, and failures since.
     stats: null, statsAt: 0, missed: 0,
+    // What the meter sends elsewhere, and what others may fetch. Only an admin
+    // can compare it with the settings.
+    uploads: () => sends.list(feed.clock(), feed.stats?.tier ?? feed.device?.info.tier), reads: [],
     // History for the current configuration. The dashboard opens it.
     log: null,
     // Seconds since 1970 by the meter's clock, which stamps its logs.
@@ -29,7 +33,7 @@ export function createFeed(cadence) {
       setInterval(() => { if (feed.stale() !== old) tell(false); }, 1000);
     }
   };
-  const watchers = new Set();
+  const watchers = new Set(), sends = watch(get);
   const first = () => feed.logs?.find(log => log.id === 'History')?.firstkey;
   let read, config, identity, attempts = 0, due = Infinity, skew = 0, old = false;
   let statsDue = 0, statsDelay = 0, uptime, pace = 0, began;
@@ -78,8 +82,10 @@ export function createFeed(cadence) {
     identity = names;
     if (reset) {
       config = undefined;
+      sends.plan();
+      feed.reads = [];
       attempts = 0;
-      due = feed.device.admin && data.meta.in.length ? 0 : Infinity;
+      due = feed.device.admin ? 0 : Infinity;
     }
     // The wiring is optional. Try it with a live poll, at most three times.
     if (received >= due) {
@@ -89,6 +95,8 @@ export function createFeed(cadence) {
         const tree = await get('/config.txt');
         if (tree) {
           config = wiring(tree);
+          sends.plan(tree);
+          feed.reads = reads(tree);
           reset = true;
         }
       } catch (error) {
@@ -114,6 +122,7 @@ export function createFeed(cadence) {
       statsDue = 0;
     }
     if (Date.now() >= statsDue) await statistics(data.t);
+    if (/^(#\/?|#\/status)?$/.test(location.hash ?? '')) await sends.read(data.t ?? feed.clock());
     return {data, reset, received};
   }
 
@@ -144,7 +153,8 @@ export function createFeed(cadence) {
   function failed(error, delay, stopped) {
     feed.error = {kind: error.kind, until: Date.now() + delay, stopped};
     if (['auth', 'forbidden'].includes(error.kind)) {
-      Object.assign(feed, {frame: null, model: null});
+      Object.assign(feed, {frame: null, model: null, reads: []});
+      sends.forget();
       config = undefined;
       forget();
     }

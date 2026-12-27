@@ -98,7 +98,14 @@ class GateTests(unittest.TestCase):
             (folder / 'notice.css').write_text('/* https://example.org/licence */')
             (folder / 'notice.htm').write_text('<!-- <img src=https:example.org> -->')
             self.invoke('check.py', folder)
-            for ext, sample in [('js', 'const msg = `multi\n// ${fetch("http://example.org")}\n`;'),
+            shown = ('const a = {url: "http://emoncms.org", apikey}, b = {placeholder: "http://192.168.1.20:8086"}, c = `${location.origin}/metrics`;')
+            for name in ('setup-uploads.js', 'setup-uploads-model.js', 'setup-kgyvjb2m.js'):
+                (folder / name).write_text(shown)
+                self.invoke('check.py', folder)
+                (folder / name).unlink()
+            for ext, sample in [('js', shown), ('js', 'const m = `${location.origin}/metrics`; fetch(m);'), ('js', 'const msg = `multi\n// ${fetch("http://example.org")}\n`;'),
+                                ('js', 'fetch("http://emoncms.org")'), ('js', 'fetch("/metrics")'), ('js', 'fetch(`${location.origin}/metrics`)'), ('js', 'fetch(({url: "http://emoncms.org"}).url)'), ('js', 'fetch(`${location.origin}/metrics/x`)'),
+                                ('js', 'const x = {url: "http://emoncms.org.example"}'),
                                 ('js', 'import "https:example.org"'),
                                 ('js', 'new Image().src="https:example.org"'),
                                 ('htm', '/* <img src="https://example.org"> */'),

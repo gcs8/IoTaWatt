@@ -4,6 +4,7 @@ import {names} from './setup-phases.js';
 import {vts, set, put, flat, setTariff, currencies} from './setup-model.js';
 import {tariff} from './energy.js';
 import {zones, zoneOf, browserZone, useZone, useOffset, useRule, ruleOf} from './setup-zones.js';
+import {timeFields, networkFields, pageFields} from './setup-extras.js';
 import {el, field, text, number, select, group, note, swap} from './setup-ui.js';
 
 export const serviceNames = {single: 'Single phase', split: 'Split phase', three: 'Three phase, wye', three_delta: 'Three phase, delta'};
@@ -103,14 +104,14 @@ export function deviceView(s) {
   }
 
   function build() {
-    const clocks = clock(), phases = service(), costs = cost();
+    const clocks = [...clock(), ...timeFields(s, edit, error)], phases = service(), costs = cost();
     const name = field('Name', text(device.name, value => edit(() => { device.name = value.trim(); }), {maxLength: 8, disabled: s.locked}), {
       help: () => s.locked ? 'The name is part of the login. Remove the passwords to change it.'
-        : device.name !== base.device?.name ? 'The address of the meter in your network uses this name. Restart it after saving. If Home Assistant connects by name, change it there too.' : '4 to 8 letters and digits.', error: error(/device name/)});
+        : device.name !== base.device?.name ? `After saving, the meter's address is ${device.name}.local, and you can restart it from there. If Home Assistant connects by name, change it there too.` : '4 to 8 letters and digits.', error: error(/device name/)});
     parts = [name, ...clocks, ...costs, ...phases].filter(x => x.sync);
     swap(body, el('div', {class: 'su-panel'}, group('Meter', name), group('Clock', ...clocks), group('Electricity cost', ...costs)),
       el('div', {class: 'su-panel'}, group('Electrical service', ...(s.can.phases ? [] : [
-        note('This firmware does not use the service type, phases or roles itself. They are stored with the settings, and themes use them for admins.', 'warn')]), ...phases)));
+        note('This firmware does not use the service type, phases or roles itself. They are stored with the settings, and themes use them for admins.', 'warn')]), ...phases), group('Wi-Fi', ...networkFields(s, edit)), group('Built-in UI', ...pageFields(s, edit))));
     parts.forEach(p => p.sync());
   }
   build();

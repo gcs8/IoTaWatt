@@ -24,7 +24,13 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
-    "setup.passwords"
+    "setup.integrators",
+    "setup.uploaders",
+    "setup.passwords",
+    "tools.messages",
+    "tools.wifi",
+    "tools.backup",
+    "tools.restart"
   ],
   "entry": "index.htm",
   "routes": [
@@ -36,8 +42,15 @@
     "#/setup/device",
     "#/setup/inputs/2",
     "#/setup/outputs/0",
+    "#/setup/integrators",
+    "#/setup/uploaders",
+    "#/setup/uploaders/influxdb",
     "#/setup/passwords",
-    "#/tools"
+    "#/tools",
+    "#/tools/messages",
+    "#/tools/wifi",
+    "#/tools/backup",
+    "#/tools/restart"
   ],
   "screenshots": [],
   "min_browsers": "es2020"
