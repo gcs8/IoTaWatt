@@ -130,6 +130,11 @@ strings:
 * ``$name``. Name of the current measurement entry.
 * ``$units``. Configured unit of the current measurement entry.
 
+Each entry needs its own combination of measurement, tags and field-key.
+InfluxDB keeps one value per combination and time, so two entries with the same
+one overwrite each other without a message. For example, ``Main`` in Watts and
+``Main`` in Volts need ``$units`` in one of the three.
+
 Examples for device ``IotaHome`` and input ``solar`` at ``2944.6``:
 
 .. list-table:: Variable expansion examples

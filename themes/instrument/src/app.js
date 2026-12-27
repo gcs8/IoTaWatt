@@ -2,7 +2,7 @@ import {get} from '../../_kit/api.js';
 import {fmt, duration} from '../../_kit/format.js';
 import {$, el, sync, text, time} from './dom.js';
 import {createFeed} from './feed.js';
-import {conditions, vitals} from './health.js';
+import {conditions, vitals} from '../../_kit/health.js';
 import {builtin} from './builtin.js';
 import * as dashboard from './dashboard.js';
 import * as status from './status.js';

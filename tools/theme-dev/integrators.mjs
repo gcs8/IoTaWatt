@@ -19,10 +19,15 @@ export async function integrators(browser, preview, folder) {
       if (url.origin !== origin) failures.push('external request');
       if (url.pathname === '/command') commands.push(url.search);
     });
+    // The preview refuses overlapping requests. After a save the page has some of its own.
+    const pending = new Set();
+    page.on('request', request => pending.add(request));
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, request => pending.delete(request));
+    const quiet = async () => { for (let calm = 0; calm < 5; await new Promise(done => setTimeout(done, 20))) calm = pending.size ? 0 : calm + 1; };
     page.on('response', reply => { if (reply.status() === 429 && !mine) failures.push('overlapping request'); });
     const t = {page, asked, commands, button: name => page.getByRole('button', {name, exact: true}), field: name => page.getByLabel(name, {exact: true}),
       row: name => page.locator('.su-uploads li').filter({hasText: name}), go: hash => page.goto(origin + home + hash),
-      stored: async () => { mine = true; const config = await page.evaluate(async () => { for (;;) { const reply = await fetch('/config.txt'); if (reply.status !== 429) return reply.json(); await new Promise(done => setTimeout(done, 50)); } }); await page.waitForTimeout(200); mine = false; return config; },
+      stored: async () => { await quiet(); mine = true; const config = await page.evaluate(async () => { for (;;) { const reply = await fetch('/config.txt'); if (reply.status !== 429) return reply.json(); await new Promise(done => setTimeout(done, 50)); } }); await page.waitForTimeout(200); mine = false; return config; },
       review: async () => { await t.button('Review and save').click(); return page.locator('dialog').innerText(); },
       save: async () => { await t.button('Save to the meter').click(); await page.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor(); await t.button('Done').click(); }};
     try { await visit(t); assert.deepEqual(failures, []); } finally { await context.close(); }

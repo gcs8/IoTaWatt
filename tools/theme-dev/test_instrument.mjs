@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, {mock} from 'node:test';
 import {order} from '../../themes/instrument/src/table.js';
-import {blamed, conditions} from '../../themes/instrument/src/health.js';
+import {blamed, conditions} from '../../themes/_kit/health.js';
 import {createFeed} from '../../themes/instrument/src/feed.js';
 import {follow} from '../../themes/instrument/src/logs.js';
 import {follow as board} from '../../themes/board/src/logs.js';
