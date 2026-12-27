@@ -61,8 +61,8 @@ static void test_edit_boot_cleanup(){
                    "/.edit-0123abcd/child", "/.edit-nothex00", "/other.old"}) SPIFFS.files[path] = "old";
   TEST_ASSERT_TRUE(spiffsBegin());
   TEST_ASSERT_FALSE(SPIFFS.exists("/.edit-0123abcd"));
-  TEST_ASSERT_FALSE(SPIFFS.exists("/.edit-00000000.old"));
-  TEST_ASSERT_EQUAL(4,SPIFFS.files.size());
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000.old")); // whose file it was isn't known: never the only copy
+  TEST_ASSERT_EQUAL(5,SPIFFS.files.size());
   spiffsWrite("/.edit-00000001", String("active"));
   TEST_ASSERT_TRUE(spiffsFileExists("/.edit-00000001")); // no sweep on subsequent calls
   mountState = 0;
@@ -84,7 +84,70 @@ static void test_edit_publish(){
   TEST_ASSERT_TRUE(spiffsPublishEdit("/stage","/dest"));
   TEST_ASSERT_EQUAL_STRING("new",spiffsRead("/dest").c_str());
   TEST_ASSERT_EQUAL_STRING("keep",spiffsRead("/dest.prev").c_str());
-  TEST_ASSERT_FALSE(spiffsFileExists("/stage.old"));
+  TEST_ASSERT_FALSE(spiffsFileExists("/~/dest"));
+}
+
+// A power cut between the two renames lost both the old and the new file: the boot sweep removed them. So
+// did a full flash, where neither the second rename nor the way back has room.
+static void test_edit_interrupted(){
+  const char *path = "/config/device/burden.txt", *stage = "/.edit-0123abcd";
+  for(int cut = 0; cut < 3; ++cut){
+    setUp();
+    spiffsWrite(path, String("old"));
+    spiffsWrite(stage, String("new"));
+    SPIFFS.cutAfterRename = cut;
+    try { spiffsPublishEdit(stage, path); } catch(int){}
+    SPIFFS.cutAfterRename = -1;
+    mountState = 0;                                              // the next boot
+    TEST_ASSERT_EQUAL_STRING(cut < 2 ? "old" : "new", spiffsRead(path).c_str());
+    TEST_ASSERT_EQUAL(1, SPIFFS.files.size());
+  }
+  spiffsWrite("/~/config/device/burden.txt", String("old"));     // parked, then no room for the new one
+  SPIFFS.remove(path);
+  spiffsWrite(stage, String("new"));
+  mountState = 0;
+  SPIFFS.full = true;
+  TEST_ASSERT_EQUAL_STRING("old", spiffsRead(path).c_str());
+  spiffsWrite("/~/config/device/burden.txt", String("old"));     // the power fails again while it's put back
+  SPIFFS.remove(path);
+  SPIFFS.full = false;
+  mountState = 0;
+  SPIFFS.cutAfterRename = 0;
+  try { spiffsBegin(); } catch(int){}
+  SPIFFS.cutAfterRename = -1;
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000"));            // still there: the mark for the case below
+  mountState = 0;
+  TEST_ASSERT_EQUAL_STRING("old", spiffsRead(path).c_str());
+  // Cut inside a rename, both names have the same data: removing either one would lose it.
+  spiffsWrite("/~/config/device/burden.txt", String("old"));
+  spiffsWrite(stage, String("new"));
+  mountState = 0;
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL(3, SPIFFS.files.size());
+}
+
+// One parked copy that wasn't removed, or a user's file named like a stage, stopped the clean-up at the
+// first name: another file wasn't put back, and a deleted one returned at the next boot.
+static void test_edit_settles_every_file(){
+  SPIFFS.files = {{"/.edit-notes.txt","mine"}, {"/.edit-0123abcd.old","orphan"},
+                  {"/a.txt","new"}, {"/~/a.txt","old"}, {"/~/b.txt","only"}, {"/~/c.txt","only"}};
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/c.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("new", spiffsRead("/a.txt").c_str());
+  TEST_ASSERT_EQUAL(5, SPIFFS.files.size());
+  // A stage next to a parked copy: kept, but the others still go back, and a deleted file stays deleted.
+  SPIFFS.files = {{"/.edit-00000000",""}, {"/d/a.txt","new"}, {"/~/d/a.txt","old"}, {"/~/b.txt","only"}};
+  mountState = 0;
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000") && SPIFFS.exists("/~/d/a.txt"));
+  auto files = SPIFFS.files;
+  for(const char* gone : {"/d/a.txt", "/d"}){
+    SPIFFS.files = files;
+    TEST_ASSERT_TRUE(spiffsRemove(gone));
+    mountState = 0;
+    TEST_ASSERT_FALSE(spiffsFileExists("/d/a.txt"));
+    TEST_ASSERT_EQUAL(1, SPIFFS.files.size());
+  }
 }
 
 static void test_remove_missing_file(void){
@@ -203,6 +266,8 @@ int main(int, char**){
   RUN_TEST(test_remove_is_name_exact);
   RUN_TEST(test_edit_boot_cleanup);
   RUN_TEST(test_edit_publish);
+  RUN_TEST(test_edit_interrupted);
+  RUN_TEST(test_edit_settles_every_file);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
   RUN_TEST(test_directory_listing);
