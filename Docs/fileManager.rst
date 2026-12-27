@@ -32,8 +32,8 @@ to preview it. Right-click an entry for actions:
 
 Deletes ask for confirmation. The delete guard refuses to unlink paths that
 share a starting FAT sector with an active log or sibling directory entry.
-A folder with more than 100 files and folders in it is not deleted. Delete
-parts of it first, or use a card reader.
+A folder with more than 100 files and folders in it, or more than six levels,
+is not deleted. Delete parts of it first, or use a card reader.
 
 Uploading and creating files
 ----------------------------

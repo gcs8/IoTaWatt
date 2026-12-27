@@ -1828,20 +1828,23 @@ static bool deleteRecursive(String path, unsigned remaining){
 }
 
 // Every removal looks through its whole folder again (sdUnique) while nothing is sampled or logged. 100 files
-// take about 10 seconds, 500 almost the 5 minutes of the datalog watchdog. Stops counting above the limit.
-static constexpr unsigned maxDelete = 100;
-static unsigned countEntries(const String& path, unsigned remaining){
-  unsigned n = 0;
-  SdMedia::Stream dir = SdMedia::open(path.c_str());
-  if(!dir.isDirectory()) return 0;
-  while(n <= maxDelete){
-    SdMedia::Stream entry = dir.openNextFile();
-    if(!entry) break;
-    ++n;
-    if(entry.isDirectory() && remaining > 1) n += countEntries(path + "/" + entry.name(), remaining - 1);
+// take about 10 seconds, 500 almost the 5 minutes of the datalog watchdog. False too if a folder can't be
+// read to its end or is deeper than deleteRecursive() goes. One handle per level, nothing on the heap.
+static bool countEntries(SdMedia::Fat& dir, unsigned remaining, unsigned& left){
+  SdMedia::Fat entry;
+  while(entry.openNext(&dir)){
+    if(!left--) return false;
+    if(entry.isDir() && (remaining < 2 || !countEntries(entry, remaining - 1, left))) return false;
+    if(!entry.close()) return false;
     yield();
   }
-  return n;
+  return !dir.getError();
+}
+
+static bool smallEnough(const String& path){
+  SdMedia::Fat top;
+  unsigned left = 100;
+  return top.open(path.c_str(), O_RDONLY) && (!top.isDir() || countEntries(top, 6, left)) && top.close();
 }
 
 static void removePath(const String& path);
@@ -1882,8 +1885,8 @@ static void removePath(const String& path){
     returnFail(F("Restricted File"), 423);
     return;
   }
-  if(countEntries(path, 6) > maxDelete)
-    return returnFail(F("Nothing deleted: more than 100 files and folders in it. Delete parts of it first, or use a card reader."), 409);
+  if(!smallEnough(path))
+    return returnFail(F("Nothing deleted: over 100 files and folders in it, over 6 levels, or unreadable. Delete parts of it first, or use a card reader."), 409);
   if(!deleteRecursive(path, 6)) return returnFail(F("Unsafe SD delete"), 409);
   returnOK();
 }
@@ -1895,7 +1898,7 @@ void handleCreate(){
   if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
-    if(editStageName(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 423);
+    if(editReserved(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 423);
     if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();
@@ -3214,6 +3217,7 @@ static bool sdHasRoom(uint64_t bytes){
         // hold up sampling and logging.
 static void uploadRefuse(int code, PGM_P why){
   uploadAuthorized = false;
+  uploadRequest = String();
   String reason(FPSTR(why));
   log("Updater: upload not stored: %s.", reason.c_str());
   server.send(code, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
@@ -3239,7 +3243,7 @@ void handleUpdateUpload(){
     uploadFile = SdMedia::open(F("download/upload.tmp"), FILE_WRITE);
     if(!uploadFile || uploadFile.size()){
       if(uploadFile) uploadFile.close();
-      return uploadRefuse(413, PSTR("cannot create staging file"));
+      return uploadRefuse(500, PSTR("cannot create staging file"));
     }
     uploadStartMs = millis();
           // The request is received inside one server.handleClient() call, so the sampling and logging

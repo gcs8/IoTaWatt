@@ -756,8 +756,9 @@ static void test_delete_depth(){
     String path;
     for(int i=0; i<levels; ++i){ path += "/d"; TEST_ASSERT_TRUE(SD.mkdir(path)); }
     String leaf = path + "/file";
-    auto file = SD.open(leaf, FILE_WRITE); file.write("data"); file.close();
+    for(auto& name : {leaf, String("/d/a")}){ auto file = SD.open(name, FILE_WRITE); file.write("data"); file.close(); }
     request({{"path","/d"}}); handleDelete();
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d/a"));             // refused before anything is gone
     TEST_ASSERT_EQUAL_INT(levels == 6 ? 200 : 409, server.responses.at(0).code);
     TEST_ASSERT_EQUAL(levels == 7, SD.exists(leaf));
     TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d"));
@@ -774,6 +775,10 @@ static void test_delete_count(){
   TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
   TEST_ASSERT_TRUE(server.responses.at(0).body.find("100") != std::string::npos);
   TEST_ASSERT_TRUE(SD.exists("/d/sub/0") && SD.exists("/d/sub/99"));
+  File::failNext = 50;                                           // not read to its end: that isn't few
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0"));
   SD.remove("/d/sub/99");
   request({{"path","/d"}}); handleDelete();
   TEST_ASSERT_EQUAL(200, server.responses.at(0).code);

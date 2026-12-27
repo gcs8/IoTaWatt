@@ -35,4 +35,4 @@ IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
 IotaWatt/webServer.cpp: bool deleteRecursive(String, unsigned int)
 #
 # Before it, and with the same depth limit: countEntries, one handle per level.
-IotaWatt/webServer.cpp: unsigned int countEntries(const String&, unsigned int)
+IotaWatt/webServer.cpp: bool countEntries(SdMedia::Fat&, unsigned int, unsigned int&)

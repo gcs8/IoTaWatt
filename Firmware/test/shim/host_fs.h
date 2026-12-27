@@ -223,7 +223,8 @@ class File {
     cluster = onCard() ? _h->first : fileSector();
     return true;
   }
-  File openNextFile() { return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
+  static inline int failNext = -1;                 // the read after this many more entries fails, once
+  File openNextFile() { if (failNext >= 0 && !failNext--) return File(); return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
   void rewindDirectory() { _next = 0; _entries = hostListDir(_name); }
   // Arduino Stream search helpers (no timeouts on a file)
   void setTimeout(unsigned long) {}

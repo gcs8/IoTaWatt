@@ -24,7 +24,8 @@ class FatFile : public File {
     return ok;
   }
   bool openNext(FatFile* parent, int flags = O_RDONLY) {
-    if(hostReadFail){
+    if(hostReadFail || !failNext){
+      if(!failNext) failNext = -1;
       if(parent->onCard()) parent->handle()->error |= HostHandle::ReadError;
       else parent->lookupError = true;
       return false;
