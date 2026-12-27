@@ -346,6 +346,9 @@ static void test_dns_override(){
   Boot::begin(Boot::PowerOn,"test");
   Lab::setRtcInjected(false);
   TEST_ASSERT_TRUE(Xfer::boot());
+  TEST_ASSERT_EQUAL(0,Current_log.begin(LIVE_CURRENT));
+  IotaLogRecord firstRecord; firstRecord.UNIXtime = hostUTC;
+  TEST_ASSERT_EQUAL(0,Current_log.write(&firstRecord));
   const ip_addr_t first{192,0,2,11}, second{192,0,2,22}, target{192,0,2,53}, empty{};
   servers[0] = first; servers[1] = second;
   auto arm = [](const char* minutes=nullptr){ return command("dnsset","ip","192.0.2.53",true,minutes); };
@@ -380,6 +383,7 @@ static void test_dns_override(){
   for(int i=0;i<5 && hostHttpLog.empty();++i) sb->service(sb);
   TEST_ASSERT_EQUAL(1,hostHttpLog.size());
   TEST_ASSERT_TRUE(hostHttpLog.back().url.find(".invalid:8086/query") != std::string::npos);
+  Current_log.end();
   TEST_ASSERT_EQUAL(1,hostHttpHeld);
   servers[1] = first; // DHCP replaced the secondary during a pending lookup
   hostMillis += 1799999;
