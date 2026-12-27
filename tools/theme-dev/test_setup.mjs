@@ -894,48 +894,34 @@ test('an edit cannot promote assumed burdens without checking every input', asyn
 test('a refused save never puts assumed burdens in flash', async () => {
   for (const flash of [null, undefined, [0, 20]]) {
     const {m, s} = await bench(plain, path => isConfig(path) ? refuse(400)() : undefined);
+    await firmware(m, news);
     Object.assign(s, model.burdensOf(flash), {flash, damaged: flash === undefined, checkedBurdens: true});
     s.fitted = [...s.burdens];
     if (flash === null) m.files.delete(BURDEN);
     else m.files.set(BURDEN, flash ? JSON.stringify(flash) : '[0,2');
     board.setBurden(s, 1, 21);
     const result = await save(s.doc, board.plan(s));
-    assert.deepEqual([result.state, result.burden], ['unchanged', flash ? undefined : 'left']);
-    assert.deepEqual(JSON.parse(m.files.get(BURDEN)), flash ?? s.burdens);
+    assert.equal(result.state, 'unchanged');
+    assert.deepEqual(m.files.has(BURDEN) ? JSON.parse(m.files.get(BURDEN)) : undefined, flash ?? undefined, 'no list before, none now');
     assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, flash ? 2 : 1);
   }
 });
 
-test('a list left in flash by a failed save is replaced, also by the old values', async () => {
-  let sent = 0, dead = true;
-  const {m, s} = await bench(plain, (path, method) => dead && (isConfig(path) || path === BURDEN && method === 'POST' && sent++) ? new Response('Busy', {status: 503}) : undefined);
-  board.setBurden(s, 1, 24);
-  const failed = await quick(() => save(s.doc, board.plan(s)));
-  assert.deepEqual([failed.state, failed.burden, JSON.parse(m.files.get(BURDEN))[1]], ['unchanged', 'left', 24]);
-  s.owed = model.owes(s, failed);
-  dead = false;
-  board.setBurden(s, 1, 20);
-  s.doc.tree.inputs[1].name = 'Other';
-  assert.equal(board.burdenChanges(s).length, 1);
-  assert.equal((await save(s.doc, board.plan(s))).state, 'saved');
-  assert.deepEqual([JSON.parse(m.loaded)[1], JSON.parse(m.config).device.burden[1]], [20, 20]);
-  Object.assign(s, model.storedBurdens(s));
-  assert.equal(board.plan(s), undefined);
-});
-
-test('discarding after a failed save keeps a change that puts the old list back', async () => {
-  const {s} = await bench(), was = [...s.fitted], left = was.with ? was.with(1, 24) : [was[0], 24, ...was.slice(2)];
-  assert.equal(board.before(s), undefined);
-  s.owed = true;
-  assert.deepEqual(board.before(s), was);
-  // What a load finds then.
-  Object.assign(s, {touch() {}, owed: false, flash: left, fitted: [...left], burdens: [...left]});
-  board.putBack(s, was);
-  assert.deepEqual([board.plan(s).now, s.doc.tree.device.burden, board.burdenChanges(s).length], [was, was, 1]);
-  // Nothing to do if another page has put them back already.
-  Object.assign(s, {owed: false, flash: [...was]});
-  board.putBack(s, was);
-  assert.ok(!s.owed);
+test('old burden values that could not go back are tried again before anything else', async () => {
+  for (const flash of [[0, ...Array(14).fill(20)], null]) {
+    let dead = true;
+    const {m, s} = await bench(plain, (path, method, meter) => isConfig(path) ? refuse(400)() : dead && meter.log.includes('POST /config+1.txt') && method !== 'GET' ? 'drop' : undefined);
+    await firmware(m, news);
+    Object.assign(s, {flash, known: flash ? 15 : 0, checkedBurdens: !flash});
+    if (!flash) m.files.delete(BURDEN);
+    board.setBurden(s, 1, 24);
+    const first = await quick(() => save(s.doc, board.plan(s))), second = await quick(first.again);
+    for (const result of [first, second]) assert.deepEqual([result.state, result.step], ['unknown', 'rollback']);
+    assert.equal(JSON.parse(m.files.get(BURDEN))[1], 24);
+    dead = false;
+    assert.equal((await second.again()).state, 'unchanged');
+    assert.deepEqual(m.files.has(BURDEN) ? JSON.parse(m.files.get(BURDEN)) : null, flash);
+  }
 });
 
 test('negative zero is not a burden change', async () => {
@@ -1097,13 +1083,13 @@ test('if the configuration does not follow, the old burden values go back', asyn
     [p => isConfig(p) ? 'drop' : undefined, 'unchanged', 'save', undefined, true],
     [p => isConfig(p) ? 'lost' : undefined, 'saved', 'save', undefined, false],
     // It can't be put back either: say so.
-    [(p, method, m) => isConfig(p) ? refuse(400)() : isBurden(p) && method === 'POST' && m.log.includes('POST /config+1.txt') ? 'drop' : undefined, 'unchanged', 'save', 'left', false],
+    [(p, method, m) => isConfig(p) ? refuse(400)() : isBurden(p) && method === 'POST' && m.log.includes('POST /config+1.txt') ? 'drop' : undefined, 'unknown', 'rollback', undefined, false],
     // Someone else's configuration loaded the new values. The old ones go back,
     // but the meter runs on the new ones until it restarts.
     [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'loaded', true],
     [(p, method, m) => { if (isBurden(p) && method === 'GET' && m.config === plain) m.config = '{}'; }, 'conflict', undefined, 'loaded', true],
     // The same, but the old ones can't be stored.
-    [(p, method, m) => { if (isBurden(p) && m.config === '{}' && method === 'POST') return 'drop'; if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'new', false],
+    [(p, method, m) => { if (isBurden(p) && m.config === '{}' && method === 'POST') return 'drop'; if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'unknown', 'rollback', undefined, false],
     // The other page stored burden values of its own. Those stay.
     [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; m.files.set(BURDEN, '[0,33]'); return 'drop'; } }, 'different', 'save', undefined, false],
     // The other page saved the same values first. They belong to its configuration.
@@ -1115,7 +1101,7 @@ test('if the configuration does not follow, the old burden values go back', asyn
     const result = await quick(() => save(s.doc, board.plan(s)));
     assert.deepEqual([result.state, result.step, result.burden], [state, step, flag], `case ${i}`);
     assert.equal(m.files.get(BURDEN) === was, old, `case ${i}: ${m.files.get(BURDEN)}`);
-    if (!['different', 'conflict'].includes(state)) assert.equal(m.config === plain, state !== 'saved', `case ${i}`);
+    if (!['different', 'conflict', 'unknown'].includes(state)) assert.equal(m.config === plain, state !== 'saved', `case ${i}`);
   }
   // Nothing is touched if someone else saved first.
   const {m, s} = await bench();

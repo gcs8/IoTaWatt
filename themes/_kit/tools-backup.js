@@ -32,6 +32,7 @@ export function backupView(s) {
     if (settling) return finish(settling);
     if (!chosen) { news.say('Choose a backup file first.', 'warn'); return file.focus(); }
     if (busy()) return news.say('Setup is saving. Wait until it has finished.', 'warn');
+    if (recall()?.settling) return news.say('The last save in Setup is not settled. Open Setup and check it first.', 'warn');
     let next, stored, now, about;
     try {
       if (chosen.size > 65536) throw Object.assign(new Error('This isn’t an IoTaWatt configuration file'), {kind: 'input'});

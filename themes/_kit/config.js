@@ -1,7 +1,7 @@
 // The only way Setup writes to a meter. Loading, the conflict check, the copy
 // on the card, the upload and the read-back are the flash client's.
 import {ready} from './config-quiet.js';
-import {loadConfig, saveConfig, get, upload, failure, sleep} from '../../recovery/steadfast-api.v1.js';
+import {loadConfig, saveConfig, get, upload, remove, failure, sleep} from '../../recovery/steadfast-api.v1.js';
 import {exclusive} from './api.js';
 import {equal, parse} from './config-json.js';
 
@@ -93,12 +93,21 @@ async function putBurden(values) {
   throw lost;
 }
 
+// Without a usable list before (was) there must be none again.
+async function restoreBurden(was) {
+  if (was) return putBurden(was);
+  await remove(BURDEN, {unsafe: true}).catch(() => {}); // the read below decides
+  try { await get(BURDEN); }
+  catch (error) { if (error.status === 404) return; throw error; }
+  throw failure('http', 'The meter still has the new burden values');
+}
+
 // board is {was, now} if the burden values change too. They are written first.
 // If the configuration doesn't follow, undo only our own write. Otherwise the next
-// restart would change what the meter measures. burden in the result says what
-// is left to do: 'left' the new ones are stored but not loaded, 'loaded' the old
-// ones are stored but a configuration from elsewhere may have loaded the new
-// ones, until the next restart, and 'new' both stored and perhaps loaded.
+// restart would change what the meter measures. If even that fails, the state
+// is unknown until again() has done it. burden: 'loaded' in the result means that
+// the old ones are stored, but a configuration from elsewhere may have loaded the
+// new ones, until the next restart.
 //
 // Never throws. state is one of
 //   saved       stored and read back byte for byte. doc is the new document
@@ -138,10 +147,13 @@ export async function save(doc, board) {
       if (!equal(await get(BURDEN), board.now)) return result;
       // The other page saved the same values. They are its own now.
       if (foreign && equal((await loadConfig()).json?.device?.burden, board.now)) return result;
-      if (!board.was) return {...result, burden: foreign ? 'new' : 'left'};
-      await putBurden(board.was);
+      await restoreBurden(board.was);
       return foreign ? {...result, burden: 'loaded'} : result;
-    } catch { return {...result, burden: foreign ? 'new' : 'left'}; }
+    } catch (error) {
+      // Nothing else may be saved or restored before the old list is back: the
+      // meter would load the new one with it.
+      return done('unknown', {step: 'rollback', kind: error.kind, backup: result.backup, again: () => exclusive(() => settled(result))});
+    }
   };
   if (size(text) > LIMIT) return done('unchanged', {step: 'check', reason: 'The configuration would exceed 16 KiB'});
   const later = async (error, tries) => {

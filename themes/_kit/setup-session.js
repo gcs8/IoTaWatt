@@ -1,7 +1,7 @@
 // What outlives a visit to Setup. A save goes on when the reader opens another
 // page, so its outcome is kept here and not in the page that started it.
 // Everything is in memory only: the document holds uploader credentials.
-import {owes, storedBurdens} from './setup-model.js';
+import {storedBurdens} from './setup-model.js';
 
 let kept, news, screen;
 export let running; // a restore has no kept document, but a new view can still await it
@@ -27,7 +27,7 @@ export function launch(work, changed) {
       globalThis.removeEventListener?.('beforeunload', hold);
       if (result.state !== 'unchanged' && !result.same) changed?.();
       if (!kept) return result;
-      kept = {...kept, settling: result.state === 'unknown' ? result : undefined, owed: owes(kept, result)};
+      kept = {...kept, settling: result.state === 'unknown' ? result : undefined};
       if (result.state === 'saved') {
         const name = kept.doc.named ?? kept.doc.base.device?.name;
         result = {...result, before: kept.doc.base, renamed: name !== result.doc.base.device?.name && (name || true)};

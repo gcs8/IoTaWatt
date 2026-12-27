@@ -10,11 +10,11 @@ import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
-import {burdensOf, owes, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {burdensOf, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
-import {plan, burdenChanges, burdenProblems, burdenWarnings, before, putBack} from './setup-burden.js';
+import {plan, burdenChanges, burdenProblems, burdenWarnings} from './setup-burden.js';
 import {calibrationWarnings, replaced} from './setup-calibrate.js';
 import {effects, effectTable} from './setup-effect.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
@@ -97,7 +97,7 @@ export function setup(root, ctx) {
     swap(bar, el('p', {}, el('b', {}, s.settling ? 'The last save is not confirmed' : `${n} change${n === 1 ? '' : 's'} not saved`),
       bad ? el('a', {class: 'su-fix', href: '#/setup/' + [s.problems[0].page, s.problems[0].at, s.problems[0].sub].filter(x => x !== undefined).join('/')}, s.problems[0].text)
         : bytes > LIMIT * 0.9 && el('span', {}, `Uses ${fmt(bytes / 1024, 'KiB', 1)} of 16 KiB`)),
-    button('Discard', async () => { if (!confirm('Discard all changes that are not saved?')) return; const was = before(s); await reload(); putBack(s, was); }, {disabled: busy() || Boolean(s.settling)}),
+    button('Discard', () => { if (confirm('Discard all changes that are not saved?')) reload(); }, {disabled: busy() || Boolean(s.settling)}),
     button(s.settling ? 'Check the last save' : 'Review and save', review, {class: 'su-primary', disabled: busy() || (bad > 0 && !s.settling)}));
   };
 
@@ -160,7 +160,6 @@ export function setup(root, ctx) {
     const {state, reason, step, kind, backup} = result;
     const copy = backup ? `The previous configuration is on the card as ${backup}.` : '';
     s.settling = state === 'unknown' ? result : undefined;
-    s.owed = owes(s, result);
     const say = (title, lines, ...actions) => {
       spoken.textContent = [title, ...lines.filter(Boolean)].join('. ').replaceAll('..', '.');
       sheet.replaceChildren(el('h2', {id: 'su-review'}, title), ...lines.filter(Boolean).map(line => el('p', {}, line)), el('div', {class: 'su-actions'}, ...actions));
@@ -169,9 +168,7 @@ export function setup(root, ctx) {
       dialog.querySelector('button')?.focus();
     };
     const close = () => dialog.close(), fresh = button('Load what the meter has now', () => { close(); reload(); }), keep = button('Keep my changes open', close);
-    // The values in the meter's flash, if the configuration did not follow.
-    const resistors = {left: 'The new burden values are stored, but not in use yet. The meter takes them at its next start or save, and the inputs would then read wrong. Save again or put them back.', new: 'Your new burden values are stored and may be in use. Check them.',
-      loaded: 'The other save may have made the meter use your new burden values. The old ones are stored again, but the meter takes them only after a restart. Until then the inputs can read wrong. Restart it in Recovery.'}[result.burden];
+    const resistors = result.burden === 'loaded' && 'The other save may have made the meter use your new burden values. The old ones are stored again, but the meter takes them only after a restart. Until then the inputs can read wrong. Restart it in Recovery.';
     const recover = result.burden === 'loaded' && link('Open Recovery', '/recovery');
     if (state === 'saved') {
       const live = ctx.device.info.api >= 1; // takes a new name without a restart
@@ -196,13 +193,13 @@ export function setup(root, ctx) {
     } else if (state === 'different') {
       say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', resistors, copy], fresh, keep, recover);
     } else if (state === 'unknown') {
-      const locked = ['auth', 'forbidden'].includes(kind);
-      say(locked ? 'Log in to check the last save' : 'The meter does not answer', [step === 'burden' ? 'The configuration was stored, but the burden values could not be checked.' : result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
+      const locked = ['auth', 'forbidden'].includes(kind), undo = step === 'rollback';
+      say(locked ? 'Log in to check the last save' : undo ? 'The old burden values are not back yet' : 'The meter does not answer', [undo ? 'The save did not go through, but the meter still has its new burden values. It would use them after the next start, and the inputs could read wrong. Do not restart it before the old ones are back.' : step === 'burden' ? 'The configuration was stored, but the burden values could not be checked.' : result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
         locked && 'The meter wants the admin login before it says more. Check again and enter it when the browser asks.', copy],
-        result.again ? button('Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
+        result.again ? button(undo ? 'Put the old values back' : 'Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
     } else {
       const first = {check: 'It was not sent.', backup: 'The copy on the SD card failed, so nothing was changed. Check the card in Recovery.', read: 'The meter could not be read, so nothing was sent.', burden: 'The burden values could not be stored, so nothing was changed.', save: 'The meter kept its old configuration.'}[step];
-      say('Not saved', [resistors ?? first, reason && `Reason: ${reason}`, kind === 'auth' && 'Log in as admin and save again.', 'Your changes are still here.'], button('Try again', send, {class: 'su-primary'}), keep);
+      say('Not saved', [first, reason && `Reason: ${reason}`, kind === 'auth' && 'Log in as admin and save again.', 'Your changes are still here.'], button('Try again', send, {class: 'su-primary'}), keep);
     }
     keepDraft();
     s.touch();
@@ -211,7 +208,7 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, owed: s.owed, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
   // Missing is an answer. Busy or cut off is none: do not guess.
   const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
@@ -230,7 +227,7 @@ export function setup(root, ctx) {
   async function board(doc) {
     s.tables = catalogue(await optional('/tables.txt'));
     s.flash = await flashBurdens();
-    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, owed: false, calibrate: undefined});
+    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, calibrate: undefined});
     s.fitted = [...s.burdens]; // what the meter has. burdens is the draft
     if (s.damaged) notice.replaceChildren(note('The burden values in the meter are damaged. Check them under Inputs, Burden resistors.', 'warn'));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;
