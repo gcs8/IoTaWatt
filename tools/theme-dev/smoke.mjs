@@ -3,6 +3,7 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createServer} from 'node:http';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -438,6 +439,283 @@ async function boardOthers(browser, folder) {
   console.log('C6 board: a save reaches another tab, faults are named, only old firmware is called old');
 }
 
+// Uploads: seen, changed, and read the same way by the built-in UI.
+async function boardUploads(browser, folder) {
+  const home = '/themes/board/', page$ = '#/setup/uploaders', button = (page, name) => page.getByRole('button', {name, exact: true}), field = (page, name) => page.getByLabel(name, {exact: true});
+  // Two changes of the address in a row can reach the page as one. Then it never leaves.
+  const open = async (page, kind, name) => {
+    await page.goto(new URL(home + page$ + '/' + kind, page.url()).href);
+    await page.locator('.su-editor h3').first().getByText(name, {exact: true}).waitFor();
+  };
+  const stored = async page => { for (;;) { const reply = await page.request.get(new URL('/config.txt', page.url()).href); if (reply.status() !== 429) return reply.json(); await delay(50); } };
+  const save = async page => {
+    await button(page, 'Review and save').click();
+    const text = await page.locator('dialog').innerText();
+    await button(page, 'Save to the meter').click();
+    await page.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor();
+    await button(page, 'Done').click();
+    return text;
+  };
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.goto(origin + home);
+      const row = name => page.locator('#uploads li').filter({hasText: name});
+      await row('InfluxDB 1').getByText('Stopped by the meter').waitFor();
+      await row('InfluxDB 2').getByText('Refused').waitFor();
+      // Text of the remote server stays text.
+      await row('Emoncms').getByText('<b>Invalid API key</b>').waitFor();
+      await row('PVOutput').getByText('The server has a fault.').waitFor();
+      for (const flag of ['InfluxDB 1: stopped by the meter', 'InfluxDB 2: refused', 'Emoncms: not sending']) assert.ok((await page.innerText('#alerts')).includes(flag), flag);
+      await row('InfluxDB 1').getByRole('link').click();
+      await button(page, 'Start it again').click();
+      assert.match(await save(page), /Start it again/);
+      assert.equal((await stored(page)).influxdb.revision, 8);
+      await page.goto(origin + home);
+      await row('InfluxDB 1').getByText('Sending', {exact: true}).waitFor({timeout: 25000});
+    });
+  }, null, 'uploaders-bad');
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      // Secrets are not in the page, whatever is opened, and looking changes nothing.
+      const before = await (await page.request.get(origin + '/config.txt')).text();
+      for (const kind of ['influxdb', 'influxdb/0', 'influxdb2', 'emoncms', 'emoncms/1', 'pvoutput', 'prometheus', 'syslog', 'proxy']) {
+        await page.goto(origin + home + page$ + '/' + kind);
+        await page.locator('.su-editor').waitFor();
+        assert.equal(await page.locator('input[type=password]').count(), 0, kind);
+        const values = await page.locator('.su input:not([type=checkbox])').evaluateAll(all => all.map(x => [x.labels?.[0]?.textContent, x.value]));
+        assert.deepEqual(values.filter(([name, value]) => value === '<redacted>' && !['User name', 'Organization ID'].includes(name)), [], kind);
+        assert.ok(!(await page.content()).includes('redacted'), kind);
+        assert.ok(await page.getByRole('region', {name: 'Changes'}).isHidden(), kind);
+      }
+      assert.equal(await (await page.request.get(origin + '/config.txt')).text(), before);
+      await page.goto(origin + home + page$ + '/influxdb');
+      await button(page, 'Clear: Password').click();
+      await page.locator('.su-error', {hasText: 'Enter the password too'}).waitFor();
+      await button(page, 'Keep the old one').click();
+      await page.getByText('Set, unchanged').waitFor();
+      await page.getByRole('region', {name: 'Changes'}).waitFor({state: 'hidden'});
+      const typed = randomUUID();
+      await button(page, 'Replace: Password').click();
+      await page.locator('input[type=password]').fill(typed);
+      // Gone from the page once another part was open, but not from the draft.
+      await open(page, 'emoncms', 'Emoncms');
+      await open(page, 'influxdb', 'InfluxDB 1');
+      await page.getByText('New value entered').waitFor();
+      const review = await save(page);
+      assert.match(review, /Password\s+replaced/);
+      assert.ok(!review.includes(typed));
+      assert.ok(!page.url().includes(typed) && !(await page.content()).includes(typed));
+      assert.ok(!(await page.evaluate(() => JSON.stringify([{...localStorage}, {...sessionStorage}]))).includes(typed));
+      const was = JSON.parse(before), next = await stored(page);
+      const {pwd, revision} = next.influxdb;
+      assert.deepEqual([pwd, revision], [typed, 8]);
+      for (const name of ['pwd', 'revision']) next.influxdb[name] = was.influxdb[name];
+      assert.deepEqual(next, was, 'something else changed');
+      // PVOutput has Reload on. Any change would send the history again.
+      await page.goto(origin + home + page$ + '/pvoutput');
+      await field(page, 'System ID').fill('54321');
+      await button(page, 'Review and save').click();
+      await page.locator('dialog', {hasText: 'Reload is still on'}).waitFor();
+      await button(page, 'Turn Reload off').click();
+      await page.locator('dialog', {hasNotText: 'Reload is still on'}).getByText('Reload history').waitFor();
+      await button(page, 'Save to the meter').click();
+      await page.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor();
+      await button(page, 'Done').click();
+      assert.equal('reload' in (await stored(page)).pvoutput, false);
+      // A login in an address: half-typed text does not cost it, removing it is final.
+      await page.goto(origin + home + page$ + '/emoncms');
+      const server = field(page, 'Server address'), name = ['me', 'made-up'].join(':');
+      await server.fill('http://' + name + '@emon.lan');
+      await open(page, 'influxdb', 'InfluxDB 1');
+      await open(page, 'emoncms', 'Emoncms');
+      assert.equal(await server.inputValue(), 'http://emon.lan');
+      const about = page.locator('.su-login');
+      await about.getByText('It is kept.').waitFor();
+      await server.press('End');
+      await server.press('Backspace');
+      await about.getByText('another server').waitFor();
+      await server.press('n');
+      await about.getByText('It is kept.').waitFor();
+      await button(page, 'Remove the login').click();
+      await about.waitFor({state: 'hidden'});
+      await server.fill('');
+      await server.fill('http://emon.lan');
+      assert.ok(await about.isHidden());
+      await button(page, 'Undo changes here').click();
+      // A new tag is ready to be typed.
+      await page.goto(origin + home + page$ + '/influxdb');
+      await button(page, 'Add a tag').click();
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Tag 2, key');
+      await button(page, 'Undo changes here').click();
+      // Prometheus and syslog.
+      await page.goto(origin + home + page$ + '/prometheus');
+      assert.equal(await field(page, 'Address').inputValue(), origin + '/metrics');
+      await page.getByRole('radio', {name: /^Open for anyone/}).check();
+      await page.goto(origin + home + page$ + '/syslog');
+      await page.getByRole('checkbox').check();
+      await field(page, 'Address').fill('192.0.2.40');
+      assert.match(await save(page), /Anyone who reaches the meter/);
+      const after = await stored(page);
+      assert.deepEqual([after.metrics, after.syslog], ['open', {host: '192.0.2.40', port: 514}]);
+    });
+  }, null, 'uploaders');
+
+  // What Prometheus needs follows the Passwords page at once.
+  const phrase = randomUUID();
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.goto(origin + '/recovery/login?to=' + home);
+      await open(page, 'prometheus', 'Prometheus');
+      await page.locator('.su-editor').getByText('No login needed at the moment').waitFor();
+      page.on('dialog', dialog => dialog.accept());
+      await page.getByRole('link', {name: 'Open Passwords'}).click();
+      await page.getByLabel('Current admin password').fill(phrase);
+      await page.locator('.su-access input[type=radio][value=login]').check();
+      await button(page, 'Save who may read').click();
+      await page.getByText('Now reading works like this').waitFor();
+      await open(page, 'prometheus', 'Prometheus');
+      await page.locator('.su-editor').getByText('Prometheus needs the metrics token').waitFor();
+    }, {username: 'admin', ['pass' + 'word']: phrase});
+  }, 'admin:' + phrase, 'uploaders');
+
+  // ---- The same four uploaders, made here and in the built-in UI ----
+
+  const hex = n => createHash('sha512').update('made up').digest('hex').slice(0, n), sample = createHash('sha512').update('x').digest('hex').slice(0, 86) + '==';
+  const parts = config => Object.fromEntries(['influxdb', 'influxdb2', 'emoncms', 'pvoutput'].map(kind => [kind, config[kind]]));
+  let ours;
+  await preview(folder, 'single', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      page.on('dialog', dialog => dialog.accept());
+      const add = async (kind, name) => { await page.goto(origin + home + page$ + '/' + kind); await button(page, 'Add ' + name).click(); };
+      const value = async (kind, name, input) => {
+        await button(page, 'Add a value').click();
+        const box = field(page, 'Name');
+        if (kind === 'pvoutput') await box.selectOption(name); else await box.fill(name);
+        await page.getByRole('button', {name: new RegExp('^@' + input + '\\b')}).click();
+        await page.getByRole('link', {name: 'Done'}).click();
+      };
+      await add('influxdb', 'InfluxDB 1');
+      assert.ok(await button(page, 'Review and save').isDisabled());
+      await field(page, 'Server address').fill('http://192.0.2.20:8086');
+      await field(page, 'User name').fill('meter');
+      await field(page, 'Password').fill('pass1');
+      await field(page, 'Start date').fill('2026-07-15');
+      await button(page, 'Add a tag').click();
+      await page.getByLabel('Tag 1, key').fill('device');
+      await page.getByLabel('Tag 1, value').fill('$device');
+      await value('influxdb', 'Main', 1);
+      await add('influxdb2', 'InfluxDB 2');
+      await field(page, 'Server address').fill('http://192.0.2.21:8086');
+      await field(page, 'Organization ID').fill(hex(16));
+      await field(page, 'Token').fill(sample);
+      await value('influxdb2', 'Main', 1);
+      await add('emoncms', 'Emoncms');
+      await field(page, 'API key').fill(hex(32));
+      await add('pvoutput', 'PVOutput');
+      await field(page, 'API key').fill(hex(40));
+      await field(page, 'System ID').fill('12345');
+      await field(page, 'Start date').fill('2026-07-15');
+      await value('pvoutput', 'consumption', 1);
+      await save(page);
+      ours = await stored(page);
+    });
+  });
+  const sd = resolve(themes, '../SD'), kinds = {'.js': 'application/javascript', '.css': 'text/css', '.htm': 'text/html'};
+  let inner;
+  const front = createServer(async (request, response) => { // the built-in UI from SD/, everything else from the preview
+    const path = new URL(request.url, 'http://x').pathname, file = join(sd, path === '/' ? 'index.htm' : path);
+    if (request.method === 'GET' && !path.includes('..') && !path.endsWith('.txt') && existsSync(file)) { response.setHeader('Content-Type', kinds[/\.\w+$/.exec(file)?.[0]] ?? 'text/plain'); return response.end(readFileSync(file)); }
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    const headers = Object.fromEntries(['content-type', 'x-configsha256', 'x-iotawatt-request'].filter(name => request.headers[name]).map(name => [name, request.headers[name]]));
+    let reply;
+    do { if (reply) await delay(30); reply = await fetch(inner + request.url, {method: request.method, headers, body: body.length ? Buffer.concat(body) : undefined}); } while (reply.status === 429);
+    response.statusCode = reply.status;
+    for (const name of ['content-type', 'x-configsha256']) if (reply.headers.get(name)) response.setHeader(name, reply.headers.get(name));
+    response.end(Buffer.from(await reply.arrayBuffer()));
+  });
+  front.listen(0, '127.0.0.1');
+  await once(front, 'listening');
+  const outer = `http://127.0.0.1:${front.address().port}`;
+  try {
+    await preview(folder, 'single', null, async origin => {
+      inner = origin;
+      const context = await browser.newContext({serviceWorkers: 'block'}), page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      try {
+        const load = async () => { await page.goto(outer + '/?ui=classic'); await page.waitForFunction(() => typeof config === 'object' && config?.device?.name === 'single' && config.inputs?.[1]); await delay(500); };
+        const edit = async kind => { await page.evaluate(() => buildWebServer()); await page.selectOption('#serverType', kind); };
+        const done = async () => {
+          const reply = page.waitForResponse(r => r.url().endsWith('/edit') && r.request().method() === 'POST');
+          await page.click('#serverSave');
+          assert.equal((await reply).status(), 200);
+          await delay(500); // it draws its start page again
+        };
+        const value = async (name, select) => {
+          await page.locator('#serverOutputs button', {hasText: 'add'}).click();
+          if (select) await page.selectOption('#calcName', name); else { await page.fill('#calcName', name); await page.locator('#calcName').blur(); }
+          await page.evaluate(() => keyInput([...document.querySelectorAll('.calcInputDropdown-content p')].find(p => p.value === '@1')));
+          await page.click('#calcSave');
+        };
+        await load();
+        await edit('InfluxDB_v1');
+        await page.fill('#serverURL', 'http://192.0.2.20:8086');
+        await page.fill('#serverUser', 'meter');
+        await page.fill('#serverPwd', 'pass1');
+        await page.fill('#serverBegd', '2026-07-15');
+        await page.locator('#influxTagSet button').click();
+        await page.fill('#influxTagKey', 'device');
+        await page.fill('#influxTagValue', '$device');
+        await page.click('#influxTagSave');
+        await value('Main');
+        await done();
+        await edit('influxDB_v2');
+        await page.fill('#serverURL', 'http://192.0.2.21:8086');
+        await page.fill('#serverOrgID', hex(16));
+        await page.fill('#serverAuthToken', sample);
+        await value('Main');
+        await done();
+        await edit('Emoncms');
+        await page.fill('#serverKey', hex(32));
+        await page.locator('#serverKey').blur();
+        await done();
+        await edit('PVoutput');
+        await page.fill('#apiKey', hex(40));
+        await page.fill('#systemId', '12345');
+        await page.fill('#serverBegd', '2026-07-15');
+        await value('consumption', true);
+        await done();
+        const theirs = parts(await (await page.request.get(outer + '/config.txt')).json());
+        // What the firmware does not read: empty names, and a unit "" that means Watts.
+        const same = (a, extra) => { a = structuredClone(a); for (const name of extra) { assert.equal(a[name], ''); delete a[name]; } a.outputs.forEach(o => { o.units ||= 'Watts'; }); return a; };
+        assert.deepEqual(same(theirs.influxdb, []), ours.influxdb);
+        assert.deepEqual(same(theirs.influxdb2, ['token']), ours.influxdb2);
+        assert.deepEqual(same(theirs.emoncms, ['user', 'pwd']), ours.emoncms);
+        assert.deepEqual(same(theirs.pvoutput, []), ours.pvoutput);
+        // The built-in UI opens and saves ours without a loss.
+        const {headers} = await fetch(origin + '/config.txt').then(async r => (await r.text(), r)), form = new FormData();
+        form.append('file', new Blob([JSON.stringify(ours)]), '/config+1.txt');
+        assert.equal((await fetch(origin + '/edit', {method: 'POST', body: form, headers: {'X-IotaWatt-Request': '1', 'X-configSHA256': headers.get('X-configSHA256')}})).status, 200);
+        await load();
+        for (const kind of ['InfluxDB_v1', 'influxDB_v2', 'Emoncms', 'PVoutput']) { await edit(kind); await done(); }
+        const again = parts(await (await page.request.get(outer + '/config.txt')).json());
+        for (const [kind, section] of Object.entries(again)) assert.deepEqual(section, {...ours[kind], revision: 1}, kind);
+      } finally { await context.close(); }
+      // And here nothing is wrong with what it wrote.
+      await boardPage(browser, origin, async page => {
+        for (const kind of ['influxdb', 'influxdb2', 'emoncms', 'pvoutput']) {
+          await page.goto(origin + home + page$ + '/' + kind);
+          await page.locator('.su-editor h3').first().waitFor();
+          assert.equal(await page.locator('.su [aria-invalid=true]').count(), 0, kind);
+          assert.ok(await page.getByRole('region', {name: 'Changes'}).isHidden(), kind);
+        }
+        assert.equal(await field(page, 'Start date').inputValue(), '2026-07-15');
+      });
+    });
+  } finally { front.close(); front.closeAllConnections(); }
+  console.log('C7 board: uploads are seen, changed without showing a secret, and equal to those of the built-in UI');
+}
+
 function verifyMarkers(config, overlay) {
   if (overlay === null) return;
   if (typeof overlay !== 'object') {
@@ -742,6 +1020,7 @@ try {
       await boardWiring(browser, folder);
       await boardGraphs(browser, folder);
       await boardOthers(browser, folder);
+      await boardUploads(browser, folder);
       await access(browser, preview, folder);
       await toolsTrip(browser, preview, folder, boardPage);
     }

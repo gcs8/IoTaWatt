@@ -156,7 +156,7 @@ python3 scripts/sign_release.py --key /offline/release.key
 
 ## Remote message log (optional)
 
-Export `config.txt` from **Tools -> Backup and restore**. Add a top-level `syslog` object alongside `device` and `inputs`, then restore the edited file. Replace this example address with a trusted collector on your network:
+In the Board theme, turn it on under **Setup -> Uploads -> Syslog**. Or export `config.txt` from **Tools -> Backup and restore**. Add a top-level `syslog` object alongside `device` and `inputs`, then restore the edited file. Replace this example address with a trusted collector on your network:
 
 ```json
 "syslog": {"host": "192.0.2.4", "port": 514}

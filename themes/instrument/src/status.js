@@ -4,9 +4,9 @@ import {conditions, vitals} from './health.js';
 
 export function mount(root, {feed}) {
   const problems = el('ul', {className: 'problems'}), calm = el('p', {className: 'pad'}), unread = el('p', {className: 'pad quiet'});
-  const meter = el('dl'), logs = el('dl');
+  const meter = el('dl'), logs = el('dl'), uploads = el('dl'), none = el('p', {className: 'pad quiet'});
   root.replaceChildren(el('h1', null, 'Health'), el('div', {className: 'health'},
-    panel('Warnings', 'wide', problems, calm, unread), panel('Meter', '', meter), panel('Logs', '', logs)));
+    panel('Warnings', 'wide', problems, calm, unread), panel('Meter', '', meter), panel('Logs', '', logs), panel('Uploads', '', uploads, none)));
 
   function refresh() {
     const {frame, stats, device, logs: files} = feed;
@@ -30,6 +30,9 @@ export function mount(root, {feed}) {
       ['Statistics read', feed.statsAt ? time(feed.statsAt) : 'Not yet']]);
     pairs(logs, [['SD card', card || 'Not reported'], ['Last record', logAge === null ? 'Not reported' : duration(logAge) + ' ago'],
       ...(files || []).map(file => [file.id, `${fmt(file.size / 1e6, 'MB', 0)}, every ${duration(file.interval)}`])]);
+    const sends = feed.uploads();
+    pairs(uploads, [...sends ?? [], ...feed.reads].map(u => [u.name, u.state + (u.lag == null ? '' : `, last sent ${duration(u.lag)} ago`)]));
+    text(none, sends?.length || feed.reads.length ? '' : sends ? 'The meter uploads nothing.' : 'Not reported yet.');
   }
   refresh();
   return feed.watch(refresh);

@@ -43,6 +43,13 @@ GONE = ('<!doctype html><html lang=en><meta charset=utf-8><meta name=color-schem
 # What a meter short of memory answers to /status?stats, from the Home Assistant capture.
 LOW_MEMORY = next(row['body'] for row in map(json.loads, (ROOT / 'Firmware/test/ha/golden.jsonl').read_text().splitlines())
                   if row['url'] == '/status?stats=yes' and row['body'].startswith('{"stats":{"pressure_degraded"'))
+# Invented uploaders in good and bad states.
+UPLOADS = json.loads((ROOT / 'themes/_fixtures/uploaders.json').read_bytes())
+for section in (s for state in UPLOADS.values() for s in state['config'].values() if isinstance(s, dict)):
+    # Stored as pairs, because the private data check reads such names as credentials.
+    section.update(section.pop('more', []))
+    if 'tagset' in section:
+        section['tagset'] = [dict(zip(('key', 'value'), tag)) for tag in section['tagset']]
 # Fields current firmware adds to the upstream status captures.
 HEALTH = dict(sd_ok=True, sd_readonly=False, storage_state=1, log_failed=False, min_heap=14200, reset_reason=4)
 # What the built-in UI loads. Its pages come from SD/, as in a firmware build.
@@ -216,6 +223,11 @@ class Device:
                 raise ValueError('sentinels require a stored config')
             markers = json.loads((SCENARIOS.parent / 'config-sentinels.json').read_bytes())
             self.config = encode(overlay(json.loads(self.config), markers))
+        # Upload sections for the configuration and how the meter reports them.
+        self.uploads = {}
+        if args.fault in UPLOADS:
+            self.config = encode({**json.loads(self.config or '{}'), **UPLOADS[args.fault]['config']})
+            self.uploads = {row['id'].lower(): row for row in UPLOADS[args.fault]['status']}
         self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
@@ -294,6 +306,31 @@ class Device:
     def now(self):
         """The meter's clock runs on from the moment of the capture."""
         return int(self.history.captured + time.monotonic() - self.booted)
+
+    def uploaders(self):
+        """As the firmware: its order, PVOutput last, and refused sections are missing."""
+        config, rows = json.loads(self.config or '{}'), []
+        for name in ('Emoncms', 'influxDB', 'influxDB2', 'PVoutput'):
+            section, seed = config.get(name.lower()), self.uploads.get(name.lower())
+            if not isinstance(section, dict) or self.args.fault in UPLOADS and seed is None:
+                continue
+            seed = seed or {}
+            row = dict(id=name, status=seed.get('status', 'stopped' if section.get('stop') else 'running'))
+            # gain: seconds of backlog sent per second
+            # Stopped: the newest value sent stays the same.
+            behind = seed.get('age', 5) - (seed.get('gain', 0 if row['status'] == 'stopped' else 1) - 1) * (time.monotonic() - self.booted)
+            row['lastpost'] = seed.get('lastpost', self.now() - int(max(5, behind)))
+            if 'message' in seed:
+                row['message'] = seed['message']
+            rows.append(row)
+        return rows
+
+    def reconfigure(self, old):
+        """A section with a new revision starts over, any other keeps running as it was."""
+        new = json.loads(self.config)
+        for key in ('emoncms', 'influxdb', 'influxdb2', 'pvoutput'):
+            if isinstance(new.get(key), dict) and new[key].get('revision') != (old.get(key) or {}).get('revision'):
+                self.uploads[key] = {'lastpost': self.now() - 5} if new[key].get('stop') else {}
 
     def restart(self):
         self.restarted = True
@@ -520,7 +557,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409)
             if '/api/v1/live?meta=1' in dev.routes and dev.args.scenario != 'legacy-fw':
                 metadata(dev.routes['/api/v1/live?meta=1'][0]['body']['meta'], obj)
+            old = json.loads(dev.config or '{}')
             dev.config = payload
+            dev.reconfigure(old)
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
         elif path == '/edit' or removing:
@@ -702,6 +741,9 @@ class Handler(BaseHTTPRequestHandler):
                     if admin:
                         merged[flag] = dev.access.status()
                     continue  # mixed viewer polls omit admin settings
+                if flag == 'uploaders':
+                    merged[flag] = dev.uploaders()
+                    continue
                 if flag == 'update':
                     merged['update_mode'] = dev.update_mode if dev.locked else 'signed'
                     continue
@@ -831,7 +873,7 @@ def main():
     parser.add_argument('theme', type=Path)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir()), default='mains-72')
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory'])
+    parser.add_argument('--fault', choices=['busy', 'restricted', 'offline', 'corrupt-theme', 'broken-sdwebui', 'low-memory', *UPLOADS])
     parser.add_argument('--record', type=Path)
     parser.add_argument('--smoke', action='store_true', help='reject concurrent data requests')
     parser.add_argument('--sentinels', action='store_true', help='seed mock config for C7')

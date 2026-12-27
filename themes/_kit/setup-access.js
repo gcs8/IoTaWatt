@@ -242,7 +242,7 @@ export function accessView(s) {
     current = secret('Current admin password', {known: true, check: text => text ? unsendable(text) : 'Enter the current admin password first.', help: 'Needed for every change on this page.'});
     const read = choice(state.readMode, () => effect.sync()), effect = el('p', {class: 'su-says', role: 'status'});
     effect.sync = () => { effect.textContent = readers(state.readMode, read.picked(), state.user); effect.dataset.level = read.picked() === state.readMode ? 'ok' : 'warn'; };
-    const user = secret(`${state.user ? 'New user' : 'User'} password`, {help: state.user ? () => short(user.box, readersOf(state.readMode)) : undefined, check: text => wrong(text, {other: current.box.value})});
+    const user = secret(`${['User', 'New user'][Number(state.user)]} password`, {help: state.user ? () => short(user.box, readersOf(state.readMode)) : undefined, check: text => wrong(text, {other: current.box.value})});
     const admin = secret('New admin password', {help: () => short(admin.box, 'Programs that log in as admin need the new one too.')});
     const twice = secret('Repeat it', {check: text => text === admin.box.value ? undefined : 'The two are not the same.'});
     const kept = state.user && secret('User password', {check: text => wrong(text, {optional: true, other: admin.box.value}),
@@ -287,6 +287,7 @@ export function accessView(s) {
     try {
       info = await get('/api/v1/info').catch(error => { if (error.status !== 404) throw error; });
       state = (await get('/status?passwords')).passwords;
+      if (state) s.access = state; // Uploads says what Prometheus needs
     } catch { state = undefined; }
     if (info && !info.caps?.includes('themes') || state && !info || state?.admin && !state.readMode) {
       return problem('This firmware needs the built-in UI for its passwords.', link('Open the built-in UI', '/?ui=classic'));
