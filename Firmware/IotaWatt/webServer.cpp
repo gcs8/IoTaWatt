@@ -1184,6 +1184,38 @@ static __attribute__((noinline)) bool serveStaticSd(const String& path, String& 
   return true;
 }
 
+// Keep the config buffer off the CSV download path through handleQuery().
+static __attribute__((noinline)) void serveConfig(){
+  ConfigFile config;
+  bool repair = !validConfig && !getNewConfig;
+  if(!config.open(configSource())){
+    if(!repair || configSource() != Legacy || SdMedia::exists(F(IOTA_CONFIG_PATH))){
+      returnFail(F("Config unavailable"), 503);
+      return;
+    }
+    // A blank card has no file to hash. Export a zero-length document
+    // with its real digest so the same conditional upload can create it.
+    SHA256 empty;
+    empty.reset();
+    empty.finalize(config.hash, sizeof config.hash);
+  }
+  if(repair) memcpy(configSHA256, config.hash, sizeof config.hash);
+  else if(memcmp(config.hash, configSHA256, sizeof config.hash)){
+    returnFail(F("Config not current"), 409);
+    return;
+  }
+  server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
+  server.setContentLength(config.size());
+  server.send(200, server.arg(F("download")) == F("true") ? PSTR("application/octet-stream") : txtPlain_P, "");
+  uint8_t buf[512];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n)){ server.client().stop(); break; }
+    server.sendContent((const char*)buf,n);
+    left -= n;
+  }
+}
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
   if( ! path.startsWith("/")) path = '/' + path;
@@ -1235,34 +1267,7 @@ bool loadFromSdCard(String path){
 
   if(lowerPath == F(IOTA_CONFIG_PATH)){
     if(!authenticate(authAdmin)) return true;
-    ConfigFile config;
-    bool repair = !validConfig && !getNewConfig;
-    if(!config.open(configSource())){
-      if(!repair || configSource() != Legacy || SdMedia::exists(F(IOTA_CONFIG_PATH))){
-        returnFail(F("Config unavailable"), 503);
-        return true;
-      }
-      // A blank card has no file to hash. Export a zero-length document
-      // with its real digest so the same conditional upload can create it.
-      SHA256 empty;
-      empty.reset();
-      empty.finalize(config.hash, sizeof config.hash);
-    }
-    if(repair) memcpy(configSHA256, config.hash, sizeof config.hash);
-    else if(memcmp(config.hash, configSHA256, sizeof config.hash)){
-      returnFail(F("Config not current"), 409);
-      return true;
-    }
-    server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
-    server.setContentLength(config.size());
-    server.send(200, server.arg(F("download")) == F("true") ? PSTR("application/octet-stream") : txtPlain_P, "");
-    uint8_t buf[512];
-    for(size_t left=config.size(); left; ){
-      size_t n = MIN(left, sizeof buf);
-      if(!config.read(buf,n)){ server.client().stop(); break; }
-      server.sendContent((const char*)buf,n);
-      left -= n;
-    }
+    serveConfig();
     return true;
   }
 

@@ -26,10 +26,6 @@
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
 
-#ifdef IOTAWATT_WEB_BUILD_INTEGRATOR
-#include "integrator.cpp"  // exercise real integration log transitions through /command and /status
-#endif
-
 // ---- fake web server ----
 enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH, HTTP_DELETE, HTTP_OPTIONS };
 #define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
@@ -331,9 +327,13 @@ inline Uploader* get_uploader_instance(const char* id) {
 }
 class PVoutput_uploader {
  public:
+  void invalidateBase(){}
   void getStatusJson(JsonObject& s) { s["id"] = "PVoutput"; s["status"] = "stopped"; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
+#ifdef IOTAWATT_WEB_BUILD_INTEGRATOR
+#include "integrator.cpp"  // exercise real integration log transitions through /command and /status
+#endif
 #ifndef IOTAWATT_HOST_HISTORY
 inline unsigned hostReadMs = 0;
 inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open

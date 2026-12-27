@@ -19,7 +19,6 @@ static bool webuiFromSD;
 static ScriptSet* outputs;
 enum class MetricsAccess { Off };
 static MetricsAccess& metricsAccess(){ static MetricsAccess access; return access; }
-static struct { void end(){} } *PVoutput;
 static char** get_uploader_list(){ static char name[] = "Emoncms"; static char* names[] = {name,nullptr}; return names; }
 static void delete_uploader(const char*){ if(emoncms) emoncms->end(); }
 static void authPublishLegacy(){ TEST_ASSERT_EQUAL(SdMedia::Idle,SdMedia::stage); }
@@ -174,6 +173,7 @@ static void run(bool replacement, bool populated){
   at(5000);
   TEST_ASSERT_TRUE(Boot::progress.logPending);
   const auto original = a.bytes(), other = b.bytes();
+  strcpy(Theme::device, "board");
   if(replacement) r.fat.image = b.fd;
   r.fat.readOnly = false;
   if(replacement) TEST_ASSERT_FALSE(SdMedia::check(&r));
@@ -190,6 +190,7 @@ static void run(bool replacement, bool populated){
   const auto before = r.fat.trace.size();
   for(unsigned i=0; i<16 && !hasSD; ++i){ advance(10); loop(); }
   TEST_ASSERT_TRUE(hasSD);
+  TEST_ASSERT_EQUAL_STRING(replacement ? "" : "board", Theme::device);
   TEST_ASSERT_EQUAL(1,authLoads);
   TEST_ASSERT_EQUAL(25,SdMedia::mhz);
   for(size_t i=before; i<r.fat.trace.size(); ++i) TEST_ASSERT_NOT_EQUAL('W',r.fat.trace[i].kind);

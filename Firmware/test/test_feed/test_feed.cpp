@@ -194,6 +194,39 @@ static void test_feed_webstream_abort_and_yield_cadence(void){
   TEST_ASSERT_EQUAL_STRING("[[null],[5123.5],[5123.5],[5123.5]]", wireBody.c_str());
 }
 
+// #142: OE is a point total, OO in Wh is the interval. The last five minutes
+// include two minutes in and three out, despite a negative net.
+static void test_directional_energy(){
+  Current_log.end(); Current_log.begin("/grid.log");
+  IotaLogRecord r;
+  for(unsigned s = 0; s <= 17*3600+300; s += 5){
+    r.UNIXtime = T0 + s; r.logHours = s / 3600.0;
+    if(s) r.accum1[1] += (s <= 11*3600 || (s > 17*3600 && s <= 17*3600+120) ? 2000 : -1500) / 720.0;
+    Current_log.write(&r);
+  }
+  JsonDocument doc;
+  deserializeJson(doc, R"([{"name":"grid","script":"@1"}])");
+  delete integrations; integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator grid; grid.config(integrations->first()); integrations->first()->setParm(&grid);
+  auto sb = hostServices.back(); sb->service(sb); TEST_ASSERT_EQUAL(0, sb->service(sb));
+  delete sb; hostServices.pop_back();
+  deserializeJson(doc, R"([{"name":"in","script":"!+grid","units":"Wh"},{"name":"out","script":"!-grid","units":"Wh"},{"name":"net","script":"!grid"}])");
+  delete outputs; outputs = new ScriptSet(doc.as<JsonArray>());
+  auto file = SD.data(IOTA_INTEGRATIONS_DIR "grid.log");
+  const uint32_t t = T0 + 17*3600;
+  auto reads = file->reads;
+  auto rows = feed("OEin,OEout,OEnet,OOin,OOout", t, t+300, 300);
+  TEST_ASSERT_EQUAL_STRING("[[22.000,-9.000,13.000,0.0000,-125.0000],[22.067,-9.075,12.992,66.6667,-75.0000]]", rows.c_str());
+  TEST_ASSERT_EQUAL(3, file->reads - reads); // two rows plus the initial endpoint
+  file->badSectors.insert(1);
+  TEST_ASSERT_EQUAL_STRING("[[null]]", feed("OEin", T0+100, T0+100, 5).c_str());
+  file->badSectors.clear();
+  TEST_ASSERT_EQUAL_STRING("[[0.056]]", feed("OEin", T0+100, T0+100, 5).c_str());
+  uint32_t hole = 0; // the neighbour is at most a few seconds off, as in every other reader
+  file->writeAt(23*32, (uint8_t*)&hole, sizeof hole);
+  TEST_ASSERT_EQUAL_STRING("[[0.064]]", feed("OEin", T0+120, T0+120, 5).c_str());
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -225,5 +258,6 @@ int main(int, char**){
   RUN_TEST(test_feed_work_budget);
   RUN_TEST(test_rows_longer_than_a_chunk);
   RUN_TEST(test_feed_webstream_abort_and_yield_cadence);
+  RUN_TEST(test_directional_energy);
   return UNITY_END();
 }

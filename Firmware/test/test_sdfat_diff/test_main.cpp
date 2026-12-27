@@ -13,6 +13,7 @@
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "timewarp.h"
 #include "historyLog.cpp"
+static struct { void end(){} void invalidateBase(){} } *PVoutput;
 #include "integrator.cpp"
 #include "xurl.cpp"
 #include "uploaders/Uploader.cpp"
