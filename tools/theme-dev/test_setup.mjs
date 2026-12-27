@@ -1001,6 +1001,18 @@ test('the effect on every reading and output is what the meter would then report
   tree.inputs[0].cal = s.doc.base.inputs[0].cal;
   near(get('Main_Phase_1'), 0.5);
   assert.equal(get('Main_Phase_2'), undefined);
+  // Reverse on the voltage input: signed CTs change their sign, the rest does not.
+  board.setBurden(s, 1, 20);
+  for (const t of [tree, s.doc.base]) Object.assign(t.inputs[1], {signed: true}), delete t.inputs[2].signed;
+  assert.deepEqual(effects(s), []);
+  tree.inputs[0].reverse = !s.doc.base.inputs[0].reverse;
+  const flipped = name => { const row = effects(s).find(r => r.name === name); return row && [row.from, row.to].map(text => Number(text.replace('−', '-').replace(/[^\d.-]/g, ''))); };
+  const [from, to] = flipped('Main_Phase_1');
+  assert.ok(from > 0 && to === -from, `${from} to ${to}`);
+  for (const name of ['Input_0', 'Main_Phase_2', 'Phase_1_VA', 'Phase_1_Amps']) assert.equal(flipped(name), undefined, name);
+  assert.ok(flipped('Total_Power')[1] < flipped('Total_Power')[0]);
+  tree.inputs[0].cal = 10.64 * 2;
+  assert.ok(Math.abs(flipped('Main_Phase_1')[1] + 2 * from) <= 1);
 });
 
 test('earlier factors come from the copies on the card', async () => {

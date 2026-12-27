@@ -15,13 +15,16 @@ export function effects(s, tree = s.doc.tree) {
     const a = base.inputs?.[channel], b = tree.inputs?.[channel];
     return a?.type === 'VT' && b?.type === 'VT' ? calibration(b) / calibration(a) : NaN;
   };
+  // Reverse on a voltage input turns the sign of every CT that uses it. The
+  // meter shows a sign only for signed CTs, volts and VA have none.
+  const turned = channel => (base.inputs?.[channel]?.reverse === true) !== (tree.inputs?.[channel]?.reverse === true);
   const next = s.inputs.map(row => {
     const old = base.inputs?.[row.ch], now = tree.inputs?.[row.ch], lost = {...row, value: null, va: null};
     if (!old || !now || row.value === null) return lost;
     if (row.vt) return now.type === 'VT' ? {...row, value: row.value * factor(row.ch)} : lost;
-    const volts = factor(Number(old.vchan ?? 0)), at = value => preview(tree, old, now, s.burdens[row.ch], value, s.fitted[row.ch]).value;
+    const vt = Number(old.vchan ?? 0), volts = factor(vt), sign = old.signed && now.signed && turned(vt) ? -1 : 1, at = value => preview(tree, old, now, s.burdens[row.ch], value, s.fitted[row.ch]).value;
     const size = Math.abs(at(1)) * volts;
-    return Number.isFinite(size) ? {...row, value: at(row.value) * volts, va: row.va === null ? null : row.va * size} : lost;
+    return Number.isFinite(size) ? {...row, value: at(row.value) * volts * sign, va: row.va === null ? null : row.va * size} : lost;
   });
   const add = (name, unit, from, to, text) => { if (from !== null && to !== null && Number.isFinite(to) && text(from) !== text(to)) rows.push({name, from: text(from), to: text(to)}); };
   s.inputs.forEach((row, i) => add(tree.inputs?.[row.ch]?.name ?? row.name, '', row.value, next[i].value, value => fmt(value, row.vt ? 'V' : 'W', row.vt ? 1 : 0)));

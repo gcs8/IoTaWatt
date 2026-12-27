@@ -26,8 +26,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "ead5b4415eaea3ee75a29b779846e43fe19f537cef7c2aa37f4e735a956ea5fe",
-      "size": 5434
+      "sha256": "725c3335f3efa39ba6af86e35fb46f97bb6cca3de56f133fe022e43f72c449f4",
+      "size": 5433
     },
     {
       "gz": true,
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-qcwguqav.js",
-      "sha256": "4422c0209f09c85b3925555a21411a0f691c317b9ca0ca1155c51cebed5a5279",
-      "size": 57271
+      "path": "setup-pycjkmkc.js",
+      "sha256": "bfc0dc8ca6db4a9adda9030ca2e74a877748df2ba544e0acad0aea8959a66101",
+      "size": 57330
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 122094,
-    "raw": 315713
+    "gz": 122152,
+    "raw": 315815
   },
   "version": "0.2.0"
 }
