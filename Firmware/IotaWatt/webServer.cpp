@@ -3176,12 +3176,10 @@ void webUpdateBegin(){
   sdRemove(F("download/upload.tmp")); // interrupted upload only, never a user-selected SD image
 }
 
-static bool uploadUnsafe = false;
 static bool uploadAuthorized = false;             // this request's upload passed localUpdateCheck()
 static String uploadRequest;                      // that request's Authorization: identifies *** in the done handler
 static bool uploadReceived = false;               // and its file part was stored completely
 static uint32_t uploadSize = 0;
-static PGM_P uploadError = nullptr;         // why the file part wasn't stored (S16)
 static uint32_t uploadStartMs = 0;                // when the file part started arriving (B143)
 
 
@@ -3193,13 +3191,23 @@ static bool sdHasRoom(uint64_t bytes){
   return info.totalBytes - info.usedBytes >= bytes;
 }
 
+        // Answer and close at once, as for a refused login: receiving the rest of the image would only
+        // hold up sampling and logging.
+static void uploadRefuse(int code, PGM_P why){
+  uploadAuthorized = false;
+  String reason(FPSTR(why));
+  log("Updater: upload not stored: %s.", reason.c_str());
+  server.send(code, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
+  auto&& client = server.client();
+  webCloseRefused(client);
+}
+
 void handleUpdateUpload(){
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
     uploadFile.close(); // release even a stale previous upload before opening another
-    uploadReceived = uploadUnsafe = false;
+    uploadReceived = false;
     uploadSize = 0;
-    uploadError = nullptr;
     uploadRequest = server.header(F("Authorization"));
     uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
@@ -3207,20 +3215,12 @@ void handleUpdateUpload(){
       return;                                       // reports the upload aborted; no done handler)
     }
     SdMedia::mkdir(F("download"));
-    if(!sdRemove(F("download/upload.tmp"))){
-      uploadUnsafe = true;
-      uploadAuthorized = false;
-      return; // the done handler answers the authorized request once
-    }
-    if( ! sdHasRoom(OTA::MaxBytes)){
-      uploadError = PSTR("the SD card is too full");
-      return;
-    }
+    if(!sdRemove(F("download/upload.tmp"))) return uploadRefuse(409, PSTR("unsafe SD delete"));
+    if( ! sdHasRoom(OTA::MaxBytes)) return uploadRefuse(413, PSTR("the SD card is too full"));
     uploadFile = SdMedia::open(F("download/upload.tmp"), FILE_WRITE);
     if(!uploadFile || uploadFile.size()){
       if(uploadFile) uploadFile.close();
-      uploadError = PSTR("cannot create staging file");
-      return;
+      return uploadRefuse(413, PSTR("cannot create staging file"));
     }
     uploadStartMs = millis();
           // The request is received inside one server.handleClient() call, so the sampling and logging
@@ -3234,23 +3234,19 @@ void handleUpdateUpload(){
   else if(upload.status == UPLOAD_FILE_WRITE){
           // B147: the receive runs inside one server.handleClient() call with logging paused, so the
           // datalog watchdog is held off while the file arrives; without this a slow transfer restarted
-          // the device mid-receive (268 s once). Only an authorized upload: a login that was refused
-          // keeps the old behaviour, where the WDT ends a stalled unauthorized POST.
-    dataLogWDTFeed();
+          // the device mid-receive (268 s once). Only for bytes that were stored.
           // S16: no larger than a release can be (an upload could otherwise fill the SD card and stop
           // data logging), and every write checked (a full card).
-    if( ! uploadFile || uploadError) return;
     uploadSize += upload.currentSize;
-    if(uploadSize > OTA::MaxBytes) uploadError = PSTR("too large for a release");
-    else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = PSTR("SD card full");
-    if(uploadError){
-      uploadFile.close();
-      sdRemove(F("download/upload.tmp"));
-    }
+    const bool large = uploadSize > OTA::MaxBytes;
+    if(!large && uploadFile.write(upload.buf, upload.currentSize) == upload.currentSize) return dataLogWDTFeed();
+    uploadFile.close();
+    sdRemove(F("download/upload.tmp"));
+    uploadRefuse(413, large ? PSTR("too large for a release") : PSTR("SD card full"));
   }
   else if(upload.status == UPLOAD_FILE_END){
     if(uploadFile){
-      uploadReceived = uploadFile.close() && !uploadError;
+      uploadReceived = uploadFile.close();
       if(uploadReceived) log("Updater: upload received in %u seconds; the data has a gap for that time.",
                              (unsigned)((millis() - uploadStartMs + 500) / 1000));
     }
@@ -3259,7 +3255,6 @@ void handleUpdateUpload(){
     if(uploadFile) uploadFile.close();
     sdRemove(F("download/upload.tmp"));
     uploadAuthorized = false;
-    uploadError = nullptr;
   }
 }
 
@@ -3287,19 +3282,10 @@ void handleUpdateUploadDone(){
         // The file must be this request's own (S13): an earlier request's upload whose done handler the
         // library skipped has a different Authorization. Never carried over.
   bool thisRequest = uploadRequest.length() && server.header(F("Authorization")) == uploadRequest;
-  bool unsafe = thisRequest && uploadUnsafe;
   bool received = thisRequest && uploadAuthorized && uploadReceived;
-  uploadAuthorized = uploadReceived = uploadUnsafe = false;
+  uploadAuthorized = uploadReceived = false;
   uploadRequest = "";
   if(localUpdateAnswer(localUpdateCheck())) return;
-  if(unsafe) return returnFail(F("Unsafe SD delete"), 409);
-  if(thisRequest && uploadError){
-    String reason(FPSTR(uploadError));
-    log("Updater: upload not stored: %s.", reason.c_str());
-    server.send(413, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
-    uploadError = nullptr;
-    return;
-  }
   if( ! received){
     server.send(400, txtPlain_P, F("No release file received."));
     return;
