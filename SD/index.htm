@@ -112,6 +112,7 @@
                 <p>Burden resistors are internal components that allow IoTaWatt to convert the input current to a voltage that can be measured. The factory supplied burden values were selected to work best with the range of CTs that can be connected and
                     most users will never have a need to modify them or the corresponding values in this menu.</p>
                 <p>If you replace a factory resistor, enter its new value here so Steadfast can calculate the current.</p>
+                <p id="burdenNote"><strong>The device has no value for some inputs, so 24 ohms is assumed. Check the resistors on the board, then save.</strong></p>
                 <table id="burdenTable"></table>
                 <p>
                     <button class="btn btn-outline-secondary actionCancel" id="burdenCancel" onclick="burdenCancel()">cancel</button>
@@ -1465,7 +1466,7 @@
                     if (config.inputs[i].reverse) {
                         newColumn.innerHTML += "&#8634";
                     }
-                    if (config.inputs[i].turns != undefined) {
+                    if (config.inputs[i].turns != undefined && config.device.burden[i] > 0) {
                         config.inputs[i].cal = config.inputs[i].turns / config.device.burden[i];
                     }
                     if (config.inputs[i].vchan !== undefined) {
@@ -1529,6 +1530,7 @@
             if (config.device.burden[inputEditChannel] == 0) inputBurden.innerHTML = "none configured.";
             else if (Number.isInteger(config.device.burden[inputEditChannel])) inputBurden.innerHTML = config.device.burden[inputEditChannel].toFixed(0) + " ohms";
             else inputBurden.innerHTML = config.device.burden[inputEditChannel].toFixed(1) + " ohms";
+            if (inputEditChannel && burdenAssumed(inputEditChannel)) inputBurden.innerHTML += " (assumed)";
 
             var inputName = addTableRow(table, "Name: ", "inputName", "input", 12);
             inputName.setAttribute("onblur", "inputEditObject.name=this.value.trim(); refreshInputEdit();");
@@ -1804,8 +1806,8 @@
         function inputEditCancel() {
             discardEdits();
             currentBodyPop();
-            getConfig(configInputs);
             editing = false;
+            configInputs();
         }
 
         function inputEditSave() {
@@ -2545,6 +2547,7 @@
             currentBodyPush("configBurden");
             var burdenTable = EbyId("burdenTable");
             burdenTable.innerHTML = "";
+            EbyId("burdenNote").style.display = burdenAssumed(config.device.channels - 1) ? "block" : "none";
             for (var i = 0; i < config.device.channels; i++) {
                 var newRow = burdenTable.insertRow(-1);
                 var newCol = newRow.insertCell(-1);
@@ -2589,18 +2592,22 @@
         function burdenCancel() {
             discardEdits();
             editing = false;
-            getConfig();
             currentBodyPop();
         }
 
         function burdenSave() {
             currentBodyPop();
+            editing = false;
             for (i in config.inputs) {
-                if (config.inputs[i] != null && config.inputs[i].turns != undefined) {
+                if (config.inputs[i] != null && config.inputs[i].turns != undefined && config.device.burden[i] > 0) {
                     config.inputs[i].cal = config.inputs[i].turns / config.device.burden[i];
                 }
             }
-            writeFile(JSON.stringify(config.device.burden), burdenFileURL, uploadConfig);     // B118: after the table, not at the same time
+            var values = config.device.burden.slice();                       // later edits are not stored yet
+            writeFile(JSON.stringify(values), burdenFileURL, function() {     // B118: after the table, not at the same time
+                burdenStored = values;
+                uploadConfig();
+            }, saveFailed);
         }
 
         /********************************************************************************************
@@ -2691,8 +2698,7 @@
         function serverCancel() {
             discardEdits();
             editing = false;
-            currentBodyPop();
-            getConfig(resetDisplay);
+            resetDisplay();
         }
 
         function serverToggle(button) {
@@ -3594,14 +3600,14 @@
             return ((i < 10) ? "0" : "") + i.toFixed(0);
         }
 
+        // What the device has. Only this is saved with the configuration, never an assumed value.
+        var burdenStored;
+        function burdenAssumed(i) {
+            return !Array.isArray(burdenStored) || i >= burdenStored.length;
+        }
+
         function checkConfig() {
             var rewrite = false;
-            readFile(burdenFileURL, function(response) {
-                config.device.burden = JSON.parse(response);
-                var kept = JSON.parse(keptConfig);      // a form may be open by now: keep only this
-                kept.device.burden = config.device.burden;
-                keptConfig = JSON.stringify(kept);
-            });
             if (config.device.channels === undefined) {
                 config.device.channels = 15;
                 rewrite = true;
@@ -3629,12 +3635,11 @@
             }
             config.inputs.splice(config.device.channels, config.inputs.length - config.device.channels);
 
-            if (config.device.burden === undefined) {
-                config.device.burden = [0];
-                rewrite = true;
-            }
-            for (var i = config.device.burden.length; i < config.device.channels; i++) {
-                config.device.burden.push(24);
+            // Read as the device does: text counts, null is 0, and 24 ohms where nothing is stored.
+            burdenStored = config.device.burden;
+            config.device.burden = [];
+            for (var i = 0; i < config.device.channels; i++) {
+                config.device.burden.push(burdenAssumed(i) ? (i ? 24 : 0) : parseFloat(burdenStored[i]) || 0);
             }
             for (i in config.inputs) {
                 if (config.inputs[i] != null && config.inputs[i].model != "generic") {
@@ -3766,26 +3771,53 @@
          *              File I/O and management
          * *******************************************************************************************/
 
-        function getConfig(callback) {
+        // Only from setup(), with all forms closed. The menu stays off until the answer is here, so
+        // nothing can be saved that a late answer would then undo.
+        function getConfig() {
             EbyId("panicMessageDiv").style.display = "none";
             readFile(configFileURL, function(response) {
                 if (response == undefined) {
                     panic("configuration not found.");
                 } else {
+                    var stored;
                     try {
-                        config = JSON.parse(response);
+                        stored = JSON.parse(response);
+                        if (!stored.device) stored.device = {};
                     } catch (e) {
                         panic("configuration parse failed: " + e.message);
                         return;
                     }
-                    noConfig = false;
-                    checkConfig();
-                    keptConfig = JSON.stringify(config);
-                    iotanav.setName(config.device.name);
-                    if (callback !== undefined) callback();
-                    iotanav.configLoaded();
+                    getBurden(stored, 0, function() {
+                        config = stored;
+                        noConfig = false;
+                        checkConfig();
+                        keptConfig = JSON.stringify(config);
+                        iotanav.setName(config.device.name);
+                        iotanav.configLoaded();
+                    });
                 }
             })
+        }
+
+        // The device's own burden values are in flash. Not there (404) or damaged: it uses those in the
+        // configuration.
+        function getBurden(stored, tries, callback) {
+            readFile(burdenFileURL, function(response, status) {
+                var burden;
+                try { burden = JSON.parse(response); } catch (e) {}
+                if (Array.isArray(burden)) stored.device.burden = burden;
+                else if (status != 404) {               // refused, cut off or damaged
+                    if (tries < 2 && status != 401) {
+                        setTimeout(function() { getBurden(stored, tries + 1, callback); }, 1500);
+                        return;
+                    }
+                    if (response === undefined) {
+                        panic("The burden resistor values could not be read.");
+                        return;
+                    }
+                }
+                callback();
+            });
         }
 
         // S36: names and values from the config, the status and the Wi-Fi network went into innerHTML as
@@ -3797,7 +3829,7 @@
         }
 
         function panic(message) {
-            EbyId("panicList").innerHTML = "<p>" + escapeHTML(message) + "</p>";
+            EbyId("panicList").innerHTML = "<p>" + escapeHTML(message) + "</p><button class=\"btn btn-primary\" onclick=\"setup()\">Try again</button>";
             EbyId("panicMessageDiv").style.display = "block";
             noConfig = true;
             if (window.iotanav) iotanav.configFailed();     // Status and Setup need the configuration
@@ -3827,11 +3859,12 @@
                         }
                         responseHandler(this.responseText);
                     } else {
-                        responseHandler(undefined);
+                        responseHandler(undefined, this.status);
                     }
                 }
             };
             xmlHttp.open("GET", path, true);
+            xmlHttp.timeout = 30000;
             xmlHttp.send();
         }
 
@@ -3841,11 +3874,15 @@
         function uploadConfig(done, quiet) {
             if (noConfig) return;
             keptConfig = JSON.stringify(config);
-            writeFile(JSON.stringify(config, null, "\t"), configNewURL, done, quiet ? undefined : function(status) {
-                alert("The configuration was not saved" + (status ? " (the IoTaWatt answered " + status + ")" :
-                      " (no answer from the IoTaWatt)") + ".\nReloading the configuration as it is on the device.");
-                setup();
-            });
+            var stored = JSON.parse(keptConfig);
+            stored.device.burden = burdenStored;
+            writeFile(JSON.stringify(stored, null, "\t"), configNewURL, done, quiet ? undefined : saveFailed);
+        }
+
+        function saveFailed(status) {
+            alert("The configuration was not saved" + (status ? " (the IoTaWatt answered " + status + ")" :
+                  " (no answer from the IoTaWatt)") + ".\nReloading the configuration as it is on the device.");
+            setup();
         }
 
         function writeFile(fileString, url, responseHandler, failHandler) {
@@ -3884,6 +3921,7 @@
 
         function setup() {
             resetDisplay();
+            iotanav.configFailed();
             getTables(function() {
                 getConfig();
             });

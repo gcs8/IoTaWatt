@@ -731,7 +731,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/wifi/scan':
             return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
         if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
-            return self.reply(200, json.loads(dev.config).get('device', {}).get('burden', []))
+            burden = json.loads(dev.config).get('device', {}).get('burden')
+            return self.reply(404) if burden is None else self.reply(200, burden)
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)

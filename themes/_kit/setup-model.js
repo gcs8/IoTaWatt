@@ -48,6 +48,17 @@ export function support(info = {}) {
 
 // The list the meter uses for its phase corrections. Models are unique by name.
 export const catalogue = tables => ({VT: tables?.VT ?? [], CT: tables?.CT ?? []});
+// The burden resistors, read like the firmware (setConfig.cpp): the list in
+// flash, else the one in the configuration. Text counts and null is 0. Where
+// neither says anything the meter takes 24 Ω, from input number `known` on.
+const ohms = x => typeof x === 'number' || typeof x === 'string' ? parseFloat(x) || 0 : 0;
+export function burdensOf(flash, own) {
+  const list = Array.isArray(flash) ? flash : Array.isArray(own) ? own : [];
+  return {known: list.length, burdens: Array.from({length: CHANNELS}, (_, i) => i < list.length ? ohms(list[i]) : i ? 24 : 0)};
+}
+// A backup is restored with the list in the file. Correct one that says something else than flash.
+export const staleBurdens = ({tree}, flash) => Array.isArray(flash) && tree.device?.burden !== undefined && !equal(burdensOf(flash).burdens, burdensOf(undefined, tree.device.burden).burdens);
+export function correctBurdens(doc, flash) { if (staleBurdens(doc, flash)) doc.tree.device.burden = [...flash]; }
 // Only CTs that fit the input: a current output needs a burden, a voltage output none.
 export const models = (tables, type, burden) => tables[type].filter(m => type === 'VT' || (m.type !== 'U' && (m.type === 'V') === !(burden > 0)));
 export const model = (tables, input) => tables[input.type]?.find(m => m.model === input.model);

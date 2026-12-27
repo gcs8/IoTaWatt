@@ -753,6 +753,35 @@ test('what the meter would skip or change is refused, what was there before is n
   assert.equal(await count(d => { d.tree.timezone = 1; }, {ntp: 'a,b,c,d,e', ntpinterval: 60}), 0);
 });
 
+test('burden values are read as the firmware does', () => {
+  const rest = n => Array(15 - n).fill(24), of = (...lists) => { const {known, burdens} = model.burdensOf(...lists); return [known, burdens]; };
+  assert.deepEqual(of([0, null, '20', 20.5, 'x', {}], [0, 33]), [6, [0, 0, 20, 20.5, 0, 0, ...rest(6)]]);
+  assert.deepEqual(of([0, 20], [0, 33, 33]), [2, [0, 20, ...rest(2)]], 'a short list is not completed from the other');
+  assert.deepEqual(of([], [0, 33]), [0, [0, ...rest(1)]]);
+  // Missing or damaged in flash: the list in the configuration, else 24, never on input 0.
+  for (const none of [null, undefined, {}]) assert.deepEqual([of(none, [0, '33']), of(none, undefined)], [[2, [0, 33, ...rest(2)]], [0, [0, ...rest(1)]]]);
+});
+
+test('a save corrects a burden list that is not the one of the meter', async () => {
+  const flash = [0, ...Array(14).fill(20)], guess = [0, ...Array(14).fill(24)];
+  const stored = (burden, ...lists) => (async () => {
+    const list = lists.length ? lists[0] : flash;
+    const tree = JSON.parse(text(body('mains-72', '/config.txt')));
+    if (burden === undefined) delete tree.device.burden; else tree.device.burden = burden;
+    const m = meter(JSON.stringify(tree)), doc = await openConfig(), stale = model.staleBurdens(doc, list);
+    doc.tree.device.name = 'Meter2';
+    model.correctBurdens(doc, list);
+    assert.deepEqual(model.changes(doc).filter(c => /burden/i.test(c.what)), []);
+    assert.equal((await save(doc)).state, 'saved');
+    return [stale, JSON.parse(m.config).device.burden];
+  })();
+  assert.deepEqual(await stored(guess), [true, flash]);
+  assert.deepEqual(await stored(flash), [false, flash]);
+  assert.deepEqual(await stored(undefined), [false, undefined], 'not added');
+  assert.deepEqual(await stored(flash.map(String)), [false, flash.map(String)], 'the same values, so the text stays');
+  for (const none of [null, undefined]) assert.deepEqual(await stored(guess, none), [false, guess], 'nothing known better');
+});
+
 test('a blank card gets its first configuration, and only one', async () => {
   const m = meter(''), doc = await startConfig(first('Meter1'));
   assert.equal(m.writes, 0);
