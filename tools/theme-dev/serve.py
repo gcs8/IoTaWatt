@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
 sys.dont_write_bytecode = True
 import recovery_page  # the same join the firmware build embeds
+from access import Access
 from history import History
 
 SCENARIOS = ROOT / 'themes/_fixtures/scenarios'
@@ -201,7 +202,7 @@ class Device:
         self.theme = 'template' if args.theme.name == '_template' else args.theme.name
         self.restricted = args.scenario == 'restricted' or args.fault == 'restricted'
         self.no_sd = args.scenario == 'no-sd'
-        self.locked = args.scenario == 'locked' or bool(args.digest)
+        self.access = Access(args.digest, args.scenario == 'locked')
         self.config = None
         for item in self.routes.get('/config.txt', []):
             if item['status'] == 200:
@@ -304,25 +305,32 @@ class Device:
         self.tokens -= 1
         return False
 
+    @property
+    def locked(self):
+        return self.access.locked
+
     def admin(self, request):
-        if not self.locked:
-            return True
+        return not self.locked or self.login(request) == 'admin'
+
+    def login(self, request):
+        """The name a valid Digest login belongs to."""
         authorization_header = request.headers.get('Authorization', '')
-        if not self.args.digest or not authorization_header.startswith('Digest '):
-            return False
+        if not authorization_header.startswith('Digest '):
+            return None
         try:
             fields = parse_keqv_list(parse_http_list(authorization_header[7:]))
-            login, phrase = self.args.digest.split(':', 1)
-            if (fields['username'], fields['realm'], fields['uri'], fields['nonce'], fields['qop']) != (
+            login = fields['username']
+            phrase = self.access.known[login]
+            if (login, fields['realm'], fields['uri'], fields['nonce'], fields['qop']) != (
                     login, self.realm, request.path, self.nonce, 'auth'):
-                return False
+                return None
             def md5(*parts):
                 return hashlib.md5(':'.join(parts).encode(), usedforsecurity=False).hexdigest()
             expected = md5(md5(login, self.realm, phrase), self.nonce, fields['nc'],
                            fields['cnonce'], 'auth', md5(request.command, request.path))
-            return hmac.compare_digest(expected, fields['response'])
+            return login if hmac.compare_digest(expected, fields['response']) else None
         except (KeyError, ValueError, TypeError):
-            return False
+            return None
 
 
 class Preview(ThreadingHTTPServer):
@@ -416,6 +424,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('If-None-Match') == etag:
             return self.reply(304, headers=headers)
         self.reply(200, data, headers)
+
+    def challenge(self):
+        self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
+                                           f'Digest realm="{self.dev.realm}",qop="auth",nonce="{self.dev.nonce}"'})
 
     # The meter never answers 403 (#195). Older firmware did.
     def refuse(self, status, text=None):
@@ -528,14 +540,7 @@ class Handler(BaseHTTPRequestHandler):
             if 'restart' in self.query:
                 dev.restart()
         elif path == '/auth':
-            if len(payload) > 1024:
-                return self.reply(400)
-            fields = request_json(base64.b64decode(payload, altchars=b'-_', validate=True))
-            if not isinstance(fields, dict) or not isinstance(fields.get('newadmin'), str):
-                return self.reply(400)
-            dev.locked = bool(fields['newadmin'])
-            dev.args.digest = 'admin:' + fields['newadmin'] if dev.locked else None
-            dev.nonce = secrets.token_hex(16)
+            return self.reply(*dev.access.change(payload))
         if dev.record:
             event = dict(method=self.command, path=self.path, target=target,
                          headers={'X-configSHA256': previous},
@@ -570,6 +575,8 @@ class Handler(BaseHTTPRequestHandler):
                 location += '?fallback=' + selected['reason']
             return self.reply(302, headers={'Location': location})
         lower = path.lower()
+        if not dev.access.readable() and not dev.login(self) and not re.match(r'/(?:recovery|login|steadfast-api)', lower):
+            return self.challenge()
         if lower in ('/recovery', '/recovery/', '/recovery/index.htm'):
             page, csp = recovery_page.page()
             return self.reply(200, page, {'Content-Type': 'text/html', 'Content-Security-Policy': csp,
@@ -621,8 +628,7 @@ class Handler(BaseHTTPRequestHandler):
         if (writing or command or password_request or legacy_admin
                 or path in ('/config.txt', '/recovery/login', '/login', '/list', '/vcal')
                 or path.startswith(('/backup/', '/iotawatt/', '/esp_spiffs/'))) and not admin:
-            return self.reply(401, 'IoTaWatt-Login', {'Content-Type': 'text/html', 'WWW-Authenticate':
-                              f'Digest realm="{dev.realm}",qop="auth",nonce="{dev.nonce}"'})
+            return self.challenge()
         if path in ('/recovery/login', '/login'):
             to = query.get('to', [''])[0]
             good = re.fullmatch(r'/(?![/\\])[!->@-\[\]-~]{0,127}', to)
@@ -679,8 +685,7 @@ class Handler(BaseHTTPRequestHandler):
             for flag in query:
                 if flag == 'passwords':
                     if admin:
-                        merged[flag] = (dict(admin=True, user=False, localAccess=False,
-                                             readMode='open', authSource='sd') if dev.locked else dict(admin=False))
+                        merged[flag] = dev.access.status()
                     continue  # mixed viewer polls omit admin settings
                 if flag == 'update':
                     merged['update_mode'] = dev.update_mode if dev.locked else 'signed'

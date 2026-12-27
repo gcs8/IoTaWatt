@@ -198,6 +198,12 @@ A theme with its own forms can use the parts:
 - `setup-phases.js` explains what a CT's phase, shift, scale and Reverse add up
   to. It offers other settings only if the line or scale is wrong, never for
   a half turn alone. Use this rather than `suggestion()` in new code.
+- `setup-access.js` is the Passwords page: both logins, who may read and the
+  metrics token. None of it is configuration, so it has no part in the draft
+  and sends each change by itself. After a new admin password it keeps the
+  request queue closed until the page loads again, or the browser would ask for
+  a login in between. `setup-access-model.js` decides what is sent: an empty
+  `newadmin` removes both passwords. `tools/theme-dev/access.mjs` tests it.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.

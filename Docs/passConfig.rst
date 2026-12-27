@@ -36,7 +36,8 @@ Read access
 
 Set an admin password before sharing a read-only view. Without one, anyone
 who can reach the unit can also change settings, whatever mode you choose.
-With an admin password, choose one of these modes through :doc:`api`:
+With an admin password, choose one of these modes in Board under **Setup ->
+Passwords**, or through :doc:`api`:
 
 * ``login`` (default): sign in as **user** or **admin** to see readings.
 * ``lan``: anyone on the meter's IPv4 subnet can read. This is the existing
@@ -49,6 +50,13 @@ None of these modes gives a viewer permission to change settings. If only
 Prometheus needs access from another subnet, leave the mode at ``login``
 and issue a token for ``GET /metrics`` instead. Copy the token when it
 appears. The meter keeps only a hash. If you lose it, rotate it.
+
+Board's Passwords page says what a change means for Home Assistant and other
+readers before you save it, and makes, replaces and clears the metrics token.
+It asks for the current admin password with every change. After a new admin
+password it logs your browser in again. Other browsers and programs need the
+new password. A new admin password needs the user password entered again,
+because the meter stores the two together.
 
 SD card and flash recovery
 --------------------------

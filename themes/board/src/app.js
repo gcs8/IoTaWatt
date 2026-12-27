@@ -205,7 +205,7 @@ function route() {
     return;
   }
   page.replaceChildren(...path === 'tools' ? [el('h2', 'Tools'),
-    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Messages, Wi-Fi, uploaders, integrators and passwords are in the built-in UI.'),
+    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Passwords are under Setup. Messages, Wi-Fi, uploaders and integrators are in the built-in UI.'),
     link('Open Recovery', '/recovery'), ' · ', link('Open the built-in UI', '/?ui=classic'), ' · '] : [el('h2', 'Page not found')],
   link('Return to Board', '#/'));
 }
