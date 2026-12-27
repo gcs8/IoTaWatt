@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "3d4ba506ce2d99e4e4907d9ae2d9dac8119b818def9fccef2957a5bdf1421733",
+      "sha256": "6647a43abe18b274885824d6f94c2507999740575aa5c06ab946dcc3e45f0a9b",
       "size": 9950
     },
     {
@@ -79,9 +79,9 @@
     },
     {
       "gz": true,
-      "path": "setup-fsgk7fnz.js",
-      "sha256": "68be29a5b75eddd570382d8acc566635e70356739ade3fb9d5d247b8b42697a2",
-      "size": 47808
+      "path": "setup-hbjp4uec.js",
+      "sha256": "91523efdeb1c269dca7003df3d9387c671a9e36e4cf66e4970c199f5bc7bbb12",
+      "size": 47810
     },
     {
       "gz": true,
@@ -134,8 +134,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 129807,
-    "raw": 333701
+    "gz": 129809,
+    "raw": 333703
   },
   "version": "0.2.0"
 }

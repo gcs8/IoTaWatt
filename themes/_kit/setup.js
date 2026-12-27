@@ -128,7 +128,7 @@ export function setup(root, ctx) {
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
         el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
-      !plan(s) && staleBurdens(s.doc, s.flash) && el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.'),
+      !plan(s) && staleBurdens(s.doc, s.flash) ? el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.') : '',
       s.doc.text && el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
       el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
     if (!dialog.open) dialog.showModal();
