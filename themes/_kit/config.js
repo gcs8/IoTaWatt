@@ -13,7 +13,7 @@ export const size = text => new Blob([text]).size;
 const wrap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Refuse what can't be edited without guessing. Recovery can still repair it.
-function check(tree) {
+export function check(tree) {
   const bad = message => failure('damaged', message);
   if (!wrap(tree)) return bad('config.txt is not a settings object');
   for (const [name, list] of [['device', false], ['inputs', true], ['outputs', true]]) {
@@ -89,14 +89,19 @@ export async function save(doc) {
   if (text === doc.text) return done('saved', {doc, same: true});
   if (size(text) > LIMIT) return done('unchanged', {step: 'check', reason: 'The configuration would exceed 16 KiB'});
   const later = async (error, tries) => {
-    const more = {step: error.step, backup: error.backup, reason: error.message, again: () => exclusive(() => later(error, 1))};
-    return {...more, ...await settle(text, doc.sha, tries)};
+    const more = {step: error.step, backup: error.backup, written: error.saved, reason: error.message, again: () => exclusive(() => later(error, 1))};
+    const result = await settle(text, doc.sha, tries);
+    if (error.saved && result.state === 'unchanged') result.state = 'unknown';
+    return {...more, ...result};
   };
   return exclusive(async () => {
+    let stored;
     try {
-      const {backup, ...stored} = await saveConfig(text, {prevSha: doc.sha});
-      return done('saved', {backup, doc: open(stored)});
+      stored = await saveConfig(text, {prevSha: doc.sha});
+      return done('saved', {backup: stored.backup, doc: open(stored)});
     } catch (error) {
+      // The upload succeeded, but the read-back could not be opened for editing.
+      if (stored) Object.assign(error, {step: 'save', saved: true, backup: stored.backup});
       const {step, saved, backup, status, kind, message: reason} = error;
       if (step === 'save' && !saved) {
         // A definite refusal comes with one of these. After anything else,

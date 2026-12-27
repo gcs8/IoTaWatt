@@ -1,7 +1,8 @@
 // What outlives a visit to Setup. A save goes on when the reader opens another
 // page, so its outcome is kept here and not in the page that started it.
 // Everything is in memory only: the document holds uploader credentials.
-let kept, running, news, screen;
+let kept, news, screen;
+export let running; // a restore has no kept document, but a new view can still await it
 
 export const recall = () => kept;
 export const remember = next => { kept = next; };

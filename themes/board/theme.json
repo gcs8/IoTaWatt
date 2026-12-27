@@ -24,7 +24,11 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
-    "setup.passwords"
+    "setup.passwords",
+    "tools.messages",
+    "tools.wifi",
+    "tools.backup",
+    "tools.restart"
   ],
   "entry": "index.htm",
   "routes": [
@@ -37,7 +41,11 @@
     "#/setup/inputs/2",
     "#/setup/outputs/0",
     "#/setup/passwords",
-    "#/tools"
+    "#/tools",
+    "#/tools/messages",
+    "#/tools/wifi",
+    "#/tools/backup",
+    "#/tools/restart"
   ],
   "screenshots": [],
   "min_browsers": "es2020"

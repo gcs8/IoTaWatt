@@ -204,10 +204,7 @@ function route() {
       el('p', 'Statistics and datalogs are snapshots at page load. Network identifiers are hidden.'));
     return;
   }
-  page.replaceChildren(...path === 'tools' ? [el('h2', 'Tools'),
-    el('p', 'Board has no page for these yet. Files, themes, a restart and firmware updates are in Recovery. Passwords are under Setup. Messages, Wi-Fi, uploaders and integrators are in the built-in UI.'),
-    link('Open Recovery', '/recovery'), ' · ', link('Open the built-in UI', '/?ui=classic'), ' · '] : [el('h2', 'Page not found')],
-  link('Return to Board', '#/'));
+  page.replaceChildren(el('h2', 'Page not found'), link('Return to Board', '#/'));
 }
 // The uploader document is relatively expensive. Only read it on demand.
 const check = $('#uploads button');

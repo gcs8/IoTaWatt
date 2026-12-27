@@ -214,4 +214,28 @@ A theme with its own forms can use the parts:
   `support(info)` says what the firmware accepts.
 
 The document holds uploader credentials. Do not show, log or store it.
+
+## Messages, Wi-Fi, backup and restart
+
+`tools.js` is the Tools area: `const stop = tools(element, ctx)` with the context
+that `setup()` takes, plus `login()`, which sends a viewer to the login. It
+listens to `#/tools/...` and uses the same style sheet as Setup, with a few `to-`
+classes of its own in [Board's](../board/src/tools.css). A new page is a function
+in a file of its own and one line in `pages`. Call `forget()` when the meter
+refuses the login. Nothing here asks the meter on a timer. Only a change of the
+network and a restart wait for the meter, for up to three minutes.
+
+- `tools-io.js` sends through the shared queue. `explain(error)` says what to do.
+  `stream()` reads a file and closes the connection as soon as it has enough.
+- `tools-messages.js` reads the message log in pieces of 10,000 bytes. The meter
+  can only send from a position to the end, so an older piece is a longer
+  request that stops where the part starts that is already here. It goes on with
+  the file from before the last rotation. `whole()` downloads a file and
+  continues after the ten seconds that the meter allows for one answer.
+- `tools-wifi-model.js` knows what the meter accepts, and what its answer proves
+  after a change. The password goes into one POST body and nowhere else.
+- `tools-restore.js` checks a backup and says what it would change. The save is
+  `save()` from `config.js` with its conflict check.
+
+`node tools/theme-dev/test_tools.mjs` tests these rules without a browser.
 `node tools/theme-dev/test_setup.mjs` tests these rules without a browser.

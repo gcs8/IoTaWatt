@@ -3,4 +3,5 @@
 export const views = {
   graphs: () => import('./graphs.js'),
   setup: () => import('./setup.js'),
+  tools: () => import('./tools.js'),
 };
