@@ -72,6 +72,7 @@ export function setup(root, ctx) {
     const from = shown;
     shown = [page, item, sub].join('/');
     if (from === shown) return;
+    s.calibrate = undefined; // a voltmeter reading belongs to this visit only
     view = pages[page][1](s, item, sub);
     swap(stage, view);
     stage.inert = busy() || Boolean(s.settling);
@@ -182,11 +183,17 @@ export function setup(root, ctx) {
         ...factors.map(f => button(`Go back to ${f.cal}${factors.length > 1 ? ` for ${f.name}` : ''}`, () => { close(); s.doc.tree.inputs[f.channel].cal = f.cal; shown = undefined; s.go('#/setup/inputs/' + f.channel); s.touch(); })), result.renamed && afterRename(sheet, result.doc.base.device.name, result.renamed, live, ctx.changed));
     } else if (state === 'conflict') {
       say('Someone else changed the configuration', [resistors ?? 'Nothing was written.', 'Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep, recover);
+    } else if (state === 'different' && step === 'burden') {
+      const flash = result.stored;
+      const values = s.burdens.flatMap((value, i) => flash?.[i] === value ? [] :
+        [`Input ${i}: ${Number.isFinite(flash?.[i]) ? flash[i] + ' Ω' : 'unknown'} in flash, ${value} Ω on the card.`]);
+      say('The meter has different burden values', ['The configuration was stored, but another page may have changed the burden values. Readings can be wrong.', ...values,
+        'Load the settings again and check the burden of each input before saving.', copy], fresh);
     } else if (state === 'different') {
       say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', resistors, copy], fresh, keep, recover);
     } else if (state === 'unknown') {
       const locked = ['auth', 'forbidden'].includes(kind);
-      say(locked ? 'Log in to check the last save' : 'The meter does not answer', [result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
+      say(locked ? 'Log in to check the last save' : 'The meter does not answer', [step === 'burden' ? 'The configuration was stored, but the burden values could not be checked.' : result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
         locked && 'The meter wants the admin login before it says more. Check again and enter it when the browser asks.', copy],
         result.again ? button('Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
     } else {

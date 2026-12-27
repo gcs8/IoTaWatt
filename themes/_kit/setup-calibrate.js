@@ -24,7 +24,7 @@ export function gauge(now = Date.now) {
   const fresh = () => now() - last <= STALE ? kept : kept = [];
   return {
     add(volts, factor) {
-      if (!(volts >= 0)) { failed++; return; }
+      if (!Number.isFinite(volts) || volts < 0) { if (++failed > 4) kept = []; return; }
       failed = 0;
       silent = volts === 0;
       kept = silent ? [] : [...fresh(), volts / factor].slice(-MANY);
@@ -84,34 +84,51 @@ export function calibrator(s, channel, x, old, use) {
   let parts = [];
   const close = () => { s.calibrate = undefined; draw(); box.querySelector('button').focus(); };
 
+  const active = state => own() === state && state.loop === box && box.isConnected && Date.now() < state.until;
   async function measure(state) {
-    if (state.loop === box) return;
+    if (state.loop === box || !box.isConnected || own() !== state) return;
     state.loop = box; // a panel that was drawn again takes over
-    state.until = Date.now() + SPAN;
+    state.until ??= Date.now() + SPAN;
     state.error = '';
     const base = stored > 0 ? stored : 10;
-    while (own() === state && state.loop === box && box.isConnected && Date.now() < state.until) {
+    let expiry;
+    while (active(state)) {
       let wait = PAUSE;
       if (!document.hidden) {
-        try { state.gauge.add((await get(`/vcal?channel=${channel}&cal=${base}`)).vrms, base); state.error = ''; }
-        catch (error) {
+        try {
+          const {vrms} = await get(`/vcal?channel=${channel}&cal=${base}`);
+          if (!active(state)) break;
+          state.gauge.add(vrms, base);
+          state.error = '';
+          // A slow request or a long Retry-After must not leave Use enabled.
+          if (vrms > 0) {
+            clearTimeout(expiry);
+            expiry = setTimeout(() => { if (state.loop === box && box.isConnected) sync(); }, Math.min(STALE + 1, state.until - Date.now()));
+          }
+        } catch (error) {
+          if (!active(state)) break;
           if (['auth', 'forbidden'].includes(error.kind)) { state.error = 'The meter wants the admin login first. Load this page again.'; break; }
           state.error = error.kind === 'busy' ? 'The meter is busy. Trying again.' : 'The meter does not answer. Trying again.';
           wait = Math.max(3000, 1000 * (error.retryAfter || 0));
         }
         sync();
       }
-      await new Promise(done => setTimeout(done, wait));
+      await new Promise(done => setTimeout(done, Math.min(wait, state.until - Date.now())));
     }
+    clearTimeout(expiry);
     if (state.loop !== box) return;
     state.loop = undefined;
+    state.gauge = gauge();
     if (own() === state && box.isConnected) sync();
   }
 
-  // The factor belongs to the moment in which the voltage was read, so it stays
-  // while the mains voltage goes on moving.
+  // Keep the reading taken when the voltage was typed, but only through
+  // one uninterrupted run of steady measurements.
   function result(state) {
-    if (state.measured !== undefined && state.basis === undefined && state.gauge.steady) state.basis = state.gauge.mean;
+    if (!active(state) || state.gauge.state !== 'steady') {
+      state.basis = undefined;
+      state.sure = false;
+    } else if (state.measured !== undefined) state.basis ??= state.gauge.mean;
     return solve(state.measured, state.basis, {listed: list(s.tables, x), stored});
   }
   const sync = () => parts.forEach(p => p.sync());
@@ -121,9 +138,10 @@ export function calibrator(s, channel, x, old, use) {
     parts = [];
     if (!state) {
       swap(box, el('h3', {}, 'Calibration with a voltmeter'), el('p', {class: 'su-help'}, 'For a transformer from the list this is optional. For a generic one it is needed.'),
-        el('div', {class: 'su-actions'}, button('Calibrate', () => { s.calibrate = {channel, gauge: gauge()}; draw(); box.querySelector('input').focus(); })));
+        el('div', {class: 'su-actions'}, button('Calibrate', () => { s.calibrate = {channel}; draw(); box.querySelector('input').focus(); })));
       return;
     }
+    state.gauge = gauge();
     const big = el('strong'), how = el('span'), lost = el('p', {class: 'su-note', 'data-level': 'warn', role: 'status'});
     const several = vts(s.doc.tree).length > 1 || ['split', 'three', 'three_delta'].includes(s.doc.tree.device?.service);
     const typed = field('The voltmeter shows, volts', number(state.measured, value => { Object.assign(state, {measured: value, basis: undefined, sure: false}); sync(); }), {
@@ -139,7 +157,7 @@ export function calibrator(s, channel, x, old, use) {
         : error || (at === 'failed' ? 'The meter could not measure this input. Trying again.' : !state.loop && state.until ? 'Measuring stopped after 10 minutes.' : '');
       if (lost.textContent !== text) lost.textContent = text;
       lost.hidden = !text;
-      const {factor, odd: strange} = result(state), usable = factor && !['silent', 'failed'].includes(at);
+      const {factor, odd: strange} = result(state), usable = Boolean(factor);
       const going = JSON.stringify([factor, usable, now, x.cal, state.sure, strange, Boolean(state.loop)]);
       if (going !== shown) {
         shown = going;
@@ -148,8 +166,8 @@ export function calibrator(s, channel, x, old, use) {
         swap(odd, ...usable && strange ? [el('div', {class: 'su-note', 'data-level': 'warn'}, el('p', {}, strange), el('label', {class: 'su-toggle'},
           el('input', {type: 'checkbox', checked: Boolean(state.sure), 'data-k': 'sure', onchange: e => { state.sure = e.target.checked; sync(); }}), el('span', {}, 'I checked them, use it anyway')))] : []);
         const same = factor === num(x.cal);
-        swap(act, button(same ? `Factor ${factor} is in your changes` : usable ? `Use factor ${factor}` : 'Use the new factor', () => { use(factor); sync(); }, {class: 'su-primary', 'data-k': 'use', disabled: !usable || same || Boolean(strange && !state.sure)}),
-          button('Close', close), ...!state.loop && state.until ? [button('Measure again', () => measure(state))] : []);
+        swap(act, button(same ? `Factor ${factor} is in your changes` : usable ? `Use factor ${factor}` : 'Use the new factor', () => { if (factor && result(state).factor === factor) use(factor); sync(); }, {class: 'su-primary', 'data-k': 'use', disabled: !usable || same || Boolean(strange && !state.sure)}),
+          button('Close', close), ...!state.loop && state.until ? [button('Measure again', () => { state.until = undefined; measure(state); })] : []);
       }
       const row = (what, a, b) => el('tr', {}, el('th', {scope: 'row'}, what), el('td', {}, a), el('td', {}, b));
       const cells = [['Factor', now > 0 ? String(now) : '—', usable ? String(factor) : '—'], ['Reading', big.textContent, usable && g.count ? fmt(g.mean * factor, 'V', 1) : '—']];

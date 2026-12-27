@@ -204,8 +204,12 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       await page.getByLabel('Model', {exact: true}).selectOption({index: 3});
       volts = 0;
       await page.getByText(/The meter sees no voltage here/).waitFor();
-      volts = undefined;
+      volts = 118;
+      await page.getByText(/measuring, [1-7] of 8/).waitFor();
+      assert.ok(await use.isDisabled(), 'one reading after reconnecting is not steady');
       await page.getByText('steady', {exact: true}).waitFor();
+      assert.equal(await use.innerText(), `Use factor ${Number((121 / (118 / was)).toPrecision(4))}`);
+      volts = undefined;
       await button(page, 'Undo changes here').click();
       await use.and(page.getByRole('button', {name: /^Use factor 10\.5/})).waitFor();
       // A voltage typed during an outage must not meet the readings from before.
@@ -213,6 +217,7 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       await page.route('**/vcal?*', away);
       await page.getByText('The meter does not answer. Trying again.').waitFor();
       await page.getByText('steady', {exact: true}).waitFor({state: 'detached'});
+      assert.ok(await use.isDisabled(), 'a factor outlived its readings');
       await typed.fill('122');
       assert.ok(await use.isDisabled(), 'a factor from an old reading');
       await page.unroute('**/vcal?*', away);
@@ -284,7 +289,16 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       await first.fill('');
       await page.getByText(/^Enter the burden of input 1/).first().waitFor();
       assert.ok(await button(page, 'Review and save').isDisabled());
+      await first.fill('0');
+      await show(page, origin, 1, 'Main_Phase_1');
+      await button(page, 'Undo changes here').click();
+      assert.ok(await button(page, 'Review and save').isDisabled(), 'undo cannot restore turns without a resistor');
+      await show(page, origin, 'burden', 'Burden resistors');
       await first.fill('24');
+      await show(page, origin, 1, 'Main_Phase_1');
+      const model = page.getByLabel('Model', {exact: true});
+      await model.selectOption('generic');
+      await model.selectOption(want.inputs[1].model);
       await button(page, 'Review and save').click();
       assert.match(await review.innerText(), /Burden resistors\s+Input 1\s+20 Ω\s*→\s*24 Ω[^]*Main_Phase_1\s+[\d,]+ W\s+[\d,]+ W/);
       sent.length = 0;

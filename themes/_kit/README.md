@@ -190,8 +190,10 @@ A theme with its own forms can use the parts:
   `save(doc, {was, now})` also stores new burden values, see the next entry.
 - `setup-burden.js` edits the burden resistors. The meter reads `burden.txt` only
   while it loads a configuration. So the file is written first, then the
-  configuration, even if that did not change. If the configuration is not
-  accepted, the old values go back. `burden` in the result says if
+  configuration, even if that did not change. A final read checks flash again:
+  `different` at step `burden` means the configuration was accepted but the
+  meter returned other values in `stored`. If the configuration is refused,
+  restore the old values only if flash still holds ours. `burden` in the result says if
   something is left to do, for example a restart after someone else's save made
   the meter load the new values.
 - `setup-calibrate.js` finds the factor of a voltage input with a voltmeter. It

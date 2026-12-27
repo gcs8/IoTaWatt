@@ -3,29 +3,33 @@
 // configuration. save() in config.js therefore writes both, see plan().
 import {equal} from './config-json.js';
 import {fmt} from './format.js';
-import {calibration, model, CHANNELS} from './setup-model.js';
+import {calibration, ctFactor, model, real, CHANNELS} from './setup-model.js';
 import {el, button, field, number, group, note} from './setup-ui.js';
 
 const num = value => value === undefined || value === null || value === '' ? NaN : Number(value);
-const round = n => Number(n.toPrecision(4));
-const ohms = value => value > 0 ? `${fmt(value, '', value % 1 ? 2 : 0)} Ω` : value === 0 ? 'none' : 'not a number';
-const valid = value => Number.isFinite(value) && value >= 0;
+const ohms = value => value > 0 ? `${value} Ω` : value === 0 ? 'none' : 'not a number';
+const valid = value => value === 0 || (value > 0 && real(value));
 export const usual = [5, 900]; // amps per volt, as the built-in UI has it
 
 // s.fitted is what the meter has, s.burdens the draft. The rest of Setup reads
 // the draft. A CT keeps its turns, so its calibration follows the resistor.
 const parked = new WeakMap();
 export function setBurden(s, channel, value) {
-  const {tree, base} = s.doc, x = tree.inputs?.[channel], old = base.inputs?.[channel];
+  const {tree, base} = s.doc;
   s.burdens[channel] = value === undefined ? NaN : value;
   const device = tree.device ??= {}, listed = base.device ? base.device.burden : s.fitted; // no device: a blank card
   if (!plan(s)) { if (listed === undefined) delete device.burden; else device.burden = structuredClone(listed); }
   else device.burden = [...s.burdens];
+  applyBurden(s, channel);
+}
+// Restoring an input or its model must not undo a separate resistor edit.
+export function applyBurden(s, channel) {
+  const {tree, base} = s.doc, x = tree.inputs?.[channel], old = base.inputs?.[channel], value = s.burdens[channel];
   if (x?.type !== 'CT' || !valid(value)) return;
   if (value > 0) {
     if (parked.has(x) && x.turns === undefined && x.cal === undefined) Object.assign(x, parked.get(x));
     parked.delete(x);
-    if (num(x.turns) > 0) x.cal = value === s.fitted[channel] && old?.type === 'CT' && equal(x.turns, old.turns) ? old.cal : round(num(x.turns) / value);
+    if (num(x.turns) > 0) x.cal = value === s.fitted[channel] && old?.type === 'CT' && equal(x.turns, old.turns) ? old.cal : ctFactor(x.turns, value);
   } else if (x.turns !== undefined) {
     // Turns say nothing without a resistor, and the old calibration would be wrong.
     parked.set(x, {turns: x.turns, cal: x.cal});
@@ -40,10 +44,13 @@ const changed = s => s.burdens.map((value, i) => i).filter(i => !Object.is(s.bur
 export const burdenChanges = s => changed(s).map(i => ({page: 'inputs', at: 'burden', title: 'Burden resistors', what: `Input ${i}`, from: ohms(s.fitted[i]), to: ohms(s.burdens[i])}));
 export function burdenProblems(s) {
   const found = [], add = (at, text) => found.push({page: 'inputs', at, text});
-  for (const i of changed(s)) {
-    const now = s.burdens[i], x = s.doc.tree.inputs?.[i];
+  for (const [i, now] of s.burdens.entries()) {
+    const x = s.doc.tree.inputs?.[i];
+    if (now === 0 && x?.type === 'CT' && x.turns !== undefined) add(i, 'A CT with turns needs a burden resistor. Choose a CT with a voltage output or check the burden.');
+    if (now === s.fitted[i]) continue;
     if (!valid(now)) add('burden', `Enter the burden of input ${i} in ohms, 0 or more.${Number.isNaN(now) ? ' Write decimals with a point.' : ''}`);
     else if (now > 0 && x?.type === 'CT' && !(num(x.turns) >= 1)) add(i, 'This input has a burden now. Choose a CT with a current output or enter the turns.');
+    else if (now > 0 && x?.type === 'CT' && num(x.cal) !== ctFactor(x.turns, now)) add(i, 'Check the turns. The calibration does not match the new burden.');
   }
   return found;
 }

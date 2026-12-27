@@ -3,7 +3,7 @@ import {refs as places, tags, tag, label, infer} from './phases.js';
 import {wiring, explain, direct, names, degrees} from './setup-phases.js';
 import {CHANNELS, roles, models, model, useModel, setTurns, addInput, changeType, calibration, users, vts, vtOf, put, set, restore, preview, entities, consequence} from './setup-model.js';
 import {fmt} from './format.js';
-import {burdenView, turnsWarning} from './setup-burden.js';
+import {applyBurden, burdenView, turnsWarning} from './setup-burden.js';
 import {calibrator} from './setup-calibrate.js';
 import {stray} from './setup-device.js';
 import {el, field, text, number, select, toggle, group, note, button, swap, phase} from './setup-ui.js';
@@ -52,7 +52,12 @@ export function inputsView(s, chosen) {
 
   let parts = [];
   const edit = change => { change(); s.touch(); };
-  const again = change => { change(); editor(); s.touch(); };
+  const again = change => {
+    change();
+    if (burden(n) !== s.fitted[n]) applyBurden(s, n);
+    editor();
+    s.touch();
+  };
 
   function empty() {
     const fits = burden(n) > 0;
@@ -82,7 +87,7 @@ export function inputsView(s, chosen) {
     })));
     const free = x.model === 'generic' || !known, turns = x.type === 'CT' && burdened > 0;
     const values = [];
-    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old)), {whole: true}), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
+    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old, s.fitted[n])), {whole: true}), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
     if (!turns) values.push(field(x.type === 'VT' ? 'Calibration' : 'Amps per volt', number(x.cal, value => edit(() => put(x, old, 'cal', value))), {error: wrong(/calibration/), help: () => {
       const listed = model(s.tables, x)?.cal;
       return x.type === 'VT' ? `A higher value gives a higher voltage.${listed ? ` The model list says ${listed}.` : ''}` : 'Full-scale amps divided by output volts.';

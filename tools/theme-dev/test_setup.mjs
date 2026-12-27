@@ -860,6 +860,39 @@ test('a burden that does not fit its input is refused', async () => {
   assert.deepEqual(issues(s), []);
 });
 
+test('a CT restored beside a different burden cannot keep its old factor', async () => {
+  const {s} = await bench(), x = s.doc.tree.inputs[1], old = s.doc.base.inputs[1];
+  board.setBurden(s, 1, 0);
+  model.restore(x, old);
+  const zero = issues(s);
+  board.setBurden(s, 1, 24);
+  model.restore(x, old);
+  assert.deepEqual([zero, issues(s)].map(list => list.some(([at]) => at === 1)), [true, true]);
+});
+
+test('typing the old turns again uses the new burden', async () => {
+  const {s} = await bench(), x = s.doc.tree.inputs[1];
+  board.setBurden(s, 1, 24);
+  model.setTurns(x, 4000, 24, s.doc.base.inputs[1], 20);
+  assert.equal(x.cal, 166.7);
+});
+
+test('burdens must fit a meter float', async () => {
+  const {s} = await bench();
+  assert.deepEqual([1e39, 1e-46].map(value => {
+    board.setBurden(s, 4, value);
+    return issues(s).some(([at]) => at === 'burden');
+  }), [true, true]);
+});
+
+test('review shows the stored burden even below a hundredth of an ohm', async () => {
+  const {s} = await bench();
+  for (const value of [24.125, 0.004]) {
+    board.setBurden(s, 4, value);
+    assert.equal(board.burdenChanges(s)[0].to, `${board.plan(s).now[4]} Ω`);
+  }
+});
+
 test('turns far from the usual are allowed with a warning, but not for models from the list', () => {
   const warn = (turns, burden, name = 'generic') => Boolean(board.turnsWarning({type: 'CT', model: name, turns}, burden));
   for (const [turns, burden, odd] of [[100, 20, false], [99, 20, true], [18000, 20, false], [18001, 20, true], [2000, 24, false], [2000, 2.4, false], [2000, 0.24, true]]) assert.equal(warn(turns, burden), odd, `${turns} ${burden}`);
@@ -881,6 +914,49 @@ test('new burden values are in place before the meter loads the configuration', 
   assert.equal((await save(same.s.doc, board.plan(same.s))).state, 'saved');
   assert.deepEqual([same.m.writes, same.m.loaded], [1, JSON.stringify(same.s.burdens)]);
   assert.deepEqual(JSON.parse(same.m.config), JSON.parse(same.s.doc.text));
+});
+
+test('a second page can replace the burden between verification and loading', async () => {
+  for (const reply of [undefined, 'lost']) {
+    const {m, s} = await bench(plain, (path, method, meter) => {
+      if (isConfig(path)) {
+        meter.files.set(BURDEN, '[0,33]');
+        return reply;
+      }
+    });
+    board.setBurden(s, 1, 24);
+    const result = await quick(() => save(s.doc, board.plan(s)));
+    assert.equal(m.loaded, '[0,33]');
+    assert.equal(m.files.get(BURDEN), m.loaded);
+    assert.deepEqual([result.state, result.step, result.stored], ['different', 'burden', [0, 33]]);
+  }
+});
+
+test('a failed save never puts the old burden over another page’s values', async () => {
+  let reads = 0;
+  const {m, s} = await bench(plain, (path, method, meter) => {
+    if (path === BURDEN && method === 'GET' && !reads++) meter.files.set(BURDEN, '[0,33]');
+  });
+  board.setBurden(s, 1, 24);
+  const result = await save(s.doc, board.plan(s));
+  assert.equal(result.state, 'unchanged');
+  assert.equal(m.writes, 0);
+  assert.equal(m.files.get(BURDEN), '[0,33]');
+  assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, 1);
+});
+
+test('a missing final burden read is checked again without another write', async () => {
+  let offline = true;
+  const {m, s} = await bench(plain, (path, method, meter) => {
+    if (offline && path === BURDEN && meter.writes) return 'drop';
+  });
+  board.setBurden(s, 1, 24);
+  const result = await save(s.doc, board.plan(s));
+  assert.equal(result.state, 'unknown');
+  offline = false;
+  assert.equal((await result.again()).state, 'saved');
+  assert.equal(m.writes, 1);
+  assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, 1);
 });
 
 test('if the configuration does not follow, the old burden values go back', async () => {
@@ -939,10 +1015,18 @@ test('readings count once they are steady. No voltage and no answer are told apa
   assert.equal(g.state, 'steady');
   for (const odd of [-1, undefined]) g.add(odd, 10);
   assert.equal(g.state, 'failed');
+  g.add(120, 10);
+  assert.equal(g.state, 'waiting');
   g.add(0, 10);
   assert.deepEqual([g.state, g.count, g.steady], ['silent', 0, false]);
   g.add(120, 10);
   assert.equal(g.state, 'waiting');
+});
+
+test('empty voltage answers are not samples of zero volts', () => {
+  const g = calibrate.gauge();
+  for (const value of [null, '', ' ']) g.add(value, 10);
+  assert.equal(g.count, 0);
 });
 
 test('old readings do not count, whether the meter was away or the page was', () => {

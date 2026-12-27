@@ -1,9 +1,9 @@
 // The only way Setup writes to a meter. Loading, the conflict check, the copy
 // on the card, the upload and the read-back are the flash client's.
 import {ready} from './config-quiet.js';
-import {loadConfig, saveConfig, send, upload, failure, sleep} from '../../recovery/steadfast-api.v1.js';
+import {loadConfig, saveConfig, get, upload, failure, sleep} from '../../recovery/steadfast-api.v1.js';
 import {exclusive} from './api.js';
-import {parse} from './config-json.js';
+import {equal, parse} from './config-json.js';
 
 window.sf.ready?.(); // stops the client's watchdog, see config-quiet.js
 window.sf.ready = ready;
@@ -85,16 +85,16 @@ async function putBurden(values) {
     let stored;
     try {
       if (i) await sleep(2000 * i);
-      stored = JSON.parse((await send(BURDEN)).text);
+      stored = await get(BURDEN);
     } catch (error) { lost = error; continue; }
-    if (JSON.stringify(stored) === JSON.stringify(values)) return;
+    if (equal(stored, values)) return;
     throw failure('http', 'The meter has other burden values than the ones that were sent');
   }
   throw lost;
 }
 
 // board is {was, now} if the burden values change too. They are written first.
-// If the configuration doesn't follow, the old ones go back. Otherwise the next
+// If the configuration doesn't follow, undo only our own write. Otherwise the next
 // restart would change what the meter measures. burden in the result says what
 // is left to do: 'left' the new ones are stored but not loaded, 'loaded' the old
 // ones are stored but a configuration from elsewhere may have loaded the new
@@ -104,7 +104,7 @@ async function putBurden(values) {
 //   saved       stored and read back byte for byte. doc is the new document
 //   conflict    someone else saved first. Nothing was written
 //   unchanged   refused or never arrived. The old configuration is still active
-//   different   the meter now has a configuration that is neither
+//   different   another configuration, or our configuration with other burdens
 //   unknown     the meter doesn't answer, or wants a login first (kind is auth
 //               or forbidden). Call again() before anything else
 // step says where it stopped, backup is the copy on the card if one was made.
@@ -118,11 +118,24 @@ export async function save(doc, board) {
     text += '\n'; // the meter must load it again, and a lost answer must be told apart
   }
   const settled = async result => {
-    if (!placed || ['saved', 'unknown'].includes(result.state)) return result;
+    if (!placed || result.state === 'unknown') return result;
+    // Only the configuration has a checksum guard. Another page can write
+    // flash even while we save. Check it again before claiming either file.
+    if (result.state === 'saved') {
+      const {backup} = result;
+      try {
+        const stored = await get(BURDEN);
+        return equal(stored, board.now) ? result : done('different', {step: 'burden', stored, backup});
+      } catch (error) {
+        return done('unknown', {step: 'burden', written: true, backup, kind: error.kind,
+          again: () => exclusive(() => later({step: 'save', saved: true, backup}, 1))});
+      }
+    }
+    if (result.written) return result; // a later check found yet another save
     // A configuration from elsewhere made the meter load what was in place then.
     const foreign = result.state !== 'unchanged';
     try {
-      if (foreign && JSON.stringify(JSON.parse((await send(BURDEN)).text)) !== JSON.stringify(board.now)) return result; // it brought its own
+      if (!equal(await get(BURDEN), board.now)) return result;
       await putBurden(board.was);
       return foreign ? {...result, burden: 'loaded'} : result;
     } catch { return {...result, burden: foreign ? 'new' : 'left'}; }
@@ -148,7 +161,7 @@ export async function save(doc, board) {
     }
     try {
       stored = await saveConfig(text, {prevSha: doc.sha});
-      return done('saved', {backup: stored.backup, doc: open(stored)});
+      return settled(done('saved', {backup: stored.backup, doc: open(stored)}));
     } catch (error) {
       // The upload succeeded, but the read-back could not be opened for editing.
       if (stored) Object.assign(error, {step: 'save', saved: true, backup: stored.backup});

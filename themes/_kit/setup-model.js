@@ -28,7 +28,7 @@ export function restore(node, old) {
   }
 }
 // The meter keeps these in 32-bit floats: too large is infinite, too small is 0.
-const real = value => { const n = Math.fround(num(value)); return Number.isFinite(n) && n !== 0; };
+export const real = value => { const n = Math.fround(num(value)); return Number.isFinite(n) && n !== 0; };
 // Typed, but no number: say how to write one. The field itself shows an example.
 const typed = value => Number.isNaN(value) ? ' Write decimals with a point.' : '';
 const num = value => value === undefined || value === null || value === '' ? NaN : Number(value);
@@ -51,7 +51,7 @@ export const catalogue = tables => ({VT: tables?.VT ?? [], CT: tables?.CT ?? []}
 // Only CTs that fit the input: a current output needs a burden, a voltage output none.
 export const models = (tables, type, burden) => tables[type].filter(m => type === 'VT' || (m.type !== 'U' && (m.type === 'V') === !(burden > 0)));
 export const model = (tables, input) => tables[input.type]?.find(m => m.model === input.model);
-const round = n => Number(n.toPrecision(4));
+export const ctFactor = (turns, burden) => Number((turns / burden).toPrecision(4));
 // Amps per volt for a CT, or line volts per input volt for a VT. The meter
 // recomputes it from the turns when it has a burden.
 export const calibration = (input, burden) => input.type !== 'VT' && num(input.turns) && burden > 0 ? num(input.turns) / burden : num(input.cal);
@@ -63,17 +63,17 @@ export function useModel(input, entry, burden) {
   set(input, 'phase', entry.phase);
   if (input.type === 'CT' && burden > 0) {
     input.turns = entry.turns;
-    input.cal = round(entry.turns / burden);
+    input.cal = ctFactor(entry.turns, burden);
   } else {
     delete input.turns;
     input.cal = entry.cal;
   }
 }
-export function setTurns(input, turns, burden, old) {
-  // Back at the stored turns the stored calibration is right again.
-  if (old && old.model === input.model && (equal(old.turns, turns) || num(old.turns) === num(turns))) { set(input, 'turns', old.turns); set(input, 'cal', old.cal); return; }
+export function setTurns(input, turns, burden, old, was = burden) {
+  // The original calibration only goes with the original resistor.
+  if (was === burden && old && old.model === input.model && (equal(old.turns, turns) || num(old.turns) === num(turns))) { set(input, 'turns', old.turns); set(input, 'cal', old.cal); return; }
   input.turns = turns;
-  if (burden > 0 && turns > 0) input.cal = round(turns / burden);
+  if (burden > 0 && turns > 0) input.cal = ctFactor(turns, burden);
 }
 export function addInput(tree, channel, type, burden) {
   tree.inputs ??= [];
