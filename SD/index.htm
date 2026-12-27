@@ -2603,7 +2603,7 @@
                     config.inputs[i].cal = config.inputs[i].turns / config.device.burden[i];
                 }
             }
-            var values = config.device.burden;
+            var values = config.device.burden.slice();                       // later edits are not stored yet
             writeFile(JSON.stringify(values), burdenFileURL, function() {     // B118: after the table, not at the same time
                 burdenStored = values;
                 uploadConfig();

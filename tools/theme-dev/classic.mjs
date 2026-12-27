@@ -309,6 +309,14 @@ try {
     await page.waitForTimeout(200);
     assert.equal(saves.at(-1).device.burden[1], 30);
     assert.ok(!await menuOff(page), 'the menu is locked');
+    // Another edit after that save, cancelled: it does not come along later.
+    await menu('Setup', 'Burden resistors');
+    await page.locator('#burdenTable input').nth(1).fill('77');
+    await page.locator('#burdenTable input').nth(1).blur();
+    await page.locator('#burdenCancel').click();
+    await page.evaluate(() => uploadConfig());
+    await page.waitForTimeout(200);
+    assert.equal(saves.at(-1).device.burden[1], 30, 'a cancelled value was saved');
   }, {burden: () => bad ? {status: 503, body: 'Busy'} : {json: flash}});
   // A reload in the middle of a session: closed until the answer is there, then open again.
   let calls = 0;
