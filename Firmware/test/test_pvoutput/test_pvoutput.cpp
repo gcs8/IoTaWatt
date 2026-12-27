@@ -493,6 +493,119 @@ static void test_refused_energy_is_left_out(){
   TEST_ASSERT_TRUE(hostUTC - before >= 1800);
 }
 
+// The rows PVOutput got from this request on, one per line.
+static std::string rowsFrom(size_t first){
+  std::string rows;
+  for(size_t i = first; i < hostHttpLog.size(); i++)
+    if(hostHttpLog[i].url.find("addbatchstatus") != std::string::npos) rows += "|" + hostHttpLog[i].body.substr(5);
+  return rows;
+}
+// One live row is refused. then() runs before the next request goes out.
+static std::string refusedLive(int code, const char* text, std::function<void(Days&)> then, bool lost = false, bool early = false){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(days.config("@1").c_str()));
+  auto sb = hostServices.back(); hostServices.pop_back();
+  auto ready = [&]{ hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20261123,01:50,100,100"}); };
+  ready(); for(int i = 0; i < 4; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 600);
+  hostHttpReplies.clear();
+  hostHttpReplies.push_back({code, text});
+  if(lost) hostHttpReplies.push_back({-4, "connection lost"});
+  days.until(T0 + 7500);
+  const size_t first = hostHttpLog.size();
+  auto until = [&](size_t requests){ for(int i = 0; i < 300 && hostHttpLog.size() < first + requests; i++) runSteps(sb, 1); };
+  until(lost ? 2 : 1);
+  for(uint32_t before = hostUTC; !early && hostUTC < before + 15; ){ before = hostUTC; runSteps(sb, 1); }   // its answer starts a pause
+  then(days);
+  if(std::string(text).find("Energy") == std::string::npos) ready();   // it asks for the last status again
+  for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 300);
+  const auto rows = rowsFrom(first);
+  PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+  delete sb;
+  return rows;
+}
+
+// Only the refused rows lose their energy, not what is measured until they are sent.
+static void test_rows_after_a_refused_one_keep_energy(){
+  for(bool lost : {false, true}){
+    const auto sent = refusedLive(400, "Bad request 400: Energy value too low", [](Days& d){ d.until(T0 + 8400); }, lost);
+    sends(sent, "|20261123,02:00,,,2500,1200,");
+    sends(sent, "|20261123,02:00,,,,1200,,|");             // alone, as it was refused
+    sends(sent, "20261123,02:05,,,2600,1200,");
+    sends(sent, "20261123,02:10,,,2700,1200,");
+  }
+}
+
+// A new configuration or a restart starts over with the energy.
+static void test_a_new_configuration_forgets_the_refusal(){
+  const char* low = "Bad request 400: Energy value too low";
+  for(bool early : {false, true}){                         // also while the refused request is under way
+    const auto sent = refusedLive(400, low, [](Days& d){ TEST_ASSERT_TRUE(PVoutput->config(d.config("@1*#2", 2).c_str())); }, false, early);
+    sends(sent, "|20261123,02:00,,,5000,2400,");
+  }
+  const auto sent = refusedLive(400, low, [](Days& d){    // Reload starts over
+    std::string cfg = d.config("@1", 2); cfg.replace(cfg.find("\"reload\":false"), 14, "\"reload\":true");
+    TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
+  });
+  sends(sent.substr(1), "20261123,01:55,,,2400,1200,");
+  sends(sent.substr(1), "20261123,02:00,,,2500,1200,");
+}
+
+// Without energy more rows fit in a request. They must not join the refused ones.
+static void test_a_full_batch_is_repeated_as_it_was(){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 8*3600);
+  JsonDocument doc; deserializeJson(doc, days.config("@1"));
+  for(int i = 1; i < 7; i++){ auto o = doc["outputs"].add<JsonObject>(); o["name"] = "extended_" + std::to_string(i); o["units"] = "Wh"; o["script"] = "@1*#1000"; }
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back(); hostServices.pop_back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+  hostHttpReplies.push_back({200, "1"}); hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
+  for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 900);
+  std::vector<std::string> sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
+  TEST_ASSERT_TRUE(sent.size() > 3);
+  auto last = [](const std::string& b){ return b.substr(b.rfind(';') + 1, 14); };
+  TEST_ASSERT_TRUE(sent[1].size() >= 2900 && sent[2].size() < sent[1].size() - 60);
+  TEST_ASSERT_EQUAL_STRING(last(sent[1]).c_str(), last(sent[2]).c_str());
+  TEST_ASSERT_TRUE_MESSAGE(sent[3].substr(14, 3) == ",,," && sent[3][17] != ',', sent[3].substr(0, 40).c_str());
+  PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+  delete sb;
+}
+
+// These say nothing about the energy: no second try, wait as before.
+static void test_other_refusals_get_no_second_try(){
+  for(auto& [code, text] : {std::pair<int,const char*>{401, "Unauthorized 401: Invalid API Key"}, {400, "Bad request 400: Moon Powered"}}){
+    const auto sent = refusedLive(code, text, [](Days&){
+      TEST_ASSERT_TRUE(hostLog.size() && hostLog.back().find("upload") != std::string::npos);
+      TEST_ASSERT_TRUE(hostUTC >= T0 + 7500 + 1800);
+    });
+    TEST_ASSERT_TRUE_MESSAGE(sent.find("20261123,02:00,,,,") == std::string::npos, sent.c_str());
+  }
+}
+
+// Damaged records can hold values whose difference is no number.
+static void test_infinite_energy_is_left_out(){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 - 60);
+  days.r.accum1[1] = -1.7e308;
+  for(int m = 0; m <= 60; m++){
+    days.r.UNIXtime = T0 + m*60; days.r.logHours += 1.0/60;
+    if(m) days.r.accum1[1] = 1.7e308;
+    IotaLogRecord c = days.r; Current_log.write(&c); History_log.write(&c);
+  }
+  hostUTC = T0 + 3600; hostLocalTime = hostUTC;
+  const auto sent = days.post("@1");
+  sends(sent, "20261123,00:30,,,,0,");
+  TEST_ASSERT_TRUE(sent.find("inf") == std::string::npos);
+}
+
 static void test_negative_energy_is_left_out(){
   Days days; days.write(T0 - 86400, T0 + 86400 - 3600);
   days.midnight = T0;
@@ -545,6 +658,11 @@ int main(int, char**){
   RUN_TEST(test_directional_day_totals);
   RUN_TEST(test_plain_outputs_beside_an_integrator);
   RUN_TEST(test_refused_energy_is_left_out);
+  RUN_TEST(test_rows_after_a_refused_one_keep_energy);
+  RUN_TEST(test_a_new_configuration_forgets_the_refusal);
+  RUN_TEST(test_a_full_batch_is_repeated_as_it_was);
+  RUN_TEST(test_other_refusals_get_no_second_try);
+  RUN_TEST(test_infinite_energy_is_left_out);
   RUN_TEST(test_negative_energy_is_left_out);
   return UNITY_END();
 }

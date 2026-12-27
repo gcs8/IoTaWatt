@@ -204,7 +204,6 @@ private:
     uint32_t    _beginPosting;              // Earliest date to begin posting as appropriate
     bool        _started;                   // Initialization has been completed
     bool        _stop;                      // Set to stop and idle (_state = stopped) ASAP    
-    bool        _powerOnly = false;         // PVOutput refused this batch: send it without energy
     bool        _restart;                   // Restart by setting (_state = getSystemService) ASAP
     bool        _end;                       // End the service and delete the instance of PVoutput ASAP
     bool        _donator;                   // PVoutput indicates donation made in getSystemService
@@ -234,6 +233,7 @@ private:
     int         _reqEntries;                // Output or status entries in reqData
     double      _baseConsumption;           // Energy consumption at start of current reporting day
     double      _baseGeneration;            // Energy generation at start of current reporting day
+    uint32_t    _noEnergyUntil = 0;         // End (local) of the rows PVOutput refused: sent again without energy
     uint32_t    _baseTime;                  // Local date (UNIXtime 00:00:00) of above base values
 
 };

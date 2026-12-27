@@ -277,6 +277,7 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     reqData.flush();
     _reqEntries = 0;
     _lastReqTime = _lastPostTime;
+    _noEnergyUntil = 0;
     _readRetry.reset();
     _state = uploadStatus;
     return 1;
@@ -348,7 +349,8 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Last entry is last entry for a day
             
     if(_reqEntries &&
-      (_reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
+      (_lastReqTime == _noEnergyUntil ||    // the refused rows end here
+       _reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
       (reqData.available() >= PV_REQDATA_LIMIT) ||
       (_lastReqTime + _interval) > UTC2Local(History_log.lastKey()) ||
       (_lastReqTime % UNIX_DAY) == 0)){
@@ -523,7 +525,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,88);
     auto addPower = [this](double energy, double power){
         if(!isfinite(power) || power < 0) reqData.print(F(",,"));
-        else if(_powerOnly || !(energy >= 0)) reqData.printf_P(PSTR(",,%.0f"), power);
+        else if(_lastReqTime < _noEnergyUntil || !isfinite(energy) || energy < 0) reqData.printf_P(PSTR(",,%.0f"), power);
         else reqData.printf_P(PSTR(",%.0f,%.0f"), energy, power);
     };
     addPower(energyGeneration, powerGeneration);
@@ -554,9 +556,10 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
     switch (_HTTPresponse) {
         default:{
             // PVOutput takes no energy below an earlier value of the day, and one such
-            // row spoils the batch. Send it once more with the power only.
-            _powerOnly = !_powerOnly && request->responseHTTPcode() == 400;
-            if(_powerOnly){
+            // row spoils the batch. Send the same rows once more with the power only.
+            if(request->responseHTTPcode() == 400 && _HTTPresponse == UNRECOGNIZED && _lastReqTime > _noEnergyUntil){
+                // Not if the scripts or integrators changed meanwhile: build the rows from those.
+                _noEnergyUntil = _baseTime ? _lastReqTime : 0;
                 _lastReqTime = _lastPostTime;
                 reqData.flush();
                 _reqEntries = 0;
@@ -574,7 +577,6 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
         case DATE_IN_FUTURE:
         case OK: 
             trace(T_PVoutput,91);
-            _powerOnly = false;
             _lastPostTime = _lastReqTime;   
             _state = uploadStatus;
             return 1;
@@ -799,7 +801,7 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
             _HTTPresponse = DATE_TOO_OLD;
             return 1;
         }
-        if(response->contains(F("Moon powered"))){
+        if(response->contains(F("Moon "))){
             _HTTPresponse = MOON_POWERED;
             return 1;
         }
@@ -871,7 +873,8 @@ bool PVoutput_uploader::config(const char* configObj){
         return true;                        // B124: also rebuilt when the integration list changed
     }
     _revision = jInt<int32_t>(config[F("revision")]);
-    invalidateBase();                       // the midnight totals belong to the old scripts
+    invalidateBase();                       // the midnight totals belong to the old scripts,
+    _noEnergyUntil = 0;                     // and so does a refused energy
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
     if(_reload && _started){
