@@ -267,8 +267,9 @@ settings elsewhere, so there is normally no such file on the card.</p></li>
 </section>
 <section id="metrics">
 <h3><code class="docutils literal notranslate"><span class="pre">/metrics</span></code><a class="headerlink" href="#metrics" title="Link to this heading"></a></h3>
-<p>Disabled by default. Add <code class="docutils literal notranslate"><span class="pre">&quot;metrics&quot;:</span> <span class="pre">true</span></code> at the top level of <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>
-to stream Prometheus text format 0.0.4. Use HTTP GET, for example:</p>
+<p>Disabled by default. Turn it on in the Board theme under <strong>Setup -&gt; Uploads -&gt;
+Prometheus</strong>, or add <code class="docutils literal notranslate"><span class="pre">&quot;metrics&quot;:</span> <span class="pre">true</span></code> at the top level of <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>, to
+stream Prometheus text format 0.0.4. Use HTTP GET, for example:</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">scrape_configs</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">job_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">steadfast</span>
 <span class="w">    </span><span class="nt">metrics_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/metrics</span>
@@ -456,7 +457,10 @@ consecutive integration log <code class="docutils literal notranslate"><span cla
 integrator. The age is in seconds, or <code class="docutils literal notranslate"><span class="pre">null</span></code> before the first failure
 since startup. See <a class="reference internal" href="integrators.html"><span class="doc">Integrators</span></a> for recovery instructions.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">status</span></code> (<code class="docutils literal notranslate"><span class="pre">running</span></code> or <code class="docutils literal notranslate"><span class="pre">stopped</span></code>),
-<code class="docutils literal notranslate"><span class="pre">lastpost</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">message</span></code>.</p></li>
+<code class="docutils literal notranslate"><span class="pre">lastpost</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">message</span></code>. <code class="docutils literal notranslate"><span class="pre">running</span></code> includes an uploader that
+retries, fails or waits for safe mode to end. One with settings the meter
+refused is missing. <code class="docutils literal notranslate"><span class="pre">lastpost</span></code> is the time of the newest value sent, in UTC
+seconds. Before the first answer of PVOutput it can be in 1970 or 2106.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">device</span></code>. <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">timediff</span></code>, <code class="docutils literal notranslate"><span class="pre">allowdst</span></code>, and legacy <code class="docutils literal notranslate"><span class="pre">update</span></code>
 (always <code class="docutils literal notranslate"><span class="pre">NONE</span></code>).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code> and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>

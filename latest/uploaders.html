@@ -56,6 +56,7 @@
 <li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Uploaders</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#shared-uploader-behavior">Shared uploader behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#what-the-theme-shows">What the theme shows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#supported-services">Supported services</a></li>
 </ul>
 </li>
@@ -128,9 +129,31 @@ with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
 prefix, and skip a bad range only when the log tail is proven healthy.
 Values are never fabricated from stale accumulators.</p></li>
 </ul>
-<p>To add, edit, or delete an uploader, open <strong>Setup -&gt; Data uploaders</strong> and
-choose a service from the dropdown. For <code class="docutils literal notranslate"><span class="pre">https://</span></code> destinations, configure
-<a class="reference internal" href="HTTPSproxy.html"><span class="doc">HTTPS Proxy Server</span></a>.</p>
+<p>To add, edit, or delete an uploader in the built-in UI, open <strong>Setup -&gt; Data
+uploaders</strong> and choose a service from the dropdown. In the Board theme it is
+<strong>Setup -&gt; Uploads</strong>. Both write the same settings. For <code class="docutils literal notranslate"><span class="pre">https://</span></code>
+destinations, configure <a class="reference internal" href="HTTPSproxy.html"><span class="doc">HTTPS Proxy Server</span></a>.</p>
+</section>
+<section id="what-the-theme-shows">
+<h2>What the theme shows<a class="headerlink" href="#what-the-theme-shows" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Sending.</strong> The newest value sent is as recent as the interval allows.</p></li>
+<li><p><strong>Catching up / Behind.</strong> Values are missing on the server. It is catching up
+if the backlog gets shorter between two looks, 30 seconds apart.</p></li>
+<li><p><strong>Retrying / Not sending.</strong> The last attempt failed. The meter’s own message
+is shown with it.</p></li>
+<li><p><strong>Never sent.</strong> It has been trying for 15 minutes or longer without any
+success. For PVOutput that is 40 minutes. The browser remembers since when.</p></li>
+<li><p><strong>Starts on.</strong> The start date is still ahead.</p></li>
+<li><p><strong>Refused.</strong> The settings are stored, but the meter does not accept them. The
+message log names the reason.</p></li>
+<li><p><strong>Stopped by the meter.</strong> For example after a refused login. <strong>Start it
+again</strong> loads the same settings once more.</p></li>
+<li><p><strong>Paused.</strong> The meter runs in safe mode.</p></li>
+</ul>
+<p>Before a save the theme says if the meter would skip values, send them again or
+start a new series. A stored password, token or key is never shown. Leave it
+unchanged, replace it or clear it.</p>
 </section>
 <section id="supported-services">
 <h2>Supported services<a class="headerlink" href="#supported-services" title="Link to this heading"></a></h2>

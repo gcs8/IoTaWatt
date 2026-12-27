@@ -109,7 +109,8 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
   Request ``/status?stats`` once, never on a timer. Other status flags are
   ``wifi``, ``datalogs``, ``device``, ``passwords``, ``integrations`` and
   ``uploaders``. Mask network identifiers. Refresh uploaders only while
-  visible and at most once every 30 seconds. Use ``/tables.txt`` for models.
+  visible and at most once every 30 seconds, a little faster for 10 seconds
+  after a save. Use ``/tables.txt`` for models.
 * Keep history queries to 300 rows and eight columns. Rows cost the meter
   time, not the length of the period: use a coarser ``group`` for a longer
   one, and ``group=all`` for a total. Serialize requests per origin. Stop polling hidden pages. Honor ``Retry-After`` on 503 and

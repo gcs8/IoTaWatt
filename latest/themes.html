@@ -210,7 +210,8 @@ means unavailable. Ignore unknown fields and extra trailing elements.</p></li>
 Request <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> once, never on a timer. Other status flags are
 <code class="docutils literal notranslate"><span class="pre">wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">datalogs</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">passwords</span></code>, <code class="docutils literal notranslate"><span class="pre">integrations</span></code> and
 <code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Mask network identifiers. Refresh uploaders only while
-visible and at most once every 30 seconds. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
+visible and at most once every 30 seconds, a little faster for 10 seconds
+after a save. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
 <li><p>Keep history queries to 300 rows and eight columns. Rows cost the meter
 time, not the length of the period: use a coarser <code class="docutils literal notranslate"><span class="pre">group</span></code> for a longer
 one, and <code class="docutils literal notranslate"><span class="pre">group=all</span></code> for a total. Serialize requests per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
