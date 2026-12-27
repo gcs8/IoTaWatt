@@ -1,6 +1,7 @@
 // PVoutput uploader (not Uploader based): configuration, lifecycle and the PVoutput global, driven
 // through its real state machine with the recording fake HTTP client.
 #include <unity.h>
+#include <functional>
 #include <new>
 #define IOTAWATT_HOST_INTEGRATOR
 #include "host_uploader_deps.h"
@@ -406,6 +407,115 @@ static void test_directional_day_totals(){
   TEST_ASSERT_TRUE(sent.find("20261101,16:05,9000,0,22200,1200,") != std::string::npos);
 }
 
+// Two days of 1.2 kW, then -600 W from 12:00 and nothing from 18:00 on the second.
+// post() returns what PVOutput got. between() runs once the backlog is sent.
+struct Days {
+  IotaLogRecord r;
+  uint32_t midnight = T0;
+  void write(uint32_t from, uint32_t to){
+    Current_log.end(); History_log.end(); SD.reset();
+    Current_log.begin("/current.log"); History_log.begin("/history.log");
+    r.UNIXtime = from; Current_log.write(&r); History_log.write(&r);
+    until(to);
+  }
+  void until(uint32_t to){
+    while(r.UNIXtime < to){
+      const uint32_t at = r.UNIXtime;
+      r.UNIXtime += 60; r.logHours += 1.0/60;
+      r.accum1[1] += (at < midnight + 12*3600 ? 1200 : at < midnight + 18*3600 ? -600 : 0) / 60.0;
+      IotaLogRecord c = r; Current_log.write(&c); History_log.write(&c);
+    }
+    hostUTC = to; hostLocalTime = UTC2Local(to);
+  }
+  std::string config(const char* script, int revision = 1){
+    JsonDocument doc; deserializeJson(doc, CFG);
+    doc["revision"] = revision; doc["reload"] = revision == 1; doc["begdate"] = midnight - 300;
+    doc["outputs"][0]["name"] = "consumption"; doc["outputs"][0]["script"] = script;
+    std::string text; serializeJson(doc, text); return text;
+  }
+  std::string post(const char* script, std::vector<int> codes = {}, std::function<void()> between = nullptr){
+    PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(config(script).c_str()));
+    auto sb = hostServices.back(); hostServices.pop_back();
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+    for(int code : codes) hostHttpReplies.push_back({code, code == 200 ? "1" : "Bad request 400: Energy value too low"});
+    for(int i = 0; i < 60; i++) hostHttpReplies.push_back({200, "1"});
+    runSteps(sb, 900);
+    if(between){ between(); runSteps(sb, 200); }
+    std::string sent;
+    for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += "|" + q.body;
+    PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+    delete sb;
+    return sent;
+  }
+};
+static void sends(const std::string& sent, const char* row){ TEST_ASSERT_TRUE_MESSAGE(sent.find(row) != std::string::npos, row); }
+
+// An integrator that these outputs don't use changes nothing for them: not on the
+// first day of History, and not when History lost its midnight record.
+static void test_plain_outputs_beside_an_integrator(){
+  JsonDocument doc; deserializeJson(doc, R"([{"name":"grid","script":"@1"}])");
+  integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator grid; integrations->first()->setParm(&grid);
+  Days first; first.write(T0 + 3600, T0 + 7200);
+  grid.config(integrations->first());
+  auto sb = hostServices.back(); hostServices.pop_back();
+  for(int i = 0; i < 5000 && sb->service(sb); i++){}
+  delete sb;
+  TEST_ASSERT_EQUAL_UINT32(T0 + 7200, grid.get_log()->lastKey());
+  sends(first.post("@1"), "20261123,01:50,,,1100,1200,");
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  sends(first.post("!+grid"), "20261123,01:50,,,,1200,");   // power, but no total since midnight
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  auto file = SD.data("/history.log");
+  uint32_t at = 0, zero = 0;
+  for(uint32_t p = 0, k; p < file->size; p += 256){ file->readAt(p, (uint8_t*)&k, 4); if(k == T0) at = p; }
+  TEST_ASSERT_TRUE(at);
+  file->writeAt(at, (uint8_t*)&zero, sizeof zero);
+  History_log.end(); History_log.begin("/history.log");
+  sends(days.post("@1"), "20261123,01:50,,,2320,1200,");     // 2300 Wh and the minute before
+  delete integrations; integrations = nullptr;
+}
+
+// PVOutput takes no energy below an earlier value. Such a batch was sent every
+// half hour for ever. Now the same rows follow with the power only.
+static void test_refused_energy_is_left_out(){
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  const auto sent = days.post("@1", {200, 400});
+  sends(sent, "|data=20261123,00:00,,,100,1200,");
+  sends(sent, "|data=20261123,00:00,,,,1200,");
+  TEST_ASSERT_TRUE(sent.find("20261123,00:00,,,,1200,") > sent.find("20261123,00:00,,,100,1200,"));
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  // Refused for another reason too: as before, wait and start from its answer.
+  const uint32_t before = hostUTC;
+  days.post("@1", {200, 400, 400});
+  TEST_ASSERT_TRUE(hostUTC - before >= 1800);
+}
+
+static void test_negative_energy_is_left_out(){
+  Days days; days.write(T0 - 86400, T0 + 86400 - 3600);
+  days.midnight = T0;
+  const auto sent = days.post("@1-#0");
+  sends(sent, "20261123,11:50,,,14300,1200,");
+  sends(sent, "20261123,20:00,,,10800,0,");
+  Days more; more.midnight = T0 - 43200; more.write(T0 - 86400, T0 + 86400 - 3600);
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  more.midnight = T0 - 43200;
+  sends(more.post("@1"), "20261123,20:00,,,,0,");             // -3600 Wh since midnight
+}
+
+// The midnight total belongs to the script it was made with, integrators or not.
+static void test_changed_script_gets_its_own_midnight(){
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  const auto sent = days.post("@1", {}, [&]{
+    TEST_ASSERT_TRUE(PVoutput->config(days.config("@1*#3", 2).c_str()));
+    days.until(T0 + 10800);
+  });
+  sends(sent, "20261123,01:50,,,2300,1200,");
+  sends(sent, "20261123,02:30,,,9300,3600,");
+}
+
 int main(int, char**){
   setenv("TZ", "UTC", 1); tzset();
   struct tm t{}; t.tm_year = 2026 - 1900; t.tm_mon = 10; t.tm_mday = 23; T0 = (uint32_t)timegm(&t);
@@ -431,6 +541,10 @@ int main(int, char**){
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
   RUN_TEST(test_unixtime_rejects_month_or_day_zero);
+  RUN_TEST(test_changed_script_gets_its_own_midnight);
   RUN_TEST(test_directional_day_totals);
+  RUN_TEST(test_plain_outputs_beside_an_integrator);
+  RUN_TEST(test_refused_energy_is_left_out);
+  RUN_TEST(test_negative_energy_is_left_out);
   return UNITY_END();
 }

@@ -384,8 +384,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         const uint32_t midnight = local2UTC(dayStart);
         // The first retained day may start after midnight.
         oldRecord->UNIXtime = MAX(midnight, History_log.firstKey());
-        uint32_t storedKey;
-        if(History_log.readKey(oldRecord, &storedKey)){
+        if(History_log.readKey(oldRecord)){
             oldRecord->UNIXtime = 0;
             if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
             if(!_readRetry.canSkip(History_log, UTCtime())) return postBatch();
@@ -395,28 +394,28 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             _baseTime = dayStart;
             return 1;
         }
-        // Never call a partial day a daily total. Keep the existing first-day
-        // behaviour for configurations without integrations.
-        const bool integrated = integrations && integrations->count();
+        // Ask integrators for midnight itself. One that starts later has no
+        // total for it, so its part of a day never passes for the whole day.
+        oldRecord->UNIXtime = midnight;
         bool validBase = true;
         Script* script = _outputs->first();
         while(script){
             if(strcmp_P(script->name(), PSTR("generation")) == 0){
-                _baseGeneration = integrated && storedKey != midnight ? NAN : script->totalWh(oldRecord);
+                _baseGeneration = script->totalWh(oldRecord);
                 if(!isfinite(_baseGeneration)) validBase = false;
             }
             else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
-                _baseConsumption = integrated && storedKey != midnight ? NAN : script->totalWh(oldRecord);
+                _baseConsumption = script->totalWh(oldRecord);
                 if(!isfinite(_baseConsumption)) validBase = false;
             }
             script = script->next();
         }
         // A transient integration read must not blank the whole day. Bound
         // retries like History above; catch-up also invalidates a missing base.
-        if(!validBase && integrated && storedKey == midnight){
+        if(!validBase){
             if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
         }
-        if(validBase || integrated) _baseTime = dayStart;
+        _baseTime = dayStart;
     }
 
             // Get the bracketing history log records (careful to convert to UTC)
@@ -524,7 +523,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,88);
     auto addPower = [this](double energy, double power){
         if(!isfinite(power) || power < 0) reqData.print(F(",,"));
-        else if(!isfinite(energy)) reqData.printf_P(PSTR(",,%.0f"), power);
+        else if(_powerOnly || !(energy >= 0)) reqData.printf_P(PSTR(",,%.0f"), power);
         else reqData.printf_P(PSTR(",%.0f,%.0f"), energy, power);
     };
     addPower(energyGeneration, powerGeneration);
@@ -554,6 +553,16 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
     trace(T_PVoutput,90);
     switch (_HTTPresponse) {
         default:{
+            // PVOutput takes no energy below an earlier value of the day, and one such
+            // row spoils the batch. Send it once more with the power only.
+            _powerOnly = !_powerOnly && request->responseHTTPcode() == 400;
+            if(_powerOnly){
+                _lastReqTime = _lastPostTime;
+                reqData.flush();
+                _reqEntries = 0;
+                _state = uploadStatus;
+                return UTCtime() + 15;
+            }
             delete[] _statusMessage;
             _statusMessage = charstar(F("Unrecognized HTTP completion, upload "), response->peek(80).c_str());
             log("%s: %s", _id, _statusMessage);
@@ -565,6 +574,7 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
         case DATE_IN_FUTURE:
         case OK: 
             trace(T_PVoutput,91);
+            _powerOnly = false;
             _lastPostTime = _lastReqTime;   
             _state = uploadStatus;
             return 1;
@@ -861,7 +871,7 @@ bool PVoutput_uploader::config(const char* configObj){
         return true;                        // B124: also rebuilt when the integration list changed
     }
     _revision = jInt<int32_t>(config[F("revision")]);
-    if(_integrationsGeneration != integrationsGeneration || (integrations && integrations->count())) invalidateBase();
+    invalidateBase();                       // the midnight totals belong to the old scripts
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
     if(_reload && _started){

@@ -222,9 +222,9 @@ static void test_directional_energy(){
   TEST_ASSERT_EQUAL_STRING("[[null]]", feed("OEin", T0+100, T0+100, 5).c_str());
   file->badSectors.clear();
   TEST_ASSERT_EQUAL_STRING("[[0.056]]", feed("OEin", T0+100, T0+100, 5).c_str());
-  uint32_t hole = 0; // readKey normally labels a neighbour with the requested time
+  uint32_t hole = 0; // the neighbour is at most a few seconds off, as in every other reader
   file->writeAt(23*32, (uint8_t*)&hole, sizeof hole);
-  TEST_ASSERT_EQUAL_STRING("[[null]]", feed("OEin", T0+120, T0+120, 5).c_str());
+  TEST_ASSERT_EQUAL_STRING("[[0.064]]", feed("OEin", T0+120, T0+120, 5).c_str());
 }
 
 int main(int, char**){

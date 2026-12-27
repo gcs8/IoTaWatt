@@ -121,7 +121,7 @@ class IotaLog
     int write (IotaLogRecord* /* pointer to record to be written*/, const IotaLogRecord* prior = nullptr);
     bool closed() const { return !IotaFile; }       // by write(), or never opened
     bool waiting() const { return _waiting; }       // begin() counts scans of a file it can't read
-    int readKey(IotaLogRecord* callerRecord, uint32_t* storedKey = nullptr);
+    int readKey (IotaLogRecord* /* pointer to caller's buffer */);
     int readSerial(IotaLogRecord* callerRecord, int32_t serial); 
     int readNext(IotaLogRecord* /* pointer to caller's buffer */);
     int end();

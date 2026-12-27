@@ -113,6 +113,9 @@ consumption or both.
     to then as extended_1 through extended_6, 
     other places they are called v7 through v12. They are the same.
 
+PVoutput takes no energy that is negative or lower than earlier on the same
+day, so such values are left out and only the power is sent.
+
 When all of the outputs are specified, click Save. 
 The PVoutput service will start and uploading will begin. 
 You can monitor the progress in the PVoutput tab of the Status display.

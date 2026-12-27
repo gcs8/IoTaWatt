@@ -392,14 +392,12 @@ uint32_t integrator::handle_end_s(){
     return 0;
 }
 
-// Publish the cache key only with its sums, never on a failed read or a gap.
+// Publish the cache key only with its sums, never on a failed read.
 bool integrator::load(intRecord* slot, uint32_t key){
     if(slot->UNIXtime == key) return true;
     intRecord rec;
     rec.UNIXtime = key;
-    uint32_t storedKey;
-    if(_log->readKey((IotaLogRecord*)&rec, &storedKey) || storedKey != key ||
-       !isfinite(rec.sumNegative) || !isfinite(rec.sumNet)) return false;
+    if(_log->readKey((IotaLogRecord*)&rec)) return false;
     *slot = rec;
     return true;
 }

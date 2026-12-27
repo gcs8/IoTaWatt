@@ -204,6 +204,7 @@ private:
     uint32_t    _beginPosting;              // Earliest date to begin posting as appropriate
     bool        _started;                   // Initialization has been completed
     bool        _stop;                      // Set to stop and idle (_state = stopped) ASAP    
+    bool        _powerOnly = false;         // PVOutput refused this batch: send it without energy
     bool        _restart;                   // Restart by setting (_state = getSystemService) ASAP
     bool        _end;                       // End the service and delete the instance of PVoutput ASAP
     bool        _donator;                   // PVoutput indicates donation made in getSystemService
