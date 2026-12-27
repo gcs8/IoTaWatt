@@ -73,13 +73,14 @@ export function wifiView(s) {
     const body = new URLSearchParams([['ssid', to], ['psk', word.value]]);
     word.value = '';
     news.say('Sending…');
+    const sent = Date.now();
     try { await ask('/wifi', {method: 'POST', body, signal}); }
     catch (error) {
       if (error.kind === 'cancelled') return;
       // Without an answer it may have arrived. Look, but never send it again.
       if (error.kind !== 'offline') return news.say(`Not changed. ${explain(error)} Enter the password again.`, 'warn');
     }
-    trial = {from: current, to, sent: Date.now()};
+    trial = {from: current, to, sent};
     form.hidden = true;
     await watch();
   }
@@ -104,13 +105,13 @@ export function wifiView(s) {
           continue;
         }
         const state = verdict(trial, seen, Date.now(), lost);
-        if (state === 'joined') return await end(`Connected to “${to}”. The address is still the same.`, 'ok');
+        if (state === 'joined') return await end(`Connected to “${to}”.`, 'ok');
         if (state === 'back') return await end(`Not connected to “${to}”. The meter went back to “${seen.name}”. Check the name and the password, and that the network is in range.`, 'warn');
-        if (state === 'unsure') return await end(`The meter is on “${to}” again, but it took over a minute. It may have gone back to the old password. The messages say “network confirmed” or “trial failed”.`, 'warn', link('Open the messages', '#/tools/messages'));
+        if (state === 'unsure') return await end(`The meter is on “${to}”. ${Date.now() - sent >= 60000 ? 'It took over a minute. ' : ''}It may have gone back to the old password. The messages say “network confirmed” or “trial failed”.`, 'warn', link('Open the messages', '#/tools/messages'));
       }
     } catch { return; } // the reader left. The next visit goes on watching
     const host = s.name && /^[a-z\d-]+$/i.test(s.name) && web(s.name + '.local');
-    news.say(`No answer at this address. Most likely the meter is on “${to}” with a new address. Join that network and open ${host || 'the address your router shows for it'}. If it isn’t there, check this address again: after a failed try the meter goes back to ${from.name ? `“${from.name}”` : 'the old network'}.`, 'warn');
+    news.say(`No answer at this address. The meter may have a new address on “${to}”. Join that network and open ${host || 'the address your router shows for it'}. If it isn’t there, check this address again: after a failed try the meter goes back to ${from.name ? `“${from.name}”` : 'the old network'}.`, 'warn');
     swap(later, button('Look here again', watch), host && link(`Open ${s.name}.local`, host));
   }
 

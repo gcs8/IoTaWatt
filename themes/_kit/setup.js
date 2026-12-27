@@ -11,7 +11,7 @@ import {label, services} from './phases.js';
 import {openConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
 import {CHANNELS, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
-import {recall, remember as keep, forget, busy, launch, attach} from './setup-session.js';
+import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
 import {deviceView, serviceNames} from './setup-device.js';
@@ -253,6 +253,7 @@ export function setup(root, ctx) {
   addEventListener('beforeunload', leave);
   if (!ctx.admin) route();
   else if (kept) { route(); s.touch(); window.sf?.ready?.(); }
+  else if (running) running.then(() => { if (!closed) reload(); });
   else reload();
   // A save from an earlier visit may still run, or have ended in between.
   if (ctx.admin && kept && busy()) working('Saving. Keep this page open.');

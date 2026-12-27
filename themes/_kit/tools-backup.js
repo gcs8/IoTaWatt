@@ -2,7 +2,7 @@ import {ask, explain, download, fileName} from './tools-io.js';
 import {exclusive} from './api.js';
 import {loadConfig} from '../../recovery/steadfast-api.v1.js';
 import {save} from './config.js';
-import {recall, forget as drop, busy, launch} from './setup-session.js';
+import {recall, forget as drop, busy, running, launch} from './setup-session.js';
 import {el, button, note, group} from './setup-ui.js';
 import {question, status, single} from './tools-ui.js';
 import {candidate, effects} from './tools-restore.js';
@@ -76,6 +76,9 @@ export function backupView(s) {
     note('The file holds the passwords and tokens of your upload services in plain text. Keep it private.', 'warn'), el('div', {class: 'su-actions'}, button('Download the configuration', fetchCopy, {class: 'su-primary'})), got)),
   el('div', {class: 'su-panel'}, group('Restore', el('p', {}, 'Go back to a backup, or give its settings to a replacement meter. You see what is in the file before anything changes.'),
     file, el('div', {class: 'su-actions'}, button('Restore…', restore)), news, after)));
-  if (settling) finish(settling);
+  if (running && !recall()) {
+    news.say('Restoring. Keep this page open.');
+    run(async () => finish(await running));
+  } else if (settling) finish(settling);
   return root;
 }

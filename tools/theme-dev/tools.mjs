@@ -121,6 +121,24 @@ async function wifi(browser, preview, folder, boardPage) {
     await connect();
     await advance(page, () => news.filter({hasText: 'Connected to “Workshop”'}).isVisible());
     await advance(page, async () => /Workshop/.test(await facts.innerText()));
+    // A lost answer costs 15 s of the minute. At 66 s the old password works again.
+    await open();
+    await page.locator('.to-networks button', {hasText: 'Workshop'}).click();
+    await word.fill(typed);
+    await page.route(origin + '/wifi', async route => {
+      await page.clock.fastForward(15000);
+      await route.abort('connectionreset');
+    }, {times: 1});
+    await connect();
+    await says(page, 'Trying “Workshop”');
+    await page.route(origin + '/status?wifi', async route => {
+      const {wifi} = await (await route.fetch()).json();
+      wifi.connecttime += 66;
+      await route.fulfill({json: {wifi}});
+    }, {times: 1});
+    await page.clock.fastForward(51000);
+    await button(page, 'Change network…').waitFor();
+    assert.match(await news.first().innerText(), /over a minute.*old password/);
     // The next network gives it another address. Say where to look, and don't send again.
     await open();
     await page.locator('.to-networks button', {hasText: 'Attic'}).click();
@@ -129,7 +147,7 @@ async function wifi(browser, preview, folder, boardPage) {
     await advance(page, () => news.filter({hasText: 'No answer at this address'}).isVisible(), 120);
     assert.match(await news.first().innerText(), /Join that network and open [^]*Iotw01\.local/);
     assert.ok(await button(page, 'Look here again').isVisible());
-    assert.equal(seen.filter(r => r.text.startsWith('POST')).length, 3);
+    assert.equal(seen.filter(r => r.text.startsWith('POST')).length, 4);
   }));
   // The answer to the change gets lost: watch, don't repeat it.
   await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
@@ -197,6 +215,14 @@ async function backup(browser, preview, folder, boardPage) {
     await says(page, 'Someone else changed the configuration');
     assert.deepEqual(JSON.parse(await stored()), theirs);
     await button(page, 'Restore…').click();
+    // Coming back to Backup during the upload must still show its result.
+    await page.route(origin + '/edit', async route => {
+      await page.goto(origin + home + 'restart');
+      await button(page, 'Restart…').waitFor();
+      await page.goto(origin + home + 'backup');
+      await button(page, 'Restore…').waitFor();
+      await route.continue();
+    }, {times: 1});
     await button(page, 'Restore').click();
     await says(page, 'Restored and checked');
     assert.equal(await stored(), JSON.stringify(other));
@@ -204,6 +230,19 @@ async function backup(browser, preview, folder, boardPage) {
     assert.match(await page.locator('.to-status', {hasText: 'Restored'}).innerText(), /\/backup\/config-/);
     await page.goto(origin + '/themes/board/#/');
     await page.locator('.pad b', {hasText: 'Restored_CT'}).waitFor({timeout: 15000});
+    // Open Setup before the card accepts or refuses the restore's first upload.
+    for (const ok of [false, true]) {
+      await page.goto(origin + home + 'backup');
+      await choose(before);
+      await button(page, 'Restore…').click();
+      await page.route(origin + '/edit', async route => {
+        await page.goto(origin + '/themes/board/#/setup/inputs');
+        await page.locator('.su h2', {hasText: 'Setup'}).waitFor();
+        return ok ? route.continue() : route.fulfill({status: 400});
+      }, {times: 1});
+      await button(page, 'Restore').click();
+      assert.equal(await page.locator('.su-inputs [data-k=row1] b').innerText(), ok ? theirs.inputs[1].name : 'Restored_CT');
+    }
     // Restart: asks, sends one marked request and sees the meter come back.
     await page.goto(origin + home + 'restart');
     await button(page, 'Restart…').click();

@@ -121,7 +121,9 @@ test('only proof counts as connected or gone back', () => {
   assert.equal(verdict(trial, from, 90000), 'back');
   const same = {from, to: 'Old', sent: 0};
   assert.equal(verdict(same, from, 5000), 'waiting');
-  assert.equal(verdict(same, {name: 'Old', since: 110}, 12000), 'joined');
+  assert.equal(verdict(same, {name: 'Old', since: 110}, 12000), 'unsure'); // even an early flash write can fail
+  assert.equal(verdict({...trial, from: {}}, {name: 'New', since: 170}, 72000), 'unsure'); // no initial status
+  assert.equal(verdict({...trial, from: {...from, mac: 'A'}}, {name: 'New', mac: 'B'}, 9000), 'waiting'); // another meter
   assert.equal(verdict(same, {name: 'Old', since: 170}, 72000), 'unsure');
   const unset = {from: {name: 'Old', since: 0}, to: 'New', sent: 0}; // no clock
   assert.equal(verdict(unset, unset.from, 5000, false), 'waiting');

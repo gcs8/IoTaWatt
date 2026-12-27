@@ -20,15 +20,14 @@ export const quality = signal => signal >= -60 ? 'strong' : signal >= -70 ? 'goo
 // A trial lasts up to a minute, then the meter goes back by itself. Say what
 // `now` proves: joined, back, unsure or waiting. from is the network before.
 export function verdict({from, to, sent}, now, at, lost) {
-  if (!now?.name) return 'waiting';
-  if (now.name === to && from.name !== to) return 'joined';
+  if (!now?.name || from.mac && now.mac !== from.mac) return 'waiting';
+  if (now.name === to && from.name && from.name !== to) return 'joined';
   // Before the switch it still answers on the old network. A new connection has
   // a new time, but a meter without a clock always says 0.
   const again = now.since !== from.since || !now.since && lost;
-  if (!again) return at - sent < 80000 ? 'waiting' : 'back';
-  // Same name, for example with a new password. Only the time tells which worked.
-  if (now.name === to) return at - sent < 60000 ? 'joined' : 'unsure';
-  return 'back';
+  if (!again && at - sent < 80000) return 'waiting';
+  // Even an early reconnect can be a rollback if saving to flash failed.
+  return now.name === to ? 'unsure' : 'back';
 }
 
 // The setup hotspot's password is the meter's name if that is long enough.
