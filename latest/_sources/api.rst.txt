@@ -158,10 +158,10 @@ Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.
   settings elsewhere, so there is normally no such file on the card.
 * ``423``: a protected file, such as the logs.
 * ``428``: the header is missing.
-* ``409``: the card's file table looks damaged there, so nothing more was deleted.
-  Or the folder holds more than 100 files and folders, subfolders included, has more
-  than six levels, or can't be read to its end. Then nothing was deleted, as that could
-  stop logging for minutes. The text says which of the two.
+* ``409``: ``Nothing deleted`` means the meter stopped before deleting anything.
+  The folder has more than 100 entries including subfolders, goes deeper than six
+  levels, or the meter couldn't read the path. ``Unsafe SD delete`` means deletion
+  failed. Some files in a folder may already be gone.
 
 ``/metrics``
 ^^^^^^^^^^^^

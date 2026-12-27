@@ -57,7 +57,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#what-are-integrators">What are integrators?</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#how-they-work">How they work</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#what-the-board-theme-shows">What the Board theme shows</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#known-fault-energy-for-pvoutput-and-feed">Known fault: energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="#energy-for-pvoutput-and-feed">Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="#recovering-an-integration-log">Recovering an integration log</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#creating-an-integrator">Creating an Integrator</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#using-the-data">Using the data</a></li>
@@ -171,12 +171,11 @@ uploads that use it. It doesn’t save while something still uses a removed
 integrator, because the meter would count it as 0. A changed calculation keeps
 the log: the old totals stay, and the new calculation counts from then on.</p>
 </section>
-<section id="known-fault-energy-for-pvoutput-and-feed">
-<h2>Known fault: energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code><a class="headerlink" href="#known-fault-energy-for-pvoutput-and-feed" title="Link to this heading"></a></h2>
-<p>PVOutput’s <code class="docutils literal notranslate"><span class="pre">generation</span></code> and <code class="docutils literal notranslate"><span class="pre">consumption</span></code>, and <code class="docutils literal notranslate"><span class="pre">/feed</span></code> with type <code class="docutils literal notranslate"><span class="pre">E</span></code>, get a
-wrong energy total from the <code class="docutils literal notranslate"><span class="pre">.pos</span></code> and <code class="docutils literal notranslate"><span class="pre">.neg</span></code> parts of an integrator. They get
-the net total instead of the sum of that direction. <code class="docutils literal notranslate"><span class="pre">.net</span></code>, power, <code class="docutils literal notranslate"><span class="pre">/query</span></code>,
-InfluxDB and Emoncms are not affected.</p>
+<section id="energy-for-pvoutput-and-feed">
+<h2>Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code><a class="headerlink" href="#energy-for-pvoutput-and-feed" title="Link to this heading"></a></h2>
+<p>PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code> (type <code class="docutils literal notranslate"><span class="pre">E</span></code>) use separate totals for <code class="docutils literal notranslate"><span class="pre">.pos</span></code> and <code class="docutils literal notranslate"><span class="pre">.neg</span></code>.
+They apply <code class="docutils literal notranslate"><span class="pre">abs</span></code>, <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code> to running totals. For net or combined
+values, daily energy can be wrong. <code class="docutils literal notranslate"><span class="pre">abs</span></code> of a single import or export is fine.</p>
 </section>
 <section id="recovering-an-integration-log">
 <h2>Recovering an integration log<a class="headerlink" href="#recovering-an-integration-log" title="Link to this heading"></a></h2>
@@ -296,8 +295,9 @@ delete the grid output and add an integrator named grid with that same Script.</
 <p>You will see the integration “grid” listed under the Data Logs tab in the Status Display.
 Wait about 10-15 minutes for the integration to process the last 24 hours of data.
 When the end time is the same as the current log, the integration is “synchronized”
-and you can use it to add import and export outputs.
-You can reference or query the import and export outputs to get accurate Wh.</p>
+and you can add import and export outputs. Choose <strong>Watts</strong> for both so that
+<code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> lists power and energy for each. Use <code class="docutils literal notranslate"><span class="pre">grid.pos</span></code> for
+import and the absolute value of <code class="docutils literal notranslate"><span class="pre">grid.neg</span></code> for positive export readings.</p>
 </section>
 </section>
 <section id="home-assistant-energy">
