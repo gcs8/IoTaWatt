@@ -207,9 +207,11 @@ are rows of channel, volts and Hz for a VT, or channel, watts and VA for
 a CT. A fault code may follow. Output values follow config order. Null
 means unavailable. Ignore unknown fields and extra trailing elements.</p></li>
 <li><p>Otherwise use <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> and <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code>.
-Request <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> once, never on a timer. Other status flags are
+Request <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> at most every five minutes, and again after a
+restart of the meter. Other status flags are
 <code class="docutils literal notranslate"><span class="pre">wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">datalogs</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">passwords</span></code>, <code class="docutils literal notranslate"><span class="pre">integrations</span></code> and
-<code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Mask network identifiers. Refresh uploaders only while
+<code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Show the network name
+and addresses to an admin only. Refresh uploaders only while
 visible and at most once every 30 seconds, a little faster for 10 seconds
 after a save. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
 <li><p>Keep history queries to 300 rows and eight columns. Rows cost the meter

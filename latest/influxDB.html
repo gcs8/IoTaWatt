@@ -250,6 +250,10 @@ strings:</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">$name</span></code>. Name of the current measurement entry.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">$units</span></code>. Configured unit of the current measurement entry.</p></li>
 </ul>
+<p>Each entry needs its own combination of measurement, tags and field-key.
+InfluxDB keeps one value per combination and time, so two entries with the same
+one overwrite each other without a message. For example, <code class="docutils literal notranslate"><span class="pre">Main</span></code> in Watts and
+<code class="docutils literal notranslate"><span class="pre">Main</span></code> in Volts need <code class="docutils literal notranslate"><span class="pre">$units</span></code> in one of the three.</p>
 <p>Examples for device <code class="docutils literal notranslate"><span class="pre">IotaHome</span></code> and input <code class="docutils literal notranslate"><span class="pre">solar</span></code> at <code class="docutils literal notranslate"><span class="pre">2944.6</span></code>:</p>
 <table class="docutils align-default" id="id2">
 <caption><span class="caption-text">Variable expansion examples</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
