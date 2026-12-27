@@ -180,7 +180,7 @@ async function wifi(browser, preview, folder, boardPage) {
   await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
     const seen = record(page, origin);
     await page.clock.install();
-    await page.route(origin + '/wifi', async route => { await route.fetch(); await route.abort('connectionreset'); });
+    await page.route(origin + '/wifi', async route => { await replay(route); await route.abort('connectionreset'); });
     await page.goto(origin + home + 'wifi');
     await button(page, 'Change network…').click();
     await page.getByLabel('Network name', {exact: true}).fill('Garden guests');
