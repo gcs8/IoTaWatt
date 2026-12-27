@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "63da4d4522ecc252a9cbb141c97b082a6dbfd83fc07c68a623ac278bd5097230",
+      "sha256": "d9d148d49297781d641b8631e67535894e08c83badc9d044987490e18303918f",
       "size": 9940
     },
     {
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-bad3wjem.js",
-      "sha256": "daa3d7e3dd43710065034836d0948180a0e6947f35797571748709dc904e5622",
-      "size": 56777
+      "path": "setup-mxjgaq3f.js",
+      "sha256": "e4c3428cb6c194a822ead5d21ceb41deb1d566b2036395aa56fc7eb61f69ccdb",
+      "size": 56787
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 126260,
-    "raw": 325501
+    "gz": 126270,
+    "raw": 325534
   },
   "version": "0.2.0"
 }

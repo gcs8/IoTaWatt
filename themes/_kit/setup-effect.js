@@ -22,9 +22,11 @@ export function effects(s, tree = s.doc.tree) {
     const old = base.inputs?.[row.ch], now = tree.inputs?.[row.ch], lost = {...row, value: null, va: null};
     if (!old || !now || row.value === null) return lost;
     if (row.vt) return now.type === 'VT' ? {...row, value: row.value * factor(row.ch)} : lost;
-    const vt = Number(old.vchan ?? 0), volts = factor(vt), sign = old.signed && now.signed && turned(vt) ? -1 : 1, at = value => preview(tree, old, now, s.burdens[row.ch], value).value;
-    const size = Math.abs(at(1)) * volts;
-    return Number.isFinite(size) ? {...row, value: at(row.value) * volts * sign, va: row.va === null ? null : row.va * size} : lost;
+    const vt = Number(old.vchan ?? 0), volts = factor(vt), sign = old.signed && now.signed && turned(vt) ? -1 : 1;
+    const at = value => preview(tree, old, now, s.burdens[row.ch], value), power = at(row.value);
+    if (power.sign) return lost; // the meter hid the polarity, also needed by outputs
+    const size = Math.abs(at(1).value) * volts;
+    return Number.isFinite(size) ? {...row, value: power.value * volts * sign, va: row.va === null ? null : row.va * size} : lost;
   });
   const add = (name, unit, from, to, text) => { if (from !== null && to !== null && Number.isFinite(to) && text(from) !== text(to)) rows.push({name, from: text(from), to: text(to)}); };
   s.inputs.forEach((row, i) => add(tree.inputs?.[row.ch]?.name ?? row.name, '', row.value, next[i].value, value => fmt(value, row.vt ? 'V' : 'W', row.vt ? 1 : 0)));

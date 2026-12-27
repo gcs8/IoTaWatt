@@ -943,6 +943,12 @@ test('the effect on every reading and output is what the meter would then report
   for (const name of ['Input_0', 'Main_Phase_1', 'Main_Phase_2', 'Total_Power', 'Phase_1_VA']) near(get(name), 1.1);
   assert.equal(get('Phase_1_Amps'), undefined);
   assert.equal(get('iottawatt_1_Hz'), undefined);
+  // The unsigned reading hid the polarity. Neither its watts nor their sum is known.
+  delete s.doc.base.inputs[1].signed;
+  tree.inputs[1].signed = true;
+  assert.deepEqual([get('Main_Phase_1'), get('Total_Power')], [undefined, undefined]);
+  near(get('Main_Phase_2'), 1.1);
+  delete tree.inputs[1].signed;
   model.setTurns(tree.inputs[1], 2000, s.burdens[1]); // half the amps per volt
   near(get('Main_Phase_1'), 0.55);
   near(get('Phase_1_Amps'), 0.5);
