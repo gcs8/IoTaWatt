@@ -3,7 +3,12 @@ import {el, button, link, field, text, group, swap} from './setup-ui.js';
 import {question, status, single, facts} from './tools-ui.js';
 import {network, wrong, quality, verdict, hotspot} from './tools-wifi-model.js';
 
-const web = host => `${location.protocol}//${host}/`; // the meter has no HTTPS
+// Direct connections to the meter are HTTP, even behind an HTTPS proxy.
+function web(host) {
+  const url = new URL(`//${host}/`, location.href);
+  url.protocol = 'http';
+  return url.href;
+}
 
 // A change goes on while the reader looks at another page. Only names, never
 // the password.
@@ -13,7 +18,7 @@ export const forget = () => { trial = undefined; };
 export function wifiView(s) {
   const {signal} = s, now = el('div', {}), later = el('div', {class: 'su-actions'}), news = status(), list = el('ul', {class: 'to-networks'}), found = status();
   const run = single(later), leave = status();
-  let current = {}, networks = [], shown = {};
+  let current = {}, networks = [], shown = {}, meter;
   const read = async timeout => network(JSON.parse((await ask('/status?wifi', {signal, timeout})).text).wifi);
 
   async function load() {
@@ -23,6 +28,7 @@ export function wifiView(s) {
         ['IP address', current.ip], ['MAC address', current.mac], ['Connected since', current.since ? new Date(current.since * 1000).toLocaleString() : 'not known, the clock is not set']]
         : [['Network', 'Not reported. The SD card may be missing.']]));
     } catch (error) { if (error.kind !== 'cancelled') swap(now, el('p', {class: 'su-help'}, explain(error)), button('Try again', load)); }
+    await instructions();
   }
 
   // ---- Change ----
@@ -74,7 +80,7 @@ export function wifiView(s) {
     word.value = '';
     news.say('Sending…');
     // Leaving can cancel the answer after the meter has accepted the change.
-    trial = {from: current, to, sent: Date.now()};
+    trial = {from: current, to, meter, sent: Date.now()};
     try { await ask('/wifi', {method: 'POST', body, signal}); }
     catch (error) {
       if (error.kind === 'cancelled') return;
@@ -85,13 +91,13 @@ export function wifiView(s) {
       }
     }
     form.hidden = true;
-    await watch();
+    watch();
   }
 
   // Ask at the old address until the meter says where it is.
   async function watch() {
     let lost = false;
-    const {from, to, sent} = trial, limit = Date.now() + 150000;
+    const active = trial, {from, to, sent, meter} = active, limit = Date.now() + 150000;
     const end = (words, level, ...actions) => { trial = undefined; news.say(words, level); swap(later, ...actions); opener.hidden = false; return load(); };
     swap(later);
     opener.hidden = true;
@@ -99,37 +105,52 @@ export function wifiView(s) {
     try {
       while (Date.now() < limit) {
         await sleep(4000, signal);
+        if (trial !== active) return;
         let seen;
         try { seen = await read(5000); }
         catch (error) {
-          if (error.kind === 'cancelled') throw error;
+          if (error.kind === 'cancelled' || trial !== active) return;
           if (['auth', 'forbidden'].includes(error.kind)) return news.say(`The meter answers, but wants the admin login before it says more. ${explain(error)}`, 'warn');
           lost = true;
           continue;
         }
-        const state = verdict(trial, seen, Date.now(), lost);
+        if (trial !== active) return;
+        const state = verdict(active, seen, Date.now(), lost);
         if (state === 'joined') return await end(`Connected to “${to}”.`, 'ok');
         if (state === 'back') return await end(`Not connected to “${to}”. The meter went back to “${seen.name}”. Check the name and the password, and that the network is in range.`, 'warn');
         if (state === 'unsure') return await end(`The meter is on “${to}”. ${Date.now() - sent >= 60000 ? 'It took over a minute. ' : ''}It may have gone back to the old password. The messages say “network confirmed” or “trial failed”.`, 'warn', link('Open the messages', '#/tools/messages'));
       }
     } catch { return; } // the reader left. The next visit goes on watching
-    const host = s.name && /^[a-z\d-]+$/i.test(s.name) && web(s.name + '.local');
+    if (trial !== active) return;
+    const host = meter && /^[a-z\d-]+$/i.test(meter) && web(meter + '.local');
     news.say(`No answer at this address. The meter may have a new address on “${to}”. Join that network and open ${host || 'the address your router shows for it'}. If it isn’t there, check this address again: after a failed try the meter goes back to ${from.name ? `“${from.name}”` : 'the old network'}.`, 'warn');
-    swap(later, button('Look here again', watch), host && link(`Open ${s.name}.local`, host));
+    swap(later, button('Look here again', watch), host && link(`Open ${meter}.local`, host));
   }
 
   // ---- Forget ----
 
-  const phrase = () => hotspot(s.name);
+  const steps = el('div', {});
+  async function instructions() {
+    // Board may have stayed open through a rename and restart.
+    try { meter = JSON.parse((await ask('/status?device', {signal})).text).device?.name; }
+    catch { meter = undefined; }
+    steps.replaceChildren(way());
+  }
   const way = () => el('ol', {class: 'to-steps'}, el('li', {}, 'With a phone or laptop near the meter, join the Wi-Fi network called ', el('b', {}, 'iota'), ' and a number.'),
-    el('li', {}, 'Its password is ', el('b', {}, phrase()), phrase() === s.name ? ', the name of this meter. Capitals matter.' : '. Capitals matter.'),
+    meter ? el('li', {}, 'Its password is ', el('b', {}, hotspot(meter)), hotspot(meter) === meter ? ', the name of this meter. Capitals matter.' : '. Capitals matter.')
+      : el('li', {}, 'The name could not be read. The password is the meter’s name if it is 8 to 63 bytes long, otherwise IotaWatt. Capitals matter.'),
     el('li', {}, 'The setup page opens by itself. If not, open ', current.setup ? el('b', {}, web(current.setup)) : 'the gateway address of the hotspot', '.'),
     el('li', {}, 'Enter the admin password if the meter has one, then choose the new network.'));
-  const forgetting = el('div', {class: 'su-actions'}, button('Forget Wi-Fi…', async () => {
+  const forgetting = el('div', {class: 'su-actions'}, button('Forget Wi-Fi…', () => run(async () => {
+    await instructions();
+    if (signal.aborted) return;
     if (!await question(s.root, {title: 'Forget the Wi-Fi network?', go: 'Forget Wi-Fi', danger: true, lines: [
       `The meter leaves ${current.name ? `“${current.name}”` : 'the network'} at once and deletes its password. This page, Home Assistant and uploads lose it until someone sets up a network next to the meter:`, way(),
       'It keeps measuring and logging. Copy these steps first if you are not near the meter.']})) return;
     trial = undefined; // forgetting also ends a change under way
+    swap(later);
+    news.say();
+    opener.hidden = false;
     leave.say('Sending…');
     try { await ask('/command?disconnect', {signal}); }
     catch (error) {
@@ -140,11 +161,11 @@ export function wifiView(s) {
     }
     leave.say('The meter has left the network. Follow the steps above to connect it again.', 'ok');
     forgetting.remove();
-  }, {class: 'su-danger'}));
-  const steps = el('div', {});
+  }), {class: 'su-danger'}));
 
-  opener.hidden = Boolean(trial);
-  load().then(() => { steps.replaceChildren(way()); if (trial) watch(); });
+  const pending = trial;
+  opener.hidden = Boolean(pending);
+  load().then(() => { if (pending && trial === pending && !signal.aborted) watch(); });
   sync();
   return el('div', {class: 'su-columns'}, el('div', {class: 'su-panel'}, group('Connected to', now), group('Change network', news, later, opener, form)),
     el('div', {class: 'su-panel'}, group('Forget Wi-Fi', el('p', {}, 'For a meter that moves to another place, or before a new router. The meter forgets its network and opens its setup hotspot. To connect it again:'), steps, forgetting, leave)));

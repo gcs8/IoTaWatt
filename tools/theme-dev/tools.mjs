@@ -69,6 +69,14 @@ async function messages(browser, preview, folder, boardPage) {
 }
 
 async function wifi(browser, preview, folder, boardPage) {
+  // The reverse proxy serves Board over HTTPS. The meter itself only serves HTTP.
+  await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
+    const proxy = 'https://meter.test';
+    await page.route(proxy + '/**', async route => route.fulfill({response: await page.request.get(route.request().url().replace(proxy, origin))}));
+    await page.goto(proxy + home + 'wifi');
+    await page.locator('.to-steps').waitFor();
+    assert.ok((await page.locator('.to-steps').innerText()).includes('http://192.168.4.1/'));
+  }));
   await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
     const seen = record(page, origin), typed = 'wrong-password', news = page.locator('.to-status');
     await page.clock.install();
@@ -123,6 +131,7 @@ async function wifi(browser, preview, folder, boardPage) {
     await page.getByLabel('Network name', {exact: true}).fill('Workshop');
     await word.fill('right-password');
     await connect();
+    await says(page, 'Trying “Workshop”');
     await advance(page, () => news.filter({hasText: 'Connected to “Workshop”'}).isVisible());
     await advance(page, async () => /Workshop/.test(await facts.innerText()));
     // A lost answer costs 15 s of the minute. At 66 s the old password works again.
@@ -148,10 +157,19 @@ async function wifi(browser, preview, folder, boardPage) {
     await page.locator('.to-networks button', {hasText: 'Attic'}).click();
     await word.fill('right-password');
     await connect();
+    await says(page, 'Trying “Attic”');
     await advance(page, () => news.filter({hasText: 'No answer at this address'}).isVisible(), 120);
-    assert.match(await news.first().innerText(), /Join that network and open [^]*Iotw01\.local/);
+    assert.match(await news.first().innerText(), /Join that network and open http:\/\/iotw01\.local\//i);
     assert.ok(await button(page, 'Look here again').isVisible());
     assert.equal(seen.filter(r => r.text.startsWith('POST')).length, 4);
+    await button(page, 'Look here again').click();
+    await button(page, 'Forget Wi-Fi…').evaluate(b => { b.click(); b.click(); });
+    await page.locator('dialog').first().waitFor();
+    assert.equal(await page.locator('dialog').count(), 1);
+    await page.locator('dialog').getByText(/meter’s name.*otherwise IotaWatt/).waitFor();
+    await button(page, 'Forget Wi-Fi').click();
+    await says(page, 'No answer.');
+    assert.ok(!await news.filter({hasText: 'Trying'}).count());
   }));
   // The answer to the change gets lost: watch, don't repeat it.
   await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
@@ -168,10 +186,14 @@ async function wifi(browser, preview, folder, boardPage) {
     await advance(page, () => page.locator('.to-status', {hasText: 'Connected to “Garden guests”'}).isVisible());
     assert.equal(seen.filter(r => r.text.startsWith('POST')).length, 1);
     // Forgetting it needs a yes, and the way back stays on the page.
+    // The meter restarted under a new name after Board opened.
+    await page.route(origin + '/status?device', route => route.fulfill({json: {device: {name: 'Basement'}}}));
     await button(page, 'Forget Wi-Fi…').click();
     await page.locator('dialog').getByText('iota', {exact: true}).waitFor();
+    assert.ok(await page.locator('dialog .to-steps').getByText('Basement', {exact: true}).isVisible());
     await button(page, 'Cancel').click();
     assert.ok(!seen.some(r => r.text.includes('disconnect')));
+    await page.unroute(origin + '/status?device');
     await button(page, 'Forget Wi-Fi…').click();
     await button(page, 'Forget Wi-Fi').click();
     await says(page, 'The meter has left the network');
@@ -247,11 +269,27 @@ async function backup(browser, preview, folder, boardPage) {
       await button(page, 'Restore').click();
       assert.equal(await page.locator('.su-inputs [data-k=row1] b').innerText(), ok ? theirs.inputs[1].name : 'Restored_CT');
     }
+    // An unfinished number in Setup must not silently swallow Restore.
+    await page.goto(origin + '/themes/board/#/setup/device');
+    await page.getByLabel('Time zone', {exact: true}).selectOption('');
+    await page.getByLabel('UTC offset, hours').fill('abc');
+    await page.goto(origin + home + 'backup');
+    await choose(JSON.stringify(other));
+    await button(page, 'Restore…').click();
+    await says(page, 'Correct or discard');
+    assert.equal(await stored(), before);
     // Restart: asks, sends one marked request and sees the meter come back.
+    await page.clock.install();
     await page.goto(origin + home + 'restart');
     await button(page, 'Restart…').click();
     await button(page, 'Restart').click();
-    await page.locator('.to-status', {hasText: /back after \d+ seconds/}).waitFor({timeout: 20000});
+    await says(page, 'This page says when');
+    await page.goto(origin + home + 'backup');
+    await button(page, 'Restore…').waitFor();
+    await page.goto(origin + home + 'restart');
+    await says(page, 'Restarting');
+    await page.clock.setSystemTime(new Date(Date.now() + 3600000));
+    await advance(page, () => page.locator('.to-status', {hasText: /back after \d{1,2} seconds/}).isVisible(), 10);
     assert.deepEqual(seen.filter(r => r.text.includes('/command')).map(r => [r.text, r.marked]), [['GET /command?restart', true]]);
   }));
   console.log('C6 tools: backup, restore with a conflict, restart');

@@ -6,10 +6,10 @@ import {el, button, link} from './setup-ui.js';
 import {logView} from './tools-log.js';
 import {wifiView, forget as forgetWifi} from './tools-wifi.js';
 import {backupView, forget as forgetBackup} from './tools-backup.js';
-import {restartView} from './tools-restart.js';
+import {restartView, forget as forgetRestart} from './tools-restart.js';
 
 const pages = {messages: ['Messages', logView], wifi: ['Wi-Fi', wifiView], backup: ['Backup', backupView], restart: ['Restart', restartView]};
-export const forget = () => { forgetWifi(); forgetBackup(); };
+export const forget = () => { forgetWifi(); forgetBackup(); forgetRestart(); };
 
 export function tools(root, ctx) {
   const {info} = ctx.device, name = info.name ?? ctx.device.name;

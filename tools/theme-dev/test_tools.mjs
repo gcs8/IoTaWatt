@@ -135,8 +135,16 @@ test('the hotspot password follows the firmware', () => {
 });
 
 const config = (name, more) => ({device: {name}, inputs: [{channel: 0, name: 'Volts', type: 'VT'}, null], outputs: [], ...more});
+test('restore refuses replacement characters before comparing or writing', async () => {
+  const broken = new Blob(['{"device":{"name":"', new Uint8Array([0xff]), '"},"inputs":[]}']);
+  const text = await broken.text();
+  assert.throws(() => candidate(text), /UTF-8/);
+  assert.throws(() => candidate('{"device":{"name":"\\uFFFD"},"inputs":[]}'), /UTF-8/);
+});
+
 test('a backup is checked and compared before anything is sent', () => {
-  const file = candidate('/* mine */\n// note\n' + JSON.stringify(config('A', {influxdb2: {url: 'http://x'}})));
+  const file = candidate('/* mine */\n// note\n' + JSON.stringify(config('A', {influxdb2: {url: 'http://x', name: 'a"/*b*/c'}})));
+  assert.equal(file.tree.influxdb2.name, 'a"/*b*/c');
   assert.equal(file.tree.influxdb2.url, 'http://x');
   JSON.parse(file.text);
   for (const text of ['', '[]', '{}', 'hello', '{"device":{},"device":{},"inputs":[]}', JSON.stringify({device: {}, inputs: [{channel: 3}]}), JSON.stringify(config('A', {x: 'y'.repeat(17000)}))]) {

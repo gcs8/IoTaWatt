@@ -10,13 +10,14 @@ export const services = {influxdb: 'InfluxDB 1', influxdb2: 'InfluxDB 2', emoncm
 // reads comments, but the pages here don't, so they are left out.
 export function candidate(text) {
   const bad = (why = 'This isn’t an IoTaWatt configuration file') => failure('input', why);
-  let doc;
-  text = text.replace(/^\uFEFF/, '');
-  for (const attempt of [text, text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')]) {
-    try { doc = parse(attempt); text = attempt; break; }
-    catch (error) { if (error.kind === 'damaged') throw bad(`This file can’t be used. ${error.message}`); }
-  }
-  const tree = doc?.root;
+  const source = text.replace(/^\uFEFF/, '');
+  // Classic Restore writes the original file, comments included. Match quoted
+  // strings first so comment marks inside a token or a URL stay untouched.
+  text = source.replace(/"(?:[^"\\]|\\.)*"|\/\*[\s\S]*?\*\/|\/{2}[^\r\n]*/g, part => part.startsWith('"') ? part : ' ');
+  let tree;
+  try { tree = parse(text).root; }
+  catch (error) { throw bad(error.kind === 'damaged' ? `This file can’t be used. ${error.message}` : undefined); }
+  if (source.includes('\uFFFD') || JSON.stringify(tree).includes('\uFFFD')) throw bad('Choose a UTF-8 backup without replacement characters');
   if (!tree || typeof tree !== 'object' || !tree.device || !Array.isArray(tree.inputs)) throw bad();
   const problem = check(tree);
   if (problem) throw bad(`This file can’t be used. ${problem.message}`);

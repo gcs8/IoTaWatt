@@ -46,10 +46,13 @@ export function backupView(s) {
     if (about.blocked) return news.say(`Not restored. This backup is from “${about.name}”. The meter can’t change its name while it has passwords. Remove the passwords, restore, then set them again.`, 'warn');
     news.say();
     const kept = recall()?.doc;
+    let dirty;
+    try { dirty = kept && kept.print() !== kept.text; }
+    catch { return news.say('Correct or discard the invalid changes in Setup before restoring.', 'warn'); }
     if (!await question(s.root, {title: `Restore the configuration of “${about.name}”?`, go: 'Restore', danger: true, lines: [
       `The file holds ${about.holds}`, 'It replaces the whole configuration of this meter.', ...about.lines,
       stored.json === undefined && 'The configuration on the meter is damaged now.',
-      kept && kept.print() !== kept.text && 'Setup has changes that are not saved. They are lost.',
+      dirty && 'Setup has changes that are not saved. They are lost.',
       stored.text && 'The current configuration is copied to /backup on the SD card first.']})) return;
     drop();
     news.say('Restoring. Keep this page open.');
@@ -57,15 +60,16 @@ export function backupView(s) {
     await finish(await launch(() => save({text: stored.text, sha: stored.sha, print: () => next.text}), s.ctx.changed));
   });
 
-  function finish({state, step, kind, reason, backup, again}) {
+  function finish({state, step, kind, reason, backup, written, again}) {
     const copy = backup ? ` The previous configuration is on the card as ${backup}.` : '', locked = ['auth', 'forbidden'].includes(kind);
-    settling = state === 'unknown' ? {state, step, kind, reason, backup, again} : undefined;
+    settling = state === 'unknown' ? {state, step, kind, reason, backup, written, again} : undefined;
     after.replaceChildren();
     if (state === 'saved') { file.value = ''; return news.say(`Restored and checked. The meter returned exactly what was sent.${copy} Restart it if its name has changed.`, 'ok'); }
     if (state === 'conflict') return news.say('Not restored. Someone else changed the configuration in the meantime. Try again to see what it would replace now.', 'warn');
-    if (state === 'different') return news.say(`The meter has a configuration that is neither the old one nor the backup. Another page may have saved at the same time.${copy}`, 'warn');
+    if (state === 'different') return news.say(`${written ? 'The configuration was written, but the read-back differs.' : 'The meter has a configuration that is neither the old one nor the backup.'} Another page may have saved at the same time.${copy}`, 'warn');
     if (state === 'unknown') {
       after.replaceChildren(button('Check again', () => run(async () => { news.say('Asking the meter…'); await finish(await launch(again, s.ctx.changed)); })));
+      if (written) return news.say(`The configuration was written but could not be checked. ${locked ? 'Log in and check again.' : 'Check again before restoring another file.'}${copy}`, 'warn');
       return news.say(`${locked ? 'Log in to see whether it worked.' : 'The meter does not answer.'} The backup was sent, but it is not known whether it was stored. Check before you restore again.${copy}`, 'warn');
     }
     const why = {backup: 'The copy on the SD card failed. Check the card.', read: 'The meter could not be read.'}[step] ?? 'The meter kept its old configuration.';
