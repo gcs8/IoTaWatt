@@ -121,20 +121,18 @@ void loop()
   // It stays set if the saved file couldn't be read. Try that again a few
   // times, 2 seconds apart, and not while the card is being recovered.
 
-  static uint8_t configTries;
   static uint32_t configTried;
-  if(getNewConfig && SdMedia::ready() && (!configTries || uint32_t(millis() - configTried) >= 2000)){
+  if(getNewConfig && SdMedia::ready() && (getNewConfig == 1 || uint32_t(millis() - configTried) >= 2000)){
     trace(T_LOOP,4);
     if(updateConfig()){
       wifiRefreshName();
       validConfig = true;    // allow series discovery after repairing a bad startup config
       trace(T_LOOP,4);
     }
-    else if(!getNewConfig || ++configTries == 5){
+    else if(!getNewConfig || ++getNewConfig > 5){
       getNewConfig = false;
       log("Config update failed.");
     }
-    if(!getNewConfig) configTries = 0;
     configTried = millis();
   }
 

@@ -310,7 +310,7 @@ inline String hostWifiScan;                       // "" = still scanning
 inline bool   wifiSwitchStart(const String& s, const String& p) { if(hostWifiRefuse) return false; hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
 inline bool   wifiSwitching() { return hostWifiSwitching; }
 inline String wifiScanJson() { return hostWifiScan; }
-inline bool getNewConfig = false;
+inline uint8_t getNewConfig = false;
 inline uint8_t configSHA256[32];
 
 #include "host_flash.h"

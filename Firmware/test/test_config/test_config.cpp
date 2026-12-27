@@ -12,8 +12,9 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 static std::atomic<long> liveAllocs{0};
 void* operator new(size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n){ liveAllocs++; void* p = malloc(n ? n : 1); if(!p) throw std::bad_alloc(); return p; }
+static bool noMemory;
 void* operator new[](size_t n, const std::nothrow_t&) noexcept {
-  void* p = malloc(n ? n : 1); if(p) liveAllocs++; return p;
+  void* p = noMemory ? nullptr : malloc(n ? n : 1); if(p) liveAllocs++; return p;
 }
 void operator delete(void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
@@ -317,15 +318,36 @@ static void test_minimal_and_wrong_types(void){
   TEST_ASSERT_EQUAL_INT(15, maxInputs);
 }
 
+// What doesn't fit, is empty or can't be read to its end is no table: half of one is a wrong phase.
 static void test_tables_array_longer_than_100_chars(void){
   // configMasterPhaseArray copies each array into a 100-byte buffer (B44).
-  std::string arr; for(int i = 0; i < 40; i++) arr += (i ? "," : "") + std::to_string(1.25 + i);
-  std::string t = "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"Long\",\"p60\":[" + arr + "]}]}";
-  putFile("/tables.txt", t);
   std::string c = FULL; c.replace(c.find("\"SCT013-000\""), 12, "\"Long\"");
-  putFile("/config.txt", c);
-  TEST_ASSERT_TRUE(activate(Legacy, false, false));
-  TEST_ASSERT_NOT_NULL(inputChannel[1]->_p60);
+  const std::string head = "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"Long\",\"p60\":[";
+  const std::string fits = std::string(95, ' ') + "2.75";                      // 99 characters
+  auto phase = [&](const std::string& arr, bool badEnd = false){
+    setUp();
+    std::string t = arr + "]}]}";
+    if(badEnd) t = std::string(512 - head.size() - 99, ' ').append(head) + t;  // the 100th begins a sector
+    else t = head + t;
+    putFile("/tables.txt", t);
+    if(badEnd) SD.data("/tables.txt")->badSectors.insert(1);
+    putFile("/config.txt", c);
+    TEST_ASSERT_TRUE(activate(Legacy, false, false));
+    int said = 0;
+    for(auto& l : hostLog) said += l.find("tables.txt") != std::string::npos;
+    TEST_ASSERT_EQUAL_INT(inputChannel[1]->_p60 ? 0 : 1, said);
+    return inputChannel[1]->_p60 ? inputChannel[1]->_p60[0] : -1;
+  };
+  TEST_ASSERT_EQUAL_INT(275, phase(fits));
+  TEST_ASSERT_EQUAL_INT(-1, phase(" " + fits));
+  TEST_ASSERT_EQUAL_INT(-1, phase(fits, true));
+  TEST_ASSERT_EQUAL_INT(-1, phase(""));
+  TEST_ASSERT_EQUAL_INT(-1, phase(std::string(25000, ',')));                   // 50 KB: no memory, every boot
+  TEST_ASSERT_EQUAL_INT(275, phase(fits));
+  noMemory = true;
+  TEST_ASSERT_TRUE(configMasterPhaseArray());
+  noMemory = false;
+  TEST_ASSERT_NULL(inputChannel[1]->_p60);
 }
 
 // B126: a tables.txt whose "p50": isn't followed by its own array: the size was counted up to the first
@@ -739,6 +761,7 @@ static void test_saved_config_survives_a_read_error(){
     setUp();
     putFile("/config.txt", FULL);
     TEST_ASSERT_TRUE(loadConfig());
+    metricsAccess() = MetricsAccess::User;
     TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
     auto slot = SD.data(configSource() ? "/iotawatt/config.a" : "/iotawatt/config.b");
     slot->failRead = slot->reads + n;
@@ -747,8 +770,9 @@ static void test_saved_config_survives_a_read_error(){
     slot->failRead = 0;
     const bool pending = getNewConfig;
     if(pending) TEST_ASSERT_EQUAL_STRING("house", deviceName);
+    TEST_ASSERT_TRUE(metricsAccess() == (pending ? MetricsAccess::User : MetricsAccess::Off));
     hostMillis += 1999; loop();
-    TEST_ASSERT_EQUAL(pending, getNewConfig);                    // a pause between tries
+    TEST_ASSERT_EQUAL(pending, getNewConfig != 0);               // a pause between tries
     hostMillis += 1; hostLog.clear(); loop();
     TEST_ASSERT_FALSE(getNewConfig);
     if(pending) TEST_ASSERT_EQUAL_STRING("new", deviceName);
@@ -760,7 +784,12 @@ static void test_saved_config_survives_a_read_error(){
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
   for(auto name : {"/iotawatt/config.a", "/iotawatt/config.b"}) SD.data(name)->badSectors.insert(0);
   getNewConfig = true;
-  for(int i = 0; i < 5; ++i){ TEST_ASSERT_TRUE(getNewConfig); loop(); hostMillis += 2000; }
+  auto fails = [](int tries){
+    for(int i = 0; i < tries; ++i){ TEST_ASSERT_TRUE(getNewConfig); loop(); hostMillis += 2000; }
+  };
+  fails(4);
+  getNewConfig = true;                                           // saved again: that one gets all five
+  fails(5);
   TEST_ASSERT_FALSE(getNewConfig);
 }
 

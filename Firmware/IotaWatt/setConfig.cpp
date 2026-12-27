@@ -83,6 +83,7 @@ static bool activate(int source, bool migrate, bool mirror){
   configSource() = source;
   memcpy(configSHA256, config.hash, sizeof config.hash);
   getNewConfig = false;                 // from here on it's partly applied: never again
+  metricsAccess() = MetricsAccess::Off;
   return applyConfig(config);
 }
 
@@ -104,7 +105,6 @@ void publishConfigFallback(bool upstream){
 // The web handler has already committed the new generation before HTTP
 // success. Apply outside the request, after the upload buffer is released.
 bool updateConfig(){
-  metricsAccess() = MetricsAccess::Off;
   Settings::Slots slots(Settings::Config);
   int current = slots.newest();
   return !slots.ioError && current >= 0 && activate(current, false, true);
@@ -772,11 +772,12 @@ struct  modelTable {
   int16_t*  p60_ptr;
 };
 
-        // 0 if the array can't be read to its "]". After a failed read, available() stays positive.
+        // 0 if the array can't be read to its "]", or has more values than arrayCopy() has room for.
+        // After a failed read, available() stays positive.
 int arraySize(SdMedia::Stream tableFile){
     int commas = 0, in;
     while((in = tableFile.read()) != ']'){
-      if(in < 0) return 0;
+      if(in < 0 || commas == 99) return 0;
       if(in == ',') commas++;
     }
     return commas + 2;
@@ -793,8 +794,8 @@ bool arrayCopy(SdMedia::Stream tableFile, int16_t** entry, int capacity){
     }
     int count = 0;
     int len = 0, in;
-    while((in = tableFile.read()) != ']' && len < int(sizeof buf) - 1){
-      if(in < 0) return false;                // half a value is worse than none
+    while((in = tableFile.read()) != ']'){
+      if(in < 0 || len == int(sizeof buf) - 1) return false;   // half a value is worse than none
       buf[len++] = in;
     }
     buf[len] = 0;
@@ -807,7 +808,8 @@ bool arrayCopy(SdMedia::Stream tableFile, int16_t** entry, int capacity){
       if(pos == nullptr) break;
       pos++;
     }
-    if(count % 2 == 0 && count > 0) count--;   // an even-length array: drop the last (a limit without a phase)
+    if(!count) return false;
+    if(count % 2 == 0) count--;   // an even-length array: drop the last (a limit without a phase)
     start[count] = 0;
     *entry = start + capacity;                // the space counted for it, used or not
     return true;
@@ -859,9 +861,8 @@ bool configMasterPhaseArray(){
   strcpy_P(p60, PSTR("\"p60\":"));
   for(int t=0; t<models; t++){
     trace(T_CONFIG, 21);
-    tableFile.seek(0);
     String quotedModel = String('"') + table[t].model + '"';   // exact match: "TDC DA-10-09" is a prefix of "TDC DA-10-09-E6"
-    if(tableFile.find(quotedModel.c_str())){
+    if(tableFile.seek(0) && tableFile.find(quotedModel.c_str())){
       trace(T_CONFIG, 22);
       int pos = tableFile.position();
       if(tableFile.findUntil(p50, 6, brace, 1)){
@@ -870,8 +871,8 @@ bool configMasterPhaseArray(){
         unread |= !table[t].p50_n;
         totalEntries += table[t].p50_n;
       }
-      tableFile.seek(pos);
-      if(tableFile.findUntil(p60, 6, brace, 1)){
+      else unread |= tableFile.available() && tableFile.read() < 0;
+      if(tableFile.seek(pos) && tableFile.findUntil(p60, 6, brace, 1)){
         table[t].p60_pos = tableFile.position();
         table[t].p60_n = arraySize(tableFile);
         unread |= !table[t].p60_n;
@@ -887,7 +888,11 @@ bool configMasterPhaseArray(){
 
   trace(T_CONFIG, 20, 4);
   delete[] masterPhaseArray;
-  masterPhaseArray = new int16_t[totalEntries];
+  masterPhaseArray = new(std::nothrow) int16_t[totalEntries];
+  if(!masterPhaseArray && totalEntries){
+    models = 0;                         // no memory: no tables
+    unread = true;
+  }
   int16_t* nextArray = masterPhaseArray;
 
         // Copy arrays into master and save pointers to them.
@@ -896,16 +901,14 @@ bool configMasterPhaseArray(){
   for(int t=0; t<models; t++){
     if(table[t].p50_n){
       table[t].p50_ptr = nextArray;
-      tableFile.seek(table[t].p50_pos);
-      if( ! arrayCopy(tableFile, &nextArray, table[t].p50_n)){
+      if( ! tableFile.seek(table[t].p50_pos) || ! arrayCopy(tableFile, &nextArray, table[t].p50_n)){
         table[t].p50_ptr = nullptr;
         unread = true;
       }
     }
     if(table[t].p60_n){
       table[t].p60_ptr = nextArray;
-      tableFile.seek(table[t].p60_pos);
-      if( ! arrayCopy(tableFile, &nextArray, table[t].p60_n)){
+      if( ! tableFile.seek(table[t].p60_pos) || ! arrayCopy(tableFile, &nextArray, table[t].p60_n)){
         table[t].p60_ptr = nullptr;
         unread = true;
       }
