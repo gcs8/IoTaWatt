@@ -16,7 +16,10 @@ Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not 
 3. RTC trusted iff oscillator-stop clear, sane BCD, advancing, and within the rule-1 calendar range. BLF = warning only.
    PCF8523 register 09h is a two-digit BCD year with no century bit (NXP table 21). Interpret as 2000-2099.
    Reject 99 -> 00 as stale, keep an existing clock running, and reacquire from NTP after restart.
-   Never write a date beyond 2099 to the RTC.
+   Apply the same two-digit policy to the M41T81. Neither driver writes 2100 or later, even when
+   the software clock is valid. The software calendar, DST rules, date conversions and calendar
+   query arguments follow the Gregorian calendar through the last unsigned Unix second
+   (2106-02-07 06:28:15 UTC). February 2100 has 28 days. This does not extend log or scheduler keys.
 4. Sources/labels: rtc | rtc_low (RTC last set from a single source; flag kept in the boot-ledger spare words) |
    ntp2 (≥ 2 distinct IPs agreeing within 2 s) | ntp1 (single IP) | none.
 5. Boot: trusted RTC -> valid (rtc or rtc_low). Else invalid until rule 6.

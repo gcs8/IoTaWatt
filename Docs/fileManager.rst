@@ -32,6 +32,28 @@ to preview it. Right-click an entry for actions:
 
 Deletes ask for confirmation. The delete guard refuses to unlink paths that
 share a starting FAT sector with an active log or sibling directory entry.
+A folder with more than 100 files and folders in it, or more than six levels,
+is not deleted. Delete parts of it first, or use a card reader.
+
+Files in the Board theme
+------------------------
+
+**Tools -> Files** in Board shows the same card. The meter's list has no sizes, so
+Board asks for them one by one, for up to 60 files at a time.
+
+* Text files of up to 32 KB open in the editor. Of a larger one you see the last
+  10,000 bytes, and it can't be edited.
+* Before a save Board reads the file again. If someone else changed or deleted
+  it, Board asks. After a save it reads the file back and compares it.
+* After an upload of more than 128 KB Board looks whether the meter shows a new
+  version of that size. If the meter doesn't show that, for example because
+  there is a ``.gz`` file next to it, Board says that it couldn't check.
+* These are locked: everything in ``/iotawatt``, ``/esp_spiffs`` and
+  ``/themes``, the configuration files in the main folder, and the pages of the
+  built-in UI. ``tables.txt`` can be edited, but not deleted. This is stricter
+  than the meter itself, which would delete an integration log.
+* A new folder can't have a point in its name or above it. The meter would make
+  a file instead.
 
 Uploading and creating files
 ----------------------------
@@ -40,14 +62,42 @@ Click **Upload** (or drop a file on the toolbar or a folder) to upload into the
 current folder. Overwriting an existing file requires confirmation. **New
 file** and **New folder** create entries in the current folder.
 
-The meter pauses sampling during legacy transfers. ``POST /edit`` accepts a
-single named multipart file with a Content-Length. The upload limit is 1 MiB
-(16 KiB for configuration). Allow 10 seconds per upload or SD file download,
-including the text preview. Oversized uploads return 413. A timeout before
-streaming returns 503. A slow download closes early if a write stalls for
-3 seconds or the total budget runs out. Check the received length before
-using a download. For bulk log imports, use ``/xfer/`` on the separate
-transfer build. That route is not available on release firmware.
+``POST /edit`` accepts one named multipart file with a Content-Length and a
+boundary of at most 70 characters. The file limit is 1 MiB (16 KiB for
+configuration). The request line and headers must arrive within 2 seconds of
+the first byte, as for any request (see :doc:`api`), or the connection closes
+without a reply. That time counts toward the 10-second upload budget, which
+includes a 300 ms reserve for the reply and close. Oversized uploads return
+413. A timeout after the headers returns 503 if the connection still works.
+
+The server does not send ``100 Continue``. With ``Expect: 100-continue``,
+curl normally waits a second before sending data, using part of the budget.
+
+Once the headers have arrived, the meter processes buffered data
+without waiting for another packet. Each pass reads at most 6 KiB and stops
+when 1.5 ms or less remains before sampling. A single card operation, flash
+erase or settings validation can still delay a sample. Other HTTP requests
+wait for this upload to finish. A disconnect or timeout before publication
+cancels the staged upload. A failed or removed card can leave a ``.part``
+file; the meter does not remove it from a replacement card. If the complete
+new file can't take its name, the reply is 500 and the file stays on the card
+as ``<name>.part`` until the next upload under that name. If the reply is
+lost, check the destination before retrying.
+
+Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must
+have room for **both the old and new copies** plus filesystem overhead.
+While the new file takes its place, the old one waits as ``/~/<its name>``.
+After a power cut the next boot puts it back. A file can be replaced only if
+its path on flash has at most 29 characters. The boot also checks up to 32
+names starting with ``/.edit-`` on flash and removes staging files named
+``/.edit-xxxxxxxx`` (eight lowercase hexadecimal digits). Both kinds of name
+are reserved.
+
+SD downloads (including text previews) still pause sampling. They close
+early after a 3-second write stall or 10 seconds total. Check the received
+length before using a download. For bulk log imports, use ``/xfer/`` on the
+separate transfer build. It returns 409 for an authenticated ``POST /edit``
+while a transfer is active. Release firmware has no ``/xfer/`` route.
 
 Protected files
 ---------------

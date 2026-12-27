@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "FS.h"
 #include "spiffs.h"
+#include "editStage.h"
 #include <ArduinoJson.h>
 #ifdef ESP8266
 #include <flash_hal.h>
@@ -89,6 +90,60 @@ static Region inspectSpiffs(){
     return Region::Fresh;
 }
 
+// SPIFFS directories are prefix scans. At boot, bound the work even
+// for unrelated names and never remove a file on prefix alone.
+static bool removeMatching(const String& folder, bool stagesOnly){
+    bool removed = false;
+    Dir dir = SPIFFS.openDir(folder);
+    unsigned scanned = 0;
+    while((!stagesOnly || scanned < 32) && dir.next()){
+        if(stagesOnly){
+            ++scanned;
+            yield();
+            if(!editStageName(dir.fileName().c_str())) continue;
+        } else if(!dir.fileName().startsWith(folder)) continue; // the core copies the prefix: a failed copy fits all
+        if(SPIFFS.remove(dir.fileName())) removed = true;
+    }
+    return removed;
+}
+
+// Put a replaced file back under its own name. Create a file first: that
+// makes SPIFFS collect garbage, which a rename doesn't on a full flash, and
+// takes the page a power cut may have left half written but marked free.
+static bool unpark(const char* parked){
+    char spare[] = "/.edit-00000000";
+    while(SPIFFS.exists(spare) && spare[14] < '9') ++spare[14]; // one from a cut is a mark: keep it
+    // On that page the name is garbage, so it takes a second one. It stays
+    // until the rename is done: settleEdit() must see a cut inside of it.
+    for(int i = 0; i < 2 && !SPIFFS.exists(spare); ++i) SPIFFS.open(spare, "w").close();
+    bool done = SPIFFS.rename(parked, parked + strlen(EDIT_PARKED));
+    SPIFFS.remove(spare);
+    return done;
+}
+
+// Clean up after an edit that a restart interrupted.
+static void settleEdit(){
+    bool staged = false, placed = false;
+    Dir dir = SPIFFS.openDir(F("/.edit-"));
+    while(!staged && dir.next()) staged = editStageName(dir.fileName().c_str());
+    dir = SPIFFS.openDir(F(EDIT_PARKED "/"));
+    while(dir.next()) placed |= SPIFFS.exists(dir.fileName().c_str() + strlen(EDIT_PARKED));
+    // A rename writes the new name before it deletes the old one. After a cut
+    // in between both own the same data, and removing one would lose it. Only
+    // then do all three names exist. The file is good: leave them alone.
+    const bool torn = staged && placed;
+    if(!torn) removeMatching(F("/.edit-"), true);
+    dir = SPIFFS.openDir(F(EDIT_PARKED "/"));
+    for(unsigned i = 0; i < 32 && dir.next(); ++i){
+        String parked = dir.fileName();
+        if(SPIFFS.exists(parked.c_str() + strlen(EDIT_PARKED))){
+            if(!torn) SPIFFS.remove(parked);
+        }
+        else if(unpark(parked.c_str())) dir = SPIFFS.openDir(F(EDIT_PARKED "/")); // that moved names around
+        else log("Flash: can't restore %s", parked.c_str());
+    }
+}
+
 bool spiffsBegin(){
     if(mountState) return mountState > 0;
     mountState = -1; // latch failures and prevent reentry while yielding
@@ -100,7 +155,30 @@ bool spiffsBegin(){
         log("Formatted fresh SPIFFS region.");
     }
     if(SPIFFS.begin()) mountState = 1;
+    if(mountState > 0) settleEdit();
     return mountState > 0;
+}
+
+static bool moveFile(const char* from, const char* to){
+    return SPIFFS.rename(from, to);
+}
+
+// Unlike the settings mirror, a user file doesn't own a .prev sibling.
+// Park the old file only across the rename and roll back on failure.
+bool spiffsPublishEdit(const char* stage, const char* path){
+    if(!spiffsBegin()) return false;
+    if(!spiffsFileExists(path)) return moveFile(stage,path);
+    String parked = String(F(EDIT_PARKED)) + path;
+    if(parked.length() != strlen(EDIT_PARKED)+strlen(path)) return false;
+    spiffsRemove(parked.c_str(),false);
+    if(!moveFile(path,parked.c_str())) return false;
+    bool done = moveFile(stage,path);
+    if(done) spiffsRemove(parked.c_str(),false);
+    else {
+        SPIFFS.remove(stage); // on a full flash the way back needs its room
+        unpark(parked.c_str());
+    }
+    return done;
 }
 
 bool spiffsRename(const char* from, const char* to){
@@ -111,7 +189,7 @@ bool spiffsRename(const char* from, const char* to){
         if(SPIFFS.exists(prev) && !SPIFFS.remove(prev)) return false;
         if(!SPIFFS.rename(to, prev.c_str())) return false;
     }
-    return SPIFFS.rename(from, to);
+    return moveFile(from, to);
 }
 //************************************* Write a file to the SPIFFS****************************************************
 size_t spiffsWrite(const char* path, const String& contents, bool append){
@@ -122,7 +200,10 @@ size_t spiffsWrite(const char* path, uint8_t* buf, size_t len, bool append){
     if( ! spiffsBegin()) return 0;
     File file = SPIFFS.open(path, append ? "a" : "w");
     if(file){
+        size_t start = append ? file.size() : 0;
         size_t written = file.write(buf, len);
+        file.flush();                   // a full flash can fail only here, unreported
+        if(file.size() != start + written) written = 0;
         file.close();
         return written;     
     }
@@ -149,21 +230,23 @@ String spiffsRead(const char* path){
     return contents;
 }
 //************************************* remove a file from the SPIFFS ****************************************************
-bool spiffsRemove(const char* path){
-    if( ! spiffsBegin()) return false;
+bool spiffsRemove(const char* path, bool recursive){
+    if( ! *path || (*path == '/' && ! path[1]) || ! spiffsBegin()) return false; // that would be all files
         // B140: openDir() matches every file whose name starts with path, so removing /table.txt also
         // removed /table.txt.bak. A file is removed by its own name. SPIFFS has no folders: the Files page
         // shows the names with a '/' in them as folders (spiffsDirectory), and deleting one of those takes
         // the files under it, path + "/...", and nothing else. False when nothing was removed.
-    if(SPIFFS.exists(path)) return SPIFFS.remove(path);
+    if(SPIFFS.exists(path)){
+        if(recursive) SPIFFS.remove(String(F(EDIT_PARKED)) + path); // or the next boot would put it back
+        return SPIFFS.remove(path);
+    }
+    if(!recursive) return false; // staging files never own a pseudo-directory
     String folder = path;
     folder += "/";
-    bool removed = false;
-    Dir dir = SPIFFS.openDir(folder);
-    while(dir.next()){
-        if(SPIFFS.remove(dir.fileName())) removed = true;
-    }
-    return removed;
+    if(folder.length() != strlen(path)+1 || !removeMatching(folder, false)) return false;
+    String parked = String(F(EDIT_PARKED)) + folder;
+    if(parked.length() == strlen(EDIT_PARKED)+folder.length()) removeMatching(parked, false);
+    return true;
 }
 //************************************* does a SPIFFS path exist? ****************************************************
 bool spiffsFileExists(const char* path){

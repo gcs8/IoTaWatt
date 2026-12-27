@@ -48,19 +48,36 @@ void dataLogWDTFeed(){
 // Read the exact tail. A failed read is never evidence of an empty log.
 static int seedCurrent(IotaLogRecord* record){
   if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
-  IotaLog* source = &Current_log;
-  if(!Current_log.fileSize()){
-    if(int rc = History_log.begin(LIVE_HISTORY_F, nullptr, true)) return rc;
-    source = &History_log;
-  }
-  if(source->fileSize()){
-    if(int rc = source->readSerial(record, source->lastSerial())) return rc;
+  // Keep the hold across same-card recovery, not a new CID or selector.
+  static uint32_t heldMedium;
+  const bool fresh = !Current_log.fileSize();
+  if(!fresh){
+    if(int rc = Current_log.readSerial(record, Current_log.lastSerial())) return rc;
+  } else {
+    bool aside = false, held = heldMedium == SdMedia::medium;
+    int rc = History_log.begin(LIVE_HISTORY_F, &aside, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
+    if(aside) held = false, heldMedium = 0;
+    if(aside) log("dataLog: History was damaged for an hour. Energy totals start again from zero.");
+    if(!rc && History_log.fileSize()) rc = History_log.readSerial(record, History_log.lastSerial());
+    else if(!rc && held){
+      History_log.end(); // re-open on retry, never accept a newly empty file
+      rc = IotaLog::CORRUPT;
+    }
+    if(rc){
+      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())){
+        heldMedium = SdMedia::medium;
+        log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
+      }
+      return rc;
+    }
     // Start a new Current with History's totals, at their time. The first new row
     // can hold half an hour of energy, and integrations only count from row to row.
-    if(source == &History_log && !SdMedia::blocked) if(int rc = Current_log.write(record)) return rc;
-    log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
+    if(History_log.fileSize() && !SdMedia::blocked) if(int rc = Current_log.write(record)) return rc;
   }
-  if(source == &History_log) log("dataLog: New current log created.");
+  heldMedium = 0;
+  if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
+  if(fresh && !SdMedia::blocked) log("dataLog: New current log created.");
+  Boot::progress.logSeeded = true;
   return 0;
 }
 
@@ -70,10 +87,11 @@ namespace RecentLog {
 static_assert(MAXINPUTS == 15);
 static bool active(){ return window && SdMedia::servingReadOnly() && owner == SdMedia::generation; }
 static Window::Row& slot(uint32_t key){ return window->rows[(key / 5) % 8]; }
-static void observe(const IotaLogRecord& seed, uint32_t msThen){
+static void observe(const IotaLogRecord& seed, uint64_t msThen){
   if(owner != SdMedia::generation){
     owner = SdMedia::generation;
-    window = new (std::nothrow) Window{&seed,0,{}};
+    window = new (std::nothrow) Window{};
+    if(window) window->seed = &seed;
     if(!window) log("dataLog: not enough RAM for live polling; serving stored data only.");
   }
   if(!window) return;
@@ -86,17 +104,29 @@ static void observe(const IotaLogRecord& seed, uint32_t msThen){
   auto& row = slot(key);
   row.UNIXtime = key;
   const uint32_t now = millis();
-  row.elapsed = now - msThen;
+  row.elapsed = monotonicMillis() - msThen;
   for(int i = 0; i < maxInputs; ++i){
     auto input = inputChannel[i];
     if(input) input->ageBuckets(now);
-    row.first[i] = input ? input->dataBucket.accum1 : 0;
-    row.second[i] = input ? input->dataBucket.accum2 : 0;
+    // Move the origin to this boundary. Each surviving row undergoes
+    // at most seven translations in a normal eight-sample window.
+    const double a = input ? input->dataBucket.accum1 : 0;
+    const double b = input ? input->dataBucket.accum2 : 0;
+    const double da = a - window->first[i], db = b - window->second[i];
+    for(auto& older : window->rows){
+      if(!older.UNIXtime || &older == &row) continue;
+      older.first[i] -= da;
+      older.second[i] -= db;
+    }
+    window->first[i] = a;
+    window->second[i] = b;
+    row.first[i] = row.second[i] = 0;
   }
 }
 }
 
-static uint32_t startBuckets(){
+static uint64_t startBuckets(){
+  const auto start = monotonicMillis();
   const uint32_t now = millis();
   for(int i = 0; i < maxInputs; ++i){
     if(auto input = inputChannel[i]){
@@ -104,7 +134,7 @@ static uint32_t startBuckets(){
       StatCursor::at(i).drain(input->dataBucket);
     }
   }
-  return now;
+  return start;
 }
 
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
@@ -112,7 +142,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static states state = initialize;
   static IotaLogRecord* logRecord = new IotaLogRecord;
   static IotaLogRecord oldRecord;
-  static uint32_t msThen;
+  static uint64_t msThen;
   static bool clockBehind;
   static uint8_t retry;
   bool& pending = Boot::progress.logPending;
@@ -147,7 +177,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       pending = false; // raw reopen without recovery authorization
       return 0;
     }
-    if(state == logData && seedMedium == SdMedia::medium){
+    // Seeded read-only without any totals: seed again, the first row is still missing.
+    if(state == logData && seedMedium == SdMedia::medium && logRecord->UNIXtime > Current_log.interval()){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
@@ -206,6 +237,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       *logRecord = IotaLogRecord();
       pending = clockBehind = catchUp = false;
       retry = 0;
+      Boot::progress.logSeeded = false;
       state = same ? seed : initialize;
       if(!same) carry = false;
       seedMedium = SdMedia::medium;
@@ -227,6 +259,12 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       if(rc == IotaLog::CORRUPT && !Current_log.isOpen()) return 0;
       retry = retry ? min(60, 2 * retry) : 5;
       return UTCtime() + retry;
+    }
+    // From zero after a hold: as with History's totals, integrations need a row before it.
+    const uint32_t held = (monotonicMillis() - msThen) / 1000;
+    if(!logRecord->UNIXtime && held > GapFill){
+      logRecord->UNIXtime = (UTCtime() - held) / Current_log.interval() * Current_log.interval();
+      if(Current_log.write(logRecord)){ logRecord->UNIXtime = 0; return UTCtime() + 5; }
     }
     for(int i = 0; carry && i < maxInputs; ++i){
       logRecord->accum1[i] += oldRecord.accum1[i];
@@ -289,6 +327,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     // Only older missed boundaries are fills. Consume elapsed time exactly
     // once at the newest due key, even if dispatch is a few seconds late.
     if(!pending && now - logRecord->UNIXtime < Current_log.interval()){
+      const auto elapsedTo = monotonicMillis();
       uint32_t msNow = millis();
       for(int i = 0; i < maxInputs; ++i){
         if(auto input = inputChannel[i]){
@@ -301,8 +340,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
           StatCursor::at(i).drain(bucket);
         }
       }
-      logRecord->logHours += double(msNow - msThen) / MS_PER_HOUR;
-      msThen = msNow;
+      logRecord->logHours += double(elapsedTo - msThen) / MS_PER_HOUR;
+      msThen = elapsedTo;
     }
 
     // Retry the same snapshot. Do not forward it or feed the watchdog on failure.
@@ -384,8 +423,8 @@ uint32_t logReadKey(IotaLogRecord* callerRecord) {
       callerRecord->UNIXtime = key;
       callerRecord->logHours += double(row.elapsed) / MS_PER_HOUR;
       for(int i = 0; i < maxInputs; ++i){
-        callerRecord->accum1[i] += row.first[i];
-        callerRecord->accum2[i] += row.second[i];
+        callerRecord->accum1[i] += RecentLog::window->first[i] + row.first[i];
+        callerRecord->accum2[i] += RecentLog::window->second[i] + row.second[i];
       }
       return IotaLog::OK;
     }

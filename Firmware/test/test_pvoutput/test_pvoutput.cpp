@@ -1,7 +1,9 @@
 // PVoutput uploader (not Uploader based): configuration, lifecycle and the PVoutput global, driven
 // through its real state machine with the recording fake HTTP client.
 #include <unity.h>
+#include <functional>
 #include <new>
+#define IOTAWATT_HOST_INTEGRATOR
 #include "host_uploader_deps.h"
 #include "host_recovery.h"
 extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
@@ -11,7 +13,9 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "utilities.cpp"
 #include "xurl.cpp"
 #include "splitstr.cpp"
+#define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "uploaders/PVoutput_uploader.cpp"
+#include "integrator.cpp"
 static long hostArrayNews = 0;                 // live new[] allocations (B110: peek() leaked one per call)
 void* operator new[](size_t n){ hostArrayNews++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
 void* operator new[](size_t n, const std::nothrow_t&) noexcept { void* p = malloc(n ? n : 1); if(p) hostArrayNews++; return p; }   // PVresponse
@@ -333,6 +337,51 @@ static void test_bad_configs(void){
   }
 }
 
+// PVOutput has one slot per wall time. Check every five-minute label,
+// cumulative Wh and midnight reset, both live and reloading the same History.
+static void checkClockChange(uint32_t midnight, const char* date, int hours, bool reload){
+  setUp();
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  timezoneRule = &eastern; localTimeDiff = -300;
+  Current_log.end(); History_log.end(); SD.reset(); History_log.begin("/history.log");
+  JsonDocument doc; deserializeJson(doc, CFG); doc["reload"] = reload;
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+  hostHttpReplies.push_back({200, std::string(date) + (reload ? ",23:55,0,0" : ",00:00,0,0")});
+  for(int i = 0; i < 310; ++i) hostHttpReplies.push_back({200, "1"});
+  for(int m = 0; m <= hours*60 + 5; ++m){
+    IotaLogRecord r; hostUTC = r.UNIXtime = midnight + m*60; hostLocalTime = UTC2Local(hostUTC);
+    r.logHours = m/60.0; r.accum1[1] = m*20; // 1200 W
+    TEST_ASSERT_EQUAL(0, History_log.write(&r));
+    if(!reload && m%5 == 0) runSteps(sb, 25);
+  }
+  runSteps(sb, 600);
+  std::string sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += q.body.substr(5) + ";";
+  PVoutput->end(); runSteps(sb, 1); delete sb;
+  timezoneRule = nullptr; localTimeDiff = 0;
+  for(auto& msg : hostLog) TEST_ASSERT_TRUE_MESSAGE(msg.find("unreadable") == std::string::npos, msg.c_str());
+  size_t pos = 0;
+  for(int m = 0; m <= 1440; m += 5){
+    if(hours == 23 && m >= 120 && m < 180) continue;
+    int end = m + 5;
+    if(hours == 23 && m >= 180) end -= 60;
+    if(hours == 25 && end >= 60) end += 60; // 00:55 ends at second 01:00
+    char row[64];
+    snprintf(row, sizeof row, "%08d,%02d:%02d,%d,1200,,,,;", atoi(date) + m/1440,
+             m/60%24, m%60, m == 1440 ? 100 : end*20);
+    TEST_ASSERT_EQUAL_STRING(row, sent.substr(pos, strlen(row)).c_str());
+    pos += strlen(row);
+  }
+  TEST_ASSERT_EQUAL(pos, sent.size());
+}
+static void test_fall_back(){ for(bool reload : {false,true}) checkClockChange(1793505600,"20261101",25,reload); }
+static void test_spring_forward(){ for(bool reload : {false,true}) checkClockChange(1772946000,"20260308",23,reload); }
+
 // P0-6: a garbled PVOutput date with month 0 read kMonth2Date[-1]; day 0 gave the previous day.
 static void test_unixtime_rejects_month_or_day_zero(void){
   TEST_ASSERT_EQUAL_UINT32(0, YYYYMMDD2Unixtime("20260015"));
@@ -341,6 +390,322 @@ static void test_unixtime_rejects_month_or_day_zero(void){
   TEST_ASSERT_EQUAL_UINT32(1767225600u, YYYYMMDD2Unixtime("20260101"));
   TEST_ASSERT_EQUAL_UINT32(1798675200u, YYYYMMDD2Unixtime("20261231"));
   TEST_ASSERT_EQUAL_UINT32(1835395200u, YYYYMMDD2Unixtime("20280229"));
+}
+
+// #142: replay across local midnight and the repeated hour, then rotate the
+// integration without restarting PVOutput. The rebuilt log loses its oldest hour.
+static void test_directional_day_totals(){
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  timezoneRule = &eastern; localTimeDiff = -300;
+  const uint32_t midnight = 1793505600; // Nov 1 2026, Eastern
+  Current_log.end(); History_log.end(); SD.reset();
+  Current_log.begin("/current.log"); History_log.begin("/history.log");
+  IotaLogRecord r; r.UNIXtime = midnight-86400; History_log.write(&r);
+  r.UNIXtime = midnight-8*3600; Current_log.write(&r);
+  JsonDocument doc;
+  deserializeJson(doc, R"([{"name":"grid","script":"@1"}])");
+  integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator grid; grid.config(integrations->first()); integrations->first()->setParm(&grid);
+  auto sync = []{
+    auto sb = hostServices.back(); sb->service(sb); TEST_ASSERT_EQUAL(0, sb->service(sb));
+    delete sb; hostServices.pop_back();
+  };
+  sync();
+  auto advance = [&](uint32_t end, double watts){
+    while(r.UNIXtime < end){
+      auto old = r; r.UNIXtime += 5; r.logHours += 1.0/720; r.accum1[1] += watts/720;
+      Current_log.write(&r); grid.newLogEntry(&old, &r);
+      if(r.UNIXtime % 60 == 0) History_log.write(&r);
+    }
+    hostUTC = end; hostLocalTime = UTC2Local(end);
+  };
+  advance(midnight, 1200);
+  advance(midnight+11*3600, 2000);
+  advance(midnight+17*3600, -1500);
+  deserializeJson(doc, CFG); doc["reload"] = true; doc["begdate"] = UTC2Local(midnight)-300;
+  doc["outputs"][0]["script"] = "!-grid|";
+  doc["outputs"][1]["name"] = "consumption"; doc["outputs"][1]["script"] = "!+grid";
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+  hostHttpReplies.push_back({200, "20261101,16:00,100,100"});
+  for(int i=0; i<30; ++i) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 500);
+  TEST_ASSERT_EQUAL(integrator::resetStarted, grid.resetLog());
+  advance(r.UNIXtime+300, 1200); runSteps(sb, 40); // still catching up
+  advance(r.UNIXtime+300, 1200); sync();
+  auto rebuilt = SD.data(IOTA_INTEGRATIONS_DIR "grid.log");
+  rebuilt->failRead = rebuilt->reads + 1; // transient failure reading the new midnight
+  runSteps(sb, 40);
+  std::string sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += q.body;
+
+  PVoutput->end(); runSteps(sb, 1); delete sb;
+  delete integrations; integrations = nullptr; timezoneRule = nullptr; localTimeDiff = 0;
+  TEST_ASSERT_TRUE(sent.find("20261101,15:55,9000,1500,22000,0,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261031,23:55,,0,,1200,") != std::string::npos); // log starts after midnight
+  TEST_ASSERT_TRUE(sent.find("20261101,00:00,0,0,167,2000,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261101,16:00,,,,,,") != std::string::npos);
+  TEST_ASSERT_TRUE(sent.find("20261101,16:05,9000,0,22200,1200,") != std::string::npos);
+}
+
+// Two days of 1.2 kW, then -600 W from 12:00 and nothing from 18:00 on the second.
+// post() returns what PVOutput got. between() runs once the backlog is sent.
+struct Days {
+  IotaLogRecord r;
+  uint32_t midnight = T0;
+  void write(uint32_t from, uint32_t to){
+    Current_log.end(); History_log.end(); SD.reset();
+    Current_log.begin("/current.log"); History_log.begin("/history.log");
+    r.UNIXtime = from; Current_log.write(&r); History_log.write(&r);
+    until(to);
+  }
+  void until(uint32_t to){
+    while(r.UNIXtime < to){
+      const uint32_t at = r.UNIXtime;
+      r.UNIXtime += 60; r.logHours += 1.0/60;
+      r.accum1[1] += (at < midnight + 12*3600 ? 1200 : at < midnight + 18*3600 ? -600 : 0) / 60.0;
+      IotaLogRecord c = r; Current_log.write(&c); History_log.write(&c);
+    }
+    hostUTC = to; hostLocalTime = UTC2Local(to);
+  }
+  std::string config(const char* script, int revision = 1){
+    JsonDocument doc; deserializeJson(doc, CFG);
+    doc["revision"] = revision; doc["reload"] = revision == 1; doc["begdate"] = midnight - 300;
+    doc["outputs"][0]["name"] = "consumption"; doc["outputs"][0]["script"] = script;
+    std::string text; serializeJson(doc, text); return text;
+  }
+  std::string post(const char* script, std::vector<int> codes = {}, std::function<void()> between = nullptr){
+    PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(config(script).c_str()));
+    auto sb = hostServices.back(); hostServices.pop_back();
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+    for(int code : codes) hostHttpReplies.push_back({code, code == 200 ? "1" : "Bad request 400: Energy value too low"});
+    for(int i = 0; i < 60; i++) hostHttpReplies.push_back({200, "1"});
+    runSteps(sb, 900);
+    if(between){ between(); runSteps(sb, 200); }
+    std::string sent;
+    for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += "|" + q.body;
+    PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+    delete sb;
+    return sent;
+  }
+};
+static void sends(const std::string& sent, const char* row){ TEST_ASSERT_TRUE_MESSAGE(sent.find(row) != std::string::npos, row); }
+
+// An integrator that these outputs don't use changes nothing for them: not on the
+// first day of History, and not when History lost its midnight record.
+static void test_plain_outputs_beside_an_integrator(){
+  JsonDocument doc; deserializeJson(doc, R"([{"name":"grid","script":"@1"}])");
+  integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator grid; integrations->first()->setParm(&grid);
+  Days first; first.write(T0 + 3600, T0 + 7200);
+  grid.config(integrations->first());
+  auto sb = hostServices.back(); hostServices.pop_back();
+  for(int i = 0; i < 5000 && sb->service(sb); i++){}
+  delete sb;
+  TEST_ASSERT_EQUAL_UINT32(T0 + 7200, grid.get_log()->lastKey());
+  sends(first.post("@1"), "20261123,01:50,,,1100,1200,");
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  sends(first.post("!+grid"), "20261123,01:50,,,,1200,");   // power, but no total since midnight
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  auto file = SD.data("/history.log");
+  uint32_t at = 0, zero = 0;
+  for(uint32_t p = 0, k; p < file->size; p += 256){ file->readAt(p, (uint8_t*)&k, 4); if(k == T0) at = p; }
+  TEST_ASSERT_TRUE(at);
+  file->writeAt(at, (uint8_t*)&zero, sizeof zero);
+  History_log.end(); History_log.begin("/history.log");
+  sends(days.post("@1"), "20261123,01:50,,,2320,1200,");     // 2300 Wh and the minute before
+  delete integrations; integrations = nullptr;
+}
+
+// PVOutput takes no energy below an earlier value. Such a batch was sent every
+// half hour for ever. Now the same rows follow with the power only.
+static void test_refused_energy_is_left_out(){
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  const auto sent = days.post("@1", {200, 400});
+  sends(sent, "|data=20261123,00:00,,,100,1200,");
+  sends(sent, "|data=20261123,00:00,,,,1200,");
+  TEST_ASSERT_TRUE(sent.find("20261123,00:00,,,,1200,") > sent.find("20261123,00:00,,,100,1200,"));
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  // Refused for another reason too: as before, wait and start from its answer.
+  const uint32_t before = hostUTC;
+  days.post("@1", {200, 400, 400});
+  TEST_ASSERT_TRUE(hostUTC - before >= 1800);
+}
+
+// The rows PVOutput got from this request on, one per line.
+static std::string rowsFrom(size_t first){
+  std::string rows;
+  for(size_t i = first; i < hostHttpLog.size(); i++)
+    if(hostHttpLog[i].url.find("addbatchstatus") != std::string::npos) rows += "|" + hostHttpLog[i].body.substr(5);
+  return rows;
+}
+// One live row is refused. then() runs before the next request goes out.
+static std::string refusedLive(int code, const char* text, std::function<void(Days&)> then, bool lost = false, bool early = false){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(days.config("@1").c_str()));
+  auto sb = hostServices.back(); hostServices.pop_back();
+  auto ready = [&]{ hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20261123,01:50,100,100"}); };
+  ready(); for(int i = 0; i < 4; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 600);
+  hostHttpReplies.clear();
+  hostHttpReplies.push_back({code, text});
+  if(lost) hostHttpReplies.push_back({-4, "connection lost"});
+  days.until(T0 + 7500);
+  const size_t first = hostHttpLog.size();
+  auto until = [&](size_t requests){ for(int i = 0; i < 300 && hostHttpLog.size() < first + requests; i++) runSteps(sb, 1); };
+  until(lost ? 2 : 1);
+  for(uint32_t before = hostUTC; !early && hostUTC < before + 15; ){ before = hostUTC; runSteps(sb, 1); }   // its answer starts a pause
+  then(days);
+  if(std::string(text).find("Energy") == std::string::npos) ready();   // it asks for the last status again
+  for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 300);
+  const auto rows = rowsFrom(first);
+  PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+  delete sb;
+  return rows;
+}
+
+// Only the refused rows lose their energy, not what is measured until they are sent.
+static void test_rows_after_a_refused_one_keep_energy(){
+  for(bool lost : {false, true}){
+    const auto sent = refusedLive(400, "Bad request 400: Energy value too low", [](Days& d){ d.until(T0 + 8400); }, lost);
+    sends(sent, "|20261123,02:00,,,2500,1200,");
+    sends(sent, "|20261123,02:00,,,,1200,,|");             // alone, as it was refused
+    sends(sent, "20261123,02:05,,,2600,1200,");
+    sends(sent, "20261123,02:10,,,2700,1200,");
+  }
+}
+
+// A new configuration or a restart starts over with the energy.
+static void test_a_new_configuration_forgets_the_refusal(){
+  const char* low = "Bad request 400: Energy value too low";
+  for(bool early : {false, true}){                         // also while the refused request is under way
+    const auto sent = refusedLive(400, low, [](Days& d){ TEST_ASSERT_TRUE(PVoutput->config(d.config("@1*#2", 2).c_str())); }, false, early);
+    sends(sent, "|20261123,02:00,,,5000,2400,");
+  }
+  const auto sent = refusedLive(400, low, [](Days& d){    // Reload starts over
+    std::string cfg = d.config("@1", 2); cfg.replace(cfg.find("\"reload\":false"), 14, "\"reload\":true");
+    TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+    hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
+  });
+  sends(sent.substr(1), "20261123,01:55,,,2400,1200,");
+  sends(sent.substr(1), "20261123,02:00,,,2500,1200,");
+}
+
+// Without energy more rows fit in a request. They must not join the refused ones.
+static void test_a_full_batch_is_repeated_as_it_was(){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 + 8*3600);
+  JsonDocument doc; deserializeJson(doc, days.config("@1"));
+  for(int i = 1; i < 7; i++){ auto o = doc["outputs"].add<JsonObject>(); o["name"] = "extended_" + std::to_string(i); o["units"] = "Wh"; o["script"] = "@1*#1000"; }
+  std::string cfg; serializeJson(doc, cfg);
+  PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+  auto sb = hostServices.back(); hostServices.pop_back();
+  hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+  hostHttpReplies.push_back({200, "1"}); hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
+  for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+  runSteps(sb, 900);
+  std::vector<std::string> sent;
+  for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
+  TEST_ASSERT_TRUE(sent.size() > 3);
+  auto last = [](const std::string& b){ return b.substr(b.rfind(';') + 1, 14); };
+  TEST_ASSERT_TRUE(sent[1].size() >= 2900 && sent[2].size() < sent[1].size() - 60);
+  TEST_ASSERT_EQUAL_STRING(last(sent[1]).c_str(), last(sent[2]).c_str());
+  TEST_ASSERT_TRUE_MESSAGE(sent[3].substr(14, 3) == ",,," && sent[3][17] != ',', sent[3].substr(0, 40).c_str());
+  PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+  delete sb;
+}
+
+// The refused rows contain the clock change: the same labels again, then energy.
+static void test_a_refused_batch_across_a_clock_change(){
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  for(uint32_t midnight : {1772946000u, 1793505600u}){     // March 8 and November 1, 2026
+    setUp();
+    timezoneRule = &eastern; localTimeDiff = -300;
+    Days days; days.midnight = midnight; days.write(midnight - 86400, midnight + 12*3600);
+    const uint32_t local = UTC2Local(midnight);
+    JsonDocument doc; deserializeJson(doc, days.config("@1")); doc["begdate"] = local;
+    std::string cfg; serializeJson(doc, cfg);
+    PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+    auto sb = hostServices.back(); hostServices.pop_back();
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+    std::vector<std::string> sent;
+    // The first request holds the change.
+    hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
+    for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+    runSteps(sb, 900);
+    for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
+    PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+    delete sb; timezoneRule = nullptr; localTimeDiff = 0;
+    size_t at = 0; while(at + 1 < sent.size() && sent[at].substr(0, 14) != sent[at + 1].substr(0, 14)) at++;
+    TEST_ASSERT_TRUE(at + 2 < sent.size());
+    auto labels = [](const std::string& b){ std::string l; for(size_t p = 0; p != std::string::npos; p = b.find(';', p + 1)) l += b.substr(p + (p > 0), 14) + " "; return l; };
+    TEST_ASSERT_EQUAL_STRING(labels(sent[at]).c_str(), labels(sent[at + 1]).c_str());
+    TEST_ASSERT_TRUE(labels(sent[at]).find(",01:55") != std::string::npos && labels(sent[at]).find(",03:00") != std::string::npos);
+    TEST_ASSERT_TRUE(sent[at + 1].find(",,,,1200,") != std::string::npos);
+    for(size_t p = 0; p != std::string::npos; p = sent[at + 1].find(';', p + 1)) TEST_ASSERT_EQUAL_STRING(",,,,", sent[at + 1].substr(p + (p > 0) + 14, 4).c_str());
+    TEST_ASSERT_TRUE(sent[at + 2].substr(14, 3) == ",,," && sent[at + 2][17] != ',');
+  }
+}
+
+// These say nothing about the energy: no second try, wait as before.
+static void test_other_refusals_get_no_second_try(){
+  for(auto& [code, text] : {std::pair<int,const char*>{401, "Unauthorized 401: Invalid API Key"}, {400, "Bad request 400: Moon Powered"}}){
+    const auto sent = refusedLive(code, text, [](Days&){
+      TEST_ASSERT_TRUE(hostLog.size() && hostLog.back().find("upload") != std::string::npos);
+      TEST_ASSERT_TRUE(hostUTC >= T0 + 7500 + 1800);
+    });
+    TEST_ASSERT_TRUE_MESSAGE(sent.find("20261123,02:00,,,,") == std::string::npos, sent.c_str());
+  }
+}
+
+// Damaged records can hold values whose difference is no number.
+static void test_infinite_energy_is_left_out(){
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  Days days; days.write(T0 - 86400, T0 - 60);
+  days.r.accum1[1] = -1.7e308;
+  for(int m = 0; m <= 60; m++){
+    days.r.UNIXtime = T0 + m*60; days.r.logHours += 1.0/60;
+    if(m) days.r.accum1[1] = 1.7e308;
+    IotaLogRecord c = days.r; Current_log.write(&c); History_log.write(&c);
+  }
+  hostUTC = T0 + 3600; hostLocalTime = hostUTC;
+  const auto sent = days.post("@1");
+  sends(sent, "20261123,00:30,,,,0,");
+  TEST_ASSERT_TRUE(sent.find("inf") == std::string::npos);
+}
+
+static void test_negative_energy_is_left_out(){
+  Days days; days.write(T0 - 86400, T0 + 86400 - 3600);
+  days.midnight = T0;
+  const auto sent = days.post("@1-#0");
+  sends(sent, "20261123,11:50,,,14300,1200,");
+  sends(sent, "20261123,20:00,,,10800,0,");
+  Days more; more.midnight = T0 - 43200; more.write(T0 - 86400, T0 + 86400 - 3600);
+  hostHttpLog.clear(); hostHttpReplies.clear();
+  more.midnight = T0 - 43200;
+  sends(more.post("@1"), "20261123,20:00,,,,0,");             // -3600 Wh since midnight
+}
+
+// The midnight total belongs to the script it was made with, integrators or not.
+static void test_changed_script_gets_its_own_midnight(){
+  Days days; days.write(T0 - 86400, T0 + 7200);
+  const auto sent = days.post("@1", {}, [&]{
+    TEST_ASSERT_TRUE(PVoutput->config(days.config("@1*#3", 2).c_str()));
+    days.until(T0 + 10800);
+  });
+  sends(sent, "20261123,01:50,,,2300,1200,");
+  sends(sent, "20261123,02:30,,,9300,3600,");
 }
 
 int main(int, char**){
@@ -367,6 +732,19 @@ int main(int, char**){
   RUN_TEST(test_lookback_limit);
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
+  RUN_TEST(test_fall_back);
+  RUN_TEST(test_spring_forward);
   RUN_TEST(test_unixtime_rejects_month_or_day_zero);
+  RUN_TEST(test_changed_script_gets_its_own_midnight);
+  RUN_TEST(test_directional_day_totals);
+  RUN_TEST(test_plain_outputs_beside_an_integrator);
+  RUN_TEST(test_refused_energy_is_left_out);
+  RUN_TEST(test_rows_after_a_refused_one_keep_energy);
+  RUN_TEST(test_a_new_configuration_forgets_the_refusal);
+  RUN_TEST(test_a_full_batch_is_repeated_as_it_was);
+  RUN_TEST(test_a_refused_batch_across_a_clock_change);
+  RUN_TEST(test_other_refusals_get_no_second_try);
+  RUN_TEST(test_infinite_energy_is_left_out);
+  RUN_TEST(test_negative_energy_is_left_out);
   return UNITY_END();
 }

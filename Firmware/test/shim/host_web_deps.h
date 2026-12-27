@@ -26,17 +26,13 @@
 #define IOTA_CONFIG_PATH      "/config.txt"
 #define IOTA_CONFIG_NEW_PATH  "/config+1.txt"
 
-#ifdef IOTAWATT_WEB_BUILD_INTEGRATOR
-#include "integrator.cpp"  // exercise real integration log transitions through /command and /status
-#endif
-
 // ---- fake web server ----
 enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_PATCH, HTTP_DELETE, HTTP_OPTIONS };
 #define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
 enum HTTPUploadStatus { UPLOAD_FILE_START, UPLOAD_FILE_WRITE, UPLOAD_FILE_END, UPLOAD_FILE_ABORTED };
 struct HTTPUpload { HTTPUploadStatus status; String filename, name, type; size_t totalSize = 0, currentSize = 0, contentLength = 0; uint8_t buf[2048]; };
 struct ESP8266WebServer {
-  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE, CLIENT_IS_GIVEN };
+  enum ClientFuture { CLIENT_MUST_STOP, CLIENT_REQUEST_CAN_CONTINUE, CLIENT_IS_GIVEN, CLIENT_REQUEST_IS_HANDLED };
   using ContentTypeFunction = void*;
 };
 struct HostClient {
@@ -44,7 +40,8 @@ struct HostClient {
   IPAddress local = WiFi.localIP();
   IPAddress localIP(){ return local; }
   const char* peekBuffer(){ return received.data(); }
-  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return received.size(); }
+  size_t span = SIZE_MAX;
+  size_t peekAvailable(){ if(received.empty() && idleMs) hostMillis += idleMs; return std::min(span,received.size()); }
   uint32_t idleMs = 0;
   void peekConsume(size_t count){ received.erase(0, count); }
   bool stopped = false; std::string written;
@@ -57,7 +54,17 @@ struct HostClient {
   void setTimeout(unsigned ms){ timeout = ms; }
   bool getNoDelay() const { return noDelay; }
   void setNoDelay(bool nd){ noDelay = nd; sawNoDelay |= nd; }
-  int availableForWrite(){ return 2920; }
+  // Optional two-MSS send buffer. One millisecond per poll while a flight
+  // is outstanding; a cumulative ACK releases the flight after ackMs.
+  uint32_t ackMs = 0, firstSent = 0;
+  unsigned unacked = 0;
+  int availableForWrite(){
+    if(unacked){
+      ++hostMillis;
+      if(millis() - firstSent >= ackMs) unacked = 0;
+    }
+    return 2920 - int(unacked);
+  }
   bool finalChunk = false, capture = false, http10 = false;
   bool headerDone = false;
   char capturedHeader[128] = {};
@@ -74,7 +81,9 @@ struct HostClient {
   int read(uint8_t* b, size_t n) { n = std::min(n, received.size()); memcpy(b, received.data(), n); received.erase(0, n); return (int)n; }
   IPAddress ip = IPAddress(192, 168, 1, 10);       // tests may change the caller
   IPAddress remoteIP() { return ip; }
-  size_t write(const char* b, size_t n) { written.append(b, n); return n; }
+  bool aborted = false;
+  void abort(){ aborted = stopped = true; }
+  size_t write(const char* b, size_t n) { return write((const uint8_t*)b,n); }
   size_t write(const uint8_t* b, size_t n) {
     ++writes;
     auto data = (const char*)b;
@@ -84,6 +93,11 @@ struct HostClient {
       hostMillis += std::min(stall, timeout);
       if(stall >= timeout) sent = 0;
       if(sent){
+        if(ackMs){
+          if(unacked + sent > 2920) return 0;
+          if(!unacked) firstSent = millis();
+          unacked += sent;
+        }
         rxWire.append(data, sent);
         // Track zero-chunk completion explicitly in strict chunked parser.
         if(!headerDone){
@@ -148,7 +162,7 @@ struct HostClient {
 typedef HostClient WiFiClient;
 struct HostResponse {
   int code; std::string type, body;
-  HostResponse(int c, std::string t, std::string b) : code(c), type(t), body(b) {
+  HostResponse(int c, std::string t, std::string b) : code(c), type(std::move(t)), body(std::move(b)) {
     if(code == 403){ fputs("a 403 can cut the caller off from the meter (#195)\n", stderr); abort(); }
   }
 };
@@ -179,7 +193,11 @@ class HostWebServer {
   void send(int code, const String& type, const String& body) { send(code, type.c_str(), body); }
   void send(int code, const char* type, const char* body) { send(code, type, String(body)); }
   void send(int code, const char* type = "") { send(code, type, String()); }
-  void send_P(int code, const char* type, const char* data, size_t n) { responses.push_back({code, type ? type : "", std::string(data, n)}); }
+  void send_P(int code, const char* type, const char* data, size_t n) {
+    // ESP8266WebServer::sendContent suppresses the payload, not its length, for HEAD.
+    contentLength = n;
+    responses.push_back({code, type ? type : "", _method == HTTP_HEAD ? std::string() : std::string(data, n)});
+  }
   void sendHeader(const String& n, const String& v, bool = false) { sentHeaders[n.str()] = v.str(); }
   void setContentLength(size_t n) { contentLength = n; }
   void sendContent(const String& s) { chunkSent(); content += s.str(); hostMillis += millisPerChunk; }
@@ -187,6 +205,9 @@ class HostWebServer {
   void beginEdit(){ _method = HTTP_POST; reqHeaders.clear(); }
   bool editHeader(const String& name, const String& value){ reqHeaders[name.str()] = value.str(); return true; }
   bool allocateUpload(){ _upload = {}; return true; }
+  void endEdit(){ _upload = {}; }
+  unsigned dispatches = 0;
+  void handleClient(){ ++dispatches; }
   bool streamHeader(String& header, const char* type, size_t length){
     setContentLength(length);
     send(200,type,"");
@@ -240,8 +261,12 @@ inline void dataLogWDTFeed(){ hostWDTFeeds.push_back(hostMillis); }   // one is 
 #endif
 #ifndef IOTAWATT_HOST_AUTH                         // these come from the real auth.cpp in its own tests
 inline int hostSavedPwds = 0;
+inline bool authLocalRead() { return false; }
 inline bool authSavePwds(bool*) { hostSavedPwds++; return !SD.failCreate; }
-inline void requestAuth() { server.send(401, "text/plain", "auth"); }
+inline void requestAuth() {
+  server.sendHeader("WWW-Authenticate", "challenge");
+  server.send(401, "text/plain", "auth");
+}
 inline std::string hostDecidedAuthorization;        // S37: what the request hook passed to authDecide()
 inline int hostDecides = 0;
 inline void authDecide(const char*, const String&, const String& a, uint32_t) { hostDecides++; hostDecidedAuthorization = a.str(); }
@@ -281,12 +306,16 @@ inline String hostWifiScan;                       // "" = still scanning
 inline bool   wifiSwitchStart(const String& s, const String& p) { if(hostWifiRefuse) return false; hostWifiSwitches.push_back({s.str(), p.str()}); return true; }
 inline bool   wifiSwitching() { return hostWifiSwitching; }
 inline String wifiScanJson() { return hostWifiScan; }
-inline bool getNewConfig = false;
+inline uint8_t getNewConfig = false;
 inline uint8_t configSHA256[32];
-inline std::map<std::string, std::string> hostSpiffs;
+
 #include "host_flash.h"
 inline String spiffsRead(const char* p) { return hostSpiffs.count(p) ? String(hostSpiffs[p]) : String(); }
-inline bool   spiffsRemove(const char* p) { return hostSpiffs.erase(p); }
+inline bool   spiffsRemove(const char* p, bool = true) { return hostSpiffs.erase(p); }
+inline bool spiffsPublishEdit(const char* stage, const char* path){
+  if(!hostSpiffs.count(stage)) return false;
+  hostSpiffs[path] = hostSpiffs[stage]; hostSpiffs.erase(stage); return true;
+}
 inline String spiffsDirectory(String) { return String("[]"); }
 
 // ---- uploaders reported by /status ----
@@ -298,9 +327,13 @@ inline Uploader* get_uploader_instance(const char* id) {
 }
 class PVoutput_uploader {
  public:
+  void invalidateBase(){}
   void getStatusJson(JsonObject& s) { s["id"] = "PVoutput"; s["status"] = "stopped"; }
 };
 inline PVoutput_uploader* PVoutput = nullptr;
+#ifdef IOTAWATT_WEB_BUILD_INTEGRATOR
+#include "integrator.cpp"  // exercise real integration log transitions through /command and /status
+#endif
 #ifndef IOTAWATT_HOST_HISTORY
 inline unsigned hostReadMs = 0;
 inline int logReadKey(IotaLogRecord* r) { hostMillis += hostReadMs; return Current_log.readKey(r); }   // history log not open

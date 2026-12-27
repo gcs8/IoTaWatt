@@ -75,9 +75,10 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     RequestHandlerType* next(){ return nullptr; }
   } handler, *_firstHandler=&handler, *_currentHandler=nullptr;
   // The core adds the first two to those Setup.cpp collects.
-  RequestArgument _currentHeaders[10] = {{"Authorization",{}},{"If-None-Match",{}},{"X-configSHA256",{}},{"Origin",{}},
-    {"Accept-Encoding",{}},{"X-IotaWatt-Request",{}},{"Sec-Fetch-Site",{}},{"X-IotaWatt-Update",{}},{"Referer",{}},{"Host",{}}};
-  int _headerKeysCount = 10, _currentVersion = 0;
+  RequestArgument _currentHeaders[11] = {{"Authorization",{}},{"If-None-Match",{}},{"X-configSHA256",{}},{"Origin",{}},
+    {"Cookie",{}},{"Accept-Encoding",{}},{"X-IotaWatt-Request",{}},{"Sec-Fetch-Site",{}},{"X-IotaWatt-Update",{}},
+    {"Referer",{}},{"Host",{}}};
+  int _headerKeysCount = 11, _currentVersion = 0;
   String _currentUri,_hostHeader;
   bool _chunked=false, _keepAlive=false;
   HTTPMethod _currentMethod=HTTP_GET;
@@ -89,8 +90,9 @@ template<class ServerType> struct ESP8266WebServerTemplate {
     [this](const String& m,const String& u,Client* c,auto){
       ++hooks;
       server._uri = u.str();
-      return webRequestHook(m,u,c->s,nullptr)==ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE ?
-        CLIENT_REQUEST_CAN_CONTINUE : CLIENT_MUST_STOP;
+      auto result = webRequestHook(m,u,c->s,nullptr);
+      return result==ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE ? CLIENT_REQUEST_CAN_CONTINUE :
+             result==ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED ? CLIENT_REQUEST_IS_HANDLED : CLIENT_MUST_STOP;
     };
   bool answer = false; // run the real router on what was parsed
   void _handleRequest(){
@@ -506,11 +508,123 @@ static void test_core_uploads(){
       TEST_ASSERT_EQUAL(1,w.routed);
       logout();
     } else {
+      TEST_ASSERT_TRUE(server.responses.empty()); // parked, for the loop to drive
+      bingoTime = micros()+1000000; // no sample due
+      for(int i=0; webPollEdit(); ++i) TEST_ASSERT_LESS_THAN(10,i);
       TEST_ASSERT_EQUAL(1,server.responses.size());
       TEST_ASSERT_EQUAL(200,server.responses.front().code);
       if(name=="/keep.txt") TEST_ASSERT_EQUAL(2,SD.data(name.c_str())->size);
       else TEST_ASSERT_TRUE(getNewConfig);
     }
+  }
+}
+
+// An /edit request without its head's last line, and the body to follow it.
+static const std::string editFile = [](){
+  std::string s;
+  for(int i=0; i<5000; ++i) s += char('a'+i%26);
+  return s;
+}();
+static const std::string editBody = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n"+editFile+"\r\n--b--\r\n";
+static std::string editFields(const std::string& signature){
+  auto s = post("/edit",editBody,signature);
+  return s.substr(0,s.size()-editBody.size()-2);
+}
+
+// The real loop, a busy service and the real parser: a head in five pieces
+// over 1.9 s, whose last one also brings the start of the body.
+static void test_edit_handover(){
+  SD.reset(); webGuard = {}; hasSD = true;
+  auto fields = editFields(login("POST","/edit"));
+  server.reset();
+  auto& web = MeterLoop::server;
+  web._server.offered = false; web._currentStatus = esp8266webserver::HC_NONE; web._currentClient = {};
+  web.hooks = web.routed = 0;
+  auto& c = server.client();
+  c.span = 1460;
+  auto saved = frequency; frequency = 50; bingoTime = 0;
+  bool more = true;
+  MeterLoop::NewService([&](serviceBlock*){ hostMicros = bingoTime; return more ? 1u : 0u; },T_datalog,nullptr);
+  auto visit = [&](const std::string& data){
+    c.received += data;
+    auto tick = micros();
+    MeterLoop::loop();
+    hostMillis += (micros()-tick)/1000;
+  };
+  auto start = millis();
+  const size_t line = fields.find('\n')+1;
+  visit(fields.substr(0,8));
+  visit(fields.substr(8,line-8)+"Cookie: "+std::string(3000,'c'));
+  visit(std::string(3000,'c')+"\r\n");
+  hostMillis = hostMillis+1900-uint32_t(millis()-start);
+  visit(fields.substr(line));
+  TEST_ASSERT_EQUAL(0,web.hooks);
+  TEST_ASSERT_NOT_NULL(HttpInput::head.bytes);
+  visit("\r\n"+editBody.substr(0,100));
+  TEST_ASSERT_EQUAL(1,web.hooks);
+  TEST_ASSERT_NULL(HttpInput::head.bytes); // handed over whole, in that visit
+  TEST_ASSERT_EQUAL_STRING(editBody.substr(0,100).c_str(),c.received.c_str());
+  TEST_ASSERT_TRUE(server.responses.empty());
+  // An upload in progress neither borrows the head buffer nor lets the
+  // parser see its body. Each visit still samples.
+  auto samples = MeterLoop::sampleAttempts;
+  unsigned visits = 0;
+  c.received += editBody.substr(100);
+  while(!c.stopped){
+    TEST_ASSERT_LESS_THAN(50,++visits);
+    visit("");
+    TEST_ASSERT_NULL(HttpInput::head.bytes);
+  }
+  more = false; visit("");
+  frequency = saved;
+  TEST_ASSERT_EQUAL(visits+1,MeterLoop::sampleAttempts-samples);
+  TEST_ASSERT_EQUAL(1,web.hooks);
+  TEST_ASSERT_EQUAL(0,web.routed);
+  TEST_ASSERT_EQUAL(1,server.responses.size());
+  TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  auto kept = SD.data("/keep.txt");
+  std::string stored(kept->size,0);
+  kept->readAt(0,(uint8_t*)&stored[0],stored.size());
+  TEST_ASSERT_TRUE(stored == editFile);
+}
+
+// Cancelled in the first visit after the hand-over, with the start of the
+// body waiting. Nothing is written, and the next request is served.
+static void test_edit_cancelled_at_handover(){
+  enum { Peer, Password, Card, Late, NoLogin, Cases };
+  bingoTime = micros()+1000000;
+  server.reset(); Web refused; // a refusal in the middle of the head stays one
+  refused.feed(post("/edit",editBody,"Transfer-Encoding: chunked\r\n"));
+  TEST_ASSERT_TRUE(webPollEdit());
+  TEST_ASSERT_FALSE(webPollEdit());
+  TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
+  for(int why=0; why<Cases; ++why){
+    SD.reset(); webGuard = {}; hasSD = true;
+    auto fields = editFields(login("POST",why==NoLogin ? "/other" : "/edit"));
+    server.reset(); Web w;
+    auto& c = server.client();
+    w.feed(fields.substr(0,40));
+    w.feed(fields.substr(40)+"\r\n"+editBody.substr(0,100));
+    TEST_ASSERT_NULL(HttpInput::head.bytes);
+    TEST_ASSERT_EQUAL(100,c.received.size());
+    TEST_ASSERT_FALSE(c.stopped);
+    if(why==Peer) c.gone = true;
+    if(why==Password) ++authRevision;
+    if(why==Late || why==NoLogin) hostMillis += 9700;
+    if(why==Card){
+      TEST_ASSERT_TRUE(webPollEdit()); // names the file: from here a card change counts
+      SdMedia::advanceGeneration();
+      SD.reset();
+    }
+    TEST_ASSERT_TRUE(webPollEdit());
+    TEST_ASSERT_FALSE(webPollEdit());
+    TEST_ASSERT_TRUE(c.stopped && c.received.empty());
+    TEST_ASSERT_FALSE(SD.exists("/keep.txt") || SD.exists("/keep.txt.part"));
+    TEST_ASSERT_EQUAL(why!=Peer,server.responses.size());
+    if(why!=Peer) TEST_ASSERT_EQUAL(why==NoLogin ? 401 : 503,server.responses.front().code);
+    TEST_ASSERT_EQUAL(0,w.routed);
+    logout();
+    TEST_ASSERT_EQUAL(200,status("GET /status HTTP/1.1\r\n\r\n"));
   }
 }
 
@@ -525,6 +639,176 @@ static int answer(const std::string& head, bool small = true){
   TEST_ASSERT_EQUAL(1,w.routed);
   TEST_ASSERT_EQUAL(1,server.responses.size());
   return server.responses.front().code;
+}
+// The browser sends this POST without a body, curl may add an empty one.
+static void test_core_remove(){
+  SD.reset(); Boot::ledger = {}; hasSD = true;
+  for(std::string length : {"","Content-Length: 0\r\n"}) for(bool post : {true,false}){
+    const std::string method = post ? "POST" : "DELETE", path = post ? "/api/v1/remove" : "/edit",
+      line = method+" "+path+"?path=%2Fold%20one.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\n"+length;
+    SD.create("/old one.txt")->size = 2;
+    login(method,path);
+    TEST_ASSERT_EQUAL(401,answer(line+"\r\n"));
+    TEST_ASSERT_TRUE(SD.exists("/old one.txt"));
+    TEST_ASSERT_EQUAL(200,answer(line+login(method,path)+"\r\n"));
+    TEST_ASSERT_FALSE(SD.exists("/old one.txt"));
+    logout();
+    TEST_ASSERT_EQUAL(400,answer(line+"\r\n"));
+  }
+  // A body is refused before it is read. Its fields never name a file.
+  for(std::string type : {"application/x-www-form-urlencoded","text/plain","multipart/form-data; boundary=b"}){
+    SD.create("/a.txt")->size = 2;
+    const std::string head = "POST /api/v1/remove?path=/a.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\nContent-Type: "+type+"\r\n";
+    TEST_ASSERT_EQUAL(400,status(head+"Content-Length: 11\r\n\r\npath=/a.txt"));
+    TEST_ASSERT_EQUAL(400,status(head+"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"));
+    TEST_ASSERT_TRUE(SD.exists("/a.txt"));
+  }
+  // The built-in file manager sets the header twice, a browser joins them.
+  TEST_ASSERT_EQUAL(200,answer("POST /api/v1/remove?path=/a.txt HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1, 1\r\n\r\n"));
+  TEST_ASSERT_FALSE(SD.exists("/a.txt"));
+}
+// The core decodes arguments, not the address. The end of a name must be the same for the checks and the card.
+static void test_encoded_names(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  auto put = [](const char* name){ auto f = SD.create(name); f->writeAt(0,(const uint8_t*)name,strlen(name)); f->size = strlen(name); };
+  const std::string own = " HTTP/1.1\r\nHost: m\r\nX-IotaWatt-Request: 1\r\n\r\n";
+  put(IOTA_HISTORY_LOG_PATH); put("/a.bin");
+  for(std::string request : {"POST /api/v1/remove?path=/iotawatt/histlog.log%00x","DELETE /edit?path=/iotawatt/histlog.log%00","PUT /edit?path=/config.txt%00x","GET /list?dir=/%00x"})
+    TEST_ASSERT_EQUAL_MESSAGE(400,answer(request+own),request.c_str());
+  TEST_ASSERT_TRUE(SD.exists(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_FALSE(SD.exists("/config.txt"));
+  // In an address it names no route, and is refused as a file.
+  TEST_ASSERT_EQUAL(400,answer("POST /auth%00 HTTP/1.1\r\nHost: m\r\nOrigin: http://evil.example\r\nContent-Length: 0\r\n\r\n"));
+  TEST_ASSERT_EQUAL(400,answer("GET /a.bin%00.txt"+own));
+
+  for(auto name : {"/backup/my a.txt","/backup/a+b.txt","/backup/5%.txt","/backup/50%25.txt"}) put(name);
+  const std::vector<std::pair<std::string,std::string>> names{{"/backup/my%20a.txt","/backup/my a.txt"},{"/backup/a%2Bb.txt","/backup/a+b.txt"},{"/backup/a+b.txt","/backup/a+b.txt"},
+    {"/backup/5%25.txt","/backup/5%.txt"},{"/backup/5%.txt","/backup/5%.txt"},{"/backup/50%2525.txt","/backup/50%25.txt"},{"/%62ackup%2Fmy%20a.txt","/backup/my a.txt"}};
+  for(auto& name : names){
+    const std::string line = "GET "+name.first+" HTTP/1.1\r\nHost: m\r\n", sign = login("GET",name.first);
+    TEST_ASSERT_EQUAL_MESSAGE(200,answer(line+sign+"\r\n"),name.first.c_str());
+    TEST_ASSERT_EQUAL_STRING(name.second.c_str(),server.content.c_str());
+    // However it is written, open reading doesn't include it.
+    authOptions.mode = ReadMode::Open;
+    TEST_ASSERT_EQUAL_MESSAGE(401,answer(line+"\r\n"),name.first.c_str());
+    authOptions = {};
+    logout();
+  }
+}
+
+// Who may not read a file hears that first, however the slash is written, and the card stays untouched.
+static void test_login_before_the_card(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  SD.create("/backup/a.txt")->size = 1; SD.create("/iotawatt/iotamsgs.txt")->size = 1; SD.create("/iotawatt/auth.a")->size = 1;
+  login("GET","/"); authOptions.mode = ReadMode::Open;
+  for(std::string uri : {"/iotawatt%2Fauth.a","/recovery%2Fx","/backup%2Fa.txt","/iotawatt%2Fiotamsgs.txt?textpos=0"})
+    TEST_ASSERT_EQUAL_MESSAGE(401,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+  authOptions = {}; logout();
+  for(std::string uri : {"/%","/%a","/a%2"}) TEST_ASSERT_EQUAL_MESSAGE(404,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+}
+
+static void test_head_requests(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  auto f = SD.create("/backup/a.txt"); f->writeAt(0,(const uint8_t*)"0123456789",10); f->size = 10;
+  for(std::string uri : {"/recovery","/backup/a.txt","/backup/a.txt?download=true","/backup/a.txt?textpos=0"}){
+    TEST_ASSERT_EQUAL_MESSAGE(200,answer("HEAD "+uri+" HTTP/1.1\r\nHost: m\r\nAccept-Encoding: gzip\r\n"+login("HEAD",uri)+"\r\n"),uri.c_str());
+    TEST_ASSERT_GREATER_THAN(9,server.contentLength);
+    TEST_ASSERT_EQUAL_MESSAGE(0,server.responses[0].body.size()+server.content.size(),uri.c_str());
+    TEST_ASSERT_EQUAL(401,answer("HEAD "+uri+" HTTP/1.1\r\nHost: m\r\n"+login("GET",uri)+"\r\n"));
+    logout();
+  }
+}
+
+// The name is part of the login. One that doesn't fit the challenge would lock everybody out.
+static void test_password_needs_a_usable_name(){
+  auto set = [](const char* json){
+    server.reset(); server.argv["plain"] = base64encode((const uint8_t*)json,strlen(json)).c_str();
+    handlePasswords();
+    return server.responses.at(0).code;
+  };
+  char* name = deviceName;
+  const std::string longest(49,'n'), over(50,'n');
+  for(const char* n : {"Kitchen \"main\"","back\\slash",over.c_str(),longest.c_str()}){
+    SD.reset(); hostFlashReset(); authSeen = 0; authOptions = {};
+    deviceName = const_cast<char*>(n);
+    const bool good = n == longest.c_str();
+    TEST_ASSERT_EQUAL_MESSAGE(good ? 200 : 400,set(R"({"newadmin":"fixture"})"),n);
+    TEST_ASSERT_EQUAL(good,adminH1 != nullptr);
+    TEST_ASSERT_EQUAL(200,set(good ? R"({"oldadmin":"fixture","newadmin":""})" : R"({"newadmin":""})"));
+  }
+  // A login that works with a longer name stays manageable.
+  deviceName = const_cast<char*>(over.c_str());
+  adminH1 = new uint8_t[16]; hex2bin(adminH1,calcH1("admin",deviceName,"fixture").c_str(),16);
+  TEST_ASSERT_EQUAL(200,set(R"({"oldadmin":"fixture","newadmin":"other"})"));
+  deviceName = name; logout(); authOptions = {};
+}
+static const std::string bigCookie = "other="+std::string(6000,'x');
+
+static void test_theme_cookie(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  for(auto file : {"/themes/board/theme.json","/themes/board/index.htm","/themes/a23456789-123456789-123/theme.json",
+                   "/themes/a23456789-123456789-123/index.htm"}) SD.create(file)->size = 2;
+  auto themed = [](const std::string& cookies){
+    int code = answer("GET / HTTP/1.1\r\nHost: m\r\n"+cookies+"X-After: 1\r\n\r\n");
+    return code == 302 ? server.sentHeaders["Location"] : std::to_string(code);
+  };
+  const std::string pick = "sf_theme=board";
+  for(auto cookies : {pick, pick+"; "+bigCookie, bigCookie+"; "+pick, bigCookie+"; "+pick+"; "+bigCookie, "a=1;"+pick+";b=2",
+                      "sf_them=1; sf_theme2=x; sf_sf_theme=home; \t "+pick+"; sf_theme=other", "xsf_theme=no; =; ;"+pick})
+    for(std::string name : {"Cookie: ","cookie:"})
+      TEST_ASSERT_EQUAL_STRING("/themes/board/",themed(name+cookies+"\r\n").c_str());
+  TEST_ASSERT_EQUAL_STRING("/themes/board/",themed("Cookie: "+bigCookie+"\r\nCookie: "+pick+"\r\n").c_str());
+  // The longest name fits. One more character must not be cut into a valid one.
+  TEST_ASSERT_EQUAL_STRING("/themes/a23456789-123456789-123/",themed("Cookie: sf_theme=a23456789-123456789-123\r\n").c_str());
+  for(auto cookies : {std::string("a=1"), bigCookie, "sf_theme="+std::string(6000,'a'), std::string("sf_theme=a23456789-123456789-1234"),
+                      std::string("sf_theme=board ;a=1"), pick+std::string(30,' ')+"x", std::string("sf_theme"), std::string("sf_theme=Bad; ")+pick, std::string()})
+    TEST_ASSERT_EQUAL_STRING("200",themed("Cookie: "+cookies+"\r\n").c_str());
+
+  TEST_ASSERT_EQUAL(400,status("GET / HTTP/1.1\r\nCookie: "+std::string(16400,'x')+"\r\n\r\n")); // the limit on the wire
+
+  // The kept cookie counts toward the limit like any other line. Wherever
+  // that limit falls, the answer is 400 and the buffer never overflows.
+  const std::string line = "GET / HTTP/1.1\r\n", theme = "Cookie: sf_theme=board\r\n";
+  for(size_t over=0; over<=theme.size()+4; ++over){
+    std::string pad = "X-Pad: "+std::string(9216-line.size()-theme.size()-2-9+over,'p')+"\r\n";
+    TEST_ASSERT_EQUAL(over ? 400 : 200,status(line+pad+theme+"\r\n"));
+  }
+
+  // Nothing after the theme is kept, not even the start of the next cookie.
+  {
+    server.reset();
+    std::string none;
+    Client c{&server.client(),&none};
+    server.client().received = "GET / HTTP/1.1\r\nCookie: "+pick+"; token=abcdef\r\n\r\n";
+    TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+    TEST_ASSERT_EQUAL(16+8+pick.size()+2+2,HttpInput::head.used);
+    HttpInput::head.reset();
+  }
+
+  // For any cookies, cookieId() finds the same in what is kept as in the whole line.
+  srand(155);
+  const std::vector<std::string> parts{"sf_theme=board","; sf_theme=a1-b","sf_theme=","sf_theme","sf_","board","a1-b","B","=",";","; "," ","\t","x","c=2","0123456789"};
+  unsigned chosen = 0;
+  for(int i=0; i<20000; ++i){
+    std::string line;
+    for(int n=rand()%9; n--;) line += parts[rand()%parts.size()];
+    server.reset();
+    std::string none;
+    Client c{&server.client(),&none};
+    server.client().received = "GET / HTTP/1.1\r\nCookie: "+line+"\r\nA: b\r\n\r\n";
+    TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+    TEST_ASSERT_LESS_OR_EQUAL(16+43+8,HttpInput::head.used);
+    String whole(line.c_str()), kept, text;
+    while(HttpInput::head.available()){
+      HttpInput::head.readLine(text);
+      if(text.startsWith("Cookie: ")) kept = text.substring(8);
+    }
+    char a[24]{}, b[24]{};
+    Theme::cookieId(whole,a); Theme::cookieId(kept,b);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(a,b,line.c_str());
+    chosen += *a != 0;
+  }
+  TEST_ASSERT_GREATER_THAN(1000,chosen);
 }
 
 // The answer that does nothing yet: a page with a button, which can't be framed.
@@ -556,6 +840,8 @@ static void test_cross_site(){
       webGuard = {}; const std::string again = password ? login("POST","/edit") : "";
       server.reset(); Web w;
       w.feed(post("/edit",body,c.source+again));
+      bingoTime = micros()+10000000; // no sample due
+      for(int i=0; webPollEdit(); ++i) TEST_ASSERT_LESS_THAN(10,i);
       TEST_ASSERT_EQUAL_MESSAGE(1,server.responses.size(),c.name);
       TEST_ASSERT_EQUAL_MESSAGE(c.verdict ? 428 : 200,server.responses[0].code,c.name);
       TEST_ASSERT_EQUAL_MESSAGE(!c.verdict,SD.exists("/a.txt"),c.name);
@@ -660,4 +946,42 @@ static void test_check_sees_whole_head(){
   }
   HttpInput::head.reset();
   TEST_ASSERT_EQUAL(0,ESP.restarts);
+}
+
+// The other headers main reads, behind a large cookie and through the real router.
+static void test_other_headers(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  const std::string cookie = "Cookie: "+bigCookie+"; sf_theme=board\r\n";
+  auto get = [&](const std::string& path,const std::string& fields){ return answer("GET "+path+" HTTP/1.1\r\n"+cookie+fields+"\r\n"); };
+  TEST_ASSERT_EQUAL(200,get("/edit","Accept-Encoding: gzip, deflate\r\n"));
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_FALSE(tag.empty());
+  TEST_ASSERT_EQUAL(304,get("/edit","If-None-Match: "+tag+"\r\n"));
+  // A theme with only a compressed page needs Accept-Encoding.
+  SD.create("/themes/board/theme.json")->size = 2;
+  const std::string packed("\x1f\x8b\x08\0\0\0\0\0\x02\x03\xab\0\0\x83\x16\xdc\x8c\x01\0\0\0",21);
+  auto page = SD.create("/themes/board/index.htm.gz");
+  page->writeAt(0,(const uint8_t*)packed.data(),packed.size()); page->size = packed.size();
+  TEST_ASSERT_EQUAL(302,get("/","Accept-Encoding: gzip, deflate\r\n"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/",server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL(302,get("/","Accept-Encoding: identity\r\n"));
+  TEST_ASSERT_EQUAL_STRING("/?ui=classic&fallback=missing:board",server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL(428,get("/command?disconnect=yes","Sec-Fetch-Site: cross-site\r\n"));
+  TEST_ASSERT_TRUE(get("/command?disconnect=yes","Sec-Fetch-Site: cross-site\r\nX-IotaWatt-Request: 1\r\n") != 428);
+  server.reset(); Web w;
+  w.feed("GET /status HTTP/1.1\r\n"+cookie+"Origin: http://192.168.4.1\r\nX-configSHA256: c2hh\r\nX-IotaWatt-Update: 1\r\n\r\n");
+  TEST_ASSERT_EQUAL_STRING("http://192.168.4.1",w._currentHeaders[3].value.c_str());
+  TEST_ASSERT_EQUAL_STRING("c2hh",w._currentHeaders[2].value.c_str());
+  TEST_ASSERT_EQUAL_STRING("1",w._currentHeaders[8].value.c_str());
+  // The metrics token is an Authorization header. It opens /metrics alone.
+  metricsAccess() = MetricsAccess::User;
+  login("GET","/metrics");
+  const std::string token(32,'a');
+  authOptions.token = true;
+  metricsHash(token.c_str(),authOptions.hash);
+  TEST_ASSERT_EQUAL(200,get("/metrics","Authorization: Bearer "+token+"\r\n"));
+  TEST_ASSERT_EQUAL(401,get("/metrics","Authorization: Bearer "+std::string(32,'b')+"\r\n"));
+  TEST_ASSERT_EQUAL(401,get("/status","Authorization: Bearer "+token+"\r\n"));
+  authOptions = {};
+  logout();
 }

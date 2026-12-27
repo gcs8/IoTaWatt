@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 // One synchronous server, one pending head. Consume each lwIP span once:
 // peekBytes() on core 3.1.2 cannot see past the first pbuf. Leave the body
 // and any pipelined request in the socket. The head is borrowed from the heap
@@ -11,6 +12,7 @@ struct Head {
   uint32_t start;
   uint16_t wire = 0, used = 0, line = 0, pos = 0, room = 0;
   bool cookie = false, cr = false;
+  uint8_t match = 0; // how much of "sf_theme=" this cookie has matched, see crumb()
 
   void reset(){
     free(bytes);
@@ -49,6 +51,32 @@ struct Head {
     return true;
   }
 
+  int put(char c){
+    if(used == (line ? Max : First)) return line ? 400 : 414;
+    if(used == room && !grow()) return 503;
+    bytes[used++] = c;
+    return 0;
+  }
+  // Theme::cookieId() reads one cookie. Keep the first sf_theme and drop the
+  // rest. One byte more than the longest name is enough to see where it ends.
+  int crumb(char c){
+    enum { Value = 9, Skip, Done };
+    const char* name = PSTR("sf_theme=");
+    if(match == Done) return 0;
+    if(match == Value){
+      if(c == ';'){ match = Done; return 0; }
+      if(used-line == 8+9+sizeof Theme::device-1) match = Done;
+      return put(c);
+    }
+    if(match < Value && c == char(pgm_read_byte(name+match))){
+      ++match;
+      return put(c);
+    }
+    used = line+8;
+    match = c!=';' && (match || (c!=' ' && c!='\t')) ? Skip : 0;
+    return 0;
+  }
+
   // 0: wait, 1: complete, otherwise a terminal HTTP error. Drain all
   // buffered lines together, even on a busy 50 Hz sampling turn (#118),
   // and before the deadline: a late visit must not drop a complete head.
@@ -64,16 +92,20 @@ struct Head {
         if(++wire > 16384 || control || cr != (c=='\n')) return 400;
         cr = c=='\r';
         if(cookie){
-          if(c=='\n') cookie = false;
-          continue;
+          if(c!='\n'){
+            if(int code = c=='\r' ? 0 : crumb(c)) return code;
+            continue;
+          }
+          cookie = false;
+          if(int code = put('\r')) return code;
         }
-        if(used == (line ? Max : First)) return line ? 400 : 414;
-        if(used == room && !grow()) return 503;
-        bytes[used++] = c;
-        // No handler collects Cookie. Don't spend RAM on browser cookies.
+        if(int code = put(c)) return code;
+        // Don't spend RAM on browser cookies. The core skips one character
+        // after a colon without looking at it.
         if(line && used-line==7 && !strncasecmp_P(bytes+line,PSTR("Cookie:"),7)){
-          used = line;
+          if(int code = put(' ')) return code;
           cookie = true;
+          match = 0;
         } else if(c=='\n'){
           if(used-line==2){
             client.peekConsume(i+1);

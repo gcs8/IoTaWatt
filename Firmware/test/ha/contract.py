@@ -78,9 +78,11 @@ class Replay(BaseHTTPRequestHandler):
         self.wfile.write(row["body"].encode())
 
 
-class Contract(unittest.IsolatedAsyncioTestCase):
+class ReplayCase(unittest.IsolatedAsyncioTestCase):
+    suffix = ""
+
     async def asyncSetUp(self):
-        server = CaptureServer(capture)
+        server = self.server = CaptureServer(Path(str(capture) + self.suffix))
         self.addCleanup(server.server_close)
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
@@ -89,6 +91,33 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.host = f"127.0.0.1:{server.server_port}"
         self.http = await self.enterAsyncContext(httpx.AsyncClient(trust_env=False))
 
+
+class Cadence(ReplayCase):
+    suffix = ".cadence"
+
+    async def test_ha_midnight(self):
+        hub = Iotawatt("fixture", self.host, self.http, "admin", "fixture",
+                       integratedInterval="d", includeLifetimeSensors=True, includeNonTotalSensors=False)
+        # At exactly midnight begin=d and end=s coincide. 0.3.0 keeps
+        # yesterday's daily sensor on [], but still advances lifetime Wh.
+        for now, daily, lifetime, day in (
+            ("2026-11-22T23:59:30", 595, 595, 22),
+            ("2026-11-23T00:00:00", 595, 600, 22),
+            ("2026-11-23T00:00:30", 5, 605, 23),
+        ):
+            with patch("iotawattpy.iotawatt.datetime") as clock:
+                clock.now.return_value = datetime.fromisoformat(now).replace(tzinfo=UTC)
+                await hub.update()
+            sensors = hub.getSensors()["sensors"]
+            for key, scale in (("input_1", 1), ("output_Double", 2)):
+                self.assertNotIn(key + "_energy", sensors)
+                total = sensors[key + "_total_energy"]
+                self.assertEqual((total.getValue(), total.getBegin()), (daily * scale, f"2026-11-{day}T00:00:00"))
+                self.assertEqual(sensors[key + "_lifetime_energy"].getValue(), lifetime * scale)
+        self.assertFalse(any(self.server.rows.values()))
+
+
+class Contract(ReplayCase):
     async def test_degraded_status(self):
         # 0.3.0 has no stats poll. Use its normal Digest transport.
         reply = await Connection(self.http, self.host).get(

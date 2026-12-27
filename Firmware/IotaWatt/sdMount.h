@@ -16,11 +16,11 @@ static bool mountSDAt(uint8_t rate, bool runtime = false){
   const uint32_t hz = SD_SCK_MHZ(pgm_read_byte(sdRatesMHz + rate));
   SdSlice::speed = 0; // CMD0 and all ACMD41 polls use the library initialization clock
   SDFS.setConfig(SDFSConfig(pin_CS_SDcard, hz));
-  if(!SdSlice::polling) SdSlice::answered = false;
+  SdSlice::dataClock = false;
   bool mounted = SdMedia::begin();
-  // No CMD0 response means no evidence against the data clock. Likewise
+  // An init-clock timeout says nothing about the data clock. Likewise
   // a selector error after mounting is not a transport failure.
-  if(!runtime && !mounted && SdSlice::answered && rate < 2) Boot::rememberRate(rate + 1);
+  if(!runtime && !mounted && SdSlice::dataClock && rate < 2) Boot::rememberRate(rate + 1);
 #ifdef IOTAWATT_XFER
   if(mounted && !runtime && !Xfer::boot()){
     SdMedia::rejectProbe();

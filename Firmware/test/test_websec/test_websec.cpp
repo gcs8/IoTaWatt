@@ -79,6 +79,26 @@ static void test_delete_protection(void){
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
 }
 
+// The card, too: a name that could not be copied is no reason to skip the protection or to take a neighbour.
+static void test_delete_without_memory(void){
+  bool all = false;
+  for(int n = 0; !all; ++n){                          // until nothing is left to refuse
+    all = true;
+    SD.mkdir("/backup/2026");
+    put("/iotawatt/histlog.log", "LOG"); put("/backup/2026/file.txt", "a"); put("/backup/2026file.txt", "b");
+    for(const char* p : {"/iotawatt/histlog.log", "/backup/2026"}){
+      server.reset(); server._method = HTTP_DELETE; server.argv["path"] = p;
+      String::failBuild = n;
+      handleDelete();
+      all = all && String::failBuild >= 0;
+      String::failBuild = -1;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(SD.exists("/iotawatt/histlog.log"), "a protected log was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(SD.exists("/backup/2026file.txt"), "a neighbour was deleted");
+  }
+  TEST_ASSERT_FALSE(SD.exists("/backup/2026"));
+}
+
 // S20: an upload named like the config with a trailing dot doesn't overwrite it.
 static void test_upload_alias(void){
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
@@ -168,6 +188,58 @@ static const HostResponse& call(HTTPMethod m, const char* uri, std::initializer_
   handleRequest();
   TEST_ASSERT_FALSE(server.responses.empty());
   return server.responses.back();
+}
+
+// #183: POST /api/v1/remove is DELETE /edit under another name: the same login, path rules and answers.
+static void test_remove_by_post(void){
+  struct { HTTPMethod m; const char* uri; } forms[] = {{HTTP_DELETE, "/edit"}, {HTTP_POST, "/api/v1/remove"}};
+  const char* kept[] = {"/config.txt", "/iotawatt/auth.txt", "/iotawatt/iotalog.log"};
+  struct { const char* path; int code; const char* body; } cases[] = {
+    {"/user/a.txt", 200, ""}, {"/user", 200, ""}, {"/user/none.txt", 400, "BAD PATH\r\n"}, {"/", 400, "BAD PATH\r\n"},
+    {"", 400, "BAD PATH\r\n"}, {"/config.txt.", 400, "BAD PATH\r\n"}, {"//iotawatt/iotalog.log", 400, "BAD PATH\r\n"},
+    {"/user/../config.txt", 400, "BAD PATH\r\n"}, {"/CONFIG.TXT", 423, "Restricted File\r\n"},
+    {"/iotawatt/auth.txt", 423, "Restricted File\r\n"}, {"/IoTaWatt/IotaLog.log", 423, "Restricted File\r\n"},
+    {"/iotawatt", 423, "Restricted File\r\n"},
+  };
+  for(auto& f : forms){
+    for(auto& c : cases){
+      setUp(); SD.mkdir("iotawatt"); SD.mkdir("user"); put("/user/a.txt", "A");
+      const auto& r = call(f.m, f.uri, {{"path", c.path}}, true);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(c.code, r.code, c.path);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(c.body, r.body.c_str(), c.path);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(c.code != 200, SD.exists("/user/a.txt"), c.path);
+      for(auto k : kept) TEST_ASSERT_TRUE_MESSAGE(SD.exists(k), k);
+    }
+    setUp();
+    TEST_ASSERT_EQUAL_INT(f.m == HTTP_POST ? 400 : 500, call(f.m, f.uri, {}, true).code);   // no path at all
+    for(bool viewer : {false, true}){
+      setUp(); put("/a.txt", "A"); hostAdminOK = false; hostUserOK = viewer;
+      TEST_ASSERT_EQUAL_INT(401, call(f.m, f.uri, {{"path", "/a.txt"}}, true).code);
+      TEST_ASSERT_TRUE(SD.exists("/a.txt"));
+    }
+  }
+  // Another site can send a POST without asking first, not a DELETE. Nothing used this address before,
+  // so it needs our header whatever Origin, Referer or Sec-Fetch-Site say, or don't.
+  setUp(); put("/a.txt", "A"); put("/b.txt", "B");
+  for(const char* from : {"", "http://m", "http://evil.example", "null"}){
+    server.reset(); server._method = HTTP_POST; server._uri = "/api/v1/remove"; server.argv["path"] = "/a.txt";
+    server.reqHeaders["Host"] = "m";
+    if(*from) server.reqHeaders["Origin"] = from;
+    webGuard = WebGuard(); handleRequest();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(428, lastCode(), from);
+    TEST_ASSERT_TRUE(SD.exists("/a.txt"));
+  }
+  // Only path= names the file, wherever it stands. "a" sorts and arrives before it.
+  TEST_ASSERT_EQUAL_INT(400, call(HTTP_POST, "/api/v1/remove", {{"a", "/a.txt"}}, true).code);
+  TEST_ASSERT_EQUAL_INT(400, call(HTTP_POST, "/api/v1/remove", {{"plain", "/a.txt"}}, true).code);
+  TEST_ASSERT_EQUAL_INT(200, call(HTTP_POST, "/api/v1/remove", {{"a", "/a.txt"}, {"path", "/b.txt"}}, true).code);
+  TEST_ASSERT_TRUE(SD.exists("/a.txt") && !SD.exists("/b.txt"));
+  // No other method deletes. A route the firmware doesn't have, which is what older firmware sees: 404.
+  put("/a.txt", "A");
+  for(HTTPMethod m : {HTTP_GET, HTTP_HEAD, HTTP_PUT, HTTP_DELETE})
+    TEST_ASSERT_EQUAL_INT(404, call(m, "/api/v1/remove", {{"path", "/a.txt"}}, true).code);
+  TEST_ASSERT_EQUAL_INT(404, call(HTTP_POST, "/api/v1/removed", {{"path", "/a.txt"}}, true).code);
+  TEST_ASSERT_TRUE(SD.exists("/a.txt"));
 }
 
 static void test_no_lab_dns_commands(){
@@ -504,6 +576,21 @@ static void test_early_check(void){
 // S37: the level each request needs, from one table (routes) and one rule (files). Data plane = user;
 // everything else = admin; SD files: root, /user/ = user; /config*, other folders, the ESP's
 // files = admin, in any letter case (S3). Uploads are listed though their handlers are separate.
+// An answer made without memory can't be wrong for lack of it: the lower level was the fallback.
+static size_t levelMallocs = 0;
+static bool countMallocs = false;
+extern "C" void __sanitizer_malloc_hook(const volatile void*, size_t){ if(countMallocs) ++levelMallocs; }
+static void test_sd_level_needs_no_memory(void){
+  for(auto p : {"/backup/config-20261227000000-0123abcd.txt", "/IotaWatt/iotamsgs-long-name.txt", "/themes/board/long-file-name.js"}){
+    const String path(p);
+    countMallocs = true;
+    const authLevel level = sdLevel(path);
+    countMallocs = false;
+    TEST_ASSERT_EQUAL_MESSAGE(p[1] == 't' ? authUser : authAdmin, level, p);
+  }
+  TEST_ASSERT_EQUAL(0, levelMallocs);
+}
+
 static void test_route_levels(void){
   struct { const char* uri; HTTPMethod m; authLevel level; } cases[] = {
     {"/status", HTTP_GET, authUser}, {"/query", HTTP_GET, authUser}, {"/feed/data.json", HTTP_GET, authUser},
@@ -511,6 +598,7 @@ static void test_route_levels(void){
     {"/nullreq", HTTP_GET, authUser},
     {"/command", HTTP_GET, authAdmin}, {"/vcal", HTTP_GET, authAdmin}, {"/list", HTTP_GET, authAdmin},
     {"/edit", HTTP_POST, authAdmin}, {"/edit", HTTP_PUT, authAdmin}, {"/edit", HTTP_DELETE, authAdmin},
+    {"/api/v1/remove", HTTP_POST, authAdmin}, {"/api/v1/remove", HTTP_GET, authAdmin},
     {"/auth", HTTP_POST, authAdmin},
     {"/wifi", HTTP_POST, authAdmin}, {"/wifi/scan", HTTP_GET, authAdmin}, {"/DSTtest", HTTP_GET, authAdmin},
     {"/index.htm", HTTP_GET, authUser}, {"/user/app.htm", HTTP_GET, authUser}, {"/graphs/g1.txt", HTTP_GET, authAdmin},
@@ -543,6 +631,7 @@ int main(int, char**){
   RUN_TEST(test_sd_path_safe);
   RUN_TEST(test_aliases_not_served);
   RUN_TEST(test_delete_protection);
+  RUN_TEST(test_delete_without_memory);
   RUN_TEST(test_upload_alias);
   RUN_TEST(test_spiffs_needs_login);
   RUN_TEST(test_spiffs_upload_authenticated);
@@ -553,6 +642,7 @@ int main(int, char**){
   RUN_TEST(test_changes_need_confirmation);
   RUN_TEST(test_origin_and_referer);
   RUN_TEST(test_other_site_changes_nothing);
+  RUN_TEST(test_remove_by_post);
   RUN_TEST(test_scripts_and_typed_urls_unchanged);
   RUN_TEST(test_upload_needs_confirmation);
   RUN_TEST(test_read_only_unchanged);
@@ -560,6 +650,7 @@ int main(int, char**){
   RUN_TEST(test_peek_headers);
   RUN_TEST(test_refused_connection_drained);
   RUN_TEST(test_early_check);
+  RUN_TEST(test_sd_level_needs_no_memory);
   RUN_TEST(test_route_levels);
   RUN_TEST(test_router_login_first);
   return UNITY_END();

@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 
 if env.get("PIOTEST_RUNNING_NAME", "").startswith("alloc/"):
-    env.Append(CCFLAGS=["-fno-builtin-malloc", "-fno-builtin-free", "-fno-builtin-realloc"],
-               LINKFLAGS=["-Wl,--wrap=malloc,--wrap=realloc,--wrap=free"])
+    calls = ("malloc", "realloc", "free", "calloc", "strdup")
+    env.Append(CCFLAGS=["-fno-builtin-" + name for name in calls],
+               LINKFLAGS=["-Wl,--wrap=" + name for name in calls])
     if env["PIOTEST_RUNNING_NAME"] == "alloc/test_transport":
         # The vendored uploader transport over a fake raw lwIP (P0-6). native ignores both libraries
         # (lib_ignore), so their sources are #included by the test; the fake shadows lwIP's headers.

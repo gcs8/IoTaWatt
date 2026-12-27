@@ -5,6 +5,7 @@
 #include "host_iotawatt.h"
 #include "IotaLog.cpp"
 #include "host_sdfat.h"
+#include "messageFile.h"
 
 static const uint32_t T0 = 1795560000;          // 2026-11-24, a multiple of 5
 
@@ -264,6 +265,69 @@ static void test_power_cut_between_data_and_directory(void){
       TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(previous / 5.0, r.logHours, msg);
       TEST_ASSERT_EQUAL_INT_MESSAGE(0, put(log, key + 5), msg);   // and it keeps logging
     }
+  }
+}
+
+// Fail the FAT flush before the directory edit. The next cache eviction
+// completes the free; the old name survives, pointing at a reused sector.
+static void test_failed_message_delete(){
+  HostSdCard card;
+  card.implicitClose = true;
+  auto append = []{ return MessageFile::append((const uint8_t*)"log",3); };
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_TRUE(append());
+  const auto first = MessageFile::checkedSector;
+  TEST_ASSERT_NOT_EQUAL(0, first);
+  auto file = SD.open("/iotawatt/later",FILE_WRITE); // advance allocation cursor
+  TEST_ASSERT_EQUAL(1,file.write("x"));
+  file.close();
+  card.failWriteAfter = 0;
+  TEST_ASSERT_FALSE(sdRemove("/IOTAWATT/IOTAMSGS.TXT"));
+  TEST_ASSERT_EQUAL(1,card.counts.rejected);
+  TEST_ASSERT_TRUE(SD.exists(IOTA_MESSAGE_LOG_PATH));
+  file = SD.open("/iotawatt/reused",FILE_WRITE);
+  TEST_ASSERT_EQUAL(5,file.write("other"));
+  file.close();
+  FatFile reused;
+  TEST_ASSERT_TRUE(reused.open("/iotawatt/reused", O_RDONLY));
+  TEST_ASSERT_EQUAL(first, reused.firstSector());
+  TEST_ASSERT_TRUE(reused.close());
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL(6,SD.open(IOTA_MESSAGE_LOG_PATH).size());
+  TEST_ASSERT_TRUE(SD.open("/iotawatt/iotamsgs.alt").readString() == "log");
+}
+
+// A History slot is already published in the directory. Its sector
+// contains both the last committed record and the new one.
+static void test_preformatted_power_cut(){
+  HostSdCard card;
+  constexpr auto path = IOTA_HISTORY_LOG_PATH;
+  {
+    IotaLog log(256,60,0,48);
+    TEST_ASSERT_EQUAL(0, log.begin(path));
+    Delta growth(card);
+    TEST_ASSERT_EQUAL(0, put(log,T0));
+    TEST_ASSERT_EQUAL(2, growth.dir()); // first allocation and published size
+    TEST_ASSERT_EQUAL(49 * 256, SD.open(path).size());
+    card.startJournal();
+    TEST_ASSERT_EQUAL(0, put(log,T0 + 60));
+  }
+  TEST_ASSERT_EQUAL(1, card.journal.size());
+  TEST_ASSERT_EQUAL(HostSdCard::Data, card.journal.front().kind);
+  for(unsigned k : {0, 1}){
+    card.crashAt(k);
+    IotaLog log(256,60,0,48);
+    TEST_ASSERT_EQUAL(0, log.begin(path));
+    TEST_ASSERT_EQUAL(k, log.lastSerial());
+    for(unsigned i = 0; i <= k; ++i){
+      IotaLogRecord r;
+      TEST_ASSERT_EQUAL(0, log.readSerial(&r,i));
+      TEST_ASSERT_EQUAL_UINT32(T0 + 60*i,r.UNIXtime);
+      TEST_ASSERT_EQUAL_DOUBLE((T0 + 60*i) / 5.0,r.logHours);
+    }
+    Delta resumed(card);
+    TEST_ASSERT_EQUAL(0, put(log,T0 + 60*(k+1)));
+    TEST_ASSERT_EQUAL(0, resumed.dir());
   }
 }
 
@@ -693,6 +757,19 @@ static void test_stale_sdfs_last_release(){
   TEST_ASSERT_FALSE(card.dirty()); // positive control for implicit sync
 }
 
+static void test_directory_error_is_not_eof(){
+  HostSdCard card;
+  boot(card);
+  TEST_ASSERT_TRUE(SdMedia::mkdir("/dir"));
+  SdMedia::Fat parent, child;
+  TEST_ASSERT_TRUE(parent.open("/dir",O_RDONLY));
+  hostReadFail = true;
+  bool opened = child.openNext(&parent);
+  hostReadFail = false;
+  TEST_ASSERT_FALSE(opened);
+  TEST_ASSERT_TRUE(parent.getError()); // sticky, even after the transient clears
+}
+
 static void test_fault_retires_all_handles(){
   HostSdCard card;
   boot(card);
@@ -726,10 +803,12 @@ int main(int, char**){
   RUN_TEST(test_rename_crash_points);
   RUN_TEST(test_full_and_read_only_cards);
   RUN_TEST(test_card_replaced_under_open_handle);
+  RUN_TEST(test_preformatted_power_cut);
   RUN_TEST(test_current_wear);
   RUN_TEST(test_history_wear);
   RUN_TEST(test_integration_wear);
   RUN_TEST(test_power_cut_between_data_and_directory);
+  RUN_TEST(test_failed_message_delete);
   RUN_TEST(test_read_only_card_keeps_log_intact);
   RUN_TEST(test_failed_close_syncs_once);
   RUN_TEST(test_exists_and_rmdir_use_the_card);
@@ -745,6 +824,7 @@ int main(int, char**){
   RUN_TEST(test_buffered_cid_retry);
   RUN_TEST(test_read_window);
   RUN_TEST(test_stale_sdfs_last_release);
+  RUN_TEST(test_directory_error_is_not_eof);
   RUN_TEST(test_fault_retires_all_handles);
   RUN_TEST(test_swap_at_sector_commit);
   return UNITY_END();

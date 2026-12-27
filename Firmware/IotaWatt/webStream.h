@@ -2,9 +2,9 @@
 #include <memory>
 #include "webGuard.h"
 
-// Single-write coalesced HTTP stream (headers + chunk framing + payload +
-// optional terminating chunk in <= 1024 B frames, fitting TCP_MSS=1460 and
-// < TCP_SND_BUF/2=1460) with TCP_NODELAY enabled for the transfer.
+// Single-write coalesced HTTP stream with TCP_NODELAY. Chunked replies
+// fit headers, framing and payload in 1024 B. Large file bodies can use
+// a full MSS per write; their Content-Length header is sent separately.
 // Allocates the coalescing buffer transiently on the heap only when
 // ESP.getMaxFreeBlockSize() leaves comfortable headroom above WEB_GUARD_MIN_HEAP;
 // otherwise falls back to main's 256 B stack buffer with zero heap spend.
@@ -12,6 +12,9 @@
 // through the last byte so only a complete response can end with a zero chunk.
 class WebStream {
   static constexpr size_t heapCap = 1024;
+  // The pinned lwIP build has TCP_SND_BUF = 2 * TCP_MSS. With 1024 B
+  // writes, part() waits for an ACK with 872 B of send space still free.
+  static constexpr size_t fileCap = 1460;
   static constexpr size_t stackCap = 256;
   static constexpr uint32_t heapHeadroom = 2048; // headroom above WEB_GUARD_MIN_HEAP after alloc
   static constexpr size_t prefixReserve = 6;   // up to "ffff\r\n"
@@ -94,11 +97,15 @@ public:
     String header;
     chunked = server.streamHeader(header, type, length);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
-    if(allowHeapFrame && ESP.getMaxFreeBlockSize() >= WEB_GUARD_MIN_HEAP + heapCap + heapHeadroom){
-      heapBuf.reset(new (std::nothrow) uint8_t[heapCap]);
+    const size_t block = allowHeapFrame ? ESP.getMaxFreeBlockSize() : 0;
+    constexpr size_t reserve = WEB_GUARD_MIN_HEAP + heapHeadroom;
+    const bool largeFile = length != CONTENT_LENGTH_UNKNOWN && length > heapCap;
+    const size_t cap = largeFile && block >= reserve + fileCap ? fileCap : heapCap;
+    if(block >= reserve + cap){
+      heapBuf.reset(new (std::nothrow) uint8_t[cap]);
       if(heapBuf){
         buf = heapBuf.get();
-        bufCap = heapCap;
+        bufCap = cap;
       }
     }
     server.client().setNoDelay(true);

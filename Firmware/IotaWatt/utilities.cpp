@@ -4,6 +4,7 @@
 #include "IotaWatt.h"
 #endif
 #include "sdDelete.h"
+#include "civilTime.h"
 
 /**************************************************************************************************
  * Case insensitive string compare.  Works just like strcmp() just case insensitive 
@@ -176,15 +177,8 @@ String base64encode(const uint8_t* in, size_t len){
 /**************************************************************************************************
  *     Unixtime() - Convert year,month,day [,hour [,min [,sec]]] to Unixtime                                                                 *  
  * ************************************************************************************************/
-static const uint16_t kMonth2Date[13] PROGMEM = {0,31,59,90,120,151,181,212,243,273,304,334,365};
-static const uint16_t kMonth2LeapDate[13] PROGMEM = {0,31,60,91,121,152,182,213,244,274,305,335,366};
-
 uint32_t Unixtime(int year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second){
-    // P0-6: month 0 read kMonth2Date[-1]; day 0 gave the previous day (a garbled PVOutput date).
-    if(year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ) return 0;
-    uint32_t unixdays = (year-1970) * 365 + ((year-1969)/4);
-    unixdays += pgm_read_word(&kMonth2Date[month-1]) + (day-1) + ((year % 4 == 0 && month > 2) ? 1 : 0);
-    return unixdays * 86400 + hour * 3600 + minute * 60 + second;
+    return Civil::epoch(year, month, day, hour, minute, second);
 }
 
 /**************************************************************************************************
@@ -203,23 +197,10 @@ String datef(uint32_t unixtime, const char* format){
     value[3] = daytime / 3600;                              // Extract hour
     value[4] = (daytime % 3600) / 60;                       // Extract minute
     value[5] = daytime % 60;                                // extract second
-    unixtime /= 86400;                                      // Convert from seconds to days
-    unixtime += 365;                                        // Relative to 1969 - start of quadrenial ending with leap year       
-    value[0] = 4 * (unixtime / 1461) + 1969;                // Absolute year at end of last whole quadrenial
-    unixtime = unixtime % 1461;                             // Days after last whole quadrenial (-1)
-    int month = 0;
-    if(unixtime < 1095){                                    // Ends in one of first three non-leapyears
-        value[0] += unixtime / 365;                             // Add whole years
-        unixtime = unixtime % 365;                          // Days in last year (-1)
-        while(unixtime >= pgm_read_word(&kMonth2Date[++month]));              // Lookup month
-        value[2] = unixtime - pgm_read_word(&kMonth2Date[month-1]) + 1;      // Compute residual days
-    } else {                                                // Ends in leap year
-        value[0] += 3;                                      // Count three good years    
-        unixtime -= 1095;                                   // Days in last year (-1)    
-        while(unixtime >= pgm_read_word(&kMonth2LeapDate[++month]));          // Lookup month in leapyear
-        value[2] = unixtime - pgm_read_word(&kMonth2LeapDate[month-1]) + 1;  // Compute residual days
-    }
-    value[1] = month;
+    Civil::Date date = Civil::fromDays(unixtime / 86400);
+    value[0] = date.year;
+    value[1] = date.month;
+    value[2] = date.day;
 
         // Construct output string
 

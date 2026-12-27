@@ -56,6 +56,100 @@ static void test_remove_is_name_exact(void){
   TEST_ASSERT_TRUE(spiffsFileExists("/tables/x"));
 }
 
+static void test_edit_boot_cleanup(){
+  for(auto path : {"/.edit-0123abcd", "/.edit-00000000.old", "/.edit-deadbeef.old.bak",
+                   "/.edit-0123abcd/child", "/.edit-nothex00", "/other.old"}) SPIFFS.files[path] = "old";
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_FALSE(SPIFFS.exists("/.edit-0123abcd"));
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000.old")); // whose file it was isn't known: never the only copy
+  TEST_ASSERT_EQUAL(5,SPIFFS.files.size());
+  spiffsWrite("/.edit-00000001", String("active"));
+  TEST_ASSERT_TRUE(spiffsFileExists("/.edit-00000001")); // no sweep on subsequent calls
+  mountState = 0;
+  SPIFFS.files.clear();
+  for(int i=0; i<40; ++i) SPIFFS.files["/.edit-000000" + std::to_string(10+i)] = "";
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL(8,SPIFFS.files.size()); // bounded even with many leftovers
+}
+
+static void test_edit_publish(){
+  spiffsWrite("/dest", String("old"));
+  spiffsWrite("/dest.prev", String("keep"));
+  spiffsWrite("/stage/child", String("keep"));
+  TEST_ASSERT_FALSE(spiffsRemove("/stage",false));
+  TEST_ASSERT_TRUE(spiffsFileExists("/stage/child"));
+  TEST_ASSERT_FALSE(spiffsPublishEdit("/stage","/dest")); // missing stage: restore destination
+  TEST_ASSERT_EQUAL_STRING("old",spiffsRead("/dest").c_str());
+  spiffsWrite("/stage", String("new"));
+  TEST_ASSERT_TRUE(spiffsPublishEdit("/stage","/dest"));
+  TEST_ASSERT_EQUAL_STRING("new",spiffsRead("/dest").c_str());
+  TEST_ASSERT_EQUAL_STRING("keep",spiffsRead("/dest.prev").c_str());
+  TEST_ASSERT_FALSE(spiffsFileExists("/~/dest"));
+}
+
+// A power cut between the two renames lost both the old and the new file: the boot sweep removed them. So
+// did a full flash, where neither the second rename nor the way back has room.
+static void test_edit_interrupted(){
+  const char *path = "/config/device/burden.txt", *stage = "/.edit-0123abcd";
+  for(int cut = 0; cut < 3; ++cut){
+    setUp();
+    spiffsWrite(path, String("old"));
+    spiffsWrite(stage, String("new"));
+    SPIFFS.cutAfterRename = cut;
+    try { spiffsPublishEdit(stage, path); } catch(int){}
+    SPIFFS.cutAfterRename = -1;
+    mountState = 0;                                              // the next boot
+    TEST_ASSERT_EQUAL_STRING(cut < 2 ? "old" : "new", spiffsRead(path).c_str());
+    TEST_ASSERT_EQUAL(1, SPIFFS.files.size());
+  }
+  spiffsWrite("/~/config/device/burden.txt", String("old"));     // parked, then no room for the new one
+  SPIFFS.remove(path);
+  spiffsWrite(stage, String("new"));
+  mountState = 0;
+  SPIFFS.full = true;
+  TEST_ASSERT_EQUAL_STRING("old", spiffsRead(path).c_str());
+  spiffsWrite("/~/config/device/burden.txt", String("old"));     // the power fails again while it's put back
+  SPIFFS.remove(path);
+  SPIFFS.full = false;
+  mountState = 0;
+  SPIFFS.cutAfterRename = 0;
+  try { spiffsBegin(); } catch(int){}
+  SPIFFS.cutAfterRename = -1;
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000"));            // still there: the mark for the case below
+  mountState = 0;
+  TEST_ASSERT_EQUAL_STRING("old", spiffsRead(path).c_str());
+  // Cut inside a rename, both names have the same data: removing either one would lose it.
+  spiffsWrite("/~/config/device/burden.txt", String("old"));
+  spiffsWrite(stage, String("new"));
+  mountState = 0;
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL(3, SPIFFS.files.size());
+}
+
+// One parked copy that wasn't removed, or a user's file named like a stage, stopped the clean-up at the
+// first name: another file wasn't put back, and a deleted one returned at the next boot.
+static void test_edit_settles_every_file(){
+  SPIFFS.files = {{"/.edit-notes.txt","mine"}, {"/.edit-0123abcd.old","orphan"},
+                  {"/a.txt","new"}, {"/~/a.txt","old"}, {"/~/b.txt","only"}, {"/~/c.txt","only"}};
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/c.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("new", spiffsRead("/a.txt").c_str());
+  TEST_ASSERT_EQUAL(5, SPIFFS.files.size());
+  // A stage next to a parked copy: kept, but the others still go back, and a deleted file stays deleted.
+  SPIFFS.files = {{"/.edit-00000000",""}, {"/d/a.txt","new"}, {"/~/d/a.txt","old"}, {"/~/b.txt","only"}};
+  mountState = 0;
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000") && SPIFFS.exists("/~/d/a.txt"));
+  auto files = SPIFFS.files;
+  for(const char* gone : {"/d/a.txt", "/d"}){
+    SPIFFS.files = files;
+    TEST_ASSERT_TRUE(spiffsRemove(gone));
+    mountState = 0;
+    TEST_ASSERT_FALSE(spiffsFileExists("/d/a.txt"));
+    TEST_ASSERT_EQUAL(1, SPIFFS.files.size());
+  }
+}
+
 static void test_remove_missing_file(void){
   spiffsWrite("/nope2", String("keep"));
   TEST_ASSERT_FALSE(spiffsRemove("/nope"));                     // nothing by that name: says so
@@ -73,6 +167,31 @@ static void test_remove_folder(void){
   TEST_ASSERT_FALSE(spiffsFileExists("/dir/sub/b"));
   TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/dir2/c"), "a folder sharing the prefix was removed");
   TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/dir.txt"), "a file sharing the prefix was removed");
+}
+
+// The Files page names the whole file system /esp_spiffs. That must not delete every file in it.
+static void test_whole_file_system_stays(void){
+  spiffsWrite("/config/device/burden.txt", String("[0,24]"));
+  TEST_ASSERT_FALSE(spiffsRemove(""));
+  TEST_ASSERT_FALSE(spiffsRemove("/"));
+  TEST_ASSERT_TRUE(spiffsFileExists("/config/device/burden.txt"));
+}
+
+// With too little memory for a copy of the name, less is deleted, never more. Try it at every copy.
+static void test_remove_without_memory(void){
+  for(int n = 0; n < 12; ++n){
+    spiffsWrite("/config/device/burden.txt", String("[0,24]"));
+    spiffsWrite("/some/folder/a", String("1"));
+    spiffsWrite("/some/folder2", String("2"));
+    spiffsWrite(EDIT_PARKED "/other", String("3"));
+    String::failBuild = n;
+    spiffsRemove("/some/folder");
+    String::failBuild = -1;
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/config/device/burden.txt"), "everything was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/some/folder2"), "a neighbour was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists(EDIT_PARKED "/other"), "another parked file was deleted");
+  }
+  TEST_ASSERT_FALSE(spiffsFileExists("/some/folder/a"));
 }
 
 // The Files page lists the flat names as directories: "/a/x" and "/a/y" are one "a" dir entry.
@@ -170,8 +289,14 @@ int main(int, char**){
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);
   RUN_TEST(test_remove_is_name_exact);
+  RUN_TEST(test_edit_boot_cleanup);
+  RUN_TEST(test_edit_publish);
+  RUN_TEST(test_edit_interrupted);
+  RUN_TEST(test_edit_settles_every_file);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
+  RUN_TEST(test_whole_file_system_stays);
+  RUN_TEST(test_remove_without_memory);
   RUN_TEST(test_directory_listing);
   return UNITY_END();
 }

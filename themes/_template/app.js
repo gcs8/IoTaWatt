@@ -1,4 +1,4 @@
-import {services, lines, tags, tag, label, reference, infer, suggestion, voltageScale} from './phases.js';
+import {services, lines, refs as places, tags, tag, label, reference, infer, suggestion, voltageScale} from './phases.js';
 
 const main = document.querySelector('main');
 const state = document.querySelector('#state');
@@ -165,12 +165,19 @@ async function dashboard(epoch) {
 async function graph(epoch) {
   const title = el('h1', 'Last ten minutes');
   main.replaceChildren(title);
-  const input = (await get('/query?show=series')).series.find(item => item.unit === 'Watts');
-  if (generation !== epoch) return;
-  if (!input) return title.after('No power series configured.');
-  if (!/^[\w -]+$/.test(input.name)) throw new Error('Unsupported series name');
-  const selection = encodeURIComponent(`[time.utc.unix,${input.name}.watts]`);
-  const result = await get(`/query?select=${selection}&begin=s-10m&end=s&group=5s&header=yes&limit=300`);
+  let input, result;
+  try {
+    input = (await get('/query?show=series')).series.find(item => item.unit === 'Watts');
+    if (generation !== epoch) return;
+    if (!input) return title.after('No power series configured.');
+    if (!/^[\w -]+$/.test(input.name)) throw new Error('Unsupported series name');
+    const selection = encodeURIComponent(`[time.utc.unix,${input.name}.watts]`);
+    result = await get(`/query?select=${selection}&begin=s-10m&end=s&group=5s&header=yes&limit=300`);
+  } catch (error) {
+    if (error.status !== 503) throw error;
+    if (generation === epoch) title.after(el('p', 'History temporarily unavailable.'));
+    return;
+  }
   if (generation !== epoch) return;
   const points = result.data.map(row => row[1]);
   const values = points.filter(Number.isFinite);
@@ -235,7 +242,7 @@ function configFields(config, panel, update) {
     if (x.type === 'VT') {
       if (svc === 'single') group.append('Voltage reference: n/a (single phase).');
       else group.append(field(x.channel === 0 ? 'Unit voltage reference' : 'Additional voltage reference',
-        select([['', 'Not assigned'], ...options(lines(svc))], tag(x) || '', setTag)));
+        select([['', 'Not assigned'], ...options(places(svc))], tag(x) || '', setTag)));
       continue;
     }
     const channel = x.vchan ?? 0;
@@ -293,7 +300,7 @@ function validateConfig(config, original) {
     }
     if (!svc) continue;
     if (x.type === 'VT') {
-      if (!lines(svc).includes(reference(svc, x))) throw new Error(`Assign VT ${x.channel} to a line.`);
+      if (!places(svc).includes(reference(svc, x))) throw new Error(`Assign a phase to VT ${x.channel}.`);
     } else if (x.type === 'CT') {
       const vt = inputs[x.vchan ?? 0];
       if (vt?.type !== 'VT') throw new Error(`Choose a voltage reference for CT ${x.channel}.`);
@@ -339,15 +346,13 @@ async function setup(epoch) {
     main.append('Read only. ', login());
     return;
   }
-  let initial;
-  try { initial = await request('/config.txt'); }
-  catch (error) {
-    if (generation !== epoch) return;
-    if (error.status !== 404) throw error;
-    main.append('No stored configuration. ', link('Use the built-in setup', '/?ui=embedded'));
+  let initial = await request('/config.txt');
+  if (generation !== epoch) return;
+  // A blank card exports a zero-byte document with its own SHA, not JSON.
+  if (initial.text === '') {
+    main.append('No stored configuration. ', link('Use the built-in setup', '/?ui=classic'));
     return;
   }
-  if (generation !== epoch) return;
   const raw = Object.assign(el('textarea'), {rows: 14, spellcheck: false});
   const panel = el('section');
   const note = el('p');
@@ -404,7 +409,7 @@ function login() {
 }
 function tools() {
   main.replaceChildren(el('h1', 'Tools'), el('p', link('Recovery', '/recovery'), ' · ',
-    link('Built-in UI', '/?ui=embedded')));
+    link('Built-in UI', '/?ui=classic')));
   if (info.caps.includes('themes')) {
     main.append(el('p', link('Use this theme in this browser', '/?theme=' + location.pathname.split('/')[2]),
       ' · ', link('Clear my choice', '/?theme=')));

@@ -1,0 +1,145 @@
+{
+  "api": {
+    "max": 1,
+    "min": 0
+  },
+  "author": "IoTaWatt contributors",
+  "complete": false,
+  "description": "Live inputs, energy, phase balance, virtual outputs and graphs on a circuit board.",
+  "entry": "index.htm",
+  "features": [
+    "dashboard",
+    "status",
+    "graphs",
+    "setup.device",
+    "setup.inputs",
+    "setup.outputs",
+    "setup.integrators",
+    "setup.uploaders",
+    "setup.passwords",
+    "tools.messages",
+    "tools.wifi",
+    "tools.backup",
+    "tools.files",
+    "tools.update",
+    "tools.restart"
+  ],
+  "files": [
+    {
+      "gz": true,
+      "path": "app.js",
+      "sha256": "3df35d95d0647459e0d688f2a67a3ef9d72ae8fb24af31da108a037a5a169688",
+      "size": 9949
+    },
+    {
+      "gz": true,
+      "path": "chunk-2vmh2rqj.js",
+      "sha256": "1ccc6b31230d2203abc86ea08f57e87c62077e46e6500141aca7abe749fd79d1",
+      "size": 26863
+    },
+    {
+      "gz": true,
+      "path": "chunk-6bhzfpj3.js",
+      "sha256": "d17a255abe0b7c784c1b3d21263c0c334127c39962742772fafb2f915e8e9eaa",
+      "size": 13926
+    },
+    {
+      "gz": true,
+      "path": "chunk-okbga4in.js",
+      "sha256": "903e2f8900dcf3f6cf128c5ceba644b711f3e9436fc2249e6b422758b945c975",
+      "size": 5480
+    },
+    {
+      "gz": true,
+      "path": "chunk-qv6rodpq.js",
+      "sha256": "4c617f224ecab33df3f6fe1df1b925c44af8cbffb53e7a0e57a11ed13e7fba26",
+      "size": 2330
+    },
+    {
+      "gz": true,
+      "path": "chunk-xdsfy26a.js",
+      "sha256": "4bc459b0af219257d98d5e5785230f0e98b2df11a4e83388730e153cff7e4be1",
+      "size": 762
+    },
+    {
+      "gz": true,
+      "path": "chunk-ztn5dlab.js",
+      "sha256": "15a0bda0cca0c2fb6cfbedac4b5e53faf22f2323fe11907de4d4f0c547a3f9c1",
+      "size": 726
+    },
+    {
+      "gz": true,
+      "path": "graphs-tu2jm3l5.js",
+      "sha256": "f023cbee0cbd70e6c46ed67a32f82842f879131e64915e0c547c8a96e7db7760",
+      "size": 7791
+    },
+    {
+      "gz": true,
+      "path": "index.htm",
+      "sha256": "43f8648bd9f0401aaa297c82b9f4499ccf53a96028a927ed8d56e75db3c36e0c",
+      "size": 1788
+    },
+    {
+      "gz": true,
+      "path": "setup-7uixfsgq.js",
+      "sha256": "fcd8f7612f3f921af857c5d0c389cab04d34a96966474608da5314447a738f65",
+      "size": 46111
+    },
+    {
+      "gz": true,
+      "path": "setup.css",
+      "sha256": "2006de2c572dbfde4dde52dd314327a4e733cb279f7dc42ef3e18d34ebc5ae4d",
+      "size": 4269
+    },
+    {
+      "gz": true,
+      "path": "style.css",
+      "sha256": "1785f9a80572897b35d31af7d02c6137bf22b61a99c95d5b131cd11a2df4d2e5",
+      "size": 5198
+    },
+    {
+      "gz": true,
+      "path": "tools-6chkfogi.js",
+      "sha256": "621bd65d8eb05ad3e46f2e361573f161014bd435f1d3aa29074736b6becdacdb",
+      "size": 18494
+    }
+  ],
+  "id": "board",
+  "licence": "GPL-3.0-or-later",
+  "min_browsers": "es2020",
+  "name": "Board",
+  "optional_caps": [
+    "live",
+    "meta",
+    "phases"
+  ],
+  "requires_caps": [],
+  "routes": [
+    "#/",
+    "#/status",
+    "#/outputs",
+    "#/graphs",
+    "#/setup",
+    "#/setup/device",
+    "#/setup/inputs/2",
+    "#/setup/outputs/0",
+    "#/setup/integrators",
+    "#/setup/uploaders",
+    "#/setup/uploaders/influxdb",
+    "#/setup/passwords",
+    "#/tools",
+    "#/tools/messages",
+    "#/tools/wifi",
+    "#/tools/backup",
+    "#/tools/files",
+    "#/tools/update",
+    "#/tools/restart"
+  ],
+  "schema": 1,
+  "screenshots": [],
+  "size": {
+    "gz": 143687,
+    "raw": 371485
+  },
+  "version": "0.2.0"
+}

@@ -26,11 +26,18 @@ static uint32_t emoncmsReadPosition(uint32_t targetHash){
     SdMedia::Stream f = SdMedia::open(F(EMONCMS_POSITION_FILE), FILE_READ);
     if( ! f) return 0;
     char buf[24] = {0};
-    f.read((uint8_t*)buf, sizeof(buf) - 1);
+    size_t size = f.size();
+    if(!size || size >= sizeof buf || f.read((uint8_t*)buf, size) != int(size)) return 0;
     f.close();
-    char* end;
-    uint32_t position = strtoul(buf, &end, 10);
-    if(*end == ' ' && strtoul(end + 1, nullptr, 16) != targetHash) return 0;    // another target's
+    const char* space = strchr(buf, ' ');
+    size_t digits = space ? space - buf : size;
+    uint32_t position;
+    if(!parseUnixSeconds(buf, digits, position)) return 0;
+    if(space){
+        char hash[9];
+        snprintf_P(hash, sizeof hash, PSTR("%08x"), targetHash);
+        if(size != digits + 9 || strcasecmp(space + 1, hash) != 0) return 0;
+    }
     return position;
 }
 
@@ -62,17 +69,39 @@ uint32_t Emoncms_uploader::positionTarget(){
     return emoncmsTargetHash(target);
 }
 
+// Both cursor sources need a baseline and a complete bulk after alignment.
+bool Emoncms_uploader::resumeAt(uint32_t cursor){
+    cursor = MAX(cursor, Current_log.firstKey());
+    cursor -= cursor % _interval;
+    if(UINT32_MAX - cursor < uint32_t(_interval) * (1 + _bulkSend)) return false;
+    _lastSent = cursor;
+    _cursorFailures = 0;
+    delete[] _statusMessage;
+    _statusMessage = nullptr;
+    _state = write_s;
+    return true;
+}
+
+uint32_t Emoncms_uploader::invalidCursor(){
+    delete[] _statusMessage;
+    _statusMessage = charstar(F("Invalid resume time; retrying."));
+    if(!_cursorFailures) log("%s: Invalid resume time; retrying.", _id);
+    delay(60u << _cursorFailures, query_s);
+    if(_cursorFailures < 4) ++_cursorFailures; // 1, 2, 4, 8, then 16 minutes
+    return 1;
+}
+
 uint32_t Emoncms_uploader::handle_query_s(){
     trace(T_Emoncms,20);
     if(_encrypt){
         uint32_t saved = emoncmsReadPosition(positionTarget());
-        _lastSent = saved ? saved : (_uploadStartDate ? _uploadStartDate : Current_log.lastKey());
-        _lastSent = MAX(_lastSent, Current_log.firstKey());
-        _lastSent -= _lastSent % _interval;
+        // Treat an unusable checkpoint like a missing one. Never send a
+        // plaintext query or save the rejected cursor on stop/remount.
+        if(saved && !resumeAt(saved)) saved = 0;
+        if(!saved && !resumeAt(_uploadStartDate ? _uploadStartDate : Current_log.lastKey())) return invalidCursor();
         _lastSaved = _lastSent;
         if(saved) log("%s: Start posting at %s (saved position)", _id, localDateString(_lastSent + _interval).c_str());
         else log("%s: Start posting at %s (no saved position)", _id, localDateString(_lastSent + _interval).c_str());
-        _state = write_s;
         return 1;
     }
     String endpoint(F("/input/get?node="));
@@ -118,22 +147,11 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
     }
     else {
         trace(T_Emoncms,32);
-        if(!_resumeScan.finish()){
-            delay(5, query_s);  // don't replay from a partial or wrapped cursor
-            return 15;
-        }
+        if(!_resumeScan.finish()) return invalidCursor();
         resume = MAX(resume, _resumeScan.latest());
     }
-    resume = MAX(resume, Current_log.firstKey());
-    resume -= resume % _interval;
-    // firstBoundary and dataForPost need one boundary plus a whole bulk.
-    if(UINT32_MAX - resume < uint32_t(_interval) * (1 + _bulkSend)){
-        delay(5, query_s);
-        return 15;
-    }
-    _lastSent = resume;
+    if(!resumeAt(resume)) return invalidCursor();
     log("%s: Start posting at %s", _id, localDateString(_lastSent + _interval).c_str());
-    _state = write_s;
     return 1;
 }
 

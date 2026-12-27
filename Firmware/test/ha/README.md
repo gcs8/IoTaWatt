@@ -15,6 +15,10 @@ client="$work/client/bin/python"
 
 CI compares native output with the committed capture, then replays the
 fresh native file. Review intentional wire changes before replacing the golden.
+Keep the adjacent `ha.jsonl.cadence` file with the capture. The replay also
+checks these fresh 30-second polls with per-period sensors disabled. At
+midnight the daily range is empty; 0.3.0 holds the previous daily reading
+until 00:00:30 while lifetime energy continues to advance.
 The native test uses synthetic SD data and the host shim's deterministic nonce.
 It records challenges with auth enabled and successes with auth disabled.
 Each request consumes a fresh 401/200 pair. Replay checks the Digest response

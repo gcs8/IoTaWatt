@@ -256,6 +256,7 @@ inline void rejectProbe(){
 #define PROBE_NAME "IWPROBE.TMP"
 inline bool probeFile(FatFile& file, bool legacy){
   char name[14];
+  // Keep the explicit directory veto even though FAT directories own a cluster.
   if(file.isDir() || file.isReadOnly() || file.isHidden() || file.isSystem() ||
      file.fileSize() || file.firstSector() || file.isLFN()) return false;
   const size_t n = file.getName(name,sizeof name);
@@ -415,6 +416,27 @@ public:
   const char* name(){ return valid() ? file.name() : nullptr; }
   void rewindDirectory(){ if(valid()) file.rewindDirectory(); }
   Stream openNextFile(){ return valid() ? Stream(file.openNextFile(),owner) : Stream(); }
+  // Read the directory entry of this exact stream, not a second path walk.
+  // Owner zero denotes SPIFFS, never an SDFSFileImpl. Like close(),
+  // dirEntry() calls sync() and may flush dirty volume cache to the card.
+  // A failed sync or changed generation must not produce a validator.
+  bool fileStamp(uint32_t& modified, uint32_t& cluster){
+    if(!owner || !*this || file.isDirectory()) return false;
+#ifdef IOTAWATT_HOST_TEST
+    return file.fileStamp(modified, cluster) && valid();
+#else
+    // Pinned core 3.1.2: like WebConnection, use typed pointers to the
+    // protected base members. SD.open always constructs SDFSFileImpl.
+    struct Handle : File { static auto impl(){ return &Handle::_p; } };
+    struct Entry : sdfs::SDFSFileImpl { static auto fd(){ return &Entry::_fd; } };
+    auto impl = static_cast<sdfs::SDFSFileImpl*>((file.*Handle::impl()).get());
+    DirFat_t dir;
+    if(!(impl->*Entry::fd())->dirEntry(&dir) || !valid()) return false;
+    modified = (uint32_t(getLe16(dir.modifyDate)) << 16) | getLe16(dir.modifyTime);
+    cluster = (uint32_t(getLe16(dir.firstClusterHigh)) << 16) | getLe16(dir.firstClusterLow);
+    return true;
+#endif
+  }
   uint32_t size(){ return valid() ? file.size() : 0; }
   uint32_t position(){ return valid() ? file.position() : 0; }
   int available(){ return valid() ? file.available() : 0; }
@@ -422,6 +444,7 @@ public:
   int read(){ return valid() ? file.read() : -1; }
   int read(uint8_t* data, size_t n){ return valid() ? file.read(data,n) : -1; }
   String readString(){ return valid() ? file.readString() : String(); }
+  void setTimeout(uint32_t ms){ file.setTimeout(ms); }
   template<class T> bool find(T target){ return valid() && file.find(target); }
   template<class... A> bool findUntil(A... args){ return valid() && file.findUntil(args...); }
   size_t readBytesUntil(char c, char* buf, size_t n){ return valid() ? file.readBytesUntil(c,buf,n) : 0; }

@@ -28,9 +28,17 @@ class String {
     size_t i = 0;
     while((i = _s.find(from,i)) != std::string::npos){ _s.replace(i,strlen(from),to); i += strlen(to); }
   }
+  // Refuse the nth text that doesn't fit into the object itself (11 bytes on the ESP8266). Then a
+  // new String is empty, and one that should grow stays as it was.
+  static inline int failBuild = -1;
+  static bool room(size_t n){ return n <= 11 || failBuild < 0 || failBuild-- != 0; }
   String() {}
+  String(const String& o) : _s(room(o._s.size()) ? o._s : std::string()) {}
+  String(String&&) = default;
+  String& operator=(const String&) = default;
+  String& operator=(String&&) = default;
   bool reserve(size_t n) { _s.reserve(n); return true; }    // xbuf (the vendored uploader transport)
-  String(const char* s) : _s(s ? s : "") {}
+  String(const char* s) : _s(s && room(strlen(s)) ? s : "") {}
   String(const class __FlashStringHelper* s) : String(reinterpret_cast<const char*>(s)) {}   // FPSTR(): flash is plain memory on the host
   String(const std::string& s) : _s(s) {}
   String(char c) : _s(1, c) {}
@@ -71,8 +79,8 @@ class String {
     return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : int32_t(v);
   }
   float toFloat() const { return (float)atof(_s.c_str()); }
-  String& operator+=(const String& o) { _s += o._s; return *this; }
-  String& operator+=(const char* o) { if (o) _s += o; return *this; }
+  String& operator+=(const String& o) { if(room(_s.size() + o._s.size())) _s += o._s; return *this; }
+  String& operator+=(const char* o) { if(o && room(_s.size() + strlen(o))) _s += o; return *this; }
   String& operator+=(const class __FlashStringHelper* o) { return *this += reinterpret_cast<const char*>(o); }
   String& operator+=(char c) { _s += c; return *this; }
   String& operator+=(int v) { _s += std::to_string(v); return *this; }
@@ -80,7 +88,7 @@ class String {
   bool concat(const char* o) { return concat(o, o ? strlen(o) : 0); }
   bool concat(const class __FlashStringHelper* o) { return concat(reinterpret_cast<const char*>(o)); }
   bool concat(const char* o, unsigned int n) {
-    if(failConcat >= 0 && failConcat-- == 0) return false;
+    if((failConcat >= 0 && failConcat-- == 0) || !room(_s.size() + n)) return false;
     if(o) _s.append(o, n);
     return true;
   }   // as the core's

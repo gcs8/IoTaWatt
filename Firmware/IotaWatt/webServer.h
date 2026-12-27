@@ -36,17 +36,18 @@ enum webEarlyAction { webEarlyContinue, webEarlyRefuse, webEarlyTooLarge, webEar
 webEarlyAction webEarlyCheck(const char* method, const String& path, const char* block, size_t len,
                              uint32_t remoteIP, size_t& headerLength);
 #ifdef CORE_3_0
+bool webPollEdit();
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction);
 #endif
 void returnOK();
 void returnFail(String msg, int code=500);
+bool webNotModified(const char* tag, const char* type, size_t length);
 bool loadFromSdCard(String path);
 bool loadFromSpiffs(String path, String dataType);
 void handleFileUpload();
 void handleUploadDone();
 void handleSpiffsUpload();
-bool deleteRecursive(String path);
 void handleDelete();
 void handleCreate();
 void printDirectory();

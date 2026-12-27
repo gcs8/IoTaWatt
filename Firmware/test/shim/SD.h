@@ -12,7 +12,8 @@ class FatFile : public File {
   uint32_t firstSector() const { return fileSector(); }
   bool isReadOnly() const { return fileReadOnly() || (onCard() && handle()->readOnly); }
   bool isDir() const { return isDirectory(); }
-  uint8_t getError() const { return onCard() ? handle()->error : hostReadFail; }
+  static inline const char* failLookup = nullptr;
+  uint8_t getError() const { return onCard() ? handle()->error : hostReadFail || lookupError; }
   size_t getName(char* out, size_t size) { return snprintf(out,size,"%s",name()); }
   bool isHidden() const { return onCard() && handle()->hidden; }
   bool isSystem() const { return onCard() && handle()->system; }
@@ -23,6 +24,12 @@ class FatFile : public File {
     return ok;
   }
   bool openNext(FatFile* parent, int flags = O_RDONLY) {
+    if(hostReadFail || !failNext){
+      if(!failNext) failNext = -1;
+      if(parent->onCard()) parent->handle()->error |= HostHandle::ReadError;
+      else parent->lookupError = true;
+      return false;
+    }
     if(parent->onCard() && hostCard->realDirectory()){
       auto h = std::make_shared<HostHandle>();
       char name[256];
@@ -37,15 +44,21 @@ class FatFile : public File {
   }
   bool open(FatFile* dir, const char* path, int flags) {
     if (!dir->isDir()) return false;
-    if (hostReadFail) {
+    if (hostReadFail || (failLookup && !strcmp(failLookup,path))) {
+      dir->lookupError = true;
       if (dir->onCard() && *path != '/') dir->handle()->error |= HostHandle::ReadError;
       return false;
     }
     if (dir->onCard()) return openCard(path, flags, *path == '/' ? nullptr : dir);
     std::string full = dir->fullPath() + (dir->fullPath() == "/" ? "" : "/") + path;
+    if (SD.lookupFails(full)) {
+      dir->lookupError = true; // SdFat reports a relative lookup fault on the parent
+      return false;
+    }
     return open(full.c_str(), flags);
   }
   bool open(const char* path, int flags) {
+    lookupError = false;
     if (hostCard) return openCard(path, flags, nullptr);
     if ((flags & O_EXCL) && SD.exists(path)) return false;
     // SD.open(FILE_READ) also resolves root and implicit parent directories.
@@ -164,5 +177,6 @@ class FatFile : public File {
     if (onCard()) return pos;
     return ((_cluster - first) / step) * SD.clusterSize() + pos % SD.clusterSize();
   }
+  bool lookupError = false;
   uint32_t _cluster = 0;
 };

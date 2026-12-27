@@ -1,6 +1,6 @@
 # no-sd
 
-Synthetic card failure. Only embedded assets and status remain.
+Synthetic card failure. Embedded assets, status and theme discovery remain available.
 
 Based on unit .72, upstream 02_08_03, December 18, 2026. Names and
 readings come from the crawl. Network identifiers and uploader credentials

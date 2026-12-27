@@ -43,7 +43,9 @@ static WebGuardClient& webGuardClient(WebGuard& guard, uint32_t ip, uint32_t now
 webGuardReason webGuardCheck(WebGuard& guard, webGuardCost cost, uint32_t freeHeap, uint32_t nowMs, uint32_t clientIP, bool charge, uint32_t block){
   guard.sample(freeHeap, block, nowMs);
   if(cost == webLight) return freeHeap < WEB_GUARD_MIN_HEAP ? webGuardLowHeap : webGuardOK;
-  if(cost != webDiagnostic && (cost == webPoll ? guard.poll.shed : guard.heavy.shed)) return webGuardLowHeap;
+  if(cost == webDiagnostic){
+    if(freeHeap < WEB_GUARD_DIAG_HEAP || block < WEB_GUARD_DIAG_BLOCK) return webGuardLowHeap;
+  } else if(cost == webPoll ? guard.poll.shed : guard.heavy.shed) return webGuardLowHeap;
   if( ! charge) return webGuardOK;          // B142: only the heap is checked here; the bucket is charged
                                             // when a handler will actually run (after the login)
 

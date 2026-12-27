@@ -41,8 +41,8 @@ def _sum(regexp, lines):
 
 def check_iram(lines, build):
     # Match whole section names: .irom0.text lives in flash.
-    sections = {s: int(n) for s, n in re.findall(r"^\s*(\.text1?)\s+(\d+)\s", "\n".join(lines), re.M)}
-    used = sections[".text"] + sections[".text1"]
+    sections = {s: int(n) for s, n in re.findall(r"^\s*(\.text1?|\.lit4)\s+(\d+)\s", "\n".join(lines), re.M)}
+    used = sections[".text"] + sections[".text1"] + sections.get(".lit4", 0)
     script = build / "ld/local.eagle.app.v6.common.ld"
     match = re.search(r"^\s*iram1_0_seg\s*:[^\n,]+,\s*len\s*=\s*(0x[\da-fA-F]+|\d+)\s*$",
                       script.read_text(), re.M)
@@ -69,7 +69,9 @@ def size_check(target, source, env):
     board = env.BoardConfig()
     max_prog = int(board.get("upload.maximum_size", 0))
     max_data = int(board.get("upload.maximum_ram_size", 0))
-    if not max_prog or not max_data:
+    # Only esp12e with the pinned ESP8266 linker layout is supported.
+    # A board port must supply BOTH upload limits; never skip a gate.
+    if max_prog <= 0 or max_data <= 0:
         print("size_check: no size limits for this board; build refused")
         return 1
 

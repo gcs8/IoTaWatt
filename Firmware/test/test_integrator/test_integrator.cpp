@@ -10,12 +10,12 @@
 #include "timeRules.cpp"
 #include "utilities.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
-#include "integrator.cpp"
 #define IOTA_CURRENT_LOG_PATH "/iotawatt/iotalog.log"
 #define IOTA_HISTORY_LOG_PATH "/iotawatt/histlog.log"
 #include "logRotation.h"
 #define IOTAWATT_HOST_WEB
 #include "CSVquery.cpp"
+#include "integrator.cpp"
 
 static long arrays = 0;                          // live new[] allocations
 void* operator new[](size_t n, const std::nothrow_t&) noexcept {
@@ -523,6 +523,39 @@ static void test_integrator_bingo_wrap(){
   delete sb; hostServices.clear();
 }
 
+// A lost sector around midnight costs both days a few seconds of energy, not all of it.
+static void test_lost_sector_keeps_both_days(){
+  IotaInputChannel ch(0); IotaInputChannel *channels[] = {&ch}; inputChannel = channels; maxInputs = 1;
+  Current_log.end(); SD.reset(); Current_log.begin("/current.log");
+  const uint32_t midnight = 1700006400;
+  IotaLogRecord r;
+  for(uint32_t t = midnight - 3600; t <= midnight + 3600; t += 5){
+    r.UNIXtime = t; Current_log.write(&r);
+    r.logHours += 1.0/720; r.accum1[0] += (t < midnight + 1800 ? 1000 : -500) / 720.0;
+  }
+  JsonDocument doc; deserializeJson(doc, R"([{"name":"grid","script":"@0"}])");
+  delete integrations; integrations = new ScriptSet(doc.as<JsonArray>());
+  integrator in; in.config(integrations->first()); integrations->first()->setParm(&in);
+  auto sync = []{ auto sb = hostServices.back(); hostServices.pop_back(); for(int i=0; i<5000 && sb->service(sb); i++){} delete sb; };
+  sync();
+  Script import("in", "Wh", "!+grid");
+  auto wh = [&](uint32_t begin, uint32_t end){
+    IotaLogRecord a, b; a.UNIXtime = begin; b.UNIXtime = end;
+    TEST_ASSERT_EQUAL_INT(0, Current_log.readKey(&a)); TEST_ASSERT_EQUAL_INT(0, Current_log.readKey(&b));
+    return import.run(&a, &b);
+  };
+  TEST_ASSERT_DOUBLE_WITHIN(2, 500, wh(midnight, midnight+3600));
+  auto file = SD.data(IOTA_INTEGRATIONS_DIR "grid.log");
+  uint32_t at = 0;
+  for(uint32_t p = 0, k; p < file->size; p += 32){ file->readAt(p, (uint8_t*)&k, 4); if(k == midnight) at = p; }
+  TEST_ASSERT_TRUE(at);
+  const std::vector<uint8_t> blank(512); file->writeAt(at / 512 * 512, blank.data(), 512);
+  in.remount(); sync();
+  TEST_ASSERT_DOUBLE_WITHIN(25, 1000, wh(midnight-3595, midnight));  // 80 s at 1 kW are 22 Wh
+  TEST_ASSERT_DOUBLE_WITHIN(25, 500, wh(midnight, midnight+3600));
+  delete integrations; integrations = nullptr;
+}
+
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
@@ -544,5 +577,6 @@ int main(int, char**){
   RUN_TEST(test_integration_selected_in_write_window);
   RUN_TEST(test_rotate_future_integration);
   RUN_TEST(test_integrator_bingo_wrap);
+  RUN_TEST(test_lost_sector_keeps_both_days);
   return UNITY_END();
 }

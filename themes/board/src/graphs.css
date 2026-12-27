@@ -1,0 +1,61 @@
+:root {--s0:#36d5bd;--s1:#ff9ecb;--s2:#a3d977;--s3:#c3c9d1;--s4:#c49a6c;--s5:#7d8ff0}
+:root[data-theme=light] {--s0:#006652;--s1:#a3266b;--s2:#3d6b12;--s3:#4a4f57;--s4:#8a5a44;--s5:#3a3fa8}
+#stage>h2 {margin:1rem 0 0;font-size:1.05rem}
+.graphs {display:grid;grid-template-columns:17.5rem minmax(0,1fr);gap:0 .875rem;align-items:start}
+.graphs .main {padding:0 1rem 1rem}
+.graphs .main>.toolbar {padding:.75rem 0;justify-content:flex-start}
+.graphs .toolbar>button:last-child {margin-left:auto}
+.graphs form {display:flex;flex-wrap:wrap;gap:.625rem;align-items:center;padding-bottom:.75rem;font-size:.8125rem}
+.graphs .plot {height:clamp(17rem,52vh,60rem);font-size:.8125rem;margin:0}
+.graphs .note {font-size:.75rem;color:var(--muted);margin:.5rem 0 .875rem;min-height:2.2em}
+.graphs caption {text-align:left;padding:.5rem 0;font:700 .8125rem var(--mono);letter-spacing:.08em;text-transform:uppercase;border:none}
+.graphs table select,.graphs table button {padding:.3rem .45rem}
+.graphs th:first-child {text-align:left}
+.graphs th:nth-child(2) {text-align:right}
+.graphs th i,.picker i {display:inline-block;width:.625rem;height:.625rem;margin-right:.5rem;background:var(--line);flex:none}
+.picker {padding:.75rem 0 0}
+.picker summary,.graphs .main summary {cursor:pointer;font:700 .8125rem var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:0 1rem .75rem}
+.graphs .main summary {padding:1rem 0 .5rem}
+.picker>div:nth-of-type(1) {display:flex;gap:.5rem;padding:0 1rem .75rem}
+.picker input[type=search] {flex:1;width:0}
+.picker>div:nth-of-type(2) {max-height:calc(100vh - 14rem);overflow:auto;border-top:1px solid var(--line)}
+.picker p {padding:1rem;font-size:.8125rem}
+.picker fieldset {border:0;margin:0;padding:0}
+.picker legend {width:100%;padding:.55rem 1rem .4rem;font-size:.6875rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--inset)}
+.picker label {display:flex;align-items:center;gap:.5rem;padding:.45rem 1rem;font-size:.8125rem;cursor:pointer;border-bottom:1px solid var(--inset)}
+.picker label:hover {background:var(--tint)}
+.picker label i {margin:0}
+.picker label small {margin-left:auto;font-size:.6875rem}
+.picker input[type=checkbox] {width:1rem;height:1rem;margin:0;accent-color:var(--a)}
+.values {max-height:26rem;overflow:auto}
+.values thead th {position:sticky;top:0;background:var(--inset)}
+@media (max-width:1330px) {.graphs {grid-template-columns:14.5rem minmax(0,1fr)}}
+@media (max-width:960px) {
+  .graphs {grid-template-columns:minmax(0,1fr)}
+  .graphs .main {padding:0 .75rem .75rem}
+  .picker label {min-height:2.75rem}
+  .picker>div:nth-of-type(2) {max-height:none}
+  .graphs .plot {height:18rem;font-size:.75rem}
+}
+@media (max-width:600px) {
+  .graphs .toolbar .switch {width:100%}
+  .graphs .toolbar .switch:first-child {display:grid;grid-template-columns:repeat(4,1fr)}
+  .graphs .toolbar .switch:first-child button {margin-top:-1px;border-radius:0}
+  .graphs .toolbar .switch button {flex:1;padding-inline:.2rem}
+  .graphs .toolbar>button:last-child {margin:0}
+  .graphs .toolbar>button {flex:1}
+  .graphs .main>table tr {grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem;padding:.625rem 0;background:none}
+  .graphs .main>table th {grid-column:1 / 4;align-self:center}
+  .graphs .main>table td:nth-child(n) {display:block;grid-column:auto;grid-row:auto;text-align:left;justify-self:stretch}
+  .graphs .main>table td:nth-child(n):before {content:none}
+  .graphs .main>table td:nth-child(n)[data-name]:before {content:attr(data-name);display:block;font-size:.6875rem;color:var(--muted)}
+  .graphs .main>table td:nth-child(8) {grid-area:1 / 4;justify-self:end}
+  .graphs .main>table td:nth-child(2) {grid-column:1 / 3}
+  .graphs .main>table td:nth-child(3) {grid-column:3 / 5}
+  .graphs .main>table select {width:100%}
+  .values thead {position:static;width:auto;height:auto;clip-path:none}
+  .values table {table-layout:auto}
+  .values tbody tr {display:table-row}
+  .values tbody td:nth-child(n),.values tbody th {display:table-cell;padding:.5rem}
+  .values tbody td:nth-child(n):before {content:none}
+}

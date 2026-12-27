@@ -33,7 +33,11 @@ static const ip_addr_t* dns_getserver(unsigned i){ return &servers[i]; }
 static void dns_setserver(unsigned i, const ip_addr_t* ip){ servers[i] = *ip; }
 static bool ip_addr_cmp(const ip_addr_t* a, const ip_addr_t* b){ return !memcmp(a,b,sizeof *a); }
 static bool ip_addr_isany(const ip_addr_t* a){ return !(a->a | a->b | a->c | a->d); }
+// Model blocking delays in the handler without sleeping on the host.
+static void advanceDelay(unsigned long ms){ hostMillis += ms; }
+#define delay advanceDelay
 #include "webServer.cpp"
+#undef delay
 #include "webui.cpp"
 #include "historyLog.cpp"
 
@@ -186,6 +190,7 @@ static void test_interlocks(){
   adminH1 = login;
   TEST_ASSERT_EQUAL(409,command("sdro","on","1"));
   TEST_ASSERT_EQUAL(409,command("rtcset","utc","2087942400"));
+  TEST_ASSERT_EQUAL(409,command("stall"));
   TEST_ASSERT_EQUAL(409,command("rtcrestore"));
   SD.reset();
   TEST_ASSERT_TRUE(Xfer::boot());
@@ -205,6 +210,33 @@ static void test_interlocks(){
   Boot::begin(Boot::Software,"test");
   TEST_ASSERT_EQUAL(200,command("rtcrestore"));
   TEST_ASSERT_EQUAL(2,rtcCalls);
+}
+static void test_stall(){
+  SD.reset();
+  TEST_ASSERT_TRUE(Xfer::boot());
+  adminH1 = login;
+  hostMillis = UINT32_MAX - 500;
+  const auto start = hostMillis;
+  TEST_ASSERT_EQUAL(428,command("stall",nullptr,nullptr,false));
+  hostAuthResult = false;
+  TEST_ASSERT_EQUAL(401,command("stall"));
+  hostAuthResult = true;
+  TEST_ASSERT_EQUAL(400,command("stall","ms","20000"));
+  Lab::setRtcInjected(true);
+  TEST_ASSERT_EQUAL(409,command("stall"));
+  Lab::setRtcInjected(false);
+  Lab::setReadOnly(true);
+  TEST_ASSERT_EQUAL(409,command("stall"));
+  Lab::setReadOnly(false);
+  TEST_ASSERT_EQUAL_UINT64(start,hostMillis);
+  TEST_ASSERT_EQUAL(200,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 2000,hostMillis);
+  hostMillis = start + 14999;
+  TEST_ASSERT_EQUAL(429,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 14999,hostMillis);
+  ++hostMillis;
+  TEST_ASSERT_EQUAL(200,command("stall"));
+  TEST_ASSERT_EQUAL_UINT64(start + 17000,hostMillis);
 }
 static void test_no_transfer(){
   WiFiClient client;
@@ -314,6 +346,9 @@ static void test_dns_override(){
   Boot::begin(Boot::PowerOn,"test");
   Lab::setRtcInjected(false);
   TEST_ASSERT_TRUE(Xfer::boot());
+  TEST_ASSERT_EQUAL(0,Current_log.begin(LIVE_CURRENT));
+  IotaLogRecord firstRecord; firstRecord.UNIXtime = hostUTC;
+  TEST_ASSERT_EQUAL(0,Current_log.write(&firstRecord));
   const ip_addr_t first{192,0,2,11}, second{192,0,2,22}, target{192,0,2,53}, empty{};
   servers[0] = first; servers[1] = second;
   auto arm = [](const char* minutes=nullptr){ return command("dnsset","ip","192.0.2.53",true,minutes); };
@@ -348,6 +383,7 @@ static void test_dns_override(){
   for(int i=0;i<5 && hostHttpLog.empty();++i) sb->service(sb);
   TEST_ASSERT_EQUAL(1,hostHttpLog.size());
   TEST_ASSERT_TRUE(hostHttpLog.back().url.find(".invalid:8086/query") != std::string::npos);
+  Current_log.end();
   TEST_ASSERT_EQUAL(1,hostHttpHeld);
   servers[1] = first; // DHCP replaced the secondary during a pending lookup
   hostMillis += 1799999;
@@ -416,14 +452,92 @@ static void test_lab_replacement(){
   SDFS.onBegin = nullptr;
 }
 
+// Exercise the Files path with the real synchronized writer and HA router.
+// The rig's scratch tree is protected; model a product mount at the ordinary paths.
+static void test_history_download_and_latest(){
+  HostSdCard card;
+  SdMedia::phase = SdMedia::Offline;
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SDFS.onBegin = nullptr;
+  SdMedia::mounted(0,25);
+  TEST_ASSERT_EQUAL(0,Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  TEST_ASSERT_EQUAL(0,History_log.begin(IOTA_HISTORY_LOG_PATH));
+  hostLocalTime = hostUTC = 1795560000;
+  IotaLogRecord r;
+  synchronized = true;
+  for(int i=1371; i>=0; --i){
+    r.UNIXtime = hostUTC - i*60;
+    r.logHours = (1371-i)/60.;
+    r.accum1[0] = r.logHours * 120;
+    r.accum1[1] = r.logHours * 900;
+    logtoHistory(&r);
+  }
+  TEST_ASSERT_TRUE(synchronized && History_log.isOpen());
+  TEST_ASSERT_EQUAL(hostUTC,History_log.lastKey());
+  for(int i=10; i>=0; --i){
+    r.UNIXtime = hostUTC - i*5;
+    r.logHours = (1371*60-i*5)/3600.;
+    r.accum1[0] = r.logHours * 120;
+    r.accum1[1] = r.logHours * 900;
+    TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  }
+  TEST_ASSERT_TRUE(card.dirty()); // one unrelated half-sector to evict at open
+  const auto before = card.counts;
+  const unsigned cid = card.cidReads;
+  server.reset(); webGuard = {};
+  server._uri = IOTA_HISTORY_LOG_PATH;
+  server.argv = {{"download","true"}};
+  server.client().ackMs = 70; // below the 10 s budget at 2920 bytes per flight
+  const uint32_t start = millis();
+  SdMedia::startVisit();
+  handleRequest();
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  printf("History: %zu bytes in %u simulated ms, %u network writes, %u CID, %u SD writes\n",
+         server.content.size(), millis()-start, server.client().writes, card.cidReads-cid,
+         card.counts.total()-before.total());
+  TEST_ASSERT_EQUAL(351232,server.contentLength);
+  TEST_ASSERT_EQUAL(server.contentLength,server.content.size());
+  TEST_ASSERT_FALSE(server.client().stopped);
+  TEST_ASSERT_LESS_THAN(10000, millis()-start);
+  std::string expected(server.contentLength, 0);
+  SD.data(IOTA_HISTORY_LOG_PATH)->readAt(0,(uint8_t*)expected.data(),expected.size());
+  TEST_ASSERT_TRUE(server.content == expected);
+  TEST_ASSERT_EQUAL(1,card.counts.total()-before.total());
+  TEST_ASSERT_EQUAL(2,card.cidReads-cid);
+  TEST_ASSERT_TRUE(History_log.isOpen());
+
+  IotaInputChannel voltage(0), power(1);
+  IotaInputChannel* channels[] = {&voltage,&power};
+  inputChannel = channels; maxInputs = 2;
+  voltage.active(true); voltage._type = channelTypeVoltage; voltage._name = charstar("Voltage");
+  voltage._vmult = 1;
+  power.active(true); power._type = channelTypePower; power._name = charstar("CT1");
+  server.reset(); server._uri = "/query";
+  server.argv = {{"select","[Voltage.volts,CT1.watts]"},{"begin","s-30s"},{"end","s"},{"group","30s"}};
+  const auto after = card.counts;
+  SdMedia::startVisit();
+  handleRequest();
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_STRING("[[120,900]]",server.content.c_str());
+  TEST_ASSERT_EQUAL(1,server.client().writes);
+  TEST_ASSERT_EQUAL(2,card.counts.reads-after.reads);
+  TEST_ASSERT_EQUAL(3,card.cidReads-cid);
+  TEST_ASSERT_EQUAL(after.total(),card.counts.total());
+  Current_log.end(); History_log.end(); synchronized = false;
+  inputChannel = nullptr; maxInputs = 0; voltage.reset(); power.reset();
+}
+
 int main(){
   setenv("TZ","UTC",1); tzset(); // match device calendar arithmetic
   UNITY_BEGIN();
   RUN_TEST(test_scratch);
   RUN_TEST(test_interlocks);
+  RUN_TEST(test_stall);
   RUN_TEST(test_no_transfer);
   RUN_TEST(test_sector_rejection);
   RUN_TEST(test_dns_override);
   RUN_TEST(test_lab_replacement);
+  RUN_TEST(test_history_download_and_latest);
   return UNITY_END();
 }
