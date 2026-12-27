@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 // Shared by initial setup and recovery. Only the HTTP routes are one-shot.
 static void installSDUsers(){
   registerSDRoutes();
@@ -18,7 +19,9 @@ static void detachSDUsers(bool replacement){
   }
   if(!replacement) return;
   getNewConfig = validConfig = sampling = webuiFromSD = false;
+  Theme::device[0] = 0;
   metricsAccess() = MetricsAccess::Off;
+  Boot::progress.logSeeded = false;
   Boot::progress.logPending = Boot::progress.haveRecord = Boot::progress.tracking = false;
   for(auto names = get_uploader_list(); *names; ++names) delete_uploader(*names);
   if(PVoutput){ PVoutput->end(); PVoutput = nullptr; }

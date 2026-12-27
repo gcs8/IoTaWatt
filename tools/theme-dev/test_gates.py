@@ -59,6 +59,64 @@ class GateTests(unittest.TestCase):
             path.write_text(json.dumps(dict(allowed, id='02005eabcdef_Main', addr='2001:db8::1')))
             self.invoke('scan_private.py', path)
 
+    def test_scanner_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'probe.css'
+            path.write_text('a::before, *::before, :not(.x)::backdrop, b::after { color: red }')
+            self.invoke('scan_private.py', path)
+            path.write_text('a::before { background: url(http://[' + ':'.join(('2601', 'abcd', '', '1')) + ']/) }')
+            self.invoke('scan_private.py', path, ': public-ip')
+            path = path.with_suffix('.js')
+            # Names a minifier made up, then the same names on real values.
+            path.write_text('let sn=0,' 'lat=r("p"),lon=e;zip=>t;sn=setTimeout(()=>{},9);sn=Date.now()+1')
+            self.invoke('scan_private.py', path)
+            for text, kind in [('sn' + '=AB123456', 'device-number'), ('lat' + '=51.5', 'location'), ('lon' + "='7.1'", 'location')]:
+                path.write_text(text)
+                self.invoke('scan_private.py', path, ': ' + kind)
+            for ext in ('js', 'json'):
+                path = path.with_suffix('.' + ext)
+                for name, value, expected in [('cacheKey', 'ui', None),
+                                              *[('cacheKey', prefix + 'sample', ': credential')
+                                                for prefix in ('ghp_', 'glpat-', 'xoxb-', 'AKIA')],
+                                              ('cacheKey', bytes(range(20)).hex(), ': credential'),
+                                              ('hasPassword', True, None),
+                                              ('hasPassword', 'private-sample', ': credential'),
+                                              ('apiKey', 'private-sample', ': credential')]:
+                    with self.subTest(ext=ext, name=name, expected=expected):
+                        text = json.dumps({name: value})
+                        if ext == 'js':
+                            text = 'const cfg = ' + text.replace(json.dumps(name), name)
+                        path.write_text(text)
+                        self.invoke('scan_private.py', path, expected)
+
+    def test_url_contexts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / '_template'
+            shutil.copytree(TOOLS.parents[1] / 'themes/_template', folder)
+            (folder / 'notice.js').write_text('// https://example.org/licence\nconst ok = true;\n'
+                                            '// https://example.org/notice\n/* https://example.org/end */')
+            (folder / 'notice.css').write_text('/* https://example.org/licence */')
+            (folder / 'notice.htm').write_text('<!-- <img src=https:example.org> -->')
+            self.invoke('check.py', folder)
+            shown = ('const a = {url: "http://emoncms.org", apikey}, b = {placeholder: "http://192.168.1.20:8086"}, c = `${location.origin}/metrics`;')
+            for name in ('setup-uploads.js', 'setup-uploads-model.js', 'setup-kgyvjb2m.js'):
+                (folder / name).write_text(shown)
+                self.invoke('check.py', folder)
+                (folder / name).unlink()
+            for ext, sample in [('js', shown), ('js', 'const m = `${location.origin}/metrics`; fetch(m);'), ('js', 'const msg = `multi\n// ${fetch("http://example.org")}\n`;'),
+                                ('js', 'fetch("http://emoncms.org")'), ('js', 'fetch("/metrics")'), ('js', 'fetch(`${location.origin}/metrics`)'), ('js', 'fetch(({url: "http://emoncms.org"}).url)'), ('js', 'fetch(`${location.origin}/metrics/x`)'),
+                                ('js', 'const x = {url: "http://emoncms.org.example"}'),
+                                ('js', 'import "https:example.org"'),
+                                ('js', 'new Image().src="https:example.org"'),
+                                ('htm', '/* <img src="https://example.org"> */'),
+                                ('htm', '<img src=https:example.org>'),
+                                ('css', 'a {background: url(https:example.org)}')]:
+                with self.subTest(ext=ext, sample=sample):
+                    path = folder / ('probe.' + ext)
+                    path.write_text(sample)
+                    self.invoke('check.py', folder, 'C4:')
+                    path.unlink()
+
     def test_local_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / '_template'

@@ -20,7 +20,8 @@ enum units     // Must match unitstr[] in .cpp
   PF = 8,
   VAR = 9,
   VARh = 10,
-  unitsNone = 11
+  unitsNone = 11,
+  WhTotal  // internal only: cumulative Wh at one log key, not a live reading
 };         
     
 enum opCodes // Must match opChars[] in .cpp
@@ -71,6 +72,7 @@ class Script {
     void*   getParm();           // Retrieve parm value
     Script* next();           // -> next Script in set
 
+    double  totalWh(IotaLogRecord* record);
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec); // Run this Script
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units); // Run w/overide units
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, const char* overideUnits);

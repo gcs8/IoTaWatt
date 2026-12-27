@@ -36,7 +36,8 @@ Read access
 
 Set an admin password before sharing a read-only view. Without one, anyone
 who can reach the unit can also change settings, whatever mode you choose.
-With an admin password, choose one of these modes through :doc:`api`:
+With an admin password, choose one of these modes in Board under **Setup ->
+Passwords**, or through :doc:`api`:
 
 * ``login`` (default): sign in as **user** or **admin** to see readings.
 * ``lan``: anyone on the meter's IPv4 subnet can read. This is the existing
@@ -49,6 +50,13 @@ None of these modes gives a viewer permission to change settings. If only
 Prometheus needs access from another subnet, leave the mode at ``login``
 and issue a token for ``GET /metrics`` instead. Copy the token when it
 appears. The meter keeps only a hash. If you lose it, rotate it.
+
+Board's Passwords page says what a change means for Home Assistant and other
+readers before you save it, and makes, replaces and clears the metrics token.
+It asks for the current admin password with every change. After a new admin
+password it logs your browser in again. Other browsers and programs need the
+new password. A new admin password needs the user password entered again,
+because the meter stores the two together.
 
 SD card and flash recovery
 --------------------------
@@ -133,7 +141,8 @@ password, choose whether to enable **Unrestricted LAN access**, and click
 **Save**. Changes take effect immediately.
 
 Once an admin password is set, changing or clearing passwords requires the
-current admin password. Leaving the new admin password blank disables
-passwords. While passwords are set, the device name cannot be changed because
-it is part of the Digest realm hash. Remove passwords, rename the device, and
-set passwords again.
+current admin password. A blank field changes nothing. To turn passwords off,
+check **Remove both passwords**. A new admin password with a blank user
+password removes the user login, and the page asks first. While passwords are
+set, the device name cannot be changed because it is part of the Digest realm
+hash. Remove passwords, rename the device, and set passwords again.

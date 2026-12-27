@@ -12,7 +12,7 @@
 
 static bool authUnavailable = false;
 enum authLoad : uint8_t { authLoaded, authDamaged, authLost, authUnreadable, authLegacyUnreadable, authSlotUnreadable,
-                          authNoSD, authFlashUnreadable, authFlashFallback };
+                          authNoSD, authFlashUnreadable, authFlashFallback, authPending };
 static authLoad authLogged = authLoaded;
 // The newest committed generation verified since boot. A retry that can
 // no longer read that record must not install an older one instead.
@@ -21,7 +21,7 @@ static bool sdUnreadable(){
   return authLogged == authUnreadable || authLogged == authLegacyUnreadable || authLogged == authSlotUnreadable;
 }
 static bool authRetrying(){
-  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback;
+  return sdUnreadable() || authLogged == authFlashUnreadable || authLogged == authFlashFallback || authLogged == authPending;
 }
 
 static const char AUTH_HEADER[] PROGMEM = "Authorization";
@@ -48,6 +48,7 @@ static struct {
   bool    stale     = false;               // B105: the right password, an old nonce or nc
   bool    publicRead = false;              // open, or lan and on our subnet
   bool    bearer = false;                  // only the metrics route may use it
+  bool    renew = false;                   // stale, and the admin's: ask even where reading is open
 } authRequest;
 
 void authRequestReset(){
@@ -56,6 +57,7 @@ void authRequestReset(){
   authRequest.stale = false;
   authRequest.publicRead = false;
   authRequest.bearer = false;
+  authRequest.renew = false;
 }
 #ifdef IOTAWATT_HOST_TEST
 static const bool authHostResetHooked = (hostRequestReset = authRequestReset, true);   // server.reset() ends a request
@@ -66,6 +68,7 @@ static PGM_P authMethodNameP(HTTPMethod method){       // as the hash has always
     case HTTP_POST:   return PSTR("POST");
     case HTTP_PUT:    return PSTR("PUT");
     case HTTP_DELETE: return PSTR("DELETE");
+    case HTTP_HEAD:   return PSTR("HEAD");
     default:          return PSTR("GET");
   }
 }
@@ -230,11 +233,16 @@ void authDecide(const char* method, const String& path, const String& authorizat
   if(! session){
     if(authDebug) Serial.printf_P(PSTR("Auth: no active auth session (stale).\n"));
     authRequest.stale = true;
+    authRequest.renew = who == authWhoAdmin;
     return;
   }
   session->lastUsed = UTCtime();
   session->authenticated = true;        // kept over unanswered challenges when sessions run out (S21)
   authRequest.who = who;
+}
+
+bool authLocalRead(){
+  return authRequest.publicRead && authOptions.mode == ReadMode::Lan && authRequest.who == authWhoNobody;
 }
 
 bool authDecided(){
@@ -258,6 +266,7 @@ bool auth(authLevel level){
   if(level == authOpenMetrics) return true;
   if(!adminH1) return true;
   if(level == authMetrics && authRequest.bearer) return true;
+  if(level == authUser && authRequest.renew) return false;
   if(level == authUser || level == authMetrics) return authRequest.publicRead || authRequest.who != authWhoNobody;
   return authRequest.who == authWhoAdmin;
 }
@@ -554,6 +563,7 @@ static bool hexDigits(const char* p, size_t n){
 }
 
 static void clearPasswords(){
+  ++authRevision;
   delete[] adminH1;
   adminH1 = nullptr;
   delete[] userH1;
@@ -630,6 +640,7 @@ static void refreshMirror(AuthMirror::Pair& mirror, const String& data, uint32_t
   authMarkConfigured();
   authSeen = MAX(authSeen, gen);
   if(!mirror.sync(data,gen)) log("Auth: could not refresh flash mirror.");
+  else if(mirror.changed()) log("Auth: flash copy synced (gen %u).", unsigned(gen));
 }
 
 // A periodic probe is not a boot. Keep the working flash copy while it is
@@ -712,6 +723,7 @@ static authLoad readPasswords(bool card){
       log("Auth: SD credentials damaged, missing or unreadable. Using flash, retrying SD.");
     return card ? authFlashFallback : authLoaded;
   }
+  if(!card && mirror.pending()) return authPending;
   return locked(result);
 }
 
@@ -805,11 +817,23 @@ static void loadPasswords(bool card){
     authRealm = nullptr;
     if(retry) wifiRefreshName();
   }
-  if(result == authLogged) return;
+  // Report persistent failures without logging the short retries or
+  // every five-minute poll. Use unsigned elapsed time across millis wrap.
+  static uint32_t lastNotice;
+  if(result == authLogged){
+    if(retry && uint32_t(millis() - lastNotice) >= 3600000u){
+      lastNotice = millis();
+      if(authUnavailable) log("Auth: credential recheck failed, still locked. Retrying.");
+      else log("Auth: SD recheck failed, still using flash. Retrying.");
+    }
+    return;
+  }
   authLogged = result;
   if(authRetrying()){
+    if(!retry) lastNotice = millis();
     scheduleAuthRetry();
-    if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
+    if(result == authPending) log("Auth: pending save, access locked. Reinsert original card or use USB auth clear to reset.");
+    else if(result == authFlashUnreadable) log("Auth: cannot verify flash layout, record or pending commit, access locked. Retrying.");
     else if(authUnavailable && !retry) log("Auth: credentials unreadable, access locked. Retrying.");
   }
   if(result == authNoSD) log("Auth: no SD card and no readable flash credentials, access locked.");

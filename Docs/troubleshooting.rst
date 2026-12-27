@@ -55,8 +55,41 @@ Data log damage and recovery
 
 This fork never auto-deletes a damaged data log. If ``Current`` or ``History``
 cannot establish valid bounds at boot or during recovery, the firmware
-quarantines the file by renaming it aside and starts a fresh log (or disables
-writes if the rename fails). You can inspect quarantined files on a computer.
+normally renames the file aside and starts a fresh log. A failed rename
+stops writes to that log. You can inspect quarantined files on a computer.
+
+There is one exception. When Current is missing or empty, History may hold the
+only copy of the cumulative totals. ``Current held: History baseline
+unreadable`` means the meter left History in place rather than starting those
+totals at zero. It keeps scanning and logs as soon as it finds a readable tail.
+Until then it meters in RAM, and the first record after the wait includes that
+energy. A restart or power cut in the meantime loses it.
+
+* **Sectors can't be read:** the meter waits without a limit, see below. If this
+  persists, preserve the card and restore the matching logs from backup.
+* **The contents are damaged:** the meter waits for an hour. If you repair
+  History or insert another card with intact logs in that time, the totals go on.
+  Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
+  was damaged for an hour. Energy totals start again from zero.`` and starts new
+  logs. The file is never deleted. ``/status?stats`` shows ``history_damaged`` as
+  long as it is on the card. If you delete it, the field goes at the next restart.
+
+Only time on a working card counts toward the hour. A missing, unresponsive or
+read-only card pauses it. Another card or a restart starts it again. The meter
+doesn't restart itself during the wait, but it does if the card is missing for
+about five minutes or if the file can't be renamed. Removing the file or
+replacing it with an empty one doesn't recover the totals.
+
+When totals start again, Home Assistant first shows the meter as unavailable,
+then its daily energy sensor starts again near zero. Its statistics subtract that
+day's earlier energy once, and the next day is normal. InfluxDB gets a gap and no
+wrong values.
+
+Disabling every input while waiting for the baseline pauses the logging
+watchdog. Sampling starts a fresh five-minute deadline when inputs return.
+After two DataStall restarts without a durable Current write, the meter
+logs ``StorageHeld`` once per boot. It keeps retrying but suppresses further
+DataStall restarts until a Current write reaches the card.
 
 Sectors that can't be read
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -123,9 +156,20 @@ bytes or a largest free block below 2,048 bytes must persist for 30 seconds
 (restart tag 6). If the largest block stays below 8,192 bytes for 30 minutes,
 the unit can instead restart after a data log write to restore update headroom
 (tag 9). Planned restarts try to sync all open logs first. Only tags 6 and 9
-wait for a failed sync, for up to 60 seconds while pressure persists. Other
-planned restarts proceed even if the last record cannot be saved. Watchdog
-and supervisor resets never access the card.
+wait after a failed sync. While pressure persists, they retry no sooner
+than five seconds after the previous failure. The first failure starts a
+60-second grace period. At expiry the next check restarts without another
+card wait. A pending update-headroom restart needs no further log write.
+The last unsynced record can be lost. Other planned restarts proceed after
+one attempt. Watchdog and supervisor resets never access the card.
+
+One good observation for that cause or a sampling gap over ten seconds
+cancels both the pressure interval and the pending restart. For example,
+85 seconds of low heap followed by one good sample will not restart a unit
+whose card keeps failing. A fresh episode must qualify again, even if the
+web server is still refusing requests. The sync deferral warning goes to
+serial and configured remote logging at most once per ten minutes, not to
+the failing card.
 
 After a restart, the same policy requires ten minutes of healthy dispatch and
 logging plus continuous recovery above its floor (ten minutes for heap,
@@ -166,13 +210,29 @@ a blank one does not remove a password. If the meter knows it had settings
 but neither the card nor flash has a usable copy, it locks access rather
 than admitting everyone.
 
-If the log says ``Auth: credentials unreadable, access locked. Retrying.``,
-leave the files in place. The unit retries after 5 seconds, then 30 seconds,
-then every 5 minutes. Protected routes still return HTTP 401 during retries.
-If an unreadable slot disappears, the unit stays locked rather than opening
-access or importing an older ``auth.txt``.
+Leave the files in place during a read error. The meter retries after
+5 seconds, then 30 seconds, then every 5 minutes while the error persists.
+While locked, it returns HTTP 401 on protected routes. If the current flash
+copy works, you can still sign in while the meter rechecks the mounted card.
+A failed recheck produces a reminder at most once an hour. A successful
+flash repair logs the generation once. Matching copies need no refresh.
 
-Recovery from damaged or missing credentials requires physical access:
+Without a usable flash copy, loss of a previously unreadable file stops
+timed retries rather than opening access or importing an older ``auth.txt``.
+The evidence from those reads and the highest verified generation stay in
+memory until reboot or a successful physical clear. A remount checks the
+card again but does not reset that generation. Rebooting does **not**
+guarantee access: the configured marker and flash records survive it.
+
+After an interrupted save, a meter without the card may not know whether
+new credentials took effect. It stays locked rather than accepting an old
+password. Put the original card back so it can check the saved settings.
+If the card is lost, USB ``auth clear`` can erase the flash copies and
+marker without a card. It cannot erase credentials on a missing card.
+Keep the meter on a trusted network and set a new password as soon as a
+writable card is available.
+
+To reset damaged or missing credentials with the card present:
 
 1. Power off the unit and put the SD card in a computer. Image the card first
    if you need its data.
@@ -197,8 +257,31 @@ Broken SD web UI override
 
 The web pages are built into firmware flash. If **Use web UI files from SD
 card** is enabled under **Setup -> Device** and a file on the card is broken or
-stale, open ``http://<device>/?ui=embedded`` to load the built-in pages, then
-turn the SD override off.
+stale, open ``http://<device>/recovery`` and click **Stop using web pages from
+the SD card**.
+
+Recovery page
+^^^^^^^^^^^^^
+
+``http://<device>/recovery`` is built into the firmware and uses nothing from
+the SD card, so it opens with a broken theme, a broken configuration, no card
+or in safe mode. Use it to pick, install or delete a theme, edit or restore
+``config.txt``, manage files, restart, leave safe mode or install firmware.
+Saving the configuration first copies the old one to ``/backup`` on the card
+and keeps the five newest copies. These files can hold upload passwords, so
+only an admin can read them.
+
+If the device is short of memory, Health shows one line that says so. Restart
+still works. It doesn't wait for the other readings. If something is still
+running, the page names it and asks before Restart stops it.
+
+After a firmware upload the page waits for the device to restart, even if the
+connection drops once the whole image was sent. If the device answers without
+having restarted, the page says so.
+
+The page never asks for a password. Your browser does. Set device passwords
+and Wi-Fi details in the built-in UI at ``http://<device>/?ui=classic``. Without
+a card, Recovery shows health only.
 
 HTTP 503 ("Busy, try again shortly")
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -210,10 +293,16 @@ or returning corrupted data:
   ``/status`` (without ``stats``) and ``/query`` require at least a 2,048 B
   largest free block. Heavy routes (``/status?stats``, ``/feed/*``, directory
   listings, multipart uploads) require 10,000 B free heap and a 4,096 B largest
-  block. Admission reopens after 3 seconds above those thresholds. If either
-  restart cap is reached, bare ``/status`` and ``/status?stats=yes`` still
-  return just ``stats.pressure_degraded`` during memory refusal. Login and
-  rate limits still apply.
+  block. Admission reopens after 3 seconds above those thresholds.
+* **Pressure diagnostics.** During memory refusal, station GETs of bare
+  ``/status`` or ``/status?stats=yes`` need at least 4,096 B free heap and
+  a 1,024 B contiguous block for the login challenge and headers. Below
+  either floor they get 503 instead of a challenge. With enough room, the
+  normal login applies regardless of restart counts. An authorized caller
+  gets 503 unless a restart cap has been reached. In that case the reply
+  contains only ``stats.pressure_degraded`` and the rate limit still
+  applies. Normal admission always returns full status for the sections
+  requested, even on a capped unit.
 * **Per-client rate limit.** Each caller IP gets a burst of 10 heavy requests,
   refilling 1 per 400 ms (401 Digest challenges do not consume tokens).
 * **Safe mode or unreadable log bounds.** ``/query`` and ``/feed/*`` return 503

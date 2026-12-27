@@ -17,7 +17,9 @@
 #include "logRotation.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
+#include "editStage.h"
 #include "configFile.h"
+#include "theme.h"
 #include "sdDelete.h"
 #include "updateImage.h"
 #include "webStream.h"
@@ -100,6 +102,16 @@ static void webGuardLog(){
   webGuard.logged = true;
 }
 
+static void webBusy(webGuardReason reason, bool report){
+  if(reason == webGuardLowHeap) webGuard.refusedHeap++;
+  else webGuard.refusedFast++;
+  // Leave diagnostic refusals for a later log flush. Avoid SD work and
+  // message formatting when even the small reply would be unsafe.
+  if(report && (!webGuard.logged || millis() - webGuard.lastLogMs >= 60000UL)) webGuardLog();
+  server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
+  server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
+}
+
 static bool webGuardRefuse(webGuardCost cost, bool charge){
   webGuardReason reason = webGuardCheck(webGuard, cost, ESP.getFreeHeap(), millis(),
                                         (uint32_t)server.client().remoteIP(), charge, ESP.getMaxFreeBlockSize());
@@ -108,11 +120,7 @@ static bool webGuardRefuse(webGuardCost cost, bool charge){
     if(cost != webDiagnostic && due && (webGuard.refusedHeap || webGuard.refusedFast)) webGuardLog();
     return false;
   }
-  if(reason == webGuardLowHeap) webGuard.refusedHeap++;
-  else webGuard.refusedFast++;
-  if( ! webGuard.logged || due) webGuardLog();
-  server.sendHeader(F("Retry-After"), String(webGuardRetryAfter(reason)));
-  server.send(503, txtPlain_P, F("Busy, try again shortly\r\n"));
+  webBusy(reason, cost != webDiagnostic);
   return true;
 }
 
@@ -218,6 +226,10 @@ bool requestConfirmed(){
 
 typedef void (*webHandler)();
 struct webRoute { const char* uri; HTTPMethod method; authLevel level; webHandler fn; };
+#ifdef IOTAWATT_EMBED_WEBUI
+static void handleInfo();
+static const char rInfo[]     PROGMEM = "/api/v1/info";
+#endif
 static void handleMetrics();
 static const char rMetrics[]  PROGMEM = "/metrics";
 static const char rStatus[]   PROGMEM = "/status";
@@ -225,6 +237,10 @@ static const char rVcal[]     PROGMEM = "/vcal";
 static const char rCommand[]  PROGMEM = "/command";
 static const char rList[]     PROGMEM = "/list";
 static const char rEdit[]     PROGMEM = "/edit";
+// The same deletion as DELETE /edit. Some intrusion protection cuts a computer
+// off after any HTTP DELETE. Older firmware has nothing here and answers 404.
+static const char rRemove[]   PROGMEM = "/api/v1/remove";
+static void handleRemove();
 static const char rFeedList[] PROGMEM = "/feed/list.json";
 static const char rFeedData[] PROGMEM = "/feed/data.json";
 static const char rAuth[]     PROGMEM = "/auth";
@@ -239,11 +255,15 @@ static const char rUpdSD[]    PROGMEM = "/update/sd";
 
 static const webRoute webRoutes[] PROGMEM = {
   {rStatus,   HTTP_GET,    authUser,  handleStatus},
+#ifdef IOTAWATT_EMBED_WEBUI
+  {rInfo,     HTTP_GET,    authUser,  handleInfo},
+#endif
   {rMetrics,  HTTP_GET,    authMetrics, handleMetrics},
   {rVcal,     HTTP_GET,    authAdmin, handleVcal},
   {rCommand,  HTTP_GET,    authAdmin, handleCommand},
   {rList,     HTTP_GET,    authAdmin, printDirectory},        // control plane (Files): see Docs/api.rst
   {rEdit,     HTTP_DELETE, authAdmin, handleDelete},
+  {rRemove,   HTTP_POST,   authAdmin, handleRemove},
   {rEdit,     HTTP_PUT,    authAdmin, handleCreate},
   {rEdit,     HTTP_POST,   authAdmin, nullptr},               // SD upload: server.on() (Setup.cpp)
   {rFeedList, HTTP_GET,    authUser,  handleGetFeedList},
@@ -272,18 +292,45 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
 }
 
         // The level an SD (or ESP) file needs, from its path. The SD card (FAT) ignores case, so do the
-        // checks (S3). Root files and /user/ are for the user login; /config* and every other
+        // checks (S3). Root files, /user/ and /themes/ are user-readable; /config* and every other
         // folder need the admin login, as do the ESP's files (/esp_spiffs/: settings, S25). A folder
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
 authLevel sdLevel(const String& path){
-  String lower = path;
-  lower.toLowerCase();
-  if( ! lower.startsWith("/")) lower = '/' + lower;
-  if(lower.startsWith(F("/esp_spiffs/")) || lower.startsWith(F("/config"))) return authAdmin;
-  if(lower.startsWith(F("/user/"))) return authUser;
-  return lower.substring(1).indexOf('/') == -1 ? authUser : authAdmin;
+  // Without a copy: one that failed for lack of memory would look like a root file.
+  const char* name = path.c_str();
+  if(*name == '/') ++name;
+  if(!strncasecmp_P(name, PSTR("config"), 6)) return authAdmin;
+  if(!strncasecmp_P(name, PSTR("user/"), 5) || !strncasecmp_P(name, PSTR("themes/"), 7)) return authUser;
+  return strchr(name, '/') ? authAdmin : authUser;
 }
+
+#ifdef IOTAWATT_EMBED_WEBUI
+// Names that belong to the firmware, with their .gz and .src forms and all that
+// is below any of these. A file on the card never answers there. FAT ignores
+// case. On a match, rest is what follows the name.
+enum Reserved : uint8_t { notReserved, recoveryPage, loginStep, themeClient };
+static Reserved reserved(const char* path, const char*& rest){
+  static const char names[][21] PROGMEM = {"/recovery", "/login", "/steadfast-api.v1.js"};
+  for(uint8_t i = 0; i < sizeof names / sizeof names[0]; ++i){
+    const size_t n = strlen_P(names[i]);
+    if(strncasecmp_P(path, names[i], n)) continue;
+    const char* end = rest = path + n;
+    for(;;){
+      if(!strncasecmp_P(end, PSTR(".gz"), 3)) end += 3;
+      else if(!strncasecmp_P(end, PSTR(".src"), 4)) end += 4;
+      else break;
+    }
+    if(!*end || *end == '/') return Reserved(i + 1);
+  }
+  return notReserved;
+}
+
+// The name itself, also written as a folder.
+static bool itself(const char* rest){
+  return !*rest || !strcmp_P(rest, PSTR("/")) || !strcasecmp_P(rest, PSTR("/index.htm"));
+}
+#endif
 
 authLevel webLevel(const String& uri, HTTPMethod method){
   webRoute r;
@@ -291,6 +338,11 @@ authLevel webLevel(const String& uri, HTTPMethod method){
     if(r.fn == handleMetrics && hasSD && metricsAccess() == MetricsAccess::Open) return authOpenMetrics;
     return r.level;
   }
+#ifdef IOTAWATT_EMBED_WEBUI
+  const char* rest;
+  if(const Reserved owner = reserved(uri.c_str(), rest))
+    return (owner == recoveryPage && itself(rest)) || (owner == themeClient && !*rest) ? authUser : authAdmin;
+#endif
   return sdLevel(uri);
 }
 
@@ -403,6 +455,10 @@ static void setupPage(){
   server.send_P(200, PSTR("text/html"), page, sizeof(page) - 1);
 }
 
+#ifdef IOTAWATT_EMBED_WEBUI
+namespace Theme { static bool dispatch(const String& uri); static bool gone(const char* path); }
+#endif
+
 void handleRequest(){
         // B142: only the heap is checked before the login. A 401 challenge reaches no handler, so it
         // costs the caller nothing: Home Assistant authenticates every request, and the guard used to
@@ -414,13 +470,15 @@ void handleRequest(){
   // The PCB can disappear while the core reads headers after the hook.
   const uint8_t ingress = WebConnection::index(server.client());
   // Never substitute a partial reply for HA's wifi, inputs or datalogs.
-  // Only a capped unit can serve this fixed diagnostic below the floor.
-  const uint8_t degraded = Boot::ledger.pressureDegraded();
-  if(degraded && ingress == STATION_IF + 1 && method == HTTP_GET && uri == F("/status") &&
+  // Check the same budget and login before consulting the restart cap.
+  if(ingress == STATION_IF + 1 && method == HTTP_GET && uri == F("/status") &&
      (!server.args() || (server.args() == 1 && server.hasArg(F("stats"))))){
     webGuard.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), millis());
     if((server.args() || !hasSD) ? webGuard.heavy.shed : webGuard.poll.shed){
-      if(!authenticate(webLevel(uri, method)) || webGuardRefuse(webDiagnostic, true)) return;
+      if(webGuardRefuse(webDiagnostic, false) || !authenticate(webLevel(uri, method))) return;
+      const uint8_t degraded = Boot::ledger.pressureDegraded();
+      if(!degraded) return webBusy(webGuardLowHeap, true);
+      if(webGuardRefuse(webDiagnostic, true)) return;
       static const char body[][36] PROGMEM = {
         R"({"stats":{"pressure_degraded":1}})",
         R"({"stats":{"pressure_degraded":2}})",
@@ -443,12 +501,20 @@ void handleRequest(){
     }
   } else if(ingress != STATION_IF + 1) return server.client().stop();
   if( ! authenticate(webLevel(uri, method))) return;                // S37: the login, before anything else
+#ifdef IOTAWATT_EMBED_WEBUI
+  if(Theme::dispatch(uri)) return;
+#endif
   if(!hasSD){
     // A flash login can use RAM diagnostics. SD-dependent work still
     // returns 503; in particular never accept a cardless password edit.
     if(method == HTTP_GET && uri == F("/status")){
       if(!webGuardRefuse(uri)) handleStatus();
     }
+#ifdef IOTAWATT_EMBED_WEBUI
+    else if(method == HTTP_GET && !strcmp_P(uri.c_str(), rInfo)){
+      if(!webGuardRefuse(uri)) handleInfo();
+    }
+#endif
     else if(method == HTTP_GET && uri == F("/metrics") &&
             (authOptions.token || authOptions.mode == ReadMode::Open)){
       if(!webGuardRefuse(uri)) handleMetrics();
@@ -474,6 +540,9 @@ void handleRequest(){
   }
   
   trace(T_WEB,12); 
+#ifdef IOTAWATT_EMBED_WEBUI
+  if(method == HTTP_GET && Theme::gone(uri.c_str())) return;
+#endif
   String message = F("Not found: ");
   message += (server.method() == HTTP_GET) ? F("GET") : F("POST");
   message += F(", URI: ");
@@ -644,11 +713,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   headerLength = h.length;
   webSender = h.complete ? h.sender : 3;                // HttpInput waits for the whole head. If not: assume the worst
   if( ! h.complete) return webEarlyContinue;            // the router decides, as before
-  char getBuf[4];
-  strcpy_P(getBuf, PSTR("GET"));
-  const char* hashMethod = strcmp_P(method, PSTR("POST")) == 0 || strcmp_P(method, PSTR("PUT")) == 0 ||
-                           strcmp_P(method, PSTR("DELETE")) == 0 ? method : getBuf;   // as the hash has always named them
-  authDecide(hashMethod, path, h.authorization, remoteIP);
+  authDecide(method, path, h.authorization, remoteIP);
   HTTPMethod m = webMethod(method);
   if((m == HTTP_POST || m == HTTP_PUT || m == HTTP_PATCH || m == HTTP_DELETE) &&
      ((h.multipart && !h.contentLength) || ((h.multipart || h.encoded) && h.badLength))){
@@ -658,6 +723,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   if( ! h.contentLength && ! h.chunked) return webEarlyContinue;   // no body: the router answers
   authLevel level = webLevel(path, m);
   if( ! auth(level)) return webEarlyRefuse;
+  if(!strcmp_P(path.c_str(), rRemove)) return webEarlyBadForm;     // takes no body
   webRoute route;
   bool upload = webRouteFind(path.c_str(), m, route) && ! route.fn && h.multipart;   // streamed to the SD card
   if(upload){
@@ -677,7 +743,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
 #include "xfer.h"
 #endif
 #ifdef CORE_3_0
-static void editRequest(WiFiClient& client);
+static ESP8266WebServer::ClientFuture editRequest(WiFiClient& client);
 ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String& url, WiFiClient* client,
                                               ESP8266WebServer::ContentTypeFunction){
   authRequestReset();                                   // a new request: nothing of the last one carries over
@@ -701,8 +767,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
   }
 #endif
   if(method == F("POST") && url == F("/edit")){
-    editRequest(*client);
-    return ESP8266WebServer::CLIENT_MUST_STOP;
+    return editRequest(*client);
   }
   size_t headerLength = 0;
   webEarlyAction action = webEarlyCheck(method.c_str(), url, HttpInput::data(*client), HttpInput::size(*client),
@@ -743,17 +808,256 @@ void returnFail(String msg, int HTTPcode) {
         // Content type from the file name's extension; fallback when it isn't one of these.
         // The table is in flash (PROGMEM): on the ESP8266 plain string constants take RAM.
 
-static const struct { char ext[5]; char type[23]; } contentTypes[] PROGMEM = {
+static const struct { char ext[13]; char type[26]; } contentTypes[] PROGMEM = {
   {".htm", "text/html"}, {".css", "text/css"}, {".js", "application/javascript"},
   {".png", "image/png"}, {".gif", "image/gif"}, {".jpg", "image/jpeg"}, {".ico", "image/x-icon"},
-  {".xml", "text/xml"}, {".pdf", "application/pdf"}, {".zip", "application/zip"}
+  {".xml", "text/xml"}, {".pdf", "application/pdf"}, {".zip", "application/zip"},
+  {".svg", "image/svg+xml"}, {".json", "application/json"}, {".mjs", "text/javascript"},
+  {".woff2", "font/woff2"}, {".webp", "image/webp"}, {".txt", "text/plain; charset=utf-8"},
+  {".webmanifest", "application/manifest+json"}
 };
 
-static String contentType(const String& path, const String& fallback){
-  for(auto& t : contentTypes){
-    if(path.endsWith(String(FPSTR(t.ext)))) return String(FPSTR(t.type));
+static PGM_P contentType(const String& path){
+  const char* ext = strrchr(path.c_str(), '.');
+  if(ext) for(auto& t : contentTypes){
+    if(!strcasecmp_P(ext, t.ext)) return t.type;
   }
-  return fallback;
+  return txtPlain_P;
+}
+
+// Match a coding, not a substring. An explicit gzip weight must be positive.
+static bool acceptsGzip(const String& header){
+  const char* p = header.c_str();
+  while(*p){
+    while(*p == ' ' || *p == '\t') ++p;
+    if(!strncasecmp_P(p, PSTR("gzip"), 4)){
+      p += 4;
+      while(*p == ' ' || *p == '\t') ++p;
+      if(!*p || *p == ',') return true;
+      if(*p == ';'){
+        ++p;
+        while(*p == ' ' || *p == '\t') ++p;
+        if(!strncasecmp_P(p, PSTR("q="), 2)){
+          p += 2;
+          if(*p == '1') return true;
+          if(*p == '0' && p[1] == '.'){
+            p += 2;
+            while(*p == '0') ++p;
+            if(*p >= '1' && *p <= '9') return true;
+          }
+        }
+      }
+    }
+    while(*p && *p != ',') ++p;
+    if(*p) ++p;
+  }
+  return false;
+}
+
+#ifdef IOTAWATT_EMBED_WEBUI
+// A browser that gets a broken gzip page shows its own error, without a way
+// out. Two short reads find an overwritten, cut or zeroed file: the signature,
+// and the unpacked length in the last four bytes. That must be possible for
+// the stored size: deflate packs at most 1032:1 and hardly ever grows a file.
+// A theme file has at most 256 KiB as stored (Docs/themes.rst). Not a
+// checksum: Recovery's Verify reads it all.
+static __attribute__((noinline)) bool gzipIntact(SdMedia::Stream& file){
+  uint8_t b[4];
+  const uint32_t size = file.size();
+  if(size < 20 || size > 262144 || file.read(b, 3) != 3 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 ||
+     !file.seek(size - 4) || file.read(b, 4) != 4) return false;
+  const uint32_t length = b[0] | b[1] << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+  return length && length <= size*1032 && length + length/64 + 1024 >= size && file.seek(0);
+}
+
+namespace Theme {
+static void cookieId(const String& header, char* out){
+  const char* p = header.c_str();
+  const char* end = p + header.length();
+  while(p < end){
+    while(p < end && (*p == ' ' || *p == '\t')) ++p;
+    const char* stop = (const char*)memchr(p, ';', end - p);
+    if(!stop) stop = end;
+    if(stop - p >= 9 && !strncmp_P(p, PSTR("sf_theme="), 9)){
+      p += 9;
+      const size_t n = stop - p;
+      if(valid(p, n)){
+        memcpy(out, p, n);
+        out[n] = 0;
+      }
+      return;
+    }
+    if(stop == end) break;
+    p = stop + 1;
+  }
+}
+
+static bool installed(const char* id){
+  char path[sizeof("/themes//index.htm.gz") + sizeof device - 1];
+  const auto generation = SdMedia::generation;
+  int pos = snprintf_P(path, sizeof path, PSTR("/themes/%s/"), id);
+  strcpy_P(path + pos, PSTR("theme.json"));
+  auto file = SdMedia::open(path);
+  if(!file || file.isDirectory() || !file.size() || !file.close()) return false;
+  strcpy_P(path + pos, PSTR("index.htm"));
+  file = SdMedia::open(path);
+  if(file && file.isDirectory()) return false;
+  // Match T-F1 negotiation: a gz-only entry needs a gzip-capable client.
+  if(acceptsGzip(server.header(F("Accept-Encoding")))){
+    strcpy_P(path + pos, PSTR("index.htm.gz"));
+    auto gz = SdMedia::open(path);
+    if(gz && !gz.isDirectory()){
+      if(!gzipIntact(gz)) return false;
+      file = gz;
+    }
+  }
+  return file && file.size() && file.close() && SdMedia::current(generation);
+}
+
+// Resolve an ordinary entry for this request. Never remember one browser's
+// cookie or fallback for another. sd points into cookie or device.
+struct Choice {
+  char cookie[sizeof device]{};
+  const char* sd = nullptr;
+  bool missing = false;
+  bool legacy = false;
+};
+
+static PGM_P resolve(Choice& choice){
+  cookieId(server.header(F("Cookie")), choice.cookie);
+  if(Boot::ledger.tier != Boot::Normal) return PSTR("boot_tier");
+  if(!hasSD || !SdMedia::ready()) return PSTR("no_sd");
+  for(const char* id : {choice.cookie, device}){
+    if(!*id || (choice.missing && !strcmp(id, choice.cookie))) continue;
+    if(!strcmp_P(id, BUILTIN_DEFAULT)) break;
+    if(installed(id)){
+      choice.sd = id;
+      break;
+    }
+    choice.missing = true;
+  }
+  // Preserve the B75 root handler, including sdwebui, for classic.
+  choice.legacy = webuiFromSD || (!*choice.cookie && !*device);
+  return choice.missing ? PSTR("missing") : PSTR("ok");
+}
+
+static bool redirect(const String& target){
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.sendHeader(F("Location"), target);
+  server.send(302, txtPlain_P);
+  return true;
+}
+
+static bool classic(){
+  // Never consult the SD root for rescue.
+  char path[sizeof("/index.htm")];
+  strcpy_P(path, PSTR("/index.htm"));
+  return webuiServe(path, PSTR("text/html"));
+}
+
+// The router has already asked for the admin login. Only go back to a page of
+// this device: no other host, header injection or command with arguments.
+// Chromium volunteers a Digest login only below the folder that asked for it.
+// After /recovery/login alone, /api/v1/info would still see a viewer. So go on
+// to /login, where the browser answers silently, then to the page.
+static bool login(bool root){
+  const String& to = server.arg(F("to"));
+  bool ok = to.length() && to.length() <= 128 && to[0] == '/' && to[1] != '/';
+  for(unsigned i = 0; ok && i < to.length(); ++i)
+    ok = to[i] > ' ' && to[i] < 0x7f && to[i] != '\\' && to[i] != '?';
+  if(root) return redirect(ok ? to : String(F("/recovery")));
+  String next(F("/login?to="));
+  for(unsigned i = 0; ok && i < to.length(); ++i){
+    char c = to[i], hex[4];
+    if(isalnum((unsigned char)c) || c == '/' || c == '-') next += c;
+    else {
+      snprintf_P(hex, sizeof hex, PSTR("%%%02x"), unsigned(c));
+      next += hex;
+    }
+  }
+  return redirect(next);
+}
+
+// A bookmark of a deleted theme. Its missing assets keep the plain 404.
+static bool gone(const char* path){
+  if(strncasecmp_P(path, PSTR("/themes/"), 8)) return false;
+  const char* rest = strchr(path + 8, '/');
+  if(rest && rest[1] && strcasecmp_P(rest, PSTR("/index.htm"))) return false;
+  static const char page[] PROGMEM =
+    "<!doctype html><html lang=en><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<meta name=color-scheme content='light dark'><title>Theme not found</title>"
+    "<h1>Theme not found</h1><p>It was deleted, or its files are incomplete or damaged."
+    "<p><a href=/>Open the current theme</a><p><a href=/recovery>Recovery</a></html>";
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.send_P(404, PSTR("text/html"), page, sizeof(page) - 1);
+  return true;
+}
+
+static __attribute__((noinline)) bool dispatch(const String& uri){
+  // From flash for every method and spelling. A file on the card, sdwebui and
+  // the boot tier have no say. FAT ignores case, so do these.
+  const char* path = uri.c_str();
+  const char* rest;
+  const Reserved owner = reserved(path, rest);
+  if(owner == recoveryPage && itself(rest)){
+    char name[sizeof("/recovery")];
+    strcpy_P(name, PSTR("/recovery"));
+    return webuiServe(name, PSTR("text/html"));
+  }
+  if(owner == themeClient && !*rest) return webuiServe(path, PSTR("application/javascript"));
+  if(owner == recoveryPage && !strncasecmp_P(rest, PSTR("/login"), 6) && itself(rest + 6)) return login(false);
+  if(owner == loginStep && itself(rest)) return login(!*rest); // as a folder it is no better than /recovery/login
+  if(server.method() != HTTP_GET) return false; // HEAD must not set preferences
+  if(uri != F("/") && uri != F("/index.htm")) return false;
+  if(server.hasArg(F("download")) || server.hasArg(F("textpos"))) return false;
+  const String& ui = server.arg(F("ui"));
+  if(ui == F("classic")) return classic();
+  if(ui == F("embedded")) return redirect(F("/recovery?fallback=forced_recovery"));
+  if(server.hasArg(F("theme"))){
+    const String& id = server.arg(F("theme"));
+    if(id == F("recovery")) return redirect(F("/recovery?fallback=forced_recovery"));
+    if(id.length() && !valid(id.c_str(), id.length())){
+      server.send(400, txtPlain_P, F("Invalid theme"));
+      return true;
+    }
+    char value[sizeof("sf_theme=; Path=/; SameSite=Lax; Max-Age=31536000") + sizeof device - 1];
+    snprintf_P(value, sizeof value, PSTR("sf_theme=%s; Path=/; SameSite=Lax; Max-Age=%u"),
+               id.c_str(), id.length() ? 31536000U : 0U);
+    server.sendHeader(F("Set-Cookie"), value);
+    return redirect(F("/"));
+  }
+  Choice choice;
+  resolve(choice);
+  if(!choice.sd && (choice.legacy || !choice.missing)) return choice.legacy ? false : classic();
+  char target[sizeof("/themes//?fallback=missing:") + 2 * (sizeof device - 1)];
+  // The built-in UI says which theme it stands in for.
+  if(!choice.sd) snprintf_P(target, sizeof target, PSTR("/?ui=classic&fallback=missing:%s"), *choice.cookie ? choice.cookie : device);
+  else snprintf_P(target, sizeof target, choice.missing ? PSTR("/themes/%s/?fallback=missing:%s") :
+                                                    PSTR("/themes/%s/"), choice.sd, choice.cookie);
+  return redirect(target);
+}
+}
+#endif
+
+static bool hashedAsset(const char* name){
+  while((name = strchr(name, '-'))){
+    ++name;
+    unsigned n = 0;
+    while((name[n] >= '0' && name[n] <= '9') || (name[n] >= 'a' && name[n] <= 'f')) ++n;
+    if(n == 8 && name[n] == '.') return true;
+  }
+  return false;
+}
+
+bool webNotModified(const char* tag, const char* type, size_t length){
+  server.sendHeader(F("ETag"), tag);
+  if((server.method() != HTTP_GET && server.method() != HTTP_HEAD) ||
+     server.header(F("If-None-Match")) != tag) return false;
+  // The core always sends Content-Length. A 304 advertises the 200 length but sends no body.
+  server.setContentLength(length);
+  server.send(304, type);
+  return true;
 }
 
 static bool protectedSettings(const String& lower){
@@ -790,7 +1094,7 @@ static void streamFile(SdMedia::Stream& file, const char* type, int32_t relPos =
     }
   }
   if(out.expired()) return transferLimit(503);
-  if(!out.begin(type, true, size-pos)) return;
+  if(!out.begin(type, true, size-pos) || server.method() == HTTP_HEAD) return;
   while(pos < size){
     if(out.expired()){ out.abort(true); return; }
     size_t n = MIN(out.payloadCap(), size-pos);
@@ -805,35 +1109,162 @@ void sendMsgFile(SdMedia::Stream file, int32_t relPos){
   streamFile(file, txtPlain_P, relPos);
 }
 
+// Set policy before negotiating a .gz sibling; tail reads and non-GET
+// requests must not expose the same active document without its policy.
+static __attribute__((noinline)) void themeHeaders(const String& lower){
+  if(!lower.startsWith(F("/themes/"))) return;
+  server.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+  if(lower.endsWith(F(".htm"))){
+    server.sendHeader(F("Content-Security-Policy"),
+      F("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'"));
+  } else if(lower.endsWith(F(".svg")) || lower.endsWith(F(".xml"))){
+    server.sendHeader(F("Content-Security-Policy"),
+      F("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'"));
+  }
+}
+
+// Keep the sibling handle and tag buffer off the config export's stack frame.
+// Never negotiate a partial response, source view or explicit download.
+static __attribute__((noinline)) bool serveStaticSd(const String& path, String& lower, SdMedia::Stream& file,
+                          const char* type, bool gzipOK, bool userFile){
+  const bool theme = lower.startsWith(F("/themes/"));
+  const bool stored = lower.endsWith(F(".gz"));
+  bool encoded = false;
+  if(!stored && (gzipOK || !file)){
+    if(!lower.concat(F(".gz"))){ unavailable(); return true; }
+    if(!protectedSettings(lower)){
+      auto gz = SdMedia::open(lower.c_str());
+      if(gz && !gz.isDirectory()){
+        if(!gzipOK){
+          server.sendHeader(F("Vary"), F("Accept-Encoding"));
+          if(server.method() == HTTP_HEAD){
+            server.setContentLength(sizeof("gzip required") - 1);
+            server.send(406, txtPlain_P);
+          } else server.send(406, txtPlain_P, F("gzip required"));
+          return true;
+        }
+#ifdef IOTAWATT_EMBED_WEBUI
+        if(theme && lower.endsWith(F("/index.htm.gz")) && !gzipIntact(gz)) return false; // Theme::gone() answers
+#endif
+        file = gz;
+        encoded = true;
+      }
+    }
+  }
+  if(!file || file.isDirectory()) return false;
+  uint32_t modified, cluster;
+  if(!file.fileStamp(modified, cluster)){ unavailable(); return true; }
+  // Direct theme .gz reads verify the stored bytes during installation.
+  if(theme && stored) type = PSTR("application/octet-stream");
+  if(encoded || (!theme && path.endsWith(F(".gz")))) server.sendHeader(F("Content-Encoding"), F("gzip"));
+  server.sendHeader(F("Vary"), F("Accept-Encoding"));
+  const char* name = strrchr(path.c_str(), '/') + 1;
+  server.sendHeader(F("Cache-Control"), theme && userFile && hashedAsset(name) ?
+      F("private, max-age=31536000, immutable") : F("no-cache"));
+  // SDFS time can repeat across boots and clusters can be reused on replacement.
+  static uint32_t bootNonce;
+  if(!bootNonce) ESP.random(reinterpret_cast<uint8_t*>(&bootNonce), sizeof bootNonce);
+  char tag[46]; // three decimal uint32s and one hex uint32
+  snprintf_P(tag, sizeof tag, PSTR("W/\"%u-%u-%u-%x\""), unsigned(file.size()), unsigned(modified),
+             unsigned(cluster), unsigned(bootNonce));
+  if(!webNotModified(tag, type, file.size())){
+    if(server.method() == HTTP_HEAD){
+      server.setContentLength(file.size());
+      server.send(200, type);
+    } else streamFile(file, type);
+  }
+  file.close();
+  return true;
+}
+
+// Keep the config buffer off the CSV download path through handleQuery().
+static __attribute__((noinline)) void serveConfig(){
+  ConfigFile config;
+  bool repair = !validConfig && !getNewConfig;
+  if(!config.open(configSource())){
+    if(!repair || configSource() != Legacy || SdMedia::exists(F(IOTA_CONFIG_PATH))){
+      returnFail(F("Config unavailable"), 503);
+      return;
+    }
+    // A blank card has no file to hash. Export a zero-length document
+    // with its real digest so the same conditional upload can create it.
+    SHA256 empty;
+    empty.reset();
+    empty.finalize(config.hash, sizeof config.hash);
+  }
+  if(repair) memcpy(configSHA256, config.hash, sizeof config.hash);
+  else if(memcmp(config.hash, configSHA256, sizeof config.hash)){
+    returnFail(F("Config not current"), 409);
+    return;
+  }
+  server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
+  server.setContentLength(config.size());
+  server.send(200, server.arg(F("download")) == F("true") ? PSTR("application/octet-stream") : txtPlain_P, "");
+  uint8_t buf[512];
+  for(size_t left=config.size(); left; ){
+    size_t n = MIN(left, sizeof buf);
+    if(!config.read(buf,n)){ server.client().stop(); break; }
+    server.sendContent((const char*)buf,n);
+    left -= n;
+  }
+}
+
+// The core decodes arguments, not the address. A plus sign is only a space in arguments.
+static void decodePath(String& path){
+  unsigned to = 0;
+  for(unsigned from = 0; from < path.length(); ++from){
+    char c = path[from];
+    if(c == '%' && from + 2 < path.length() && isxdigit((unsigned char)path[from+1]) && isxdigit((unsigned char)path[from+2])){
+      const char hex[] = {path[from+1], path[from+2], 0};
+      c = strtol(hex, nullptr, 16);
+      from += 2;
+    }
+    path[to++] = c;
+  }
+  path.remove(to);
+}
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
+  decodePath(path);                     // before every check below
   if( ! path.startsWith("/")) path = '/' + path;
-  String dataType = FPSTR(txtPlain_P);
   if(path.endsWith("/")) path += F("index.htm");
   if(path.equals(F("/edit"))){
     path += F(".htm");
   }
   
-  if(path.endsWith(F(".src"))) path = path.substring(0, path.lastIndexOf("."));
-  else dataType = contentType(path, dataType);
-  if( ! sdPathSafe(path.c_str())){                  // S20: what the checks below see is what SdFat opens
+  bool source = path.endsWith(F(".src"));
+  if(source) path.remove(path.length() - 4);
+  const char* dataType = source ? txtPlain_P : contentType(path);
+  if( ! sdPathSafe(path)){                  // S20: what the checks below see is what SdFat opens
     returnFail(F("BAD PATH"), 400);
     return true;
   }
+  if(!authenticate(sdLevel(path))) return true; // the router asked for the name before it was decoded
 
+#ifdef IOTAWATT_EMBED_WEBUI
+  // dispatch() has served the right names. The rest isn't there, not even in
+  // flash. Check here as well: .src is gone and the path starts with a slash.
+  const char* rest;
+  if(reserved(path.c_str(), rest)) return false;
+#endif
   if(!hasSD){
 #ifdef IOTAWATT_EMBED_WEBUI
-    return webuiServe(path.c_str(), dataType.c_str());
+    return webuiServe(path.c_str(), dataType);
 #else
     return false;
 #endif
   }
   if(path.startsWith(F("/esp_spiffs/"))){
     if( ! authenticate(sdLevel(path))) return true; // S25: settings (the burden file): control plane, admin
-    return loadFromSpiffs(path.substring(11), dataType);
+    return loadFromSpiffs(path.substring(11), FPSTR(dataType));
   }
 
   String lowerPath = path;              // S3: the SD card (FAT) ignores case, so must these checks
+  if(!lowerPath.length()){ unavailable(); return true; }
   lowerPath.toLowerCase();
   // Upgrades leave old files on FAT. Reserve both graph namespaces and the
   // shipped assets before opening anything, even with sdwebui or .src.
@@ -849,35 +1280,7 @@ bool loadFromSdCard(String path){
 
   if(lowerPath == F(IOTA_CONFIG_PATH)){
     if(!authenticate(authAdmin)) return true;
-    ConfigFile config;
-    bool repair = !validConfig && !getNewConfig;
-    if(!config.open(configSource())){
-      if(!repair || configSource() != Legacy || SdMedia::exists(F(IOTA_CONFIG_PATH))){
-        returnFail(F("Config unavailable"), 503);
-        return true;
-      }
-      // A blank card has no file to hash. Export a zero-length document
-      // with its real digest so the same conditional upload can create it.
-      SHA256 empty;
-      empty.reset();
-      empty.finalize(config.hash, sizeof config.hash);
-    }
-    if(repair) memcpy(configSHA256, config.hash, sizeof config.hash);
-    else if(memcmp(config.hash, configSHA256, sizeof config.hash)){
-      returnFail(F("Config not current"), 409);
-      return true;
-    }
-    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");
-    server.sendHeader(F("X-configSHA256"), base64encode(config.hash, 32));
-    server.setContentLength(config.size());
-    server.send(200, dataType.c_str(), "");
-    uint8_t buf[512];
-    for(size_t left=config.size(); left; ){
-      size_t n = MIN(left, sizeof buf);
-      if(!config.read(buf,n)){ server.client().stop(); break; }
-      server.sendContent((const char*)buf,n);
-      left -= n;
-    }
+    serveConfig();
     return true;
   }
 
@@ -888,49 +1291,36 @@ bool loadFromSdCard(String path){
     path = F("/iotawatt/iotamsgs.alt");
   SdMedia::Stream dataFile = SdMedia::open(path.c_str());
   if(dataFile.isDirectory()){
-    path += F("/index.htm");
-    dataType = F("text/html");
+    if(!path.concat(F("/index.htm")) || !lowerPath.concat(F("/index.htm"))){ unavailable(); return true; }
+    dataType = PSTR("text/html");
     dataFile = SdMedia::open(path.c_str());
   }
 
-  if( ! authenticate(sdLevel(path))) return true;  // S37: the same rule as the router's (a folder: its index.htm)
-
+  authLevel level = sdLevel(path);
+  if(!authenticate(level)) return true;  // S37: recheck the resolved index.htm
+  bool gzipOK = acceptsGzip(server.header(F("Accept-Encoding")));
+  bool download = server.arg(F("download")) == F("true");
+  if(download) dataType = PSTR("application/octet-stream");
 #ifdef IOTAWATT_EMBED_WEBUI
-  {
-          // The embedded copy is gzipped. A client that doesn't accept gzip (curl without --compressed,
-          // scripts) gets the SD copy if there is one (B75); ?download=true is a download either way.
-    bool sdCopy = (bool)dataFile && ! dataFile.isDirectory();
-    bool gzipOK = server.header(F("Accept-Encoding")).indexOf(F("gzip")) >= 0;
-    if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == F("embedded")) &&
-       (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
-      bool download = server.arg(F("download")) == F("true");
-      webuiServe(path.c_str(), download ? PSTR("application/octet-stream") : dataType.c_str());
-      return true;
-    }
+  // B75: clients that don't accept gzip get the plain SD copy if available.
+  bool sdCopy = dataFile && !dataFile.isDirectory();
+  if(webuiUseEmbedded(path.c_str(), sdCopy, Boot::ledger.tier != Boot::Normal || server.arg(F("ui")) == F("embedded")) &&
+     (gzipOK || !sdCopy || Boot::ledger.tier != Boot::Normal)){
+    return webuiServe(path.c_str(), dataType);
   }
 #endif
 
-  if (server.hasArg(F("download"))){
-    if(server.arg(F("download")) == F("true")) dataType = F("application/octet-stream");  
-    else if(server.arg(F("download")) == F("yes")){
-      if(!webGuardRefuse(F("/query"))) handleQuery();
-      return true;
-    }
-  } 
-
-  if (!dataFile){
-    return false;
+  if(server.arg(F("download")) == F("yes") && server.method() != HTTP_HEAD){
+    if(!webGuardRefuse(F("/query"))) handleQuery();
+    return true;
   }
-
-  if(server.hasArg(F("textpos"))){
-    sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
-  }
-
-  else {
-    if(path.endsWith(F(".gz")) && dataType != F("application/octet-stream"))
-      server.sendHeader(F("Content-Encoding"), F("gzip"));
-    streamFile(dataFile, dataType.c_str());
-  }
+  bool tail = server.hasArg(F("textpos"));
+  themeHeaders(lowerPath);
+  if((server.method() == HTTP_GET || server.method() == HTTP_HEAD) && !source && !download && !tail)
+    return serveStaticSd(path, lowerPath, dataFile, dataType, gzipOK, level == authUser);
+  if(!dataFile) return false;
+  if(tail) sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
+  else streamFile(dataFile, dataType);
   dataFile.close();
   return true;
 }
@@ -957,6 +1347,12 @@ static bool uploadPutInPlace(const char* part, const char* path){
   return SdMedia::rename(part, path);
 }
 
+        // Closing reports no error, and a failed one can leave the directory entry empty. Read it back.
+static bool uploadStored(const String& path, uint32_t size){
+  SdMedia::Fat file;
+  return file.open(path.c_str(), O_RDONLY) && file.fileSize() == size && file.close();
+}
+
 static bool uploadAccepted = false;       // this upload's START accepted it; handleUploadDone() answers
 static bool uploadFailed = false;         // a write fell short
 static bool uploadStarted = false;        // a START was seen for this request
@@ -975,173 +1371,243 @@ void handleUploadDone(){
   uploadAccepted = uploadFailed = uploadStarted = false;
 }
 
+static bool flashUpload(const String& filename){
+  return filename.startsWith(F("/esp_spiffs/"));
+}
+
 #ifdef CORE_3_0
-// The core's _uploadReadByte waits forever between two bytes, even when
-// the last WRITE callback checked a deadline. Own POST /edit from the
-// request hook. Files and config each send a single named multipart file.
-// Keep PUT, DELETE and the separate firmware updater on the core parser.
+// The core keeps _currentClient on CLIENT_REQUEST_IS_HANDLED. While
+// an edit owns it, loop() polls here INSTEAD of calling handleClient()
+// again. That also preserves collected headers and the single Digest
+// decision through START. No parser or upload allocation on idle units.
 class EditRequest {
   static constexpr uint32_t maxBytes = 1024*1024;
-  WiFiClient& client;
-  const uint32_t start = millis();
-  uint32_t left = 4096; // total request headers, then remaining Content-Length
-  int error = 400;
+  static constexpr size_t block = 3*512;
+  enum Phase { Boundary, Disposition, PartHeaders, Data, Publish } phase = Boundary;
+  // The head's own clock: its wait (httpInput.h) is part of this budget.
+  const uint32_t start = HttpInput::head.start, owner = SdMedia::generation, credentials = authRevision;
+  uint32_t length = 0, left = 0; // Content-Length, and what remains of it
+  int headCode = 0;
+  bool haveLength = false, badBoundary = false, sdTarget = false;
+  String text, marker;
 
-  // Reserve the last 300 ms for the reply (header/body) and TCP close.
+  // One clock from the first byte, not the last packet. Reserve
+  // the last 300 ms of the whole request for response and TCP close.
   bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
-  size_t ready(){
-    while(!expired()){
-      size_t n = client.peekAvailable();
-      if(n) return MIN(n, left);
-      if(!client.connected()) return 0;
-      yield();
+
+  // 0: continue. Positive: error to send. Negative: done
+  // or already answered (including a Digest challenge or path refusal).
+  int header(){
+    if(!text.length()){
+      if(!authenticate(authAdmin) || !requestConfirmed()) return -1;
+#ifdef IOTAWATT_XFER
+      if(Xfer::busy()) return 409;
+#endif
+      if(badBoundary) return 400;
+      if(length > maxBytes+4096) return 413;
+      if(!length || marker.length() <= 4) return 400;
+      left = length;
+      return 0;
     }
-    error = 503;
+    int colon = text.indexOf(':');
+    if(colon <= 0) return 400;
+    String name = text.substring(0,colon), value = text.substring(colon+1);
+    if(name.length()+value.length()+1 != text.length()) return 503;
+    value.trim();
+    if(!server.editHeader(name,value)) return 503;
+    if(name.equalsIgnoreCase(F("Transfer-Encoding"))) return 400;
+    if(name.equalsIgnoreCase(F("Content-Length"))){
+      if(haveLength || !value.length()) return 400;
+      haveLength = true;
+      for(unsigned i=0; i<value.length(); ++i){
+        char c = value[i];
+        if(c<'0' || c>'9') return 400;
+        if(length <= maxBytes+4096) length = length*10 + c-'0';
+      }
+    } else if(name.equalsIgnoreCase(F("Content-Type"))){
+      int at = value.indexOf(F("boundary="));
+      if(at >= 0 && value.startsWith(F("multipart/form-data;"))){
+        String boundary = value.substring(at+9);
+        if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
+          boundary = boundary.substring(1,boundary.length()-1);
+        if(boundary.length() > 70){
+          badBoundary = true; // finish collecting credentials before refusing
+          return 0;
+        }
+        marker = String(F("\r\n--")) + boundary;
+        if(marker.length()!=boundary.length()+4) return 503;
+      }
+    }
     return 0;
   }
 
-  bool line(String& text){
-    if(HttpInput::head.available()) return HttpInput::head.readLine(text);
-    text.remove(0);
-    while(left){
-      size_t n = ready();
-      if(!n) return false;
-      const char* p = client.peekBuffer();
-      auto end = static_cast<const char*>(memchr(p, '\n', n));
-      if(end) n = end-p+1;
-      if(text.length()+n > 1024 || memchr(p, 0, n) || !text.concat(p,n)) return false;
-      client.peekConsume(n);
-      left -= n;
-      if(end){
-        if(text.length()<2 || text[text.length()-2]!='\r') return false;
-        text.remove(text.length()-2);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Keep a possible split delimiter in the upload buffer. Only publish
-  // after the closing boundary, never on a disconnect or a second part.
-  bool receive(HTTPUpload& u, const String& marker){
-    const size_t keep = marker.length()+4; // -- and optional CRLF
-    while(left){
-      size_t n = ready();
-      if(!n) return false;
-      n = MIN(n, sizeof u.buf-u.currentSize);
-      memcpy(u.buf+u.currentSize, client.peekBuffer(), n);
-      client.peekConsume(n);
-      left -= n;
-      u.currentSize += n;
-      if(left && u.currentSize < sizeof u.buf) continue;
-      size_t bytes = u.currentSize;
-      if(!left){
-        if(bytes >= 2 && u.buf[bytes-2]=='\r' && u.buf[bytes-1]=='\n') bytes -= 2;
-        if(bytes < keep-2 || u.buf[bytes-1]!='-' || u.buf[bytes-2]!='-') return false;
-        bytes -= keep-2;
-        if(memcmp(u.buf+bytes, marker.c_str(), marker.length())) return false;
-      } else bytes -= keep;
-      for(size_t i=0; i<bytes; ++i){
-        if(u.buf[i]=='\r' && !memcmp(u.buf+i, marker.c_str(), marker.length())) return false;
-      }
-      if(expired()) return false;
-      if(bytes > maxBytes-u.totalSize){ error = 413; return false; }
-      u.status = UPLOAD_FILE_WRITE;
-      u.currentSize = bytes;
+  int line(){
+    if(length-left > 4096) return 400;
+    if(phase == Boundary){
+      if(text != marker.c_str()+2) return 400;
+      phase = Disposition;
+    } else if(phase == Disposition){
+      if(strncasecmp_P(text.c_str(), PSTR("Content-Disposition:"),20)) return 400;
+      int at = text.indexOf(F("filename=\""));
+      if(at < 0 || !text.endsWith(F("\"")) || unsigned(at)+11 >= text.length()) return 400;
+      if(webGuardRefuse(webHeavy,false)) return -1;
+      if(!server.allocateUpload()) return 503;
+      auto& u = server.upload();
+      u.filename = text.substring(at+10,text.length()-1);
+      if(u.filename.length()+at+11 != text.length()) return 503;
+      if(u.filename.indexOf('"') != -1) return 400;
+      sdTarget = !flashUpload(u.filename);
+      phase = PartHeaders;
+    } else if(!text.length()){
+      if(left < marker.length()+2) return 400;
+      if(left > maxBytes+marker.length()+4) return 413;
+      text = String(); // release any long header line before opening the file
+      server.upload().status = UPLOAD_FILE_START;
       handleFileUpload();
-      if(!uploadAccepted || uploadFailed) return false;
-      u.totalSize += bytes;
-      if(left) memmove(u.buf, u.buf+bytes, keep);
-      u.currentSize = left ? keep : 0;
-      yield();
+      if(!uploadAccepted){ handleUploadDone(); return -1; }
+      phase = Data;
+      if(uploadFailed) return 500;
     }
-    return !expired();
+    return 0;
   }
 
-  void refuse(){
-    if(expired() || error == 503) return transferLimit(503);
-    if(error == 413) return transferLimit(413);
-    returnFail(F("Expected one multipart file"), 400);
+  // At most one contiguous TCP span and one aligned block per call.
+  // Carry enough bytes to recognize a split delimiter, with or without
+  // the optional trailing CRLF. Never consume the next request.
+  int receive(WiFiClient& client, size_t& n){
+    HTTPUpload& u = server.upload();
+    const size_t keep = marker.length()+4;
+    static_assert(block+78 <= sizeof u.buf, "upload buffer must hold boundary carry");
+    n = MIN(n, block+keep-u.currentSize);
+    memcpy(u.buf+u.currentSize, client.peekBuffer(), n);
+    client.peekConsume(n);
+    left -= n;
+    u.currentSize += n;
+    if(left && u.currentSize < block+keep) return 0;
+    size_t bytes = u.currentSize;
+    if(!left){
+      if(bytes >= 2 && u.buf[bytes-2]=='\r' && u.buf[bytes-1]=='\n') bytes -= 2;
+      if(bytes < keep-2 || u.buf[bytes-1]!='-' || u.buf[bytes-2]!='-') return 400;
+      bytes -= keep-2;
+      if(memcmp(u.buf+bytes, marker.c_str(), marker.length())) return 400;
+    } else bytes -= keep;
+    for(size_t i=0; i<bytes; ++i){
+      if(u.buf[i]=='\r' && !memcmp(u.buf+i, marker.c_str(), marker.length())) return 400;
+    }
+    if(bytes > maxBytes-u.totalSize) return 413;
+    if(expired()) return 503;
+    u.status = UPLOAD_FILE_WRITE;
+    u.currentSize = bytes;
+    handleFileUpload();
+    if(!uploadAccepted) return -1;
+    if(uploadFailed) return 500;
+    u.totalSize += bytes;
+    if(left) memmove(u.buf, u.buf+bytes, keep);
+    else phase = Publish; // recheck cancellation *after* the last write
+    u.currentSize = left ? keep : 0;
+    return 0;
+  }
+
+  int readLine(WiFiClient& client, size_t& n){
+    n = MIN(n,1024u);
+    const char* p = client.peekBuffer();
+    auto end = static_cast<const char*>(memchr(p, '\n', n));
+    if(end) n = end-p+1;
+    if(text.length()+n > 1024 || memchr(p, 0, n)) return 400;
+    if(!text.concat(p,n)) return 503;
+    client.peekConsume(n);
+    left -= n;
+    if(!end) return 0;
+    if(text.length()<2 || text[text.length()-2]!='\r') return 400;
+    text.remove(text.length()-2);
+    if(expired()) return 503;
+    int code = line();
+    text.remove(0);
+    return code;
+  }
+
+  int step(WiFiClient& client){
+    // Drain a full receive window, not just one line or pbuf per sample.
+    // Even with a continuously readable peer, yield after 6 KiB, at the
+    // sampler guard, or after the final write (publish on a fresh visit).
+    size_t budget = 4*block;
+    do {
+      if(!client.connected() || WebConnection::index(client) != STATION_IF+1 ||
+         !WiFi.isConnected() || !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP()) return -1;
+      if(headCode) return headCode; // negative: answered already, whatever the clock says
+      if(expired() || credentials != authRevision) return 503;
+      // The destination is unknown until Content-Disposition. Keep the
+      // original generation for SD, including changes before that line.
+      if(sdTarget && (!hasSD || !SdMedia::current(owner) || !SdMedia::canWrite())) return 503;
+      if(int32_t(bingoTime-micros()) <= 1500) return 0;
+      if(phase == Publish){
+        // No network read or dispatch between cancellation checks and END.
+        server.upload().status = UPLOAD_FILE_END;
+        handleFileUpload();
+        handleUploadDone();
+        return -1;
+      }
+      if(!left) return 400;
+      size_t n = client.peekAvailable();
+      if(!n) return 0; // never wait for a packet inside loop()
+      n = MIN(n,MIN(left,budget));
+      int code = phase == Data ? receive(client,n) : readLine(client,n);
+      if(code) return code;
+      budget -= n; // both readers return the number actually consumed in n
+    } while(budget && phase != Publish);
+    return 0;
   }
 
 public:
-  explicit EditRequest(WiFiClient& c): client(c) {}
-  void run(){
-    server.beginEdit();
-    if(!hasSD) return unavailable();
-    String text, boundary;
-    uint32_t length = 0;
-    bool haveLength = false;
-    while(true){
-      if(!line(text)) return refuse();
-      if(!text.length()) break;
-      int colon = text.indexOf(':');
-      if(colon <= 0) return refuse();
-      String name = text.substring(0,colon), value = text.substring(colon+1);
-      if(name.length()+value.length()+1 != text.length()) return unavailable();
-      value.trim();
-      if(!server.editHeader(name,value)) return unavailable();
-      if(name.equalsIgnoreCase(F("Transfer-Encoding"))) return refuse();
-      if(name.equalsIgnoreCase(F("Content-Length"))){
-        if(haveLength || !value.length()) return refuse();
-        haveLength = true;
-        for(unsigned i=0; i<value.length(); ++i){
-          char c = value[i];
-          if(c<'0' || c>'9') return refuse();
-          if(length <= maxBytes+4096) length = length*10 + c-'0';
-        }
-      } else if(name.equalsIgnoreCase(F("Content-Type"))){
-        int at = value.indexOf(F("boundary="));
-        if(at >= 0 && value.startsWith(F("multipart/form-data;"))){
-          boundary = value.substring(at+9);
-          if(boundary.length() >= 2 && boundary[0]=='"' && boundary[boundary.length()-1]=='"')
-            boundary = boundary.substring(1,boundary.length()-1);
-        }
-      }
-    }
-    if(!authenticate(authAdmin) || !requestConfirmed()) return;
-    if(length > maxBytes+4096) return transferLimit(413);
-    if(!length || !boundary.length() || boundary.length()>70) return refuse();
-    left = length;
-    String marker = String(F("\r\n--")) + boundary;
-    if(marker.length()!=boundary.length()+4 || !line(text) || text != marker.substring(2)) return refuse();
-    if(!line(text) || strncasecmp_P(text.c_str(), PSTR("Content-Disposition:"),20)) return refuse();
-    int at = text.indexOf(F("filename=\""));
-    if(at < 0 || !text.endsWith(F("\"")) || unsigned(at)+11 >= text.length()) return refuse();
-    if(webGuardRefuse(webHeavy,false)) return;
-    if(!server.allocateUpload()) return unavailable();
-    HTTPUpload& u = server.upload();
-    u.filename = text.substring(at+10,text.length()-1);
-    if(u.filename.length()+at+11 != text.length()) return unavailable();
-    if(u.filename.indexOf('"') != -1) return refuse();
-    do {
-      if(!line(text) || length-left>4096) return refuse();
-    } while(text.length());
-    if(left < marker.length()+2 || expired()) return refuse();
-    if(left > maxBytes+marker.length()+4) return transferLimit(413);
-    u.status = UPLOAD_FILE_START;
-    handleFileUpload();
-    if(!uploadAccepted){ handleUploadDone(); return; }
-    if(!receive(u,marker)){
-      bool answer = uploadAccepted;
-      bool failed = uploadFailed;
-      u.status = UPLOAD_FILE_ABORTED;
+  // The hook runs with a complete head. Read all of it there: its buffer goes
+  // back before any of the body is read. The next visit sends any refusal.
+  void takeHead(){
+    do headCode = HttpInput::head.readLine(text) ? header() : 503;
+    while(!headCode && text.length());
+    text = String(); // a refusal can leave a 9 KB line behind
+  }
+  bool poll(){
+    auto& client = server.client();
+    int code = step(client);
+    if(!code) return false;
+    if(phase >= Data && uploadStarted){
+      server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
-      if(!answer) return;
-      if(failed) return returnFail(F("Upload write failed"));
-      return refuse();
     }
-    u.status = UPLOAD_FILE_END;
-    handleFileUpload();
-    handleUploadDone();
+    if(code == 503 && !expired()) returnFail(F("Upload unavailable"), 503);
+    else if(code == 503 || code == 413) transferLimit(code);
+#ifdef IOTAWATT_XFER
+    else if(code == 409) returnFail(F("Transfer in progress"), 409);
+#endif
+    else if(code == 500) returnFail(F("Upload write failed"));
+    else if(code == 400) returnFail(F("Expected one multipart file"), 400);
+    drainReceived(client);
+    client.stop(100);
+    server.endEdit();
+    authRequestReset();
+    return true;
   }
 };
 
-static void editRequest(WiFiClient& client){
+static std::unique_ptr<EditRequest> edit;
+static ESP8266WebServer::ClientFuture editRequest(WiFiClient& client){
   client.setTimeout(100);
-  EditRequest(client).run();
+  server.beginEdit();
+  edit.reset(new(std::nothrow) EditRequest);
+  if(edit){
+    edit->takeHead();
+    return ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED;
+  }
+  unavailable();
   drainReceived(client);
   client.stop(100);
+  return ESP8266WebServer::CLIENT_MUST_STOP;
+}
+
+bool webPollEdit(){
+  if(!edit) return false;
+  if(edit->poll()) edit.reset();
+  return true;
 }
 #endif
 
@@ -1199,7 +1665,7 @@ void handleFileUpload(){
     uploadAccepted = false;
     if(webGuardRefuse(webHeavy, false)) return webCloseRefused(server.client());
   }
-  if(upload.filename.startsWith(F("/esp_spiffs/"))){
+  if(flashUpload(upload.filename)){
     handleSpiffsUpload();
     if(upload.status == UPLOAD_FILE_ABORTED) uploadAccepted = uploadFailed = uploadStarted = false;
     return;
@@ -1216,7 +1682,7 @@ void handleFileUpload(){
     if(!upload.filename.startsWith("/")){
       upload.filename = "/" + upload.filename;
     }
-    if( ! sdPathSafe(upload.filename.c_str())){      // S20
+    if( ! sdPathSafe(upload.filename)){      // S20
       returnFail(F("BAD PATH"), 400);
       return;
     }
@@ -1242,7 +1708,9 @@ void handleFileUpload(){
     partPath = upload.filename + F(".part");
     if(partPath.length() != upload.filename.length()+5) return unavailable();
     if(!sdRemove(partPath)) return returnFail(F("Unsafe SD delete"), 409);
-    if( ! (uploadFile = SdMedia::open(partPath.c_str(), FILE_WRITE))){
+    uploadFile = SdMedia::open(partPath.c_str(), FILE_WRITE);
+    if(!uploadFile || uploadFile.size()){             // appends to an old .part whose lookup failed
+      uploadFile.close();
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
     }
@@ -1271,7 +1739,8 @@ void handleFileUpload(){
   else if(upload.status == UPLOAD_FILE_END){
     if(uploadAccepted && !uploadFile) uploadFailed = true;
     if(uploadFile){
-      if(!uploadFile.close()) uploadFailed = true;
+      const uint32_t size = uploadFile.size();
+      if(!uploadFile.close() || !uploadStored(partPath, size)) uploadFailed = true;
       if(uploadFailed){
         sdRemove(partPath.c_str());
         return;
@@ -1286,25 +1755,27 @@ void handleFileUpload(){
           return;
         }
         if(!sdRemove(upload.filename)){
+          sdRemove(partPath);
           uploadAccepted = false;
           return returnFail(F("Unsafe SD delete"), 409);
         }
       }
       if( ! uploadPutInPlace(partPath.c_str(), upload.filename.c_str())){
-        sdRemove(partPath.c_str());
-        uploadFailed = true;
-        return;
+        uploadAccepted = false;           // the old file is gone, so this is the only copy
+        log("Upload: can't rename, the new file is %s", partPath.c_str());
+        return returnFail(String(F("Can't rename. The new file is complete: ")) + partPath);
       }
     }
   } else if(upload.status == UPLOAD_FILE_ABORTED){
     if(pendingConfig) pendingConfig->abandon();
     pendingConfig.reset();
-    if(uploadFile){
-      uploadFile.close();
-      sdRemove(partPath.c_str());
-    }
-    uploadAccepted = uploadFailed = uploadStarted = false;      // the core calls no final handler after this
-    log("WebServer: Upload aborted: %s", upload.filename.c_str());
+    // Always release a stale Stream (suppresses its implicit sync), but
+    // never resolve the old path or log its name on a new generation.
+    const bool staged = bool(uploadFile);
+    bool current = uploadFile.close();
+    if(staged && current) sdRemove(partPath);
+    uploadAccepted = uploadFailed = uploadStarted = false;
+    if(current && staged) log("WebServer: Upload aborted: %s", upload.filename.c_str());
   }
 }
 
@@ -1322,16 +1793,48 @@ void handleSpiffsUpload(){
       { auto&& refused = server.client(); webCloseRefused(refused); }   // S37: refused: stop reading the body
       return;
     }
-    uploadAccepted = true;                // B106: handleUploadDone() answers
+    // Files on flash must also survive a disconnect. Use a short sibling
+    // independent of the target length (SPIFFS names are at most 31 B).
     upload.filename.toLowerCase();
-    spiffsWrite(upload.filename.substring(11).c_str(), "", 0);        // Create a null file
-
+    if(editReserved(upload.filename.c_str()+11)){
+      authorized = false;
+      return returnFail(F("Reserved flash staging name"), 423);
+    }
+    char tmp[20];
+    snprintf_P(tmp,sizeof tmp,PSTR("/.edit-%08x"),unsigned(millis()));
+    upload.name = tmp;
+    if(upload.name != tmp || spiffsFileExists(tmp)){
+      authorized = false;
+      return unavailable();
+    }
+    spiffsWrite(tmp,"",false);
+    if(!spiffsFileExists(tmp)){
+      authorized = false;
+      return returnFail(F("Couldn't create the file."));
+    }
+    uploadAccepted = true;
   } else if(upload.status == UPLOAD_FILE_WRITE){
-      spiffsWrite(upload.filename.substring(11).c_str(), upload.buf, upload.currentSize, true);   // append to the file (true)
+    if(spiffsWrite(upload.name.c_str(), upload.buf, upload.currentSize, true) != upload.currentSize)
+      uploadFailed = true;
+  } else {
+    if(upload.status == UPLOAD_FILE_END && !uploadFailed){
+      if(spiffsPublishEdit(upload.name.c_str(),upload.filename.c_str()+11)) return;
+      uploadFailed = true;
+    }
+    spiffsRemove(upload.name.c_str(),false);
   }
 }
 
-bool deleteRecursive(String path){
+// Limit simultaneously open directories and stack frames, including the
+// requested directory. As with other SD errors, earlier removals stand.
+// Empty without enough memory. A path that lacks a part could be a neighbour's.
+static __attribute__((noinline)) String childPath(const String& folder, const char* name){
+  String path = folder;
+  if(!path.concat("/") || !path.concat(name) || path.length() != folder.length() + 1 + strlen(name)) path = String();
+  return path;
+}
+
+static bool deleteRecursive(const String& path, unsigned remaining){
   SdMedia::Stream file = SdMedia::open(path.c_str());
   if(!file.isDirectory()){
     file.close();
@@ -1339,23 +1842,56 @@ bool deleteRecursive(String path){
   }
   file.rewindDirectory();
   while(SdMedia::Stream entry = file.openNextFile()){
-    String child = path + "/" + entry.name();
+    String child = childPath(path, entry.name());
+    if(!child.length()) return false;
     bool directory = entry.isDirectory();
     entry.close();
-    if(!(directory ? deleteRecursive(child) : sdRemove(child))) return false;
+    if(!(directory ? remaining > 1 && deleteRecursive(child, remaining - 1) : sdRemove(child))) return false;
     yield();
   }
   file.close();
   return SdMedia::rmdir(path.c_str());
 }
 
+// Every removal looks through its whole folder again (sdUnique) while nothing is sampled or logged. 100 files
+// take about 10 seconds, 500 almost the 5 minutes of the datalog watchdog. False too if a folder can't be
+// read to its end or is deeper than deleteRecursive() goes. One handle per level, nothing on the heap.
+static bool countEntries(SdMedia::Fat& dir, unsigned remaining, unsigned& left){
+  SdMedia::Fat entry;
+  while(entry.openNext(&dir)){
+    if(!left--) return false;
+    if(entry.isDir() && (remaining < 2 || !countEntries(entry, remaining - 1, left))) return false;
+    if(!entry.close()) return false;
+    yield();
+  }
+  return !dir.getError();
+}
+
+static bool smallEnough(const String& path){
+  SdMedia::Fat top;
+  unsigned left = 100;
+  return top.open(path.c_str(), O_RDONLY) && (!top.isDir() || countEntries(top, 6, left)) && top.close();
+}
+
+static void removePath(const String& path);
+
 void handleDelete(){
   trace(T_WEB,9); 
   if(server.args() == 0) return returnFail(F("BAD ARGS"));
-  String path = server.arg(0);
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  removePath(server.arg(0));
+}
+
+// New callers only, so no exception for curl or typed addresses: every one
+// sends the header. webEarlyCheck() has refused a body, so path= is the query's.
+static void handleRemove(){
+  if(!server.hasHeader(F("X-IotaWatt-Request"))) return returnFail(F("X-IotaWatt-Request: 1 required"), 428);
+  removePath(server.arg(F("path")));
+}
+
+static void removePath(const String& path){
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
-    if( ! spiffsRemove(path.substring(11).c_str())) return returnFail(F("BAD PATH"), 400);   // as for the SD card
+    if( ! spiffsRemove(path.c_str()+11)) return returnFail(F("BAD PATH"), 400);   // as for the SD card
     returnOK();
     return;
   } 
@@ -1365,6 +1901,7 @@ void handleDelete(){
   }
 
   String lowerPath = path;              // the SD card (FAT) ignores case, so must this check
+  if(!lowerPath.length()) return unavailable();
   lowerPath.toLowerCase();
   if(lowerPath.startsWith(F(IOTA_CONFIG_PATH)) ||
      lowerPath == (F(IOTA_CURRENT_LOG_PATH)) ||
@@ -1375,7 +1912,9 @@ void handleDelete(){
     returnFail(F("Restricted File"), 423);
     return;
   }
-  if(!deleteRecursive(path)) return returnFail(F("Unsafe SD delete"), 409);
+  if(!smallEnough(path))
+    return returnFail(F("Nothing deleted: over 100 files and folders in it, over 6 levels, or unreadable. Delete parts of it first, or use a card reader."), 409);
+  if(!deleteRecursive(path, 6)) return returnFail(F("Unsafe SD delete"), 409);
   returnOK();
 }
 
@@ -1383,9 +1922,10 @@ void handleCreate(){
   trace(T_WEB,10); 
   if(server.args() == 0) return returnFail(F("BAD ARGS"));
   String path = server.arg(0);
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
+    if(editReserved(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 423);
     if(spiffsFileExists(path.substring(11).c_str())) return returnFail(F("BAD PATH"));
     spiffsWrite(path.substring(11).c_str(),"");
     returnOK();
@@ -1415,7 +1955,7 @@ void printDirectory() {
   if(!server.hasArg(F("dir"))) return returnFail(F("BAD ARGS"));
   String response;
   String path = server.arg(F("dir"));
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
     response = spiffsDirectory(path.substring(11));
   }
@@ -1526,6 +2066,8 @@ void handlePasswords(){
   }
   const char* newAdmin = request[F("newadmin")].as<const char*>();
   const bool enabled = passwords ? *newAdmin != 0 : adminH1 != nullptr;
+  if(enabled && !adminH1 && !usableRealm(deviceName, strlen(deviceName)))
+    return server.send(400, txtPlain_P, F("Change the device name first. A login needs one of at most 49 characters without \" and \\."));
   char issued[33]{};
   if(token){
     JsonString action = request[F("metricsToken")].as<JsonString>();
@@ -1609,13 +2151,15 @@ class StatusStream : public WebStream {
     for(size_t i = 0; i < n && !failed; ++i){
       char c = s[i];
       char esc = jsonEscape(c);
-      if(esc || c == '\0'){
+      if(esc || c == '\0' || (strictJson && uint8_t(c) < 0x20)){
         if(i > runStart) write(s + runStart, i - runStart);
         if(esc){
           char seq[2] = {'\\', esc};
           write(seq, 2);
         } else {
-          write("\\u0000", 6);
+          char seq[7];
+          snprintf_P(seq, sizeof seq, PSTR("\\u%04x"), unsigned(c));
+          write(seq, 6);
         }
         runStart = i + 1;
       }
@@ -1665,6 +2209,9 @@ class StatusStream : public WebStream {
 
 public:
   using WebStream::write;
+  // V1 also escapes C0 controls that ArduinoJson copies literally. Keep
+  // the legacy status serializer byte-compatible for existing clients.
+  bool strictJson = false;
   void separator(){ if(!first) write(','); first = false; }
 
   void scalar(std::nullptr_t){ write("null", 4); }
@@ -1746,6 +2293,48 @@ public:
   }
   void close(char ch){ write(ch); first = false; }
 };
+
+#ifdef IOTAWATT_EMBED_WEBUI
+static void handleInfo(){
+  Theme::Choice choice;
+  PGM_P reason = Theme::resolve(choice);
+  const char* configured = *Theme::device ? Theme::device : nullptr;
+  const char* overrideId = *choice.cookie ? choice.cookie : nullptr;
+  const char* selected = overrideId ? overrideId : configured;
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  StatusStream out;
+  out.strictJson = true;
+  if(!out.begin(appJson_P, false)) return;
+  out.write('{');
+  out.field(F("api"), 1);
+  out.field(F("api_min"), 1);
+  out.array(F("caps"));
+  out.scalar(F("themes")); out.write(','); out.scalar(F("gz")); out.write(','); out.scalar(F("etag"));
+  out.write(','); out.scalar(F("remove"));
+  out.close(']');
+  out.field(F("fw"), F(IOTAWATT_VERSION));
+  out.field(F("build"), Boot::ledger.build);
+  out.field(F("product"), F(IOTAWATT_PRODUCT));
+  out.field(F("name"), deviceName);
+  out.field(F("tier"), uint8_t(Boot::ledger.tier));
+  out.field(F("level"), auth(authAdmin) ? F("admin") : authLocalRead() ? F("local") : F("user"));
+  out.object(F("theme"));
+  auto themeId = [&](auto key, const char* id){
+    if(id) out.field(key, id);
+    else out.field(key, FPSTR(Theme::BUILTIN_DEFAULT));
+  };
+  themeId(F("selected"), selected);
+  themeId(F("served"), choice.sd);
+  themeId(F("default"), configured);
+  out.field(F("reason"), FPSTR(reason));
+  out.field(F("override"), overrideId);
+  out.close('}');
+  out.array(F("deprecated"));
+  out.close(']');
+  out.close('}');
+  out.finish();
+}
+#endif
 
 // Reuse the status numeric formatter and WebStream's bounded, yielding frames.
 // Keep descriptors in flash. A label may cross any number of frame boundaries.
@@ -2053,6 +2642,7 @@ void handleStatus(){
     out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
+    if(IotaLog::damagedHistory) out.field(F("history_damaged"), IotaLog::damagedHistory);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);
     else out.field(F("log_age_s"), nullptr);
     out.field(F("safe_mode"), Boot::ledger.tier != Boot::Normal);
@@ -2282,6 +2872,19 @@ static void handleLabCommand(){
     return returnOK();
   }
   if(Lab::dnsPoll()) return returnFail(F("Restore DNS first"), 409);
+  if(action == F("stall")){
+    if(server.args() != 1) return returnFail(F("No stall parameters"), 400);
+    if(Lab::readOnly() || Lab::rtcInjected() || SdMedia::status() || SdMedia::servingReadOnly())
+      return returnFail(F("Need writable scratch and verified RTC"), 409);
+    static uint64_t nextAllowed = 0;
+    const uint64_t now = monotonicMillis();
+    if(now < nextAllowed) return returnFail(F("Stall cooldown"), 429);
+    nextAllowed = now + 15000;
+    // Pause the cooperative sampler/logger, not the SDK or watchdog. No
+    // queued work, timer, persistence or user-controlled duration.
+    delay(2000);
+    return returnOK();
+  }
   if(action == F("sdro")){
     const String& on = server.arg(F("on"));
     if(server.args() != 2 || (on != F("1") && on != F("0")))
@@ -2624,12 +3227,10 @@ void webUpdateBegin(){
   sdRemove(F("download/upload.tmp")); // interrupted upload only, never a user-selected SD image
 }
 
-static bool uploadUnsafe = false;
 static bool uploadAuthorized = false;             // this request's upload passed localUpdateCheck()
 static String uploadRequest;                      // that request's Authorization: identifies *** in the done handler
 static bool uploadReceived = false;               // and its file part was stored completely
 static uint32_t uploadSize = 0;
-static PGM_P uploadError = nullptr;         // why the file part wasn't stored (S16)
 static uint32_t uploadStartMs = 0;                // when the file part started arriving (B143)
 
 
@@ -2641,13 +3242,24 @@ static bool sdHasRoom(uint64_t bytes){
   return info.totalBytes - info.usedBytes >= bytes;
 }
 
+        // Answer and close at once, as for a refused login: receiving the rest of the image would only
+        // hold up sampling and logging.
+static void uploadRefuse(int code, PGM_P why){
+  uploadAuthorized = false;
+  uploadRequest = String();
+  String reason(FPSTR(why));
+  log("Updater: upload not stored: %s.", reason.c_str());
+  server.send(code, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
+  auto&& client = server.client();
+  webCloseRefused(client);
+}
+
 void handleUpdateUpload(){
   HTTPUpload& upload = server.upload();
   if(upload.status == UPLOAD_FILE_START){
     uploadFile.close(); // release even a stale previous upload before opening another
-    uploadReceived = uploadUnsafe = false;
+    uploadReceived = false;
     uploadSize = 0;
-    uploadError = nullptr;
     uploadRequest = server.header(F("Authorization"));
     uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
@@ -2655,20 +3267,12 @@ void handleUpdateUpload(){
       return;                                       // reports the upload aborted; no done handler)
     }
     SdMedia::mkdir(F("download"));
-    if(!sdRemove(F("download/upload.tmp"))){
-      uploadUnsafe = true;
-      uploadAuthorized = false;
-      return; // the done handler answers the authorized request once
-    }
-    if( ! sdHasRoom(OTA::MaxBytes)){
-      uploadError = PSTR("the SD card is too full");
-      return;
-    }
+    if(!sdRemove(F("download/upload.tmp"))) return uploadRefuse(409, PSTR("unsafe SD delete"));
+    if( ! sdHasRoom(OTA::MaxBytes)) return uploadRefuse(413, PSTR("the SD card is too full"));
     uploadFile = SdMedia::open(F("download/upload.tmp"), FILE_WRITE);
     if(!uploadFile || uploadFile.size()){
       if(uploadFile) uploadFile.close();
-      uploadError = PSTR("cannot create staging file");
-      return;
+      return uploadRefuse(500, PSTR("cannot create staging file"));
     }
     uploadStartMs = millis();
           // The request is received inside one server.handleClient() call, so the sampling and logging
@@ -2682,23 +3286,19 @@ void handleUpdateUpload(){
   else if(upload.status == UPLOAD_FILE_WRITE){
           // B147: the receive runs inside one server.handleClient() call with logging paused, so the
           // datalog watchdog is held off while the file arrives; without this a slow transfer restarted
-          // the device mid-receive (268 s once). Only an authorized upload: a login that was refused
-          // keeps the old behaviour, where the WDT ends a stalled unauthorized POST.
-    dataLogWDTFeed();
+          // the device mid-receive (268 s once). Only for bytes that were stored.
           // S16: no larger than a release can be (an upload could otherwise fill the SD card and stop
           // data logging), and every write checked (a full card).
-    if( ! uploadFile || uploadError) return;
     uploadSize += upload.currentSize;
-    if(uploadSize > OTA::MaxBytes) uploadError = PSTR("too large for a release");
-    else if(uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize) uploadError = PSTR("SD card full");
-    if(uploadError){
-      uploadFile.close();
-      sdRemove(F("download/upload.tmp"));
-    }
+    const bool large = uploadSize > OTA::MaxBytes;
+    if(!large && uploadFile.write(upload.buf, upload.currentSize) == upload.currentSize) return dataLogWDTFeed();
+    uploadFile.close();
+    sdRemove(F("download/upload.tmp"));
+    uploadRefuse(413, large ? PSTR("too large for a release") : PSTR("SD card full"));
   }
   else if(upload.status == UPLOAD_FILE_END){
     if(uploadFile){
-      uploadReceived = uploadFile.close() && !uploadError;
+      uploadReceived = uploadFile.close();
       if(uploadReceived) log("Updater: upload received in %u seconds; the data has a gap for that time.",
                              (unsigned)((millis() - uploadStartMs + 500) / 1000));
     }
@@ -2707,7 +3307,6 @@ void handleUpdateUpload(){
     if(uploadFile) uploadFile.close();
     sdRemove(F("download/upload.tmp"));
     uploadAuthorized = false;
-    uploadError = nullptr;
   }
 }
 
@@ -2735,19 +3334,10 @@ void handleUpdateUploadDone(){
         // The file must be this request's own (S13): an earlier request's upload whose done handler the
         // library skipped has a different Authorization. Never carried over.
   bool thisRequest = uploadRequest.length() && server.header(F("Authorization")) == uploadRequest;
-  bool unsafe = thisRequest && uploadUnsafe;
   bool received = thisRequest && uploadAuthorized && uploadReceived;
-  uploadAuthorized = uploadReceived = uploadUnsafe = false;
+  uploadAuthorized = uploadReceived = false;
   uploadRequest = "";
   if(localUpdateAnswer(localUpdateCheck())) return;
-  if(unsafe) return returnFail(F("Unsafe SD delete"), 409);
-  if(thisRequest && uploadError){
-    String reason(FPSTR(uploadError));
-    log("Updater: upload not stored: %s.", reason.c_str());
-    server.send(413, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
-    uploadError = nullptr;
-    return;
-  }
   if( ! received){
     server.send(400, txtPlain_P, F("No release file received."));
     return;
@@ -2767,7 +3357,7 @@ void handleUpdateMode(){
 void handleUpdateSD(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String path = server.arg(F("path"));
-  if(!sdPathSafe(path.c_str()) || path.length()!=strlen(path.c_str()) || path.length()<5 ||
+  if(!sdPathSafe(path) || path.length()<5 ||
      !path.substring(path.length()-4).equalsIgnoreCase(F(".bin")))
     return returnFail(F("Use an absolute .bin path"),400);
   installStaged(path,OTA::Intent::SDCard,0);

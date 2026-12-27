@@ -21,6 +21,6 @@ graph files are separate from measurement logs.
 
 If **Use web UI files from SD card** is enabled, an old SD menu can still show
 a Graph+ link. Switch back to the embedded UI (or open
-``http://<device>/?ui=embedded``) or replace the SD UI assets with the matching
+``http://<device>/?ui=classic``) or replace the SD UI assets with the matching
 ``SD/`` files from this repository while keeping your configuration, tables,
 and logs.

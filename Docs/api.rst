@@ -11,8 +11,9 @@ Data plane and control plane
 The HTTP server separates two endpoint groups:
 
 * **Data plane.** Read-only endpoints for measurements and device status
-  (``/status``, ``/metrics``, ``/query``, ``/feed/list.json``, ``/feed/data.json``). These
-  never return configuration secrets, passwords, API keys, or arbitrary files.
+  (``/api/v1/info``, ``/status``, ``/metrics``, ``/query``, ``/feed/list.json``,
+  ``/feed/data.json``). These never return configuration secrets, passwords,
+  API keys, or arbitrary files.
 * **Control plane.** Configuration, file manager, passwords, commands, and
   firmware update endpoints used by the web UI. Control-plane routes are not a
   stable integration API. Requests that change something get HTTP 428 if
@@ -74,11 +75,100 @@ Data plane endpoints
 
 All data-plane endpoints accept ``GET`` requests and return JSON unless noted.
 
+``/api/v1/info``
+^^^^^^^^^^^^^^^^
+
+Ask once when a theme starts. This uses the same read permission as
+``/status``. It does not ask a viewer to log in as an admin.
+
+``api_min`` and ``api`` are the lowest and highest supported API versions.
+Both are 1. Check ``caps`` before using an optional feature. This firmware
+supports theme selection (``themes``), gzip files (``gz``), cache
+validators (``etag``) and deleting files with POST (``remove``). It does not offer ``live`` or ``meta``. Keep using
+``/status?inputs&outputs`` and ``/query?show=series`` for readings and names.
+On older firmware a 404 means use the old routes. On 503 wait for
+``Retry-After`` and try again.
+
+``name`` is the device name. ``product``, ``fw``, ``build`` and ``tier``
+identify the firmware and boot tier. ``deprecated`` is an empty list.
+``level`` describes this request: ``admin`` for an admin login or a device
+without an admin password, ``local`` for a viewer admitted by the LAN rule,
+and ``user`` for a user login or public read access.
+
+``theme`` describes what opening ``/`` would show this browser now:
+
+* ``default`` is the device setting, or ``classic`` if unset. ``override``
+  is the browser's valid theme cookie, or ``null``. ``selected`` is the
+  override if present, otherwise the default.
+* ``served`` is the theme the device would use. ``reason`` is ``ok`` for
+  the selected theme, ``missing`` for a missing, incomplete or damaged installation,
+  ``no_sd`` while the card is absent or mounting, or ``boot_tier`` when
+  recovery rules take priority. A read-only card can still serve themes.
+
+Recovery and theme files
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+These come from firmware flash. No setting, file on the SD card or boot tier
+replaces or redirects the first two.
+
+* ``/recovery`` is one self-contained page for repairs: health, themes, the
+  configuration file, SD card files, restart and firmware. It needs the same
+  read permission as ``/status``. Each repair needs the admin login. Without
+  a card it shows health only. ``/recovery/`` is the same page.
+* ``/recovery``, ``/login`` and ``/steadfast-api.v1.js`` are reserved. Files on
+  the card with these names, with ``.gz`` or ``.src`` added, or in folders with
+  these names are never served. A name such as ``/recovery-notes.txt`` is yours.
+* ``/steadfast-api.v1.js`` is the optional client module for themes. See
+  :doc:`themes`.
+* ``/recovery/login?to=/themes/board/`` asks for the admin login and returns
+  to a page of this device. It passes through ``/login`` so the browser uses
+  the login on every route. ``to`` is a path of at most 128 printable ASCII
+  characters without ``?``. Anything else leads to ``/recovery``.
+* ``/tables.txt`` lists the CT and VT models. The copy on the card is used if
+  there is one, because the firmware reads its phase corrections from that
+  copy. The embedded list answers only when the card or the file is missing.
+* ``/?ui=classic`` opens the built-in UI. ``/?ui=embedded`` now goes to
+  ``/recovery``. Before Recovery existed it opened the built-in UI.
+* ``/`` checks the entry page of the theme before it redirects there. A
+  compressed page needs a gzip signature and a plausible length at its end.
+  This finds a cut or overwritten file, not every changed byte. **Verify** in
+  Recovery reads and compares all files. If no chosen theme passes, ``/`` leads
+  to ``/?ui=classic&fallback=missing:<id>``, where the built-in UI says so.
+* ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
+  theme is missing or its entry page is damaged. Other missing files keep the
+  plain 404.
+
+Deleting files
+^^^^^^^^^^^^^^
+
+``POST /api/v1/remove?path=/user/old.txt`` deletes a file, or a folder with
+everything in it. It needs the admin login and ``X-IotaWatt-Request: 1``, and
+takes no body::
+
+    curl --digest --user admin -X POST -H 'X-IotaWatt-Request: 1' \
+      'http://iotawatt.local/api/v1/remove?path=/user/old.txt'
+
+``DELETE /edit?path=...`` does the same with the same rules. Prefer POST if
+``caps`` has ``remove``: some network intrusion protection takes any HTTP
+DELETE for an attack and then blocks the computer that sent it for minutes.
+Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.
+
+* ``400``: no such file, no ``path``, a path the meter doesn't accept, or a body.
+  This is also the usual answer for ``config.txt``. The meter keeps its
+  settings elsewhere, so there is normally no such file on the card.
+* ``423``: a protected file, such as the logs.
+* ``428``: the header is missing.
+* ``409``: the card's file table looks damaged there, so nothing more was deleted.
+  Or the folder holds more than 100 files and folders, subfolders included, has more
+  than six levels, or can't be read to its end. Then nothing was deleted, as that could
+  stop logging for minutes. The text says which of the two.
+
 ``/metrics``
 ^^^^^^^^^^^^
 
-Disabled by default. Add ``"metrics": true`` at the top level of ``config.txt``
-to stream Prometheus text format 0.0.4. Use HTTP GET, for example:
+Disabled by default. Turn it on in the Board theme under **Setup -> Uploads ->
+Prometheus**, or add ``"metrics": true`` at the top level of ``config.txt``, to
+stream Prometheus text format 0.0.4. Use HTTP GET, for example:
 
 .. code-block:: yaml
 
@@ -150,8 +240,10 @@ named ``/iotawatt/IWPROBE.TMP`` at most once every 30 seconds, subject to
 the remount limit and retry delay. On later visits it reads the entry
 from disk, removes it and checks that it is gone before starting a normal
 remount at the same rate. A healthy mount also removes leftover probes
-one at a time. Reserve this name and the old ``IWxxxxxx.TMP`` names
-(six uppercase hexadecimal digits) in that directory for the meter.
+one at a time, with a 16 ms wait budget each. If one check cannot get past a
+single entry, harmless empty files can stay until a later mount. Reserve this
+name and the old ``IWxxxxxx.TMP`` names (six uppercase hexadecimal digits) in
+that directory for the meter.
 
 After recovery on the same card and log pair, Current retries the pending
 record and carries measured energy forward once. It fills up to 70 minutes
@@ -164,9 +256,13 @@ total is correct, but the graph cannot show when you used it during the outage.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
-remembers the reduced rate. Mount failures and sustained CID timeouts can
-lower the rate; ordinary log errors cannot. Only a cold boot starts over at
-25 MHz. ``sd_cid_failures_total`` counts unanswered CID
+remembers the reduced rate. A failed mount at the data clock can lower
+that rate. An initialization timeout (including ACMD41) cannot. The meter
+also steps down once after three consecutive CID timeout recoveries in
+15 minutes if each succeeds on the first attempt with the same card and
+log selection. A failed attempt, a replacement or a different recovery
+cause breaks the streak. Ordinary log errors alone do not lower the rate.
+Only a cold boot starts over at 25 MHz. ``sd_cid_failures_total`` counts unanswered CID
 checks since boot, including mount failures. ``sd_recovery`` is 0 ready,
 1 resetting, 2 checking the transfer selector, 3 inspecting the card,
 4 refreshing credentials, 5 loading configuration, 6 publishing, 7 waiting
@@ -231,6 +327,7 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
+  ``history_damaged`` (only when a damaged History was set aside),
   ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
   ``uptime_ms``, ``min_heap``,
   ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and
@@ -251,14 +348,22 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   Current, History, integration logs and the Current format receipt, not
   every file on the card. Counters start at zero on boot and stop at
   4,294,967,295. Each failed attempt counts, including retries, short reads
-  and short writes. A missing optional receipt, a rejected key or an invalid
-  record alone does not count. ``log_write_errors`` still counts failed
+  and short writes. A file shorter than its published extent counts as a
+  read failure. A stale cursor after a write during preformat counts as a
+  write failure, not a seek. A missing optional receipt, a rejected key or
+  an invalid record alone does not count. ``log_write_errors`` still counts failed
   Current write requests, which can fail during a seek, read or sync too.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
   ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
-  healthy channels.
+  healthy channels. For power inputs, ``sample_gap_seconds`` sums the
+  excess over one second between power updates, including the wait from
+  activation to the first update. Slow sweeps, ADC faults, interrupted
+  cycles and no-voltage probing all count if they delay updates. In transfer
+  builds six or more 200 ms probes can add time even at zero load. This
+  measures timing, not lost energy. It resets on input reset or reboot.
+  Zero is omitted, so absence can also mean older firmware.
 * ``outputs``. Array of ``name``, ``units``, and ``value``. Restricted mode
   suppresses evaluation (``null``) only after a script fault.
 * ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
@@ -271,14 +376,20 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   integrator. The age is in seconds, or ``null`` before the first failure
   since startup. See :doc:`integrators` for recovery instructions.
 * ``uploaders``. Array of ``id``, ``status`` (``running`` or ``stopped``),
-  ``lastpost``, and optional ``message``.
+  ``lastpost``, and optional ``message``. ``running`` includes an uploader that
+  retries, fails or waits for safe mode to end. One with settings the meter
+  refused is missing. ``lastpost`` is the time of the newest value sent, in UTC
+  seconds. Before the first answer of PVOutput it can be in 1970 or 2106.
 * ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
   (always ``NONE``).
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
   (true for ``lan``), plus ``readMode`` (``login``, ``lan`` or ``open``)
   and ``authSource`` (``sd``, ``flash`` or ``none`` for no saved settings).
-  Without an admin password, this section contains only ``admin: false``.
-  With one set, only an authenticated **admin** sees the section.
+  On an unlocked meter with no admin password, the section contains only
+  ``admin: false``. A locked meter cannot grant admin access. It omits
+  ``passwords`` from any status reply it serves and can return HTTP 401
+  for the request itself. An absent section does not mean setup is open.
+  With an admin password set, only an authenticated **admin** sees the section.
   ``/status?passwords`` alone challenges for that login. Bare and
   mixed status requests omit the section for other callers. The source says
   where the active settings came from, not whether the card is still present.
@@ -324,7 +435,9 @@ Errors and admission limits
 Send the request line and headers within 2 seconds of the first byte. The
 meter keeps sampling while it waits and closes incomplete requests on timeout.
 The limit is 16 KiB on the wire, with 9,216 bytes for the request line and
-headers other than ``Cookie``. A body gets 10 seconds plus the time it needs
+headers. Of a ``Cookie`` header only the theme choice counts toward the 9,216
+bytes. The request line may have 4,608 bytes, counted as sent, with percent
+encoding. A body gets 10 seconds plus the time it needs
 at about 1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds.
 Multipart bodies require one positive decimal ``Content-Length``. Query
 arguments and form fields together may total 32.

@@ -628,13 +628,17 @@
           httpDelete(p);
         }
 
-        function httpDelete(filename){
-          var x = new XMLHttpRequest();
-          x.onreadystatechange = delCb(x, filename);
-          var formData = new FormData();
-          formData.append("path", filename);
-          x.open("DELETE", "/edit");
-          x.send(formData);
+        // Some intrusion protection cuts a computer off after an HTTP DELETE. Only a copy of
+        // this page on the SD card can meet firmware without the POST route: it answers 404.
+        function httpDelete(filename, old){
+          var x = new XMLHttpRequest(), done = delCb(x, filename);
+          x.onreadystatechange = function(){
+            if(x.readyState == 4 && x.status == 404 && !old) httpDelete(filename, true);
+            else done();
+          };
+          x.open(old ? "DELETE" : "POST", (old ? "/edit" : "/api/v1/remove") + "?path=" + encodeURIComponent(filename));
+          x.setRequestHeader("X-IotaWatt-Request", "1");  // required there, also without iotanav.js
+          x.send();
         }
   
         function getCb(x, parent, path){

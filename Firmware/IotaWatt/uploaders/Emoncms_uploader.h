@@ -51,6 +51,9 @@ class Emoncms_uploader : public Uploader
         bool _encrypt;
         uint32_t _lastSaved = 0;                // last position saved to the SD card (encrypted mode)
         bool _encrypted;
+        uint8_t _cursorFailures = 0;
+        bool resumeAt(uint32_t cursor);
+        uint32_t invalidCursor();
         EmoncmsResumeScan _resumeScan;          // the query reply, read as it arrives (P0-6)
 
         void     checkpoint() override;

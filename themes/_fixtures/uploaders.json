@@ -1,0 +1,258 @@
+{
+ "uploaders": {
+  "config": {
+   "influxdb": {
+    "type": "influxdb",
+    "revision": 7,
+    "postInterval": 10,
+    "bulksend": 6,
+    "url": "http://192.0.2.20:8086",
+    "database": "energy",
+    "tagset": [
+     [
+      "device",
+      "$device"
+     ]
+    ],
+    "outputs": [
+     {
+      "name": "Mains",
+      "units": "Watts",
+      "script": "@1+@2"
+     },
+     {
+      "name": "Mains",
+      "units": "Volts",
+      "script": "@0"
+     },
+     {
+      "name": "Oven",
+      "units": "kWh",
+      "script": "@3"
+     }
+    ],
+    "user": "<redacted>",
+    "pwd": "<redacted>",
+    "measurement": "$name",
+    "heap": true,
+    "more": [
+     [
+      "fieldkey",
+      "$units"
+     ]
+    ]
+   },
+   "influxdb2": {
+    "type": "influxdb2",
+    "revision": 3,
+    "postInterval": 30,
+    "bulksend": 2,
+    "url": "http://influx.lan:8086",
+    "bucket": "home",
+    "token": "",
+    "orgid": "<redacted>",
+    "tagset": [],
+    "outputs": [
+     {
+      "name": "House",
+      "units": "Watts",
+      "script": "@1+@2"
+     }
+    ],
+    "authtoken": "<redacted>",
+    "stop": true
+   },
+   "emoncms": {
+    "type": "emoncms",
+    "revision": 12,
+    "node": "meter",
+    "postInterval": 10,
+    "bulksend": 3,
+    "url": "http://192.0.2.30/emoncms",
+    "apikey": "<redacted>",
+    "userid": "",
+    "outputs": [
+     {
+      "name": 9,
+      "script": "@8"
+     },
+     {
+      "name": 10,
+      "script": "@9",
+      "units": ""
+     }
+    ]
+   },
+   "pvoutput": {
+    "type": "pvoutput",
+    "revision": 2,
+    "interval": 300,
+    "apikey": "<redacted>",
+    "systemid": "00000",
+    "outputs": [
+     {
+      "name": "consumption",
+      "units": "Watts",
+      "script": "@1+@2"
+     },
+     {
+      "name": "voltage",
+      "units": "Watts",
+      "script": "@0"
+     }
+    ],
+    "reload": true
+   },
+   "metrics": true
+  },
+  "status": [
+   {
+    "id": "Emoncms",
+    "status": "running",
+    "age": 9000,
+    "gain": 30
+   },
+   {
+    "id": "influxDB",
+    "status": "running",
+    "age": 14
+   },
+   {
+    "id": "influxDB2",
+    "status": "stopped",
+    "age": 172800
+   },
+   {
+    "id": "PVoutput",
+    "status": "running",
+    "lastpost": 18000
+   }
+  ]
+ },
+ "uploaders-bad": {
+  "config": {
+   "influxdb": {
+    "type": "influxdb",
+    "revision": 7,
+    "postInterval": 10,
+    "bulksend": 6,
+    "url": "http://192.0.2.20:8086",
+    "database": "energy",
+    "tagset": [
+     [
+      "device",
+      "$device"
+     ]
+    ],
+    "outputs": [
+     {
+      "name": "Mains",
+      "units": "Watts",
+      "script": "@1+@2"
+     },
+     {
+      "name": "Mains",
+      "units": "Volts",
+      "script": "@0"
+     },
+     {
+      "name": "Oven",
+      "units": "kWh",
+      "script": "@3"
+     }
+    ],
+    "user": "<redacted>",
+    "pwd": "<redacted>",
+    "measurement": "$name",
+    "heap": true,
+    "more": [
+     [
+      "fieldkey",
+      "$units"
+     ]
+    ]
+   },
+   "influxdb2": {
+    "type": "influxdb2",
+    "revision": 3,
+    "postInterval": 30,
+    "bulksend": 2,
+    "url": "http://influx.lan:8086",
+    "bucket": "home",
+    "token": "",
+    "orgid": "<redacted>",
+    "tagset": [],
+    "outputs": [
+     {
+      "name": "House",
+      "units": "Watts",
+      "script": "@1+@2"
+     }
+    ],
+    "authtoken": "<redacted>"
+   },
+   "emoncms": {
+    "type": "emoncms",
+    "revision": 12,
+    "node": "meter",
+    "postInterval": 10,
+    "bulksend": 3,
+    "url": "http://192.0.2.30/emoncms",
+    "apikey": "<redacted>",
+    "userid": "",
+    "outputs": [
+     {
+      "name": 9,
+      "script": "@8"
+     },
+     {
+      "name": 10,
+      "script": "@9",
+      "units": ""
+     }
+    ]
+   },
+   "pvoutput": {
+    "type": "pvoutput",
+    "revision": 2,
+    "interval": 300,
+    "apikey": "<redacted>",
+    "systemid": "00000",
+    "outputs": [
+     {
+      "name": "consumption",
+      "units": "Watts",
+      "script": "@1+@2"
+     },
+     {
+      "name": "voltage",
+      "units": "Watts",
+      "script": "@0"
+     }
+    ]
+   },
+   "syslog": {
+    "host": "192.0.2.40"
+   }
+  },
+  "status": [
+   {
+    "id": "Emoncms",
+    "status": "running",
+    "age": 5000,
+    "message": "Invalid response: <b>Invalid API key</b>"
+   },
+   {
+    "id": "influxDB",
+    "status": "stopped",
+    "age": 90000
+   },
+   {
+    "id": "PVoutput",
+    "status": "running",
+    "age": 1500,
+    "message": "HTTP completion, upload 503"
+   }
+  ]
+ }
+}

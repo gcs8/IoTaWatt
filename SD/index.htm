@@ -112,6 +112,7 @@
                 <p>Burden resistors are internal components that allow IoTaWatt to convert the input current to a voltage that can be measured. The factory supplied burden values were selected to work best with the range of CTs that can be connected and
                     most users will never have a need to modify them or the corresponding values in this menu.</p>
                 <p>If you replace a factory resistor, enter its new value here so Steadfast can calculate the current.</p>
+                <p id="burdenNote"><strong>The device has no value for some inputs, so 24 ohms is assumed. Check the resistors on the board, then save.</strong></p>
                 <table id="burdenTable"></table>
                 <p>
                     <button class="btn btn-outline-secondary actionCancel" id="burdenCancel" onclick="burdenCancel()">cancel</button>
@@ -563,6 +564,7 @@
         var emoncmsAlias = "emoncms"; // Json object where Emoncms config is found (will be deprecated in future release)
 
         var config; // configuration as Js Object
+        var keptConfig; // config (JSON) as last loaded or saved: forms edit config itself, so discarding needs it
         var serverConfig;
         var tables; // tables as Js Object
         var editing = false;
@@ -828,7 +830,7 @@
          * ************************************************************************************************/
         var authReq = {};
 
-        var deviceLocalAccess = false;             // the device's "unrestricted LAN access", from /status
+        var pwdSettings = {};                      // the device's password settings, from /status
 
         function setPasswords() {
             editing = true;
@@ -848,12 +850,13 @@
                     // The dedicated request challenges if an admin password exists.
                     // First-time setup gets no private status section.
                     var settings = response.passwords || {};
-                    deviceLocalAccess = settings.localAccess === true;
+                    pwdSettings = settings;
                     if (settings.admin) {
                         EbyId("pwdTable").innerHTML = "";
                         var oldAdmin = addTableRow(pwdTable, "Current Admin password", "oldAdminPwd", "input", 16);
                         oldAdmin.setAttribute("onblur", "pwdValidate();");
                         oldAdmin.title = "Required to proceed";
+                        oldAdmin.autocomplete = "current-password";
                         show("pwdCheck");
                         //EbyId("pwdCheck").style.display = "inline";
                     } else {
@@ -891,16 +894,23 @@
             EbyId("pwdCheck").style.display = "none";
             var newPwd = addTableRow(pwdTable, "new Admin password", "newAdminPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
-            newPwd.title = "1-16 characters, blank to reset";
+            newPwd.title = "1-16 characters, blank for no change";
+            newPwd.autocomplete = "new-password";
             newPwd.setAttribute("oninput", "pwdCheck();");
             newPwd = addTableRow(pwdTable, "new User password", "newUserPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
-            newPwd.title = "1-16 characters, blank to reset";
+            newPwd.title = "1-16 characters, blank for no change";
+            newPwd.autocomplete = "new-password";
             newPwd.setAttribute("oninput", "pwdCheck();");
             localAccess = addTableRow(pwdTable, "Unrestricted LAN access", "localAccess", "input");
             localAccess.setAttribute("type", "checkbox");
             localAccess.title = "Devices on this subnet can read without a password; changes still need the admin password.";
-            localAccess.checked = deviceLocalAccess;
+            localAccess.checked = pwdSettings.localAccess === true;
+            if (pwdSettings.admin) {
+                var remove = addTableRow(pwdTable, "Remove both passwords", "pwdRemove", "input");
+                remove.setAttribute("type", "checkbox");
+                remove.setAttribute("onchange", "EbyId('newAdminPwd').disabled = EbyId('newUserPwd').disabled = this.checked;");
+            }
             pwdCheck();
         }
 
@@ -909,6 +919,7 @@
             if (!validateInput("newAdminPwd", false, "not a valid password")) complete = false;
             if (!validateInput("newUserPwd", false, "not a valid password")) complete = false;
             EbyId("pwdSave").style.display = complete ? "inline" : "none";    // B122: hidden again when not valid
+            return complete;
         }
 
         function pwdCancel() {
@@ -916,7 +927,36 @@
             currentBodyPop();
         }
 
+        // The device takes an empty newadmin as "remove both passwords" and drops the user password
+        // when newadmin comes without newuser. So send only what changed.
+        function pwdRequest() {
+            var admin = EbyId("newAdminPwd").value, user = EbyId("newUserPwd").value;
+            var lan = EbyId("localAccess").checked, set = pwdSettings.admin === true;
+            var request = set ? { oldadmin: authReq.oldadmin } : {};
+            if (set && EbyId("pwdRemove").checked) {
+                if (!confirm("Remove both passwords? Anyone on your network can then change this IoTaWatt.")) return null;
+                request.newuser = request.newadmin = "";
+            } else if (admin || user) {
+                if (!pwdCheck()) return null;               // a value filled in by the browser may not have been checked
+                if (!admin && !set) {
+                    alert("Set an admin password too. A user password alone protects nothing.");
+                    return null;
+                }
+                // The browser or a password manager can fill these in while only LAN access was changed.
+                if (!confirm("Set a new " + (admin && user ? "admin and user password" : admin ? "admin password" : "user password") + "?" +
+                    (!user && pwdSettings.user ? " The user password will be removed. To keep a user login, cancel and enter a user password too." : "") +
+                    " If you didn't type one, your browser filled it in: cancel and clear the field.")) return null;
+                request.newadmin = admin || authReq.oldadmin;
+                request.newuser = user;
+            }
+            // Without passwords the device doesn't say which mode it still has from before: send the choice.
+            if (lan !== (pwdSettings.localAccess === true) || (!set && admin)) request.readMode = lan ? "lan" : "login";
+            return request;
+        }
+
         function pwdSave() {
+            var request = pwdRequest();
+            if (!request) return;
             var xmlHttp = new XMLHttpRequest();
             xmlHttp.onreadystatechange = function() {
                 if (this.readyState == 4) {
@@ -930,10 +970,7 @@
                 }
             }
             xmlHttp.open("POST", "/auth");
-            authReq.newadmin = EbyId("newAdminPwd").value;
-            authReq.newuser = EbyId("newUserPwd").value;
-            authReq.localAccess = EbyId("localAccess").checked;
-            xmlHttp.send(btoa(JSON.stringify(authReq)));
+            xmlHttp.send(btoa(JSON.stringify(request)));
         }
 
         /***************************************************************************************************
@@ -1429,7 +1466,7 @@
                     if (config.inputs[i].reverse) {
                         newColumn.innerHTML += "&#8634";
                     }
-                    if (config.inputs[i].turns != undefined) {
+                    if (config.inputs[i].turns != undefined && config.device.burden[i] > 0) {
                         config.inputs[i].cal = config.inputs[i].turns / config.device.burden[i];
                     }
                     if (config.inputs[i].vchan !== undefined) {
@@ -1493,6 +1530,7 @@
             if (config.device.burden[inputEditChannel] == 0) inputBurden.innerHTML = "none configured.";
             else if (Number.isInteger(config.device.burden[inputEditChannel])) inputBurden.innerHTML = config.device.burden[inputEditChannel].toFixed(0) + " ohms";
             else inputBurden.innerHTML = config.device.burden[inputEditChannel].toFixed(1) + " ohms";
+            if (inputEditChannel && burdenAssumed(inputEditChannel)) inputBurden.innerHTML += " (assumed)";
 
             var inputName = addTableRow(table, "Name: ", "inputName", "input", 12);
             inputName.setAttribute("onblur", "inputEditObject.name=this.value.trim(); refreshInputEdit();");
@@ -1766,9 +1804,10 @@
         }
 
         function inputEditCancel() {
+            discardEdits();
             currentBodyPop();
-            getConfig(configInputs);
             editing = false;
+            configInputs();
         }
 
         function inputEditSave() {
@@ -2145,12 +2184,15 @@
               var calcTable = EbyId("calcTable");
               var calcUnits = addTableRow(calcTable, "Units:", "calcUnits", "select", 1);
               calcUnits.style = "width: 80px;";
-              for (i in scriptEdit.units) {
+              var same = function(u) { return u.toLowerCase() == String(units || "").toLowerCase(); };
+              // Keep a stored unit that isn't offered here, such as Wh: without it the first one was saved.
+              var list = !units || scriptEdit.units.some(same) ? scriptEdit.units : scriptEdit.units.concat(units);
+              for (i in list) {
                   var option = document.createElement("option");
-                  option.value = scriptEdit.units[i];
-                  option.textContent = scriptEdit.units[i];
+                  option.value = list[i];
+                  option.textContent = list[i];
                   calcUnits.add(option);
-                  if (option.value == units) {
+                  if (same(option.value)) {
                       option.selected = true;
                   }
               }
@@ -2162,7 +2204,7 @@
               EbyId("calcTable").innerHTML = "";
               EbyId("calcTitle").innerHTML = "Configure " + (scriptEdit.title === undefined ? "Output" : scriptEdit.title);
               buildNames("");
-              buildUnitsList("watts");
+              buildUnitsList("");                   // the first one: Watts, or Wh for an integrator
               tokens = ["#0"];
               EbyId("calcDelete").style.display = "none";
               scriptEdit.index = scriptEdit.set.length;
@@ -2432,7 +2474,7 @@
             sdWebui.checked = config.device.sdwebui === true;
             sdWebui.title = "Advanced. Normally the web UI built into the firmware is used, so it always matches it.\n" +
                 "Check to serve web UI files from the SD card instead (custom or test versions).\n" +
-                "If a page from the SD card doesn't work, open http://" + location.host + "/?ui=embedded to get back here.";
+                "If a page from the SD card doesn't work, open http://" + location.host + "/recovery to turn this off.";
             sdWebui.setAttribute("onchange", "config.device.sdwebui = this.checked || undefined; checkDevice();");
 
             // Steadfast never installs official IoTaWatt releases by itself ("update" is ignored).
@@ -2505,6 +2547,7 @@
             currentBodyPush("configBurden");
             var burdenTable = EbyId("burdenTable");
             burdenTable.innerHTML = "";
+            EbyId("burdenNote").style.display = burdenAssumed(config.device.channels - 1) ? "block" : "none";
             for (var i = 0; i < config.device.channels; i++) {
                 var newRow = burdenTable.insertRow(-1);
                 var newCol = newRow.insertCell(-1);
@@ -2547,18 +2590,24 @@
         }
 
         function burdenCancel() {
-            getConfig();
+            discardEdits();
+            editing = false;
             currentBodyPop();
         }
 
         function burdenSave() {
             currentBodyPop();
+            editing = false;
             for (i in config.inputs) {
-                if (config.inputs[i] != null && config.inputs[i].turns != undefined) {
+                if (config.inputs[i] != null && config.inputs[i].turns != undefined && config.device.burden[i] > 0) {
                     config.inputs[i].cal = config.inputs[i].turns / config.device.burden[i];
                 }
             }
-            writeFile(JSON.stringify(config.device.burden), burdenFileURL, uploadConfig);     // B118: after the table, not at the same time
+            var values = config.device.burden.slice();                       // later edits are not stored yet
+            writeFile(JSON.stringify(values), burdenFileURL, function() {     // B118: after the table, not at the same time
+                burdenStored = values;
+                uploadConfig();
+            }, saveFailed);
         }
 
         /********************************************************************************************
@@ -2647,9 +2696,9 @@
         }
 
         function serverCancel() {
+            discardEdits();
             editing = false;
-            currentBodyPop();
-            getConfig(resetDisplay);
+            resetDisplay();
         }
 
         function serverToggle(button) {
@@ -3551,11 +3600,14 @@
             return ((i < 10) ? "0" : "") + i.toFixed(0);
         }
 
+        // What the device has. Only this is saved with the configuration, never an assumed value.
+        var burdenStored;
+        function burdenAssumed(i) {
+            return !Array.isArray(burdenStored) || i >= burdenStored.length;
+        }
+
         function checkConfig() {
             var rewrite = false;
-            readFile(burdenFileURL, function(response) {
-                config.device.burden = JSON.parse(response);
-            });
             if (config.device.channels === undefined) {
                 config.device.channels = 15;
                 rewrite = true;
@@ -3583,12 +3635,11 @@
             }
             config.inputs.splice(config.device.channels, config.inputs.length - config.device.channels);
 
-            if (config.device.burden === undefined) {
-                config.device.burden = [0];
-                rewrite = true;
-            }
-            for (var i = config.device.burden.length; i < config.device.channels; i++) {
-                config.device.burden.push(24);
+            // Read as the device does: text counts, null is 0, and 24 ohms where nothing is stored.
+            burdenStored = config.device.burden;
+            config.device.burden = [];
+            for (var i = 0; i < config.device.channels; i++) {
+                config.device.burden.push(burdenAssumed(i) ? (i ? 24 : 0) : parseFloat(burdenStored[i]) || 0);
             }
             for (i in config.inputs) {
                 if (config.inputs[i] != null && config.inputs[i].model != "generic") {
@@ -3652,6 +3703,11 @@
             return newScript;
         }
 
+        // Forms edit config itself. Undo that at once: a save must not find them while the config is read again.
+        function discardEdits() {
+            if (keptConfig) config = JSON.parse(keptConfig);
+        }
+
         /********************************************************************************************
          *                       Main menu navigation.
          * *****************************************************************************************/
@@ -3662,6 +3718,7 @@
                 if (!confirm("The form that is open hasn't been saved. Leave it, and discard any changes?")) return false;
                 editing = false;
                 editingScript = false;
+                discardEdits();
             }
             currentBodyPop();
             resetDisplay();
@@ -3714,25 +3771,53 @@
          *              File I/O and management
          * *******************************************************************************************/
 
-        function getConfig(callback) {
+        // Only from setup(), with all forms closed. The menu stays off until the answer is here, so
+        // nothing can be saved that a late answer would then undo.
+        function getConfig() {
             EbyId("panicMessageDiv").style.display = "none";
             readFile(configFileURL, function(response) {
                 if (response == undefined) {
                     panic("configuration not found.");
                 } else {
+                    var stored;
                     try {
-                        config = JSON.parse(response);
+                        stored = JSON.parse(response);
+                        if (!stored.device) stored.device = {};
                     } catch (e) {
                         panic("configuration parse failed: " + e.message);
                         return;
                     }
-                    noConfig = false;
-                    checkConfig();
-                    iotanav.setName(config.device.name);
-                    if (callback !== undefined) callback();
-                    iotanav.configLoaded();
+                    getBurden(stored, 0, function() {
+                        config = stored;
+                        noConfig = false;
+                        checkConfig();
+                        keptConfig = JSON.stringify(config);
+                        iotanav.setName(config.device.name);
+                        iotanav.configLoaded();
+                    });
                 }
             })
+        }
+
+        // The device's own burden values are in flash. Not there (404) or damaged: it uses those in the
+        // configuration.
+        function getBurden(stored, tries, callback) {
+            readFile(burdenFileURL, function(response, status) {
+                var burden;
+                try { burden = JSON.parse(response); } catch (e) {}
+                if (Array.isArray(burden)) stored.device.burden = burden;
+                else if (status != 404) {               // refused, cut off or damaged
+                    if (tries < 2 && status != 401) {
+                        setTimeout(function() { getBurden(stored, tries + 1, callback); }, 1500);
+                        return;
+                    }
+                    if (response === undefined) {
+                        panic("The burden resistor values could not be read.");
+                        return;
+                    }
+                }
+                callback();
+            });
         }
 
         // S36: names and values from the config, the status and the Wi-Fi network went into innerHTML as
@@ -3744,7 +3829,7 @@
         }
 
         function panic(message) {
-            EbyId("panicList").innerHTML = "<p>" + escapeHTML(message) + "</p>";
+            EbyId("panicList").innerHTML = "<p>" + escapeHTML(message) + "</p><button class=\"btn btn-primary\" onclick=\"setup()\">Try again</button>";
             EbyId("panicMessageDiv").style.display = "block";
             noConfig = true;
             if (window.iotanav) iotanav.configFailed();     // Status and Setup need the configuration
@@ -3774,11 +3859,12 @@
                         }
                         responseHandler(this.responseText);
                     } else {
-                        responseHandler(undefined);
+                        responseHandler(undefined, this.status);
                     }
                 }
             };
             xmlHttp.open("GET", path, true);
+            xmlHttp.timeout = 30000;
             xmlHttp.send();
         }
 
@@ -3787,11 +3873,16 @@
         // reloads the device's configuration.
         function uploadConfig(done, quiet) {
             if (noConfig) return;
-            writeFile(JSON.stringify(config, null, "\t"), configNewURL, done, quiet ? undefined : function(status) {
-                alert("The configuration was not saved" + (status ? " (the IoTaWatt answered " + status + ")" :
-                      " (no answer from the IoTaWatt)") + ".\nReloading the configuration as it is on the device.");
-                setup();
-            });
+            keptConfig = JSON.stringify(config);
+            var stored = JSON.parse(keptConfig);
+            stored.device.burden = burdenStored;
+            writeFile(JSON.stringify(stored, null, "\t"), configNewURL, done, quiet ? undefined : saveFailed);
+        }
+
+        function saveFailed(status) {
+            alert("The configuration was not saved" + (status ? " (the IoTaWatt answered " + status + ")" :
+                  " (no answer from the IoTaWatt)") + ".\nReloading the configuration as it is on the device.");
+            setup();
         }
 
         function writeFile(fileString, url, responseHandler, failHandler) {
@@ -3830,6 +3921,7 @@
 
         function setup() {
             resetDisplay();
+            iotanav.configFailed();
             getTables(function() {
                 getConfig();
             });

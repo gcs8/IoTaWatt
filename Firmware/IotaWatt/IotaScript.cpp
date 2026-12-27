@@ -399,6 +399,11 @@ double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
   return result;
 }
 
+double Script::totalWh(IotaLogRecord* record){
+  uint8_t* tokens = _tokens;
+  return runRecursive(&tokens, nullptr, record, WhTotal);
+}
+
 double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
   if(oldRec){
     double hours = newRec->logHours - oldRec->logHours;
@@ -556,6 +561,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
             operand = (newRec->accum2[vchannel] - (oldRec ? oldRec->accum2[vchannel] : 0)) / elapsedHours;
             break;
 
+          case WhTotal:
           case Wh:
             operand = newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0);
             break;

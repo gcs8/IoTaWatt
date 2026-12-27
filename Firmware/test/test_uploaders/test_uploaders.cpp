@@ -428,30 +428,6 @@ static void test_influx2_scan_restarts_clean(){
   }
 }
 
-static void test_influx2_cursor_retries(){
-  T0 = 2208988800u; buildLog(2); // exercise a real post beyond 2038
-  std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
-      std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
-  std::string csv = ",result,table,_time\r\n,_result,0,";
-  for(const char* bad : {" 2208992400", "-1", "6503959696", "2208992400x", "4294967295", "", "2208992400.5", "2208992400,1"}){
-    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 7200;
-    influxDB2_uploader u;
-    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
-    auto sb = hostServices.back();
-    hostHttpReplies.push_back({200, csv + bad + "\r\n"});
-    runUntil(sb, 2, 20);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(Uploader::delay_s, u._state, bad);
-    TEST_ASSERT_EQUAL(1, hostHttpLog.size());
-    hostUTC += 60;
-    hostHttpReplies.push_back({200, "\r\n"}); // no sample in the most recent hour
-    hostHttpReplies.push_back({200, csv + std::to_string(T0 + 3600) + "\r\n"});
-    hostHttpReplies.push_back({204, ""});
-    runUntil(sb, 4, 20);
-    TEST_ASSERT_EQUAL(4, hostHttpLog.size());
-    TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
-  }
-}
-
 static void test_influxdb_v2_query_and_write(void){
   std::string token(88, 'A');
   std::string cfg = std::string("{\"type\":\"influxdb2\",\"revision\":1,\"url\":\"http://influx2.lan:8086\",\"bucket\":\"energy\","
@@ -624,6 +600,46 @@ static void test_emoncms_input_number_bounded(void){
   }
 }
 
+static void test_emoncms_replacement_log(){
+  buildLog(1);
+  for(uint32_t begin : {0u, T0 + 1800}){
+    Current_log.detachMedia(true);
+    Emoncms_uploader u;
+    auto cfg = emoncmsConfig("42");
+    cfg.insert(1, "\"begdate\":" + std::to_string(begin) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    auto sb = hostServices.back();
+    runUntil(sb, 1, 5); // time is valid before the replacement log opens
+    TEST_ASSERT_EQUAL(0, Current_log.begin("/iotawatt/iotalog.log"));
+    runUntil(sb, 1, 10);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(begin ? begin : Current_log.lastKey(), o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_EQUAL(begin ? 1 : 0, hostHttpLog.size());
+  }
+}
+
+static void test_influx_first_record(){
+  Current_log.detachMedia(true);
+  SD.reset();
+  TEST_ASSERT_EQUAL(0, Current_log.begin("/iotawatt/iotalog.log"));
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1000, sb->service(sb));
+  TEST_ASSERT_TRUE(u.config(influxV1Config(2, ",\"stop\":true").c_str()));
+  sb->service(sb);
+  TEST_ASSERT_EQUAL(Uploader::stopped_s, u._state);
+  TEST_ASSERT_TRUE(u.config(influxV1Config(3).c_str()));
+  runUntil(sb, 1, 5); // restarting goes straight to query_s
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  IotaLogRecord first; first.UNIXtime = T0;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&first));
+  runUntil(sb, 1, 5);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  sb->service(sb); // release the HTTP token
+}
+
 static void test_emoncms_unsigned_resume(void){
   for(uint32_t remote : {2147483647u, 2147483648u, 2208988817u}){
     uint32_t cursor = remote - remote % 10;
@@ -641,7 +657,90 @@ static void test_emoncms_unsigned_resume(void){
   }
 }
 
+static void test_emoncms_cursor_recovers(){
+  Emoncms_uploader u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+  auto sb = hostServices.back();
+  for(int i = 0; i < 2; ++i){
+    hostHttpReplies.push_back({200, R"({"time":-1})"});
+    runUntil(sb, i+2, 20);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_TRUE(o["message"].is<const char*>());
+    TEST_ASSERT_EQUAL_UINT32(0, o["lastpost"].as<uint32_t>());
+    hostUTC += (60u << i) - 1;
+    runUntil(sb, i+2, 10);
+    TEST_ASSERT_EQUAL(i+1, hostHttpLog.size());
+    ++hostUTC;
+  }
+  TEST_ASSERT_EQUAL(1, std::count_if(hostLog.begin(), hostLog.end(), [](const std::string& line){
+    return line.find("Invalid resume") != std::string::npos;
+  }));
+  hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(T0) + "}"});
+  hostHttpReplies.push_back({200, "ok"});
+  runUntil(sb, 4, 20);
+  TEST_ASSERT_EQUAL(4, hostHttpLog.size());
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0) + "&", 0) == 0);
+}
+
+static void test_influx2_cursor_retries(){
+  T0 = 2208988800u; buildLog(2); // exercise a real post beyond 2038
+  std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
+      std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
+  std::string csv = ",result,table,_time\r\n,_result,0,";
+  for(const char* bad : {" 2208992400", "-1", "6503959696", "2208992400x", "4294967295", "", "2208992400.5", "2208992400,1"}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 7200;
+    influxDB2_uploader u;
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    auto sb = hostServices.back();
+    hostHttpReplies.push_back({200, csv + bad + "\r\n"});
+    runUntil(sb, 2, 20);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(Uploader::delay_s, u._state, bad);
+    TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+    hostUTC += 60;
+    hostHttpReplies.push_back({200, "\r\n"}); // no sample in the most recent hour
+    hostHttpReplies.push_back({200, csv + std::to_string(T0 + 3600) + "\r\n"});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, 4, 20);
+    TEST_ASSERT_EQUAL(4, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
+  }
+}
+
+// Enough for one final frame; after its ACK there is no representable next batch.
+static void test_emoncms_final_batch(){
+  SD.reset();
+  Current_log.~IotaLog(); new (&Current_log) IotaLog(256,5,365,24);
+  Current_log.begin("/iotawatt/iotalog.log");
+  constexpr uint32_t cursor = 4294967270u;
+  for(unsigned i = 0; i <= 4; ++i){
+    IotaLogRecord r{}; r.UNIXtime = cursor + 5*i; r.logHours = i / 720.;
+    TEST_ASSERT_EQUAL(IotaLog::OK, Current_log.write(&r));
+  }
+  hostUTC = Current_log.lastKey();
+  for(bool encrypted : {false,true}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    struct Probe : Emoncms_uploader { using Uploader::dataForPost; } u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig(encrypted ? "42" : "").c_str()));
+    if(encrypted) emoncmsSavePosition(cursor, u.positionTarget());
+    else hostHttpReplies.push_back({200, R"({"time":4294967270})"});
+    hostHttpReplies.push_back({200, "ok"});
+    auto sb = hostServices.back();
+    runUntil(sb, encrypted ? 1 : 2, 20);
+    TEST_ASSERT_EQUAL(encrypted ? 1 : 2, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_STRING("http://emoncms.lan/input/bulk", hostHttpLog.back().url.c_str());
+    if(!encrypted){
+      TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=4294967270&data=[[10,",0) == 0);
+      runUntil(sb,3,10);
+      TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+      TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+      TEST_ASSERT_FALSE(u.dataForPost());
+    }
+  }
+}
+
 static void test_emoncms_bad_resume_retries(void){
+  hostUTC = UINT32_MAX - 5; // delay must not expire immediately near the last key
   for(const char* bad : {"-1", "4294967296", "2147483648x", "4294967295"}){
     hostHttpLog.clear(); hostHttpReplies.clear();
     Emoncms_uploader u;
@@ -760,6 +859,9 @@ static void test_emoncms_position_per_target(void){
   std::string t = std::to_string(T0 + 3600);
   TEST_ASSERT_TRUE(run(t.c_str()));                                         // written before: accepted
   TEST_ASSERT_FALSE(run((t + " deadbeef").c_str()));                        // another target's
+  TEST_ASSERT_FALSE(run("4294967295"));   // no room for the first frame
+  TEST_ASSERT_FALSE(run("4294967296"));   // overflow is not a saved cursor
+  TEST_ASSERT_FALSE(run((t + "x").c_str()));
   TEST_ASSERT_FALSE(run(nullptr));
 }
 
@@ -1576,6 +1678,7 @@ int main(int, char**){
   RUN_TEST(test_influxdb_v2_config_validation);
   RUN_TEST(test_emoncms_apikey_length);
   RUN_TEST(test_emoncms_input_number_bounded);
+  RUN_TEST(test_emoncms_cursor_recovers);
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_emoncms_encrypted);
@@ -1599,8 +1702,11 @@ int main(int, char**){
   RUN_TEST(test_one_service_per_uploader);
   RUN_TEST(test_bingo_wrap_influx_and_emoncms);
   RUN_TEST(test_fuzz_server_replies);
+  RUN_TEST(test_emoncms_replacement_log);
+  RUN_TEST(test_influx_first_record);
   RUN_TEST(test_emoncms_unsigned_resume);
   RUN_TEST(test_influx2_cursor_retries);
   RUN_TEST(test_influx2_scan_restarts_clean);
+  RUN_TEST(test_emoncms_final_batch);
   return UNITY_END();
 }

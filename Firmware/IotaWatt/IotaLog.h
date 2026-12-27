@@ -112,10 +112,10 @@ class IotaLog
     delete[] _cacheSerial;
   }
 	      
-    // keep: nothing else has this log's totals. Never set it aside because of
-    // sectors that can't be read.
-    int begin(const char* path, bool* quarantined = nullptr, bool keep = false);
-    int begin (const __FlashStringHelper* /* filepath */, bool* quarantined = nullptr, bool keep = false);
+    // Not Repair: nothing else has this log's totals. Set it aside only if it's damaged for an hour.
+    enum OpenPolicy { Repair, PreserveBaseline, RequireTail };
+    int begin(const char* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
+    int begin(const __FlashStringHelper* path, bool* quarantined = nullptr, OpenPolicy policy = Repair);
     // prior: the record written before, to repair a sector they share. CLOSED:
     // the sector can't be read or repaired. begin() decides what to do.
     int write (IotaLogRecord* /* pointer to record to be written*/, const IotaLogRecord* prior = nullptr);
@@ -152,7 +152,7 @@ class IotaLog
       _lastSerial = _retryFirst = -1;
       if(replacement){
         _upstream = _ring = _waiting = false;
-        _openFailures = 0;
+        _openFailures = _damaged = damagedHistory = 0;
         setDays(_interval == 5 ? 365 : 3652);
       }
     }
@@ -162,6 +162,7 @@ class IotaLog
     void upstreamUpgrade(){ _upstream = true; }
     static bool quarantine(const char* path, const char* backup);
     static bool saveDamaged(const char* path, bool operatorReset = false);
+    static inline uint32_t damagedHistory;  // When the newest one on the card was set aside, or 0
     // Also cover integrations and readers in degraded/recovery states.
     static bool ownsSector(uint32_t sector, const IotaLog* except){
       for(auto p = _logs; p; p = p->_next){
@@ -187,6 +188,8 @@ class IotaLog
     uint32_t durableKey() const { return IotaFile ? _syncedKey : 0; }
     int32_t  lastSerial();
     uint32_t fileSize();
+    // A failed scan clears logical bounds, not evidence of stored bytes.
+    bool hasStoredBytes() const { return _physicalSize != 0; }
     uint32_t interval();
     uint32_t setDays(uint32_t); 
 	 	      
@@ -224,6 +227,7 @@ class IotaLog
     uint8_t  _openFailures = 0;             // Failed scans of a file on a working card
     uint16_t _tailAt = 0;                   // Where the last thorough one ended: serial, low half
     uint8_t  _lost = 0;                     // Given up, not cleared: slots after the newest record
+    uint8_t  _damaged = 0;                  // Scans that found damage while nothing else had the totals
     char*    _path;                         // file pathname
     uint16_t _interval;	                    // Posting interval to log. Currently tested only using 5.
     uint16_t _recordSize;      	  		      // Size of a log record

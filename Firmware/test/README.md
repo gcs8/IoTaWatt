@@ -26,6 +26,7 @@ cd Firmware
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+- `test_http_input.py` verifies that `http_input.py` stops the build on any change to the four core files it patches or relies on (needs the ESP8266 SDK).
 - `test_lock_check.py` verifies `lock_check.py` on a temporary project (matching locks, moved symlinked package directories, missing vendored files, cross-environment update refusal).
 - `test_release_key.py` verifies default embedded release key selection (`Firmware/keys/release-public.pem`, SHA-256 DER `a17e1ea34e1bb203986a69989d5e65e17b4de65ea18c2cdd54aac49b90cfff1e`), `IOTA_RELEASE_KEY_FILE` overrides, and invalid RSA key rejection.
 
@@ -50,6 +51,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_jsonutil` | `jsonUtil.h`: ArduinoJson 5 compatible conversions checked against ArduinoJson 5.13.4 reference outputs. |
 | `test_ntp` | NTP packets, PCF8523 holdover and restart across the 2036 NTP wrap, signed Unix boundary and RTC century rollover. |
 | `test_otaweb` | `/update/upload`, `/update/sd`, and `/update/mode`: signature checks, `dio` flash mode preflight, downgrade protection, A/B pinned keys, unsigned window and persistence, admission, restart receipts, and (under `IOTA_CORE_TEST=1`) real core 3.1.2 `UpdaterClass::end()`. Requires OpenSSL CLI for disposable keys. |
+| `test_peer_closed` | The core's `send()` and `sendContent()`, as shipped and as patched by `scripts/http_input.py`, over the core's real `ClientContext.h` and send loop on a small fake lwIP: a peer that leaves at any point gets the same bytes, and the main loop waits for at most the piece it left in. Needs `IOTA_CORE_TEST=1`. |
 | `test_pvoutput` | PVOutput uploader state machine: shutdown during outages, valid-time gate, missing midnight boundary handling, lifecycle cleanup, and bad configs. |
 | `test_query` | `/query` on a real `IotaLog`: hourly/daily/raw/auto groups, units/decimals, JSON/CSV, ISO/relative/Unix times, 503 endpoint gating, mid-stream unreadable boundaries, limit and 60-second budget, `missing=null/zero/skip`, `show=series`, validation errors, and argument fuzz. |
 | `test_recovery` | Scheduler dispatch with zero inputs, RTC boot ledger slots, crash streak and safe-mode tier transitions/backoff, LED blink termination, and supervisor deadlines. |
@@ -60,7 +62,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 | `test_timerules` | `UTC2Local`, `local2UTC`, and `testRule` with web UI DST presets vs IANA tzdata (13 zones, 21,736 samples, 2024 to 2045), leap-year February, and bad-rule fuzz. |
 | `test_uploaders` | InfluxDB v1/v2 and Emoncms state machines with a recording fake HTTP client: 768 B streaming POSTs, 400/422 point-error isolation and 24-hour re-probes, multi-output restart replay, Emoncms AES-128-CBC/HMAC vs Python, retries/backoff, lifecycle leak checks, and fuzzed replies. |
 | `test_websec` | Web security checks: path traversal and SdFat normalization refusal, `/iotawatt` delete protection, `/esp_spiffs/` auth, cross-site write refusal (`Origin`, `Referer`, `Sec-Fetch-Site`), retired `/graph*` 404s even with stale SD files, and first-sector delete guard. |
-| `test_webserver` | Web handlers against a fake server: streamed `/status` sections, `/vcal`, `/command` (`rotatelogs`, `safemode`, `deletelog`), passwords, directory listing, streamed `/query` and stall timeouts, Home Assistant + InfluxDB heap replay (`test_ha_with_influx`), message log rotation and `.alt` fallback, and embedded web UI decompression and `?ui=embedded` rescue. |
+| `test_webserver` | Web handlers against a fake server: streamed `/status` sections, `/vcal`, `/command` (`rotatelogs`, `safemode`, `deletelog`), passwords, directory listing, streamed `/query` and stall timeouts, Home Assistant + InfluxDB heap replay (`test_ha_with_influx`), message log rotation and `.alt` fallback, embedded web UI decompression, `/recovery` and its client from flash over a hostile card in every boot tier, no card file under any form of the reserved names, the login return path, and links for missing themes. |
 | `test_wifigateway` | Gateway ARP probe (`wifiGateway.h`) against a model of the lwIP 2 glue: lwIP 2's own station netif, never the SDK's lwIP 1.4 `eagle_lwip_getif()`; cached gateway without a request; two quiet hours without leaked requests or false renewals. |
 | `test_wifiroam` | Multi-AP roaming (off by default), hour-long outage without device resets, AP+STA setup hotspot windows and subnet isolation, credential rollback, two-phase ARP watchdog, stuck-radio backoff, and mDNS/LLMNR refresh after IP or SD recovery. |
 | `test_xurl` | Uploader URL splitting, rejects, round trips, and 20,000 fuzzed URLs. |
@@ -71,6 +73,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
 Check `lab_scratch=true`, `lab_uploaders_suppressed=true`, `lab_dns_override=false` and `lab_sdro=false` in `/status?stats` before starting. These GET commands require a configured admin Digest login and `X-IotaWatt-Request: 1`. Run one fault at a time.
 
+* `/command?lab=stall` pauses the main loop once for 2 seconds, yielding to the SDK. It takes no other arguments. DNS override, read-only storage, SD recovery and an uncleared RTC latch block the command. Starts must be at least 15 seconds apart (429 during cooldown). Allow at least 5 seconds for the response. Never retry an ambiguous timeout. Verify an increase in `sample_gap_seconds` on the power input before counting the stall. This is time **beyond** the normal one-second interval. Compare `/query` Wh for equal, calibrated steady-load windows with and without stalls, in the same boot.
 * `/command?lab=sdro&on=1` rejects single and multi-sector writes, including syncs. Cached writes may still appear to succeed. Reads are not intercepted, though a dirty cache can block further filesystem operations. **All** message appends to SD are dropped while armed. Serial and configured syslog still receive messages. Check `storage_state`, `log_stalled` and `last_durable_key`. Clear with `/command?lab=sdro&on=0` without rebooting and wait for durable progress.
 * `/command?lab=rtcset&utc=2087942400` writes UTC Unix seconds (March 1, 2036), verifies the PCF8523 and restarts. Check `rtc_ok`, `time_source` and advancing scratch keys. `/command?lab=rtcrestore` writes the current estimate from two agreeing NTP addresses, verifies and restarts. A 409 means no recent pair. Retry after the next pair. A 503 can mean a partial clock write. Neither a successful restore nor a failed write clears `lab_rtc_injected`.
 

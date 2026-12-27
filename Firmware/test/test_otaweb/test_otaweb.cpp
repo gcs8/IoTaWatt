@@ -62,6 +62,7 @@ static void upload(const std::string* file, bool header = true, const char* olde
       u.currentSize = std::min(sizeof u.buf, file->size() - at);
       memcpy(u.buf, file->data() + at, u.currentSize);
       u.status = UPLOAD_FILE_WRITE; handleUpdateUpload();
+      if(server.client().stopped){ u.status = UPLOAD_FILE_ABORTED; handleUpdateUpload(); return; }
     }
     u.status = abort ? UPLOAD_FILE_ABORTED : UPLOAD_FILE_END; handleUpdateUpload();
   }
@@ -185,9 +186,7 @@ static void test_stale_authorisation_not_reused(void){
 
 static void test_aborted_upload_not_installed(void){
   std::string r = release("02_09_d9");
-  hostSDSpace = 100; // fail early, then abort instead of completing the request
   upload(&r, true, nullptr, true);
-  hostSDSpace = -1;
   TEST_ASSERT_EQUAL_INT(400, lastCode());
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
@@ -201,10 +200,15 @@ static void test_upload_limits(void){
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
   TEST_ASSERT_FALSE(SD.exists("/download/upload.tmp"));
   std::string r = release("02_09_d9");
+        // No room: it was received to the end all the same, with logging paused and the watchdog held off.
   hostSDSpace = 100;
+  hostWDTFeeds.clear();
   upload(&r);
   hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_INT(1, (int)server.responses.size());
   TEST_ASSERT_EQUAL_INT(413, lastCode());
+  TEST_ASSERT_TRUE_MESSAGE(server.client().stopped, "the rest of the image would still be received");
+  TEST_ASSERT_EQUAL_INT(0, (int)hostWDTFeeds.size());
   TEST_ASSERT_EQUAL_INT(0, hostBegins);
   upload(&r);                                                    // and the next upload is fine
   TEST_ASSERT_EQUAL_INT(400, lastCode());

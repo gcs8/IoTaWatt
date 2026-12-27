@@ -29,6 +29,7 @@ struct LogHeader {
 // It sets History aside after 31 minutes, and Current after 35. A failed repair
 // leaves Current only four more scans, and History alone.
 static constexpr uint8_t tailScan = 12, deadScan = 36, lastScan = 40;
+static constexpr uint8_t heldScans = 60; // of damaged totals, one a minute
 
 // The two datalogs own their tables only while open. No implicit sharing
 // between handles, even when two paths, sizes and cluster numbers match.
@@ -159,11 +160,11 @@ bool IotaLog::quarantine(const char* path, const char* backup){
     return backup && *backup && !SdMedia::exists(backup) && LogIO::check(LogIO::Rename, SdMedia::rename(path, backup));
 }
 
-int IotaLog::begin(const __FlashStringHelper* path, bool* quarantined, bool keep){
+int IotaLog::begin(const __FlashStringHelper* path, bool* quarantined, OpenPolicy policy){
 	char buf[32];
 	strncpy_P(buf, reinterpret_cast<PGM_P>(path), sizeof(buf) - 1);
 	buf[sizeof(buf) - 1] = 0;
-	return begin(buf, quarantined, keep);
+	return begin(buf, quarantined, policy);
 }
 
 bool IotaLog::saveDamaged(const char* path, bool operatorReset){
@@ -388,7 +389,7 @@ int IotaLog::importCurrent(int ordinary){
 	return recover();
 }
 
-int IotaLog::begin(const char* path, bool* quarantined, bool keep){
+int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
@@ -397,6 +398,7 @@ int IotaLog::begin(const char* path, bool* quarantined, bool keep){
 	// A scan of a bad file blocks for seconds. Integrations and upstream
 	// handoffs have their own pace. A dead History only waits for a new card.
 	const bool paced = _recordSize != 32 && !_upstream;
+	const bool keep = policy != Repair;
 	if(paced && _openFailures > 1 && millis() - _lastRetryMs < (_openFailures > deadScan && _interval == 60 ? 600000 : 55000)){
 		if(_physicalSize && _openFailures < lastScan) _waiting = true; // also after a failed repair, before its first scan
 		return IO_ERROR;
@@ -409,7 +411,7 @@ int IotaLog::begin(const char* path, bool* quarantined, bool keep){
 
 	// SDFS.begin() selects SdFat's current volume. Use one handle, never O_TRUNC.
 	const bool readOnly = SdMedia::blocked;
-	bool create = !readOnly && !SdMedia::exists(_path);
+	bool create = !readOnly && policy != RequireTail && !SdMedia::exists(_path);
 	if(create){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
@@ -459,10 +461,18 @@ int IotaLog::begin(const char* path, bool* quarantined, bool keep){
 			_waiting = keep || _openFailures < (_physicalSize ? lastScan : tailScan);
 			if(keep || !_physicalSize || (history ? _openFailures != deadScan : _waiting)) return rc;
 		}
+		// A replacement History cannot tell an empty Current where to start. Wait an
+		// hour for a repair or another card. Only scans of a working card count.
+		if(keep && _damaged < heldScans){
+			_openFailures = 0; // every sector could be read
+			if((!_damaged || millis() - _lastRetryMs >= 55000) && SdMedia::healthy()){ ++_damaged; _lastRetryMs = millis(); }
+			_waiting = true;
+			return rc;
+		}
 		_upstream = false;
 		if(!saveDamaged(_path)){
 			// Try again at the next scan. Nothing holds off the watchdog now.
-			if(rc == IO_ERROR) return rc;
+			if(rc == IO_ERROR || keep) return rc;
 			_degraded = true;
 			bool opened = LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDONLY));
 			if(opened) log("IotaLog: damaged %s, quarantine failed (read only)", _path);
@@ -472,13 +482,12 @@ int IotaLog::begin(const char* path, bool* quarantined, bool keep){
 		// Latch the move even if creating the replacement needs another tick.
 		if(quarantined) *quarantined = true;
 		_ring = false;
+		_physicalSize = 0;
 		if(current && !retireCurrent()) return IO_ERROR;
 		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
-		_physicalSize = 0;
 	}
-	if(!SdMedia::blocked) _openFailures = 0; // serving a read-only card proves nothing
-	_lastRetryMs = millis();
+	if(!SdMedia::blocked) _openFailures = _damaged = 0, _lastRetryMs = millis(); // serving a read-only card proves nothing
 	_syncedKey = _lastKey;
 	for(uint32_t i=0; i<_cacheSize; i++){
 		_cacheKey[i] = _firstKey;
@@ -554,7 +563,7 @@ int IotaLog::firstValid(uint32_t first, uint32_t last, uint32_t capacity, LogHea
 // hundreds of milliseconds; never multiply that cost by query rows.
 void IotaLog::maintenance(){
 	for(auto p = _logs; p; p = p->_next){
-		if(p->_retryFirst < 0 || p->_firstPending || !p->isOpen()) continue;
+		if(p->_retryFirst < 0 || p->_firstPending || !p->isOpen() || p->_openFailures > 1) continue; // begin() counts its scans
 		if(uint32_t(millis() - p->_lastRetryMs) < 60000) continue;
 		p->retryFirst();
 		p->_lastRetryMs = millis();
@@ -699,6 +708,12 @@ int IotaLog::scan(){
 						drop = lap - beyond;
 					}
 					if(drop && (drop < minimum || drop > slots || lap % drop)) continue;
+					// One missing EOF record cannot prove the whole suffix is
+					// padding. Check the proposed first unused slot as well.
+					if(drop && drop < slots - 1){
+						uint32_t boundary = lapAt(drop);
+						if(boundary != UINT32_MAX && boundary % slots == 0) continue;
+					}
 					uint32_t eof = lapAt(slots - 1);
 					if(eof != UINT32_MAX && eof % slots == 0) continue;
 				}
@@ -852,7 +867,9 @@ int IotaLog::scan(){
 			// At the left edge, verify the missing neighbour only on demand.
 			if(current && capacity && valid && last - s == 63 && s > uint32_t(first.serial)){
 				uint32_t slot = (s - 1) % capacity;
-				previousGood = lapAt(slot) == s - 1 - slot;
+				LogHeader prior;
+				previousGood = readAt(slot * _recordSize, &prior, sizeof prior) && prior.valid(_interval) &&
+				               uint32_t(prior.serial) == s - 1 && prior.key >= first.key && prior.key <= newest.key;
 			}
 			isolated = current && capacity && previousGood && valid;
 			previousGood = false;
@@ -1069,7 +1086,7 @@ int IotaLog::readSerial(IotaLogRecord* callerRecord, int32_t serial){
 int IotaLog::reconcile(){
 	if(_degraded) return CORRUPT;
 	if(!IotaFile) return CLOSED;
-	if(IotaFile.fileSize() < _physicalSize) return ioError();
+	if(!LogIO::check(LogIO::Read, IotaFile.fileSize() >= _physicalSize)) return ioError();
 	if(!_resync) return OK;
 	invalidate();
 	const uint32_t previous = _lastKey;
@@ -1215,7 +1232,8 @@ int IotaLog::write(IotaLogRecord* callerRecord, const IotaLogRecord* prior){
 			for(uint32_t i=0; i<_preformat && IotaFile.fileSize() < _maxFileSize; i++){
 				if(IotaFile.curPosition() % 512 == 0 && uint32_t(millis()-start) >= 64) break;
 				pos += _recordSize;
-				if(!LogIO::check(LogIO::Seek, IotaFile.curPosition() == pos)) return ioError();
+				// The preceding write acknowledged all bytes but left a stale cursor.
+				if(!LogIO::check(LogIO::Write, IotaFile.curPosition() == pos)) return ioError();
 				if(!LogIO::check(LogIO::Write, IotaFile.write((uint8_t*)&rec, _recordSize) == _recordSize)) return ioError();
 				remember();
 			}

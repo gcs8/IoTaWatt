@@ -9,6 +9,7 @@
 #include "IotaWatt.h"
 #endif
 #include "unixSeconds.h"
+#include "civilTime.h"
 
 CSVquery::CSVquery()
     :_oldRec(nullptr)
@@ -184,6 +185,7 @@ bool    CSVquery::parseRange(){
     _begin = parseTimeArg(server.arg(F("begin")));
     if(_begin % Current_log.interval()){
         uint32_t advance = Current_log.interval() - (_begin % Current_log.interval());
+        // Five divides UINT32_MAX. Other log intervals need this guard.
         if(advance > UINT32_MAX - _begin) return false;
         _begin += advance;
     }
@@ -440,17 +442,8 @@ void CSVquery::formatISO8601(uint32_t epoch, char out[20]){
     uint32_t mm = rem / 60u;
     uint32_t ss = rem - mm * 60u;
 
-    // Howard Hinnant's civil_from_days: exact for all uint32_t epochs (1970-01-01..2106-02-07).
-    uint32_t z = days + 719468u;
-    uint32_t era = z / 146097u;
-    uint32_t doe = z - era * 146097u;
-    uint32_t yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
-    uint32_t y = yoe + era * 400u;
-    uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
-    uint32_t mp = (5u * doy + 2u) / 153u;
-    uint32_t d = doy - (153u * mp + 2u) / 5u + 1u;
-    uint32_t m = mp < 10u ? mp + 3u : mp - 9u;
-    y += (m <= 2u);
+    Civil::Date date = Civil::fromDays(days);
+    uint32_t y = date.year, m = date.month, d = date.day;
 
     auto put2 = [](char* p, uint32_t v){
         uint32_t q = v / 10u;
@@ -742,15 +735,17 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
 // Zero is already the invalid-range sentinel in parseRange. Check before
 // narrowing, including for Z dates, and reject wrap in the local offset.
-static uint32_t calendarSeconds(struct tm* calendar, bool local){
-    // newlib normalizes tm_mday a month at a time. Don't let a huge week
-    // modifier or group make it walk millions of months before failing.
+static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = false){
+    // Limit the incoming day/week count: newlib walks months to normalize
+    // tm_mday. Other fields (e.g. hours) can still carry days into it.
     if(calendar->tm_mday < -50000 || calendar->tm_mday > 50000) return 0;
     time_t seconds = mktime(calendar);
     if(seconds < 0 || seconds > UINT32_MAX) return 0;
     uint32_t epoch = uint32_t(seconds);
     if(!local) return epoch;
     uint32_t utc = UTCtime(epoch);
+    // A skipped local ISO time must not silently select an earlier hour.
+    if(exact && timezoneRule && UTC2Local(utc) != epoch) return 0;
     uint32_t delta = utc > epoch ? utc - epoch : epoch - utc;
     return delta > 86400 ? 0 : utc;
 }
@@ -768,7 +763,7 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
         result = time_t(time) + (3600 * inc) - (time % 3600);
     }
     else {
-        time_t local = localTime(time);
+        time_t local = UTC2Local(time);
         _tm = gmtime(&local);
         _tm->tm_hour = _tm->tm_min = _tm->tm_sec = 0;
         if(units == tUnitsDays){
@@ -842,7 +837,6 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
 //*****************************************************************************************
 uint32_t CSVquery::parseTimeArg(const String& timeArg){
     if(timeArg.length() > 31 || timeArg.length() != strlen(timeArg.c_str())) return 0;
-    time_t local = localTime();
     char arg[32];
     strncpy(arg, timeArg.c_str(), 31);
     arg[31] = 0;
@@ -862,42 +856,43 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
 
     ptr = arg;
      
-    int year = digits == 4 ? parseInt(&ptr) : 0;
-    if(year >= 2000 && year <= 2099){
-        time_t JAN_1_2000 = 946684800UL; 
-        _tm = gmtime(&JAN_1_2000);
-        _tm->tm_year = year - 1900;
-        if(*(ptr++) == '-'){
-            _tm->tm_mon = parseInt(&ptr);
-            bool month = _tm->tm_mon >= 1 && _tm->tm_mon <= 12;
-            if(month) _tm->tm_mon--;                         // B120: also for YYYY-MM (it was a month late)
-            if(month && *(ptr++) == '-'){
-                _tm->tm_mday = parseInt(&ptr);
-                if(_tm->tm_mday >= 1 && _tm->tm_mday <=31 && *(ptr++) == 'T'){
-                    _tm->tm_hour = parseInt(&ptr);
-                    if(_tm->tm_hour >= 0 && _tm->tm_hour <=24 && *(ptr++) == ':'){
-                        _tm->tm_min = parseInt(&ptr);
-                        if(_tm->tm_min >= 0 && _tm->tm_min <= 59 && *(ptr++) == ':'){
-                            _tm->tm_sec = parseInt(&ptr);
-                            ptr++;
-                        }
-                    }
+    if(digits == 4){
+        int year = parseInt(&ptr);
+        if(year < 2000 || year > 2106) return 0;
+        // Explicit dates must exist. Only relative modifiers and group
+        // boundaries should roll an out-of-month day into the next month.
+        struct tm date{};
+        date.tm_year = year - 1900;
+        date.tm_mday = 1;
+        auto field = [&](char separator, int& value){
+            if(*ptr != separator) return false;
+            ++ptr;
+            value = parseInt(&ptr);
+            return true;
+        };
+        if(field('-', date.tm_mon)){
+            if(date.tm_mon < 1 || date.tm_mon > 12) return 0;
+            --date.tm_mon;
+            if(field('-', date.tm_mday)){
+                if(date.tm_mday < 1 || date.tm_mday > Civil::monthLength(year, date.tm_mon + 1)) return 0;
+                if(field('T', date.tm_hour)){
+                    if(field(':', date.tm_min)) field(':', date.tm_sec);
+                    if(date.tm_hour < 0 || date.tm_hour > 24 || date.tm_min < 0 || date.tm_min > 59 ||
+                       date.tm_sec < 0 || date.tm_sec > 59 || (date.tm_hour == 24 && (date.tm_min || date.tm_sec))) return 0;
                 }
             }
         }
-        ptr--;
-        if(*ptr == 0){
-            return calendarSeconds(_tm, true);
-        }
-        else if(*ptr == 'Z' && *(ptr+1) == 0){
-            return calendarSeconds(_tm, false);
-        }
-        else return 0;
+        if(!*ptr) return calendarSeconds(&date, true, true);
+        if(*ptr == 'Z' && !ptr[1]) return calendarSeconds(&date, false);
+        return 0;
     }
 
         // Check for starting identifier
 
     ptr = arg;
+    bool elapsed = timezoneRule && (*ptr == 's' || *ptr == 'm' || *ptr == 'h');
+    const time_t now = UTCtime();
+    time_t local = UTC2Local(now);
     _tm = gmtime(&local);
     _tm->tm_sec -= _tm->tm_sec % 5;
     switch (*ptr){
@@ -928,19 +923,30 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
         if(mult == 0 || mult > INT32_MAX/16 || mult < INT32_MIN/16) return 0;
         switch (*ptr){
             default: return 0;
-            case 'y': _tm->tm_year += mult; break;
-            case 'M': _tm->tm_mon += mult; break;
-            case 'w': _tm->tm_mday += 7 * mult; break;
-            case 'd': _tm->tm_mday += mult; break;
+            case 'y': elapsed = false; _tm->tm_year += mult; break;
+            case 'M': elapsed = false; _tm->tm_mon += mult; break;
+            case 'w': elapsed = false; _tm->tm_mday += 7 * mult; break;
+            case 'd': elapsed = false; _tm->tm_mday += mult; break;
             case 'h': _tm->tm_hour += mult; break;
             case 'm': _tm->tm_min += mult; break;
             case 's': _tm->tm_sec += mult - (mult % 5); break;
         }
         ptr++;
     }
-    return calendarSeconds(_tm, true);
+    // Round locally (including half-hour zones), but apply elapsed offsets
+    // in UTC. Keep the offset at now, not the one at the target wall time:
+    // a local round trip would lose the first pass through a repeated hour.
+    if(elapsed) _tm->tm_min += (now - local) / 60;
+    return calendarSeconds(_tm, !elapsed);
 }
 
 int    CSVquery::parseInt(char** ptr){
-    return strtoul(*ptr, ptr, 10);
+    // No signs, empty fields or narrowing of an overflowing strtoul result.
+    int n = 0;
+    if(**ptr < '0' || **ptr > '9') return -1;
+    while(**ptr >= '0' && **ptr <= '9'){
+        if(n > 999) return -1;
+        n = 10 * n + *(*ptr)++ - '0';
+    }
+    return n;
 }

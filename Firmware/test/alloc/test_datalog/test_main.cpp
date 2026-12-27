@@ -97,7 +97,7 @@ static void test_window_lifetime(){
     SdMedia::rejected();
     SdMedia::readOnly = true;
     hostUTC = 1800000000;
-    const auto start = millis();
+    const auto start = monotonicMillis();
     for(int i=0;i<12;++i){
       hostUTC += 5;
       hostMillis += 5000;
@@ -106,12 +106,29 @@ static void test_window_lifetime(){
         RecentLog::observe(seed,start);
       }
       TEST_ASSERT_EQUAL(i ? 0 : 1,count.last);
-      if(!i) TEST_ASSERT_LESS_THAN(1100,count.lastBytes);
+      if(!i) TEST_ASSERT_LESS_THAN(1360,count.lastBytes); // double origins + 64-bit times
     }
     IotaLogRecord row;
     row.UNIXtime = hostUTC;
     TEST_ASSERT_EQUAL(0,logReadKey(&row));
     TEST_ASSERT_DOUBLE_WITHIN(0.001,1000000001.25,row.accum1[0]);
+    // A long refusal, then a small load change across millis() wrap.
+    hostMillis = start + UINT32_MAX - 2000;
+    hostUTC += 4294900;
+    for(int j=0; j<8; ++j){
+      power.dataBucket.accum1 = 12000000.0 + j * 0.125;
+      power.dataBucket.accum2 = 24000000.0 + j * 0.25;
+      RecentLog::observe(seed,start);
+      hostUTC += 5; hostMillis += 5000;
+    }
+    for(int j=0; j<8; ++j){
+      row.UNIXtime = hostUTC - 40 + j * 5;
+      TEST_ASSERT_EQUAL(0,logReadKey(&row));
+      TEST_ASSERT_DOUBLE_WITHIN(0.001,j * 0.125,row.accum1[0] - 1012000001.0);
+      TEST_ASSERT_DOUBLE_WITHIN(0.001,24000000.0 + j * 0.25,row.accum2[0]);
+      TEST_ASSERT_DOUBLE_WITHIN(0.001,UINT32_MAX - 2000.0 + j * 5000,row.logHours * MS_PER_HOUR);
+    }
+    power.dataBucket.accum1 = 0.25;
 #ifdef IOTA_TEST_UMM
     TEST_ASSERT_TRUE(heap.freeBytes() < free);
 #endif

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Recovery</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="recovery.css">
+</head>
+<body>
+  <header>
+    <h1>Recovery</h1>
+    <p id="who">Connecting…</p>
+    <nav aria-label="Leave recovery"><a href="/">Open the current theme</a> <a href="/?ui=classic">Built-in UI</a></nav>
+  </header>
+  <main>
+    <noscript><p class="warn">Recovery needs JavaScript. Try the <a href="/?ui=classic">built-in UI</a>.</p></noscript>
+    <p id="why" class="warn" hidden></p>
+    <p id="viewer" hidden>Repairs need an admin login. The browser asks for it. This page never sees it.
+      <a class="button" href="/recovery/login">Log in as admin</a></p>
+    <section aria-labelledby="h-health">
+      <h2 id="h-health">Health</h2>
+      <dl id="health"></dl>
+      <details id="messages" hidden><summary>Latest messages</summary>
+        <pre id="log" tabindex="0" role="region" aria-label="Latest messages"></pre></details>
+    </section>
+    <div id="repairs" hidden>
+      <section aria-labelledby="themes">
+        <h2 id="themes" tabindex="-1">Themes</h2>
+        <p id="picked"></p>
+        <ul id="installed"></ul>
+        <h3>Install a theme</h3>
+        <p>A theme runs with your admin login. Install one only if you trust its author. Themes are not signed yet.</p>
+        <p><label>Theme package (.zip) <input type="file" id="zip" accept=".zip"></label>
+          <button type="button" id="install">Install</button></p>
+      </section>
+      <section aria-labelledby="h-config">
+        <h2 id="h-config">Configuration</h2>
+        <p>The file can hold passwords for upload services. Keep copies private.</p>
+        <p><button type="button" id="open">Open config.txt</button>
+          <button type="button" id="builtin">Stop using web pages from the SD card</button></p>
+        <div id="editor" hidden>
+          <label for="text">config.txt</label>
+          <textarea id="text" rows="14" spellcheck="false" autocapitalize="none" autocomplete="off"></textarea>
+          <p><button type="button" id="save">Save</button> <button type="button" id="copy">Download</button></p>
+          <p><label>Load a copy from this computer <input type="file" id="restore"></label></p>
+          <p><label>Load a copy from the SD card <select id="copies"></select></label>
+            <button type="button" id="reload">Load</button></p>
+        </div>
+      </section>
+      <section aria-labelledby="h-files">
+        <h2 id="h-files">Files</h2>
+        <p><button type="button" id="browse">Show SD card files</button></p>
+        <div id="files" hidden>
+          <h3 id="dir" tabindex="-1"></h3>
+          <ul id="entries"></ul>
+          <p><label>Upload to this folder <input type="file" id="file"></label>
+            <button type="button" id="put">Upload</button></p>
+        </div>
+      </section>
+      <section aria-labelledby="h-device">
+        <h2 id="h-device">Device</h2>
+        <p><button type="button" id="restart">Restart</button>
+          <button type="button" id="normal" hidden>Leave safe mode</button>
+          <button type="button" id="hotspot">Forget Wi-Fi</button></p>
+        <p>Set passwords in the <a href="/?ui=classic">built-in UI</a>, not here.</p>
+        <h3>Firmware</h3>
+        <p id="policy"></p>
+        <div id="firmware">
+          <p><label>Signature check <select id="mode"><option value="signed">Release key only</option>
+              <option value="unsigned">Off for 15 minutes</option></select></label>
+            <button type="button" id="apply">Apply</button></p>
+          <p><label>Firmware image (.bin) <input type="file" id="image" accept=".bin"></label></p>
+          <p><label><input type="checkbox" id="older"> Allow an older build</label></p>
+          <p><button type="button" id="flash">Upload and install</button></p>
+        </div>
+      </section>
+    </div>
+  </main>
+  <p id="note" role="status"></p>
+  <script type="module" src="recovery.js"></script>
+</body>
+</html>

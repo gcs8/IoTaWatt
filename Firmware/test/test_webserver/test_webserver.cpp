@@ -76,6 +76,9 @@ static std::string b64(const std::string& s){            // standard base64 (as 
 }
 
 void setUp(void){
+  for(auto& count : LogIO::errors) count = 0;
+  LogIO::last = LogIO::None;
+  LogIO::reset();
   RemoteLog::sender = {}; hostUDP = {};
   server.reset(); hostLog.clear(); ESP.restarts = 0; WiFi.disconnects = 0; hostSavedPwds = 0;
   webSender = 0; // webRequestHook() clears it for every request, but most tests start at the router
@@ -154,6 +157,11 @@ static void test_log_operation_failures(){
   TEST_ASSERT_EQUAL(IotaLog::OK, probe.write(&rec));
   TEST_ASSERT_EQUAL(IotaLog::OUT_OF_RANGE, probe.write(&rec));
   TEST_ASSERT_TRUE(stats()["stats"]["sd_last_failed_op"] == "write");
+  auto size = disk->size;
+  disk->size = 0;
+  TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,probe.readSerial(&rec,0));
+  disk->size = size;
+  TEST_ASSERT_TRUE(stats()["stats"]["sd_io_errors"]["read"] == 1);
   disk->failSeek = true;
   TEST_ASSERT_EQUAL(IotaLog::IO_ERROR, probe.readSerial(&rec, 0));
   disk->failSeek = false;
@@ -185,7 +193,8 @@ static void test_log_operation_failures(){
   TEST_ASSERT_TRUE(status["stats"]["sd_last_failed_op"] == "sync");
   TEST_ASSERT_TRUE(status["stats"]["log_write_errors"].is<uint32_t>());
   TEST_ASSERT_TRUE(status["stats"]["sd_ok"].is<bool>() && status["stats"]["log_failed"].is<bool>());
-  for(auto op : {"open", "seek", "read", "write"}) TEST_ASSERT_TRUE_MESSAGE(counts[op] == 1, op);
+  TEST_ASSERT_TRUE(counts["read"] == 2);
+  for(auto op : {"open", "seek", "write"}) TEST_ASSERT_TRUE_MESSAGE(counts[op] == 1, op);
   TEST_ASSERT_TRUE(counts["sync"] == 2 && counts["rename"] == 0);
   metricsAccess() = MetricsAccess::Open;
   request({}); handleMetrics();
@@ -739,6 +748,41 @@ static void test_message_tail(){
   TEST_ASSERT_FALSE(write());
   TEST_ASSERT_TRUE(SD.data(backup) == current && SD.data(IOTA_HISTORY_LOG_PATH) == current);
   TEST_ASSERT_EQUAL(MessageFile::limit, SD.data(IOTA_MESSAGE_LOG_PATH)->size);
+}
+
+static void test_delete_depth(){
+  for(int levels : {6,7}){
+    SD.reset();
+    String path;
+    for(int i=0; i<levels; ++i){ path += "/d"; TEST_ASSERT_TRUE(SD.mkdir(path)); }
+    String leaf = path + "/file";
+    for(auto& name : {leaf, String("/d/a")}){ auto file = SD.open(name, FILE_WRITE); file.write("data"); file.close(); }
+    request({{"path","/d"}}); handleDelete();
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d/a"));             // refused before anything is gone
+    TEST_ASSERT_EQUAL_INT(levels == 6 ? 200 : 409, server.responses.at(0).code);
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists(leaf));
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d"));
+  }
+}
+
+// Thousands of files kept the loop in one request past the datalog watchdog.
+static void test_delete_count(){
+  SD.reset(); SD.mkdir("/d"); SD.mkdir("/d/sub");
+  for(int i = 0; i < 100; ++i){                                  // 100 files and the folder they are in
+    auto file = SD.open(("/d/sub/" + std::to_string(i)).c_str(), FILE_WRITE); file.write("x"); file.close();
+  }
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.responses.at(0).body.find("100") != std::string::npos);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0") && SD.exists("/d/sub/99"));
+  File::failNext = 50;                                           // not read to its end: that isn't few
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0"));
+  SD.remove("/d/sub/99");
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(200, server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/d/sub/0"));
 }
 
 static void test_shared_chain_delete(){
@@ -1474,6 +1518,34 @@ static void test_graph_progress_and_continuation(){
   TEST_ASSERT_TRUE(server.client().finalChunk && server.content.find("(time limit)") != std::string::npos);
 }
 
+// The same long CSV on both transports. A 250 ms log read crosses
+// the hard cap mid-row (9,750 ms -> 10,000), after a successful frame.
+static void test_csv_hard_expiry(){
+  std::string complete;
+  for(bool http10 : {false,true}){
+    for(unsigned readMs : {0u,250u}){
+      request({{"select","[time.iso,Main.watts,Spare.watts,Total.watts,Volts.volts]"},
+               {"begin","s-3h"},{"end","s"},{"group","10s"},{"format","csv"}});
+      auto& c = server.client(); c.http10 = http10;
+      uint32_t start = millis();
+      hostReadMs = readMs;
+      handleQuery();
+      hostReadMs = 0;
+      TEST_ASSERT_EQUAL(200, server.responses.at(0).code);
+      TEST_ASSERT_EQUAL(!http10 && !readMs, c.finalChunk);
+      TEST_ASSERT_EQUAL(http10 || readMs, c.stopped);
+      if(!readMs){
+        if(!http10) complete = server.content;
+        TEST_ASSERT_TRUE(server.content == complete);
+      } else {
+        TEST_ASSERT_EQUAL_UINT32(10000, millis()-start);
+        TEST_ASSERT_TRUE(!server.content.empty() && server.content.size() < complete.size());
+        TEST_ASSERT_TRUE(complete.compare(0,server.content.size(),server.content) == 0);
+      }
+    }
+  }
+}
+
 static void test_query_oom_and_retry(){
   for(bool series : {true, false}){
     // Scratch space, the query itself, both columns and both endpoint records.
@@ -1732,7 +1804,9 @@ static void test_guard_in_handleRequest(void){
   const HostResponse& r = get("/status");
   TEST_ASSERT_EQUAL_INT(503, r.code);
   TEST_ASSERT_EQUAL_STRING("1", server.sentHeaders["Retry-After"].c_str());
+  TEST_ASSERT_EQUAL_STRING("Busy, try again shortly\r\n", r.body.c_str()); // kit backs off all routes
   TEST_ASSERT_EQUAL_INT(503, get("/query").code);
+  TEST_ASSERT_EQUAL_INT(200, get("/api/v1/info").code);
   TEST_ASSERT_EQUAL_INT(200, get("/").code);                          // embedded web UI: light
   hostMillis += WEB_GUARD_REFILL_MS;
   TEST_ASSERT_EQUAL_INT(200, get("/status").code);
@@ -1740,6 +1814,7 @@ static void test_guard_in_handleRequest(void){
   TEST_ASSERT_EQUAL_INT(1, logged);                                    // once, not per refusal
 
   ESP.freeHeap = WEB_GUARD_MIN_HEAP - 1; hostMillis += 60000;
+  TEST_ASSERT_EQUAL_INT(503, get("/api/v1/info").code);
   TEST_ASSERT_EQUAL_INT(503, get("/").code);
   TEST_ASSERT_EQUAL_STRING("5", server.sentHeaders["Retry-After"].c_str());
   logged = 0; for(auto& l : hostLog) logged += l.find("low memory") != std::string::npos;
@@ -1779,8 +1854,9 @@ static std::string readRepoFile(const char* name){
 
 // Every embedded file decompresses to exactly the SD/ source it was built from.
 static void test_webui_embedded_matches_sources(void){
-  TEST_ASSERT_EQUAL_INT(8, WEBUI_COUNT);
-  for(int i = 0; i < WEBUI_COUNT; i++){
+  TEST_ASSERT_EQUAL_INT(11, WEBUI_COUNT);
+  TEST_ASSERT_EQUAL_STRING("tables.txt", webuiFiles[WEBUI_TABLES].name);
+  for(int i = 0; i <= WEBUI_TABLES; i++){
     const webuiFile& f = webuiFiles[i];
     std::string src = readRepoFile(f.name);
     TEST_ASSERT_TRUE_MESSAGE(src.size() > 0, f.name);
@@ -1799,7 +1875,7 @@ static void test_webui_find(void){
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/iotanav.js")->type);
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/prism.min.js")->type);  // file editor
   TEST_ASSERT_EQUAL_STRING("application/javascript", webuiFind("/codearea.js")->type);
-  const char* not_embedded[] = {"/config.txt", "/tables.txt", "/favicon.ico", "/", "", "/index.htm/", "/index.html",
+  const char* not_embedded[] = {"/config.txt", "/recovery/", "/recovery/login", "/favicon.ico", "/", "", "/index.htm/", "/index.html",
                                 "/iotawatt/index.htm", "/index.htm.src", "/index", "/graph.htm", "/graph.js",
                                 "/graph2.htm", "/graph2.js", "/uplot.min.js", "/uplot.min.css", nullptr};
   for(int i = 0; not_embedded[i]; i++) TEST_ASSERT_NULL_MESSAGE(webuiFind(not_embedded[i]), not_embedded[i]);
@@ -1810,6 +1886,663 @@ static const HostResponse& getPath(const char* uri, std::initializer_list<std::p
   request(a); server._uri = uri; server.reqHeaders["Accept-Encoding"] = "gzip, deflate";   // as browsers send
   TEST_ASSERT_TRUE(loadFromSdCard(String(uri)));
   TEST_ASSERT_FALSE(server.responses.empty()); return server.responses.back();
+}
+
+static int staticGet(const char* uri, const char* encoding = "", const std::string& match = ""){
+  request({}); server._uri = uri; webGuard = WebGuard();
+  if(*encoding) server.reqHeaders["Accept-Encoding"] = encoding;
+  if(!match.empty()) server.reqHeaders["If-None-Match"] = match;
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  return server.responses.front().code;
+}
+
+static void test_theme_static_isolation(){
+  SD.reset();
+  SD.create("/iotawatt/auth.gz")->size = 12;
+  TEST_ASSERT_EQUAL_INT(404, staticGet("/iotawatt/auth", "gzip"));
+  for(auto path : {"/backup/app-deadbeef.js", "/themes/x/app-deadbeef0.js",
+                   "/user/export-20261221.csv", "/export-20261221.csv"}){
+    SD.create(path)->size = 1;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path));
+    TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  }
+}
+
+static void test_theme_passive_documents(){
+  SD.reset();
+  for(auto path : {"/themes/x/icon.SVG", "/themes/x/feed.xml"}){
+    SD.create((std::string(path)+".gz").c_str())->size = 2;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path, "gzip"));
+    TEST_ASSERT_EQUAL_STRING("nosniff", server.sentHeaders["X-Content-Type-Options"].c_str());
+    TEST_ASSERT_EQUAL_STRING("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'", server.sentHeaders["Content-Security-Policy"].c_str());
+  }
+}
+
+static void test_theme_head(){
+  SD.reset(); auto gz = SD.create("/themes/x/app.js.gz"); gz->size = 12;
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/app.js", "gzip"));
+  auto headers = server.sentHeaders;
+  unsigned reads = gz->reads;
+  for(auto encoding : {"gzip", "gzip;q=0"}){
+    request({}); server._uri = "/themes/x/app.js"; server._method = HTTP_HEAD;
+    server.reqHeaders["Accept-Encoding"] = encoding;
+    handleRequest();
+    bool accepts = !strcmp(encoding, "gzip");
+    TEST_ASSERT_EQUAL_INT(accepts ? 200 : 406, server.responses.at(0).code);
+    if(accepts){
+      TEST_ASSERT_TRUE(headers == server.sentHeaders);
+      TEST_ASSERT_EQUAL_UINT(12, server.contentLength);
+    }
+    TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+    TEST_ASSERT_EQUAL_UINT(reads, gz->reads);
+  }
+  request({}); server._uri = "/themes/x/app.js"; server._method = HTTP_HEAD;
+  server.reqHeaders["Accept-Encoding"] = "gzip";
+  server.reqHeaders["If-None-Match"] = headers.at("ETag");
+  server.contentLength = 0;
+  handleRequest();
+  TEST_ASSERT_EQUAL_INT(304, server.responses.at(0).code);
+  TEST_ASSERT_EQUAL_UINT(12, server.contentLength);
+  TEST_ASSERT_TRUE(headers == server.sentHeaders);
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+  TEST_ASSERT_EQUAL_UINT(reads, gz->reads);
+}
+
+static int entry(const char* uri, const char* cookie = "",
+                 std::initializer_list<std::pair<const char*, std::string>> args = {}){
+  request(args); server._uri = uri; webGuard = WebGuard();
+  server.reqHeaders["Accept-Encoding"] = "gzip";
+  server.reqHeaders["Cookie"] = cookie;
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  return server.responses.front().code;
+}
+
+static void test_theme_preference(){
+  SD.reset();
+  hostAdminResult = false;
+  int code = entry("/", "sf_theme=classic", {{"theme", "board"}});
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(302, code);
+  TEST_ASSERT_EQUAL_STRING("/", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_EQUAL_STRING("sf_theme=board; Path=/; SameSite=Lax; Max-Age=31536000", server.sentHeaders["Set-Cookie"].c_str());
+  TEST_ASSERT_EQUAL_INT(302, entry("/index.htm", "sf_theme=board", {{"theme", ""}}));
+  TEST_ASSERT_EQUAL_STRING("sf_theme=; Path=/; SameSite=Lax; Max-Age=0", server.sentHeaders["Set-Cookie"].c_str());
+  for(auto id : {"../a", "a/b", "a", "0a", "Board", "boArd", "api", "lib", "board\r\nX: x", "abcdefghijklmnopqrstuvwx"}){
+    TEST_ASSERT_EQUAL_INT(400, entry("/", "", {{"theme", id}}));
+    TEST_ASSERT_TRUE(server.sentHeaders.empty());
+  }
+}
+
+static void test_theme_head_does_not_set_cookie(){
+  SD.reset();
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "", {{"theme", "board"}}));
+  TEST_ASSERT_TRUE(server.sentHeaders.count("Set-Cookie"));
+
+  request({{"theme", "board"}}); server._uri = "/"; server._method = HTTP_HEAD;
+  webGuard = WebGuard();
+  handleRequest();
+  TEST_ASSERT_EQUAL_UINT(1, server.responses.size());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
+}
+
+static void assertClassic(int status){
+  TEST_ASSERT_EQUAL_INT(200, status);
+  const auto& body = server.responses.at(0).body;
+  TEST_ASSERT_TRUE(gunzip((const uint8_t*)body.data(), body.size()) == readRepoFile("index.htm"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+}
+
+// A theme was chosen but can't be shown. The built-in UI gets its name.
+static void assertStandsIn(int status, const char* id){
+  TEST_ASSERT_EQUAL_INT(302, status);
+  const auto expected = std::string("/?ui=classic&fallback=missing:") + id;
+  TEST_ASSERT_EQUAL_STRING(expected.c_str(), server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+}
+
+// gzip.compress(b"x", mtime=0)
+static const std::string packedPage("\x1f\x8b\x08\0\0\0\0\0\x02\x03\xab\0\0\x83\x16\xdc\x8c\x01\0\0\0", 21);
+static auto store(const char* path, const std::string& bytes){
+  auto f = SD.create(path);
+  f->writeAt(0, (const uint8_t*)bytes.data(), bytes.size()); f->size = bytes.size();
+  return f;
+}
+
+static void test_theme_entry(){
+  SD.reset();
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/board/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(302, entry("/index.htm", "a=1; sf_theme=board; other=xyz"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/", "sf_theme=board", {{"theme", "classic"}}));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Set-Cookie"));
+  assertClassic(entry("/", "not_sf_theme=board"));
+  assertClassic(entry("/", "sf_theme=board/.."));
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board", {{"ui", "embedded"}}));
+  TEST_ASSERT_EQUAL_STRING("/recovery?fallback=forced_recovery", server.sentHeaders["Location"].c_str());
+  assertClassic(entry("/", "sf_theme=board", {{"ui", "classic"}}));
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board", {{"theme", "recovery"}}));
+  TEST_ASSERT_EQUAL_STRING("/recovery?fallback=forced_recovery", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_INT(200, entry("/recovery", "sf_theme=board", {{"theme", "board"}}));
+  auto headers = server.sentHeaders;
+  auto length = server.responses.at(0).body.size();
+  request({}); server._uri = "/recovery"; server._method = HTTP_HEAD;
+  server.contentLength = 0;
+  handleRequest();
+  TEST_ASSERT_EQUAL_INT(200, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(headers == server.sentHeaders);
+  TEST_ASSERT_EQUAL_UINT(length, server.contentLength);
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.at(0).body.empty());
+  Boot::ledger.tier = Boot::Restricted;
+  assertClassic(entry("/", "sf_theme=board"));
+  Boot::ledger.tier = Boot::Normal;
+  hasSD = false;
+  assertClassic(entry("/", "sf_theme=board"));
+  hasSD = true;
+}
+
+// Join the page from flash with its policy, as a browser would.
+static std::string flashPage(const char* uri){
+  const auto& r = server.responses.at(0);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(200, r.code, uri);
+  TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+  return gunzip((const uint8_t*)r.body.data(), r.body.size());
+}
+
+static bool policyAllows(const std::string& page, const char* open, const char* close){
+  auto from = page.find(open);
+  TEST_ASSERT_TRUE(from != std::string::npos);
+  from += strlen(open);
+  SHA256 sha;
+  uint8_t digest[32];
+  sha.update(page.data() + from, page.find(close, from) - from);
+  sha.finalize(digest, sizeof digest);
+  std::string source = "'sha256-" + b64(std::string((char*)digest, sizeof digest)) + "'";
+  return server.sentHeaders["Content-Security-Policy"].find(source) != std::string::npos;
+}
+
+// Nothing on the card, in the config or in the boot state may replace the
+// rescue page or its client, move it or make it touch the card.
+static void test_recovery_from_flash(){
+  SD.reset();
+  for(auto path : {"/recovery", "/recovery.gz", "/recovery.htm", "/recovery/index.htm", "/steadfast-api.v1.js", "/steadfast-api.v1.js.gz"})
+    SD.create(path)->size = 1;
+  strcpy(Theme::device, "gone");
+  const std::string library = gunzip(webuiFiles[WEBUI_RECOVERY + 1].gz, webuiFiles[WEBUI_RECOVERY + 1].gzLen);
+  for(bool card : {true, false}) for(bool sdPages : {false, true})
+  for(auto tier : {Boot::Normal, Boot::Restricted, Boot::QueryTrial, Boot::UploadTrial}){
+    hasSD = card; webuiFromSD = sdPages; Boot::ledger.tier = tier;
+    const unsigned opens = SD.opens;
+    for(auto uri : {"/recovery", "/Recovery", "/recovery/", "/Recovery/", "/recovery/index.htm", "/recovery/INDEX.HTM"}){
+      entry(uri, "sf_theme=gone", {{"ui", "embedded"}, {"theme", "board"}, {"download", "true"}});
+      auto page = flashPage(uri);
+      TEST_ASSERT_TRUE(page.find("<title>Recovery</title>") != std::string::npos);
+      TEST_ASSERT_TRUE(page.find(" src=") == std::string::npos && page.find("@import") == std::string::npos);
+      TEST_ASSERT_EQUAL_STRING("text/html", server.responses.at(0).type.c_str());
+      TEST_ASSERT_TRUE(policyAllows(page, "<script type=\"module\">", "</script>"));
+      TEST_ASSERT_TRUE(policyAllows(page, "<style>", "</style>"));
+      const auto& csp = server.sentHeaders["Content-Security-Policy"];
+      TEST_ASSERT_EQUAL_UINT(0, csp.find("default-src 'none'; "));
+      TEST_ASSERT_TRUE(csp.find("unsafe") == std::string::npos && csp.find("http") == std::string::npos);
+      TEST_ASSERT_TRUE(csp.find("frame-ancestors 'none'") != std::string::npos);
+    }
+    for(auto method : {HTTP_GET, HTTP_POST}){
+      request({}); server._uri = "/steadfast-api.v1.js"; server._method = method; webGuard = WebGuard();
+      handleRequest();
+      TEST_ASSERT_TRUE(flashPage("library") == library);
+      TEST_ASSERT_EQUAL_STRING("application/javascript", server.responses.at(0).type.c_str());
+      request({}); server._uri = "/recovery"; server._method = method;
+      handleRequest();
+      TEST_ASSERT_TRUE(flashPage("page").find("<title>Recovery</title>") != std::string::npos);
+    }
+    TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
+  }
+  hasSD = true; webuiFromSD = false; Boot::ledger.tier = Boot::Normal; Theme::device[0] = 0;
+}
+
+// A card can add nothing to the names the firmware owns, and flash answers only
+// under the exact ones. Try every form of each name.
+static void test_recovery_names_are_reserved(){
+  static const char* const names[] = {"/recovery", "/login", "/steadfast-api.v1.js"};
+  static const char* const forms[] = {"", ".gz", ".src", ".gz.src", ".src.gz", ".src.src", "/", "/index.htm", "/index.htm.gz", "/index.htm.src",
+                                      "/x.htm", "/x.js.gz", "/a/b.htm", "/.src", "/login", "/login/", "/login/index.htm", "/login.gz", "/login.src",
+                                      "/login/x.htm", ".gz/", ".gz/x.htm", ".src/", ".src/x.htm"};
+  static const char* const args[][2] = {{"a", "1"}, {"download", "true"}, {"download", "yes"}, {"textpos", "0"}, {"ui", "embedded"}};
+  adminH1 = new uint8_t[16]{};
+  std::string wrong;
+  unsigned served = 0;
+  // A name is a file or a folder on a card, so seed one kind at a time.
+  for(bool folders : {false, true}){
+    SD.reset();
+    for(auto name : names) for(auto form : forms){
+      std::string path = std::string(name) + form;
+      if((strchr(form, '/') != nullptr) != folders || path.back() == '/') continue;
+      if(folders && (!strcmp(form, "/login") || !strcmp(form, "/.src"))) continue;
+      auto f = SD.create(path.c_str()); f->writeAt(0, (const uint8_t*)"hostile", 7); f->size = 7;
+    }
+    const unsigned opens = SD.opens;
+    for(auto name : names) for(auto form : forms) for(int spelling = 0; spelling < 3; ++spelling){
+      std::string uri = std::string(name) + form;
+      for(size_t i = 0; i < uri.size(); ++i) if(spelling == 1 || (spelling == 2 && i % 2)) uri[i] = toupper(uri[i]);
+      const std::string rest = form;
+      const bool plain = rest.empty() || rest == "/" || rest == "/index.htm";
+      const bool page = name == names[0] && plain, client = name == names[2] && rest.empty();
+      const bool login = (name == names[1] && plain) || (name == names[0] && (rest == "/login" || rest == "/login/" || rest == "/login/index.htm"));
+      for(auto method : {HTTP_GET, HTTP_HEAD, HTTP_POST, HTTP_PUT, HTTP_DELETE}) for(auto& arg : args)
+      for(unsigned bits = 0; bits < 16; ++bits){
+        hasSD = bits & 1; webuiFromSD = bits & 2; hostAdminResult = bits & 4;
+        request({{arg[0], arg[1]}}); server._uri = uri.c_str(); server._method = method; webGuard = WebGuard();
+        if(bits & 8) server.reqHeaders["Accept-Encoding"] = "gzip";
+        handleRequest();
+        const int code = server.responses.size() == 1 ? server.responses[0].code : -1;
+        const int expected = page || client ? 200 : !hostAdminResult ? 401 : login ? 302 : hasSD ? 404 : 503;
+        const bool policy = server.sentHeaders.count("Content-Security-Policy");
+        std::string all = server.content;
+        for(auto& r : server.responses) all += r.body;
+        const bool flash = server.sentHeaders.count("Content-Encoding");
+        served += flash;
+        if(wrong.empty() && (code != expected || policy != page || flash != (page || client) || SD.opens != opens ||
+                             all.find("hostile") != std::string::npos))
+          wrong = uri + " method " + std::to_string(method) + " " + arg[0] + " bits " + std::to_string(bits) + ": " + std::to_string(code) +
+                  ", expected " + std::to_string(expected);
+      }
+    }
+    // Spellings the exact match can't see are refused, not normalized.
+    for(auto uri : {"//recovery/x.htm", "/./recovery/x.htm", "/recovery./x.htm", "/recovery//x.htm", "/user/../recovery/x.htm", "//recovery.gz",
+                    "/recovery.gz.", "/recovery.gz ", "/login.", "/steadfast-api.v1.js.", "//steadfast-api.v1.js", "recovery.gz", "recovery", "login.src",
+                    "steadfast-api.v1.js.src", "steadfast-api.v1.js"}) for(bool card : {false, true}){
+      hasSD = card; hostAdminResult = true;
+      int code = entry(uri);
+      if(wrong.empty() && ((code != 400 && code != 404 && code != 503) || server.content.find("hostile") != std::string::npos)) wrong = uri;
+    }
+  }
+  hasSD = hostAdminResult = true; webuiFromSD = false;
+  TEST_ASSERT_EQUAL_STRING("", wrong.c_str());
+  TEST_ASSERT_EQUAL_UINT(2 * 4 * 3 * 5 * 5 * 16, served);
+
+  // A user's own files with similar names keep working, at their usual level.
+  for(auto path : {"/recovery-notes.txt", "/recovery.txt", "/recovery.htm", "/recovery.gzip", "/recovery.gz.txt", "/recovery.srcs", "/recoverykit.htm",
+                   "/loginfo.txt", "/login.htm", "/logins.gz", "/steadfast-api.v1.json", "/steadfast-api.v2.js", "/steadfast-api.v1.js.map"}){
+    auto f = SD.create(path); f->writeAt(0, (const uint8_t*)"own", 3); f->size = 3;
+    for(bool admin : {true, false}){
+      hostAdminResult = admin;
+      int code = entry(path);
+      hostAdminResult = true;
+      TEST_ASSERT_EQUAL_INT_MESSAGE(200, code, path);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("own", server.content.c_str(), path);
+    }
+  }
+  auto f = SD.create("/logins/index.htm"); f->writeAt(0, (const uint8_t*)"own", 3); f->size = 3;
+  TEST_ASSERT_EQUAL_INT(200, entry("/logins/"));
+  TEST_ASSERT_EQUAL_INT(200, entry("/loginfo.txt.src"));
+}
+
+// Follow /recovery/login to /login and on, decoding the query as the core does.
+static std::string loginTarget(const std::string& to){
+  TEST_ASSERT_EQUAL_INT(302, entry("/recovery/login", "", {{"to", to}}));
+  std::string next = server.sentHeaders["Location"], decoded;
+  TEST_ASSERT_EQUAL_UINT(0, next.find("/login?to="));
+  TEST_ASSERT_TRUE(next.find_first_of("#&+ \r\n\\", 10) == std::string::npos);
+  for(size_t i = 10; i < next.size(); ++i){
+    if(next[i] == '%'){ decoded += char(std::stoi(next.substr(i + 1, 2), nullptr, 16)); i += 2; }
+    else decoded += next[i];
+  }
+  TEST_ASSERT_EQUAL_INT(302, entry("/login", "", {{"to", decoded}}));
+  TEST_ASSERT_EQUAL_STRING("no-store", server.sentHeaders["Cache-Control"].c_str());
+  auto end = server.sentHeaders["Location"];
+  TEST_ASSERT_EQUAL_INT(302, entry("/login", "", {{"to", to}}));   // asked directly
+  TEST_ASSERT_EQUAL_STRING(end.c_str(), server.sentHeaders["Location"].c_str());
+  return end;
+}
+
+static void test_recovery_login(){
+  SD.reset();
+  SD.create("/login")->size = 1;
+  for(auto to : {"/", "/recovery", "/recovery#themes", "/themes/board/", "/themes/board/#/setup/inputs", "/themes/board/#/x%20y&z+1"})
+    TEST_ASSERT_EQUAL_STRING(to, loginTarget(to).c_str());
+  for(auto to : {"", "themes/board/", "//evil.example/", "/\\evil.example/", "http://evil.example/", "/a\r\nX: x", "/a b",
+                 "/\t/evil.example", "/command?restart", "/caf\xc3\xa9", "/a\x7f"})   // char is unsigned on the ESP8266
+    TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget(to).c_str());
+  TEST_ASSERT_EQUAL_UINT(128, loginTarget("/" + std::string(127, 'a')).size());
+  TEST_ASSERT_EQUAL_STRING("/recovery", loginTarget("/" + std::string(128, 'a')).c_str());
+  // As folders both lead through /login, whose login covers every route.
+  for(auto uri : {"/recovery/login/", "/recovery/login/index.htm", "/login/", "/Login/index.htm"}){
+    TEST_ASSERT_EQUAL_INT_MESSAGE(302, entry(uri, "", {{"to", "/themes/board/"}}), uri);
+    TEST_ASSERT_EQUAL_STRING("/login?to=/themes/board/", server.sentHeaders["Location"].c_str());
+  }
+  // A viewer gets the challenge, with or without a card, in either case and
+  // for every method. The page itself stays readable.
+  hostAdminResult = false;
+  adminH1 = new uint8_t[16]{};
+  std::string failed;
+  for(bool card : {true, false}) for(auto uri : {"/recovery/login", "/Recovery/LOGIN", "/login", "/Login", "/login/", "/recovery/login/"})
+  for(auto method : {HTTP_GET, HTTP_HEAD, HTTP_POST}){
+    hasSD = card;
+    request({{"to", "/themes/board/"}}); server._uri = uri; server._method = method; webGuard = WebGuard();
+    handleRequest();
+    if(server.responses.size() != 1 || server.responses[0].code != 401 || server.sentHeaders.count("Location")) failed = uri;
+  }
+  if(entry("/recovery") != 200) failed = "/recovery";
+  hostAdminResult = true;
+  int cardless = entry("/recovery/login");
+  hasSD = true;
+  TEST_ASSERT_EQUAL_STRING("", failed.c_str());
+  TEST_ASSERT_EQUAL_INT(302, cardless);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/login", HTTP_GET));
+}
+
+static void test_theme_bookmark(){
+  SD.reset();
+  SD.create("/themes/x/app.js")->size = 1;
+  for(auto uri : {"/themes/gone/", "/themes/gone", "/Themes/gone/index.htm", "/themes/x/"}){
+    TEST_ASSERT_EQUAL_INT(404, entry(uri, "sf_theme=gone"));
+    const auto& r = server.responses.at(0);
+    TEST_ASSERT_EQUAL_STRING("text/html", r.type.c_str());
+    TEST_ASSERT_TRUE(r.body.find("<a href=/>") != std::string::npos && r.body.find("<a href=/recovery>") != std::string::npos);
+    TEST_ASSERT_TRUE(r.body.find("gone") == std::string::npos); // the path is untrusted
+    TEST_ASSERT_FALSE(server.sentHeaders.count("Location"));
+  }
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone");        // where the first link leads: no loop
+  assertClassic(entry("/", "sf_theme=gone", {{"ui", "classic"}, {"fallback", "missing:gone"}}));
+  for(auto uri : {"/themes/gone/app.js", "/themes/gone/a/index.htm", "/gone", "/themesx/", "/user/gone/"}){
+    TEST_ASSERT_EQUAL_INT(404, entry(uri));
+    TEST_ASSERT_EQUAL_STRING("text/plain", server.responses.at(0).type.c_str());
+    TEST_ASSERT_TRUE(server.responses.at(0).body.find("Not found: ") == 0);
+  }
+}
+
+// setConfig() reads the phase curves from the card's copy. Offer the same models.
+static void test_tables_spare(){
+  SD.reset();
+  const auto stock = readRepoFile("tables.txt");
+  for(bool sdPages : {false, true}) for(auto tier : {Boot::Normal, Boot::Restricted}){
+    webuiFromSD = sdPages; Boot::ledger.tier = tier;
+    SD.remove("/tables.txt");
+    entry("/tables.txt");
+    TEST_ASSERT_TRUE(flashPage("tables") == stock);
+    TEST_ASSERT_EQUAL_STRING("text/plain; charset=utf-8", server.responses.at(0).type.c_str());
+    auto f = SD.create("/tables.txt"); f->writeAt(0, (const uint8_t*)"{}", 2); f->size = 2;
+    TEST_ASSERT_EQUAL_INT(200, entry("/tables.txt"));
+    TEST_ASSERT_EQUAL_STRING("{}", server.content.c_str());
+  }
+  webuiFromSD = false; Boot::ledger.tier = Boot::Normal;
+  hasSD = false;
+  entry("/tables.txt");
+  hasSD = true;
+  TEST_ASSERT_TRUE(flashPage("tables") == stock);
+}
+
+static void test_theme_fallback(){
+  SD.reset(); strcpy(Theme::device, "board");
+  store("/themes/board/index.htm.gz", packedPage);
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/home/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=home")); // incomplete install
+  TEST_ASSERT_EQUAL_STRING("/themes/board/?fallback=missing:home", server.sentHeaders["Location"].c_str());
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=../bad"));
+  TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+  SD.create("/themes/home/theme.json")->size = 2;
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=home"));
+  TEST_ASSERT_EQUAL_STRING("/themes/home/", server.sentHeaders["Location"].c_str());
+  assertClassic(entry("/", "sf_theme=classic"));
+  SD.remove("/themes/board/index.htm.gz");
+  assertStandsIn(entry("/"), "board");
+  SD.mkdir("/themes/board/index.htm");
+  assertStandsIn(entry("/", "sf_theme=board"), "board");
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone"); // the browser's own choice comes first
+  strcpy(Theme::device, "classic");
+  assertStandsIn(entry("/", "sf_theme=gone"), "gone");
+  assertClassic(entry("/"));
+  strcpy(Theme::device, "a23456789-123456789-123"); // the longest name fits
+  assertStandsIn(entry("/"), "a23456789-123456789-123");
+  Theme::device[0] = 0;
+}
+
+// A browser shows its own error for a broken gzip page. Find that before the redirect.
+static void test_theme_damaged_page(){
+  SD.reset(); strcpy(Theme::device, "board");
+  SD.create("/themes/board/theme.json")->size = 2;
+  // A page of so many stored bytes that says it unpacks to length.
+  auto page = [](size_t stored, uint32_t length){
+    std::string s = packedPage.substr(0, 10) + std::string(stored - 14, 'd');
+    for(int i = 0; i < 4; ++i) s += char(length >> 8*i);
+    return s;
+  };
+  const std::string text(40, 't');
+  for(auto& bad : {std::string("this is not gzip, but long enough"), std::string("\x1f\x8b\x08"), packedPage.substr(0, 19), packedPage + text,
+                   std::string(21, '\0'), packedPage.substr(0, 17) + std::string(4, '\0'), "\x1f\x8b\x07" + packedPage.substr(3),
+                   page(1000, 1032001), page(5000, 1), page(262145, 900000)}){
+    store("/themes/board/index.htm.gz", bad);
+    assertStandsIn(entry("/"), "board");
+    TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+    TEST_ASSERT_TRUE(lastJson()["theme"]["reason"] == "missing" && lastJson()["theme"]["served"] == "classic");
+    for(auto uri : {"/themes/board/", "/themes/board", "/themes/board/index.htm"}){ // an old tab or a bookmark
+      TEST_ASSERT_EQUAL_INT(404, entry(uri));
+      TEST_ASSERT_TRUE(server.responses.at(0).body.find("<a href=/recovery>") != std::string::npos);
+      TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding"));
+    }
+    TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/index.htm.gz")); // Recovery's Verify reads what is there
+    TEST_ASSERT_TRUE(server.content == bad);
+  }
+  for(auto& good : {packedPage, page(1000, 1032000), page(90000, 300000), page(262144, 900000), page(5000, 4980)}){
+    auto file = store("/themes/board/index.htm.gz", good);
+    TEST_ASSERT_EQUAL_INT(302, entry("/"));
+    TEST_ASSERT_EQUAL_STRING("/themes/board/", server.sentHeaders["Location"].c_str());
+    TEST_ASSERT_EQUAL_UINT(2, file->reads); // not the whole file
+    TEST_ASSERT_EQUAL_INT(200, entry("/themes/board/"));
+    TEST_ASSERT_TRUE(server.content == good);
+  }
+  Theme::device[0] = 0;
+}
+
+static void test_theme_info(){
+  SD.reset();
+  // Neither a file nor its negotiated gzip sibling may shadow discovery.
+  for(auto path : {"/api/v1/info", "/api/v1/info.gz"}){
+    auto file = SD.create(path);
+    file->writeAt(0, (const uint8_t*)"shadow", 6); file->size = 6;
+  }
+  unsigned opens = SD.opens;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  TEST_ASSERT_EQUAL_UINT(opens, SD.opens);
+  TEST_ASSERT_TRUE(lastJson()["api"] == 1);
+
+  strcpy(Theme::device, "board");
+  store("/themes/board/index.htm.gz", packedPage);
+  SD.create("/themes/board/theme.json")->size = 2;
+  char* saved = deviceName;
+  deviceName = (char*)"M\"eter\\\n\x01";
+  SdMedia::readOnly = SdMedia::blocked = true;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info", "sf_theme=gone"));
+  auto d = lastJson();
+  TEST_ASSERT_TRUE(d["name"] == deviceName);
+  TEST_ASSERT_TRUE(server.content.find("\\u0001") != std::string::npos);
+  deviceName = saved;
+  TEST_ASSERT_TRUE(d["theme"]["default"] == "board" && d["theme"]["selected"] == "gone");
+  TEST_ASSERT_TRUE(d["theme"]["override"] == "gone" && d["theme"]["served"] == "board");
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "missing");
+  SdMedia::readOnly = SdMedia::blocked = false;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  d = lastJson();
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "ok" && d["theme"]["served"] == "board");
+  SdMedia::phase = SdMedia::Mounting;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info"));
+  SdMedia::phase = SdMedia::Ready;
+  TEST_ASSERT_TRUE(lastJson()["theme"]["reason"] == "no_sd");
+  Theme::device[0] = 0;
+  TEST_ASSERT_EQUAL_INT(200, entry("/api/v1/info", "sf_theme=gone"));
+  d = lastJson();
+  TEST_ASSERT_TRUE(d["theme"]["reason"] == "missing" && d["theme"]["served"] == "classic");
+}
+
+static void test_theme_install_checks(){
+  SD.reset();
+  auto manifest = SD.create("/themes/board/theme.json");
+  auto index = SD.create("/themes/board/index.htm");
+  index->size = 1;
+  assertStandsIn(entry("/", "sf_theme=board"), "board"); // empty manifest
+  manifest->size = 2; index->size = 0;
+  assertStandsIn(entry("/", "sf_theme=board"), "board"); // empty index
+  SD.remove("/themes/board/index.htm");
+  store("/themes/board/index.htm.gz", packedPage);
+  request({}); server.reqHeaders["Cookie"] = "sf_theme=board";
+  handleRequest(); // no Accept-Encoding
+  assertStandsIn(server.responses.at(0).code, "board");
+  TEST_ASSERT_EQUAL_INT(302, entry("/", "sf_theme=board"));
+  // Change cards during the plain index open. The gzip index is valid,
+  // but belongs to a different generation than the manifest.
+  SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; };
+  assertStandsIn(entry("/", "sf_theme=board"), "board");
+}
+
+static void test_theme_legacy_root(){
+  SD.reset(); webuiFromSD = true;
+  auto f = SD.create("/index.htm"); f->writeAt(0, (const uint8_t*)"custom", 6); f->size = 6;
+  for(auto cookie : {"", "sf_theme=missing", "sf_theme=classic"}){
+    TEST_ASSERT_EQUAL_INT(200, entry("/", cookie));
+    TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  }
+  strcpy(Theme::device, "classic");
+  TEST_ASSERT_EQUAL_INT(200, entry("/index.htm"));
+  TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  Theme::device[0] = 0;
+  SD.create("/themes/board/theme.json")->size = 2;
+  SD.create("/themes/board/index.htm")->size = 1;
+  TEST_ASSERT_EQUAL_INT(200, entry("/", "sf_theme=board", {{"download", "true"}}));
+  TEST_ASSERT_EQUAL_STRING("application/octet-stream", server.responses.at(0).type.c_str());
+  TEST_ASSERT_EQUAL_STRING("custom", server.content.c_str());
+  webuiFromSD = false;
+}
+
+// auth() is stubbed here: allow user reads but never grant admin.
+static void test_viewer_discovery(){
+  SD.reset();
+  const char* info = "/api/v1/info";
+  hostAdminResult = false;
+  adminH1 = new uint8_t[16]{};
+  authOptions.mode = ReadMode::Lan;
+  hostAuthResult = true; // local reads allowed
+  int local = staticGet(info);
+  bool challenged = server.sentHeaders.count("WWW-Authenticate");
+  userH1 = new uint8_t[16]{};
+  authOptions.mode = ReadMode::Login;
+  hostAuthResult = false; // user password required
+  int anonymous = staticGet(info);
+  bool challenge = server.sentHeaders.count("WWW-Authenticate");
+  hostAuthResult = true; // logged in as user
+  int user = staticGet(info);
+  int sibling = staticGet("/api/v1/other"), nested = staticGet("/api/v1/info/x");
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(200, local);
+  TEST_ASSERT_FALSE(challenged);
+  TEST_ASSERT_EQUAL_INT(authUser, webLevel(info, HTTP_GET));
+  TEST_ASSERT_EQUAL_INT(authAdmin, sdLevel(info));
+  TEST_ASSERT_EQUAL_INT(401, anonymous);
+  TEST_ASSERT_TRUE(challenge);
+  TEST_ASSERT_EQUAL_INT(200, user);
+  TEST_ASSERT_EQUAL_INT(401, sibling);
+  TEST_ASSERT_EQUAL_INT(401, nested);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/API/v1/info", HTTP_GET));
+}
+
+static void test_theme_read_boundary(){
+  SD.reset(); SD.create("/themes/x/index.htm")->size = 1;
+  hostAdminResult = false;
+  int folder = staticGet("/themes/x"), mixed = staticGet("/THEMES/x/");
+  int traversal = staticGet("/themes/x/../iotawatt/auth.txt");
+  int backup = staticGet("/backup/config.txt"), other = staticGet("/themes-old/x/index.htm");
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL_INT(200, folder);
+  TEST_ASSERT_EQUAL_INT(200, mixed);
+  TEST_ASSERT_EQUAL_INT(400, traversal);
+  TEST_ASSERT_EQUAL_INT(401, backup);
+  TEST_ASSERT_EQUAL_INT(401, other);
+  TEST_ASSERT_EQUAL_INT(authAdmin, webLevel("/edit", HTTP_POST));
+}
+
+static void test_theme_representation(){
+  SD.reset();
+  const char* url = "/themes/x/app-3f9a1c2e.mjs";
+  auto gz = SD.create("/themes/x/app-3f9a1c2e.mjs.gz");
+  gz->writeAt(0, (const uint8_t*)"stored", 6); gz->size = 6;
+  for(auto encoding : {"", "notgzip", "br, gzip;q=0.00, deflate"}){
+    TEST_ASSERT_EQUAL_INT(406, staticGet(url, encoding));
+    TEST_ASSERT_EQUAL_STRING("gzip required", server.responses.back().body.c_str());
+    TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  }
+  SD.create(url)->size = 3;
+  TEST_ASSERT_EQUAL_INT(200, staticGet(url, "br, GZip;q=0.5"));
+  TEST_ASSERT_EQUAL_STRING("text/javascript", server.responses.back().type.c_str());
+  TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
+  TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
+  TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  TEST_ASSERT_EQUAL_STRING("private, max-age=31536000, immutable", server.sentHeaders["Cache-Control"].c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy"));
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_FALSE(tag.empty());
+  TEST_ASSERT_EQUAL_INT(200, staticGet(url, "gzip;q=0", tag));
+  TEST_ASSERT_EQUAL_UINT(3, server.content.size());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding"));
+  TEST_ASSERT_EQUAL_STRING("Accept-Encoding", server.sentHeaders["Vary"].c_str());
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/app-3f9a1c2e.mjs.gz", "gzip"));
+  TEST_ASSERT_EQUAL_STRING("application/octet-stream", server.responses.back().type.c_str());
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Encoding")); // installer verifies stored bytes
+  TEST_ASSERT_EQUAL_STRING("stored", server.content.c_str());
+}
+
+static void test_theme_document_revalidation(){
+  SD.reset(); auto f = store("/themes/x/index.htm.gz", packedPage);
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip"));
+  TEST_ASSERT_EQUAL_STRING("text/html", server.responses.back().type.c_str());
+  TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  auto csp = server.sentHeaders["Content-Security-Policy"];
+  TEST_ASSERT_EQUAL_STRING("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+      "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+      "base-uri 'self'; form-action 'self'", csp.c_str());
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_TRUE(tag.rfind("W/\"21-", 0) == 0);
+  // The host ESP emits the same byte sequence for each random fill.
+  uint32_t nonce;
+  ESP.random(reinterpret_cast<uint8_t*>(&nonce), sizeof nonce);
+  char suffix[12]; snprintf(suffix, sizeof suffix, "-%x\"", unsigned(nonce));
+  TEST_ASSERT_EQUAL_STRING(suffix, tag.c_str() + tag.rfind('-'));
+  unsigned reads = f->reads;
+  TEST_ASSERT_EQUAL_INT(304, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.content.empty() && server.responses.back().body.empty());
+  TEST_ASSERT_EQUAL_UINT(reads + 2, f->reads); // gzipIntact(), not the page
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] == tag && server.sentHeaders["Content-Security-Policy"] == csp);
+  ++f->modified;
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
+  store("/themes/x/index.htm.gz", packedPage); // same size and time as initial file, new cluster
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/themes/x/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.sentHeaders["ETag"] != tag);
+}
+
+static void test_theme_types_and_flash_validator(){
+  SD.reset();
+  for(auto pair : {std::pair{"theme.json", "application/json"}, {"icon.svg", "image/svg+xml"},
+                   {"a.woff2", "font/woff2"}, {"a.webp", "image/webp"}, {"a.txt", "text/plain; charset=utf-8"},
+                   {"app.webmanifest", "application/manifest+json"}, {"app-deadbee.js", "application/javascript"}}){
+    auto path = std::string("/themes/x/") + pair.first;
+    SD.create(path.c_str())->size = 1;
+    TEST_ASSERT_EQUAL_INT(200, staticGet(path.c_str(), "gzip"));
+    TEST_ASSERT_EQUAL_STRING(pair.second, server.responses.back().type.c_str());
+    TEST_ASSERT_EQUAL_STRING("no-cache", server.sentHeaders["Cache-Control"].c_str());
+  }
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/", "gzip"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy")); // classic still uses inline scripts
+  auto tag = server.sentHeaders["ETag"];
+  TEST_ASSERT_EQUAL_STRING("\"" WEBUI_ID "-0\"", tag.c_str());
+  TEST_ASSERT_EQUAL_INT(304, staticGet("/", "gzip", tag));
+  TEST_ASSERT_TRUE(server.responses.back().body.empty());
+  TEST_ASSERT_EQUAL_INT(200, staticGet("/edit", "gzip", tag));
 }
 
 // Default: the embedded copy is served (gzip), whether or not the SD card has one.
@@ -1848,6 +2581,7 @@ static void test_webui_sd_override(void){
   getPath("/");
   TEST_ASSERT_EQUAL_STRING("<html>custom</html>", server.content.c_str());   // streamed from SD
   TEST_ASSERT_EQUAL_INT(0, server.sentHeaders.count("Content-Encoding"));
+  TEST_ASSERT_FALSE(server.sentHeaders.count("Content-Security-Policy"));
   const HostResponse& r = getPath("/", {{"ui", "embedded"}});
   TEST_ASSERT_EQUAL_STRING("gzip", server.sentHeaders["Content-Encoding"].c_str());
   TEST_ASSERT_TRUE(gunzip((const uint8_t*)r.body.data(), r.body.size()) == readRepoFile("index.htm"));
@@ -1949,6 +2683,25 @@ static void test_syslog_and_metrics_upload(){
   server.reset();
   TEST_ASSERT_TRUE(loadFromSdCard("/CONFIG.TXT"));
   TEST_ASSERT_EQUAL_STRING(good,server.content.c_str());
+}
+
+static void test_config_upload_limits(){
+  SD.reset(); configSource() = Legacy; hostAuthResult = hostAdminResult = true;
+  for(int extra : {0,1}){
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    server.reqHeaders["X-configSHA256"] = base64encode(configSHA256,32).c_str();
+    HTTPUpload& u = server.upload();
+    u.filename = IOTA_CONFIG_NEW_PATH; u.status = UPLOAD_FILE_START; handleFileUpload();
+    std::string json = R"({"nested":[[[[[[[[[[1]]]]]]]]]]})";
+    json.resize(16384 + extra, ' ');
+    for(size_t pos=0; pos<json.size(); pos+=sizeof u.buf){
+      u.currentSize = std::min(sizeof u.buf, json.size()-pos);
+      memcpy(u.buf, json.data()+pos, u.currentSize);
+      u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    }
+    u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+    TEST_ASSERT_EQUAL_INT(extra ? 413 : 200, server.responses.at(0).code);
+  }
 }
 
 // B129: an upload of the pending configuration (/config+1.txt) must carry the hash of the configuration its
@@ -2059,21 +2812,270 @@ static void test_config_upload_from_another_device(void){
   adminH1 = nullptr;
 }
 
+// Drive the real loop around the parked socket, with only the device
+// boundaries stubbed. Other handler tests use the fixture scheduler.
+namespace MeterLoop {
+static serviceBlock* serviceQueue;
+void AddService(serviceBlock*);
+static uint32_t lastCrossUs;
+static bool sampling;
+static void samplePower(int,int){ hostMicros += 22000; lastCrossUs = micros(); hostMicros += 1000; }
+static void setLedState(){}
+static void authConsole(){}
+static void wifiPortalPoll(){}
+static void wifiRefreshName(){}
+static bool updateConfig(){ return false; }
+static uint64_t millisAtUTCTime(uint32_t){ return 0; }
+#define IotaWatt_h
+#include "Loop.cpp"
+#undef IotaWatt_h
+}
+
+static const std::string editHead = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
+static std::string editHeaders(size_t size){
+  return "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " + std::to_string(size) + "\r\n\r\n";
+}
+static auto startEdit(const std::string& wire){
+  request({}); server._uri = "/edit"; server._method = HTTP_POST;
+  auto& c = server.client(); c.idleMs = 1; c.received = "POST /edit HTTP/1.1\r\n" + wire;
+  // The core's part (test_ha_contract runs the real one): collect the head,
+  // read the request line, run the hook, then drop whatever the hook left.
+  String line;
+  TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+  TEST_ASSERT_TRUE(HttpInput::head.readLine(line));
+  auto result = webRequestHook("POST", "/edit", &c, nullptr);
+  HttpInput::head.reset();
+  return result;
+}
+static void finishEdit(){
+  unsigned visits = 0;
+  while(webPollEdit()) TEST_ASSERT_TRUE(++visits <= 12000);
+  TEST_ASSERT_TRUE(server.client().stopped);
+}
+
+// 50 Hz: wait 2 ms, acquire one cycle, process for 1 ms. A service
+// consumes all remaining slack, so HTTP gets just one turn per sample.
+static void busyEdit(const std::string& wire){
+  SD.reset(); webGuard = {};
+  TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED, startEdit(wire));
+  auto& c = server.client();
+  c.span = 1460;
+  bingoTime = micros()+1500;
+  TEST_ASSERT_TRUE(webPollEdit());
+  TEST_ASSERT_EQUAL(wire.size()-wire.find("\r\n\r\n")-4,c.received.size());
+  auto savedHz = frequency;
+  frequency = 50;
+  unsigned visits = 0, services = 0, dispatches = server.dispatches;
+  auto attempts = MeterLoop::sampleAttempts;
+  uint32_t start = millis();
+  hostMicros = UINT32_MAX-2000;
+  bingoTime = 0;
+  MeterLoop::NewService([&](serviceBlock*){
+    ++services;
+    hostMicros = bingoTime;
+    return c.stopped ? 0u : 1u;
+  },T_datalog,nullptr);
+  while(!c.stopped && visits++ < 500){
+    size_t before = c.received.size();
+    auto tick = micros();
+    MeterLoop::loop();
+    if(!c.stopped) TEST_ASSERT_LESS_OR_EQUAL(6144, before-c.received.size());
+    hostMillis += (micros()-tick)/1000;
+  }
+  frequency = savedHz;
+  hostMicros = 0; bingoTime = 0x7FFFFFFF;
+  TEST_ASSERT_TRUE(c.stopped);
+  TEST_ASSERT_EQUAL(dispatches,server.dispatches);
+  TEST_ASSERT_EQUAL(visits,services);
+  TEST_ASSERT_EQUAL(visits,MeterLoop::sampleAttempts-attempts);
+  printf("edit: %u visits at 50 Hz, %u ms\n", visits,unsigned(millis()-start));
+  TEST_ASSERT_FALSE(webPollEdit());
+  TEST_ASSERT_EQUAL(1, server.responses.size());
+  TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  TEST_ASSERT_LESS_THAN_UINT32(9700,millis()-start);
+}
+
+static void test_edit_busy_headers(){
+  std::string extra;
+  for(int i=0; i<18; ++i) extra += "X-Hint-" + std::to_string(i) + ": value\r\n";
+  auto body = editHead + "ok\r\n--b--\r\n";
+  busyEdit(extra + editHeaders(body.size()) + body);
+  TEST_ASSERT_EQUAL_STRING("ok", sdText("/keep.txt").c_str());
+}
+
+static void test_edit_empty_poll(){
+  SD.reset(); webGuard = {};
+  startEdit(editHeaders(10000) + editHead + std::string(2048,'x'));
+  auto& c = server.client();
+  auto start = millis();
+  hostYieldUs = 1000; // a blocking yield loop must expire, not hang the test
+  while(!c.received.empty()) TEST_ASSERT_TRUE(webPollEdit());
+  auto part = SD.data("/keep.txt.part");
+  auto staged = part ? part->size : 0;
+  bool owned = webPollEdit();
+  hostYieldUs = 0;
+  auto elapsed = millis()-start;
+  c.gone = true;
+  finishEdit();
+  TEST_ASSERT_TRUE(owned);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(2,elapsed); // at most one empty peek per visit
+  TEST_ASSERT_EQUAL(3*512,staged); // aligned, not a whole HTTPUpload buffer
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
+}
+
+static void test_edit_boundary_auth(){
+  std::string wire = "Content-Type: multipart/form-data; boundary=" + std::string(71,'b') + "\r\nContent-Length: 1\r\n\r\n";
+  hostAdminResult = false;
+  startEdit(wire); finishEdit();
+  hostAdminResult = true;
+  TEST_ASSERT_EQUAL(401,server.responses.at(0).code);
+  startEdit(wire); finishEdit();
+  TEST_ASSERT_EQUAL(400,server.responses.at(0).code);
+}
+
+// The wait for the head counts toward the ten seconds, and the hand-over
+// does not start them again.
+static void test_edit_one_clock(){
+  SD.reset(); webGuard = {};
+  const std::string body = editHead + "ok\r\n--b--\r\n";
+  for(uint32_t late : {0u,1u}){
+    request({}); server._uri = "/edit"; server._method = HTTP_POST;
+    auto& c = server.client();
+    hostMillis = UINT32_MAX-1000;
+    c.received = "POST /edit HTTP/1.1\r\n";
+    TEST_ASSERT_EQUAL(0,HttpInput::head.poll(c));
+    hostMillis += 1900;
+    c.received = editHeaders(body.size());
+    TEST_ASSERT_EQUAL(1,HttpInput::head.poll(c));
+    String line;
+    TEST_ASSERT_TRUE(HttpInput::head.readLine(line));
+    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_REQUEST_IS_HANDLED,webRequestHook("POST","/edit",&c,nullptr));
+    TEST_ASSERT_NULL(HttpInput::head.bytes);
+    hostMillis += 9699-1900-1+late;
+    c.received = body.substr(0,body.size()-1);
+    TEST_ASSERT_TRUE(webPollEdit());
+    c.received = body.substr(body.size()-1);
+    ++hostMillis;
+    finishEdit();
+    TEST_ASSERT_EQUAL(late ? 503 : 200,server.responses.at(0).code);
+    TEST_ASSERT_EQUAL(!late,SD.exists("/keep.txt"));
+    SD.reset();
+  }
+  // No head, no upload. The core never calls the hook like this.
+  request({});
+  HttpInput::head.start = millis();
+  webRequestHook("POST","/edit",&server.client(),nullptr);
+  finishEdit();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.responses.at(0).body == "Upload unavailable\r\n");
+}
+
+static void test_edit_cancel_before_publish(){
+  SD.reset(); webGuard = {};
+  for(int cancel=0; cancel<8; ++cancel){
+    std::string body = editHead + std::string(5000,'x') + "\r\n--b--\r\n";
+    auto start = millis();
+    startEdit(editHeaders(body.size()) + body);
+    auto& c = server.client();
+    for(int i=0; i<32 && !c.received.empty(); ++i) webPollEdit();
+    TEST_ASSERT_TRUE(c.received.empty());
+    TEST_ASSERT_TRUE(SD.exists("/keep.txt.part") && !SD.exists("/keep.txt"));
+    if(cancel == 0) c.gone = true;
+    if(cancel == 1) hostMillis += 9700u - uint32_t(millis()-start);
+    if(cancel == 3) ++authRevision;
+    if(cancel == 4) SdMedia::rejected();
+    if(cancel == 5) c.netifIndex = SOFTAP_IF+1;
+    if(cancel == 6) c.local = IPAddress(192,0,2,99);
+    if(cancel == 7) SdMedia::stage = SdMedia::Inspect; // still Ready, same generation
+    if(cancel == 2){
+      SdMedia::advanceGeneration(); // replacement already Ready, same staging name
+      SD.reset(); SD.create("/keep.txt.part");
+    }
+    finishEdit();
+    SdMedia::stage = SdMedia::Idle;
+    TEST_ASSERT_FALSE(SD.exists("/keep.txt"));
+    bool fenced = cancel == 2 || cancel == 4 || cancel == 7;
+    TEST_ASSERT_EQUAL(fenced, SD.exists("/keep.txt.part"));
+    if(fenced){ SdMedia::blocked = false; SD.reset(); }
+    if(!cancel || cancel == 5 || cancel == 6) TEST_ASSERT_TRUE(server.responses.empty());
+    else TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  }
+}
+
+static void test_edit_fragmented_config(){
+  SD.reset(); webGuard = {}; configSource() = Legacy; getNewConfig = false;
+  std::string body = editHead;
+  body.replace(body.find("/keep.txt"),9,IOTA_CONFIG_NEW_PATH);
+  body += "{\"new\":1}" + std::string(2100,' ') + "\r\n--b--";
+  const std::string head = "X-configSHA256: " + std::string(base64encode(configSHA256,32).c_str()) +
+                           "\r\n" + editHeaders(body.size());
+  for(bool cancel : {true,false}){
+    startEdit(head);
+    auto& c = server.client();
+    TEST_ASSERT_FALSE(c.stopped);
+    for(char ch : body){
+      c.received += ch;
+      TEST_ASSERT_TRUE(webPollEdit());
+    }
+    TEST_ASSERT_TRUE(pendingConfig && !getNewConfig);
+    c.gone = cancel;
+    finishEdit();
+    TEST_ASSERT_FALSE(pendingConfig);
+    TEST_ASSERT_EQUAL(!cancel,getNewConfig);
+    if(cancel) TEST_ASSERT_EQUAL(Legacy,configSource());
+    else TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  }
+  getNewConfig = false; configSource() = Legacy;
+}
+
+static void test_edit_flash_without_writable_sd(){
+  hostSpiffs.clear(); webGuard = {};
+  auto body = editHead + "new\r\n--b--\r\n";
+  body.insert(body.find("/keep.txt"),"/esp_spiffs");
+  SdMedia::readOnly = SdMedia::blocked = true;
+  startEdit(editHeaders(body.size()) + body);
+  while(!server.client().received.empty() && !server.client().stopped) webPollEdit();
+  SdMedia::advanceGeneration();
+  SdMedia::stage = SdMedia::Reset;
+  hasSD = false;
+  finishEdit();
+  hasSD = true;
+  SdMedia::stage = SdMedia::Idle;
+  SdMedia::readOnly = SdMedia::blocked = false;
+  TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+  TEST_ASSERT_TRUE(hostSpiffs["/keep.txt"] == "new");
+}
+
+static void test_edit_flash_stage(){
+  hostSpiffs = {{"/keep.txt","old"}}; webGuard = {};
+  request({{"path","/esp_spiffs/.edit-01ab89ef"}}); handleCreate();
+  TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  upload("/esp_spiffs/~/keep.txt", "reserved");
+  TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
+  std::string body = editHead + std::string(4096,'x') + "\r\n--b--\r\n";
+  body.insert(body.find("/keep.txt"),"/esp_spiffs");
+  for(bool cancel : {true,false}){
+    startEdit(editHeaders(body.size()) + body);
+    for(int i=0; i<32 && !server.client().received.empty(); ++i) webPollEdit();
+    TEST_ASSERT_TRUE(hostSpiffs.at("/keep.txt") == "old");
+    server.client().gone = cancel;
+    finishEdit();
+    TEST_ASSERT_EQUAL(1,hostSpiffs.size());
+    TEST_ASSERT_TRUE(hostSpiffs.at("/keep.txt") == (cancel ? "old" : std::string(4096,'x')));
+  }
+}
+
 static void test_edit_request_budget(){
   SD.reset(); webGuard = {};
   auto post = [](size_t size, const std::string& body, const std::string& extra = ""){
-    request({}); server._uri = "/edit"; server._method = HTTP_POST;
-    auto& c = server.client();
-    c.idleMs = 1;
-    c.received = extra + "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " +
-                 std::to_string(size) + "\r\n\r\n" + body;
     auto start = millis();
-    auto action = webRequestHook("POST", "/edit", &c, nullptr);
-    TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_MUST_STOP, action);
+    startEdit(extra + editHeaders(size) + body);
+    finishEdit();
     TEST_ASSERT_LESS_OR_EQUAL_UINT32(10000, millis()-start);
     TEST_ASSERT_EQUAL(1, server.responses.size());
   };
-  const std::string head = "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"/keep.txt\"\r\n\r\n";
+  const auto& head = editHead;
   const std::string body = head + "ok\r\n--b--\r\n";
   post(body.size(),body,"Sec-Fetch-Site: cross-site\r\n");
   TEST_ASSERT_EQUAL(428,server.responses.front().code);
@@ -2084,11 +3086,15 @@ static void test_edit_request_budget(){
   auto full = head + std::string(1u<<20,'x') + "\r\n--b--\r\n";
   post(full.size()+1,head);
   TEST_ASSERT_EQUAL(413,server.responses.front().code);
-  post(full.size(),full);
-  TEST_ASSERT_EQUAL(200,server.responses.front().code);
-  TEST_ASSERT_EQUAL(1u<<20,SD.data("/keep.txt")->size);
+  busyEdit(editHeaders(full.size()) + full);
+  TEST_ASSERT_TRUE(sdText("/keep.txt") == std::string(1u<<20,'x'));
   post(body.size(),body);
   TEST_ASSERT_EQUAL(200,server.responses.front().code);
+  hostSDSpace = 1;
+  post(body.size(),body);
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL(500,server.responses.front().code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
   const auto parts = head + "partial\r\n" + body;
   post(parts.size(),parts);
   TEST_ASSERT_EQUAL(400, server.responses.front().code);
@@ -2110,6 +3116,32 @@ static void test_slow_file_streams(){
   }
 }
 
+// Faults around the exchange: none may put in stale or missing bytes, or leave neither file.
+static void test_upload_publish_faults(void){
+  hostAuthResult = hostAdminResult = true;
+  for(int fault = 0; fault < 3; ++fault){
+    SD.reset();
+    auto put = [](const char* path, const char* text){ auto f = SD.open(path, FILE_WRITE); f.write(text); f.close(); };
+    put("/keep.txt", "old");
+    if(fault == 0){ put("/keep.txt.part", "stale"); SD.missOnce = "/keep.txt.part"; }   // its lookup fails once
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    HTTPUpload& u = server.upload();
+    u.filename = "/keep.txt"; u.status = UPLOAD_FILE_START; handleFileUpload();
+    memcpy(u.buf, "new", 3); u.currentSize = 3; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    if(fault == 1) SD.onOpen = []{ SD.data("/keep.txt.part")->size = 0; };              // the close didn't reach the card
+    if(fault == 2) SD.failRename = true;
+    u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+    TEST_ASSERT_EQUAL(1, server.responses.size());
+    TEST_ASSERT_EQUAL(500, server.responses.at(0).code);
+    if(fault < 2) TEST_ASSERT_EQUAL_STRING("old", sdText("/keep.txt").c_str());
+    else {
+      TEST_ASSERT_EQUAL_STRING("new", sdText("/keep.txt.part").c_str());
+      TEST_ASSERT_TRUE(server.responses.at(0).body.find("/keep.txt.part") != std::string::npos);
+    }
+  }
+  SD.reset(); SD.onOpen = nullptr;
+}
+
 static void test_upload_answers(void){
   SD.reset(); hostAuthResult = hostAdminResult = true;
   auto k = SD.create("/keep.txt"); k->writeAt(0, (const uint8_t*)"old", 3); k->size = 3;
@@ -2119,6 +3151,12 @@ static void test_upload_answers(void){
   TEST_ASSERT_EQUAL_INT(200, server.responses.back().code);
   TEST_ASSERT_EQUAL_STRING("new", sdText("/keep.txt").c_str());
 
+  server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+  SD.renameAcrossSectors("/keep.txt","/twin.txt",1);
+  upload("/keep.txt", "unsafe");
+  TEST_ASSERT_EQUAL(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt.part"));
+  TEST_ASSERT_EQUAL_STRING("new",sdText("/twin.txt").c_str());
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
   upload("/keep.txt", "partial", false);                         // the connection broke off
   TEST_ASSERT_EQUAL_STRING_MESSAGE("new", sdText("/keep.txt").c_str(), "an aborted upload lost the file");
@@ -2550,6 +3588,20 @@ static void test_message_scan_cache(){
   TEST_ASSERT_EQUAL_UINT(1, SD.directoryScans - scans);
   TEST_ASSERT_EQUAL_UINT(301, current->size);
 
+  SD.create("/iotawatt/unrelated")->size = 1;
+  TEST_ASSERT_TRUE(sdRemove("/iotawatt/unrelated"));
+  scans = SD.directoryScans;
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(scans, SD.directoryScans);
+
+  hostSDSpace = 1; // a partial append with no space for the alternate
+  TEST_ASSERT_FALSE(append());
+  hostSDSpace = -1;
+  TEST_ASSERT_EQUAL_UINT(305, current->size);
+  scans = SD.directoryScans;
+  TEST_ASSERT_TRUE(append());
+  TEST_ASSERT_EQUAL_UINT(1, SD.directoryScans - scans);
+
   // A failed rename may already have linked .old. Retry on the same mount must see the twin.
   current->size = MessageFile::limit - 3;
   SD.failRename = true;
@@ -2744,6 +3796,9 @@ static void test_xfer_admission(){
   TEST_ASSERT_EQUAL(1,hostDecides);
   TEST_ASSERT_TRUE(Xfer::busy());
   checkLanStatus(); // a stalled body does not own the web server
+  auto editBody = editHead + "no\r\n--b--\r\n";
+  startEdit(editHeaders(editBody.size()) + editBody); finishEdit();
+  TEST_ASSERT_TRUE(Xfer::busy());
   hostMillis += 4999;
   Xfer::session->client.received = "x"; // one byte restarts the entire idle window
   Xfer::poll(micros()+4000,nullptr);
@@ -2753,6 +3808,8 @@ static void test_xfer_admission(){
   ++hostMillis; // the empty poll above must not count as progress
   Xfer::poll(micros()+4000,nullptr);
   TEST_ASSERT_FALSE(Xfer::busy());
+  TEST_ASSERT_EQUAL(409,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/keep.txt") || SD.exists("/keep.txt.part"));
   // A fresh Ready volume must not inherit the parked request body.
   c.received = "X-IotaWatt-Request: 1\r\nContent-Length: 512\r\n\r\n";
   TEST_ASSERT_EQUAL(ESP8266WebServer::CLIENT_IS_GIVEN,webRequestHook("PUT","/xfer/test/0",&c,nullptr));
@@ -2765,6 +3822,17 @@ static void test_xfer_admission(){
   Xfer::reply(c,200,body.c_str());
   TEST_ASSERT_TRUE(c.written.find("200 OK") != std::string::npos);
   TEST_ASSERT_TRUE(c.written.find("Content-Length: 287\r\n\r\n" + body) != std::string::npos);
+  TEST_ASSERT_FALSE(c.aborted);
+}
+static void test_xfer_short_reply(){
+  std::string body(287,'x');
+  for(unsigned fail : {2,1}){
+    HostClient shortReply;
+    shortReply.shortAt = fail;
+    Xfer::reply(shortReply,200,body.c_str());
+    TEST_ASSERT_EQUAL(fail,shortReply.writes);
+    TEST_ASSERT_TRUE(shortReply.aborted);
+  }
 }
 static void test_xfer_voltage_returns(){
   startXfer();
@@ -2859,6 +3927,11 @@ static void test_xfer_odd_tail(){
 }
 static void test_xfer_integrations(){
   Xfer::imported = true;
+  for(auto name : {"sub/Net", "sub\\Net"}){
+    String path;
+    TEST_ASSERT_FALSE(integrationPath(path,name));
+    TEST_ASSERT_EQUAL(0,path.length());
+  }
   integrator in; startNet(in);
   auto original = SD.data(netLog);
   auto bytes = original->pages;
@@ -2959,6 +4032,11 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/0/512",zeroSector));
   TEST_ASSERT_EQUAL(200,transfer("GET","/xfer/current/512/512",zeroSector));
   hostMillis += 5000; // replenish the heavy-request bucket
+  FatFile::failLookup = "integrations";
+  int rc = transfer("POST","/xfer/activate");
+  FatFile::failLookup = nullptr;
+  TEST_ASSERT_EQUAL(409,rc);
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
   SD.mkdir(IMPORT_DIR "/integrations");
   TEST_ASSERT_EQUAL(409,transfer("POST","/xfer/activate"));
   TEST_ASSERT_TRUE(SD.rmdir(IMPORT_DIR "/integrations"));
@@ -2967,6 +4045,12 @@ static void test_xfer_boot_commit(){
   TEST_ASSERT_EQUAL(500,transfer("POST","/xfer/activate"));
   TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
   TEST_ASSERT_TRUE(SD.remove(IMPORT_DIR "/alias"));
+  TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
+  hostMillis += 5000;
+  SD.missOnce = IMPORT_RECEIPT; // sdRemove sees false absence, receipt is still there
+  TEST_ASSERT_EQUAL(500,transfer("POST","/xfer/activate"));
+  TEST_ASSERT_NULL(SD.missOnce);
+  TEST_ASSERT_TRUE(SD.exists(IMPORT_RECEIPT));
   TEST_ASSERT_FALSE(SD.exists(Xfer::choice));
   cutBytes = 0; // lost power before the selector byte reached the card
   try { transfer("POST","/xfer/activate"); TEST_FAIL_MESSAGE("missed cut"); }
@@ -3010,8 +4094,8 @@ int main(int, char**){
   for(uint32_t ts = T0; ts <= T0 + 3 * 3600; ts += 5){ if(ts > T0){ h += 5.0 / 3600; wh += 500 * 5.0 / 3600; }
     r.UNIXtime = ts; r.logHours = h; r.accum1[0] = 120 * h; r.accum1[1] = wh; r.accum2[1] = wh; Current_log.write(&r); }
   UNITY_BEGIN();
-  RUN_TEST(test_log_operation_failures);
   RUN_TEST(test_metrics_slow_reader);
+  RUN_TEST(test_log_operation_failures);
   RUN_TEST(test_metrics_stream_and_access);
   RUN_TEST(test_status_stream_matches_arduinojson);
   RUN_TEST(test_routed_peer_before_setup);
@@ -3019,6 +4103,7 @@ int main(int, char**){
   RUN_TEST(test_graph_progress_and_continuation);
   RUN_TEST(test_query_oom_and_retry);
   RUN_TEST(test_query_total_budget);
+  RUN_TEST(test_csv_hard_expiry);
   RUN_TEST(test_slow_query_setup);
   RUN_TEST(test_stream_low_heap_stack_fallback);
   RUN_TEST(test_stream_connection_scope);
@@ -3039,12 +4124,20 @@ int main(int, char**){
   RUN_TEST(test_spiffs_delete_answer);
   RUN_TEST(test_upload_login_refused_at_start);
   RUN_TEST(test_upload_without_file_challenges_first);
+  RUN_TEST(test_config_upload_limits);
   RUN_TEST(test_config_upload_needs_the_hash);
   RUN_TEST(test_syslog_and_metrics_upload);
   RUN_TEST(test_invalid_startup_config_can_be_repaired);
   RUN_TEST(test_config_upload_from_another_device);
+  RUN_TEST(test_edit_empty_poll);
+  RUN_TEST(test_edit_busy_headers);
+  RUN_TEST(test_edit_boundary_auth);
+  RUN_TEST(test_edit_one_clock);
+  RUN_TEST(test_edit_fragmented_config);
+  RUN_TEST(test_edit_flash_stage);
   RUN_TEST(test_edit_request_budget);
   RUN_TEST(test_slow_file_streams);
+  RUN_TEST(test_upload_publish_faults);
   RUN_TEST(test_upload_answers);
   RUN_TEST(test_no_403_in_the_sources);
   RUN_TEST(test_protected_file_one_answer);
@@ -3081,6 +4174,27 @@ int main(int, char**){
   RUN_TEST(test_guard_in_handleRequest);
   RUN_TEST(test_webui_embedded_matches_sources);
   RUN_TEST(test_webui_find);
+  RUN_TEST(test_theme_static_isolation);
+  RUN_TEST(test_theme_passive_documents);
+  RUN_TEST(test_theme_head);
+  RUN_TEST(test_theme_preference);
+  RUN_TEST(test_theme_head_does_not_set_cookie);
+  RUN_TEST(test_theme_entry);
+  RUN_TEST(test_recovery_from_flash);
+  RUN_TEST(test_recovery_names_are_reserved);
+  RUN_TEST(test_recovery_login);
+  RUN_TEST(test_theme_bookmark);
+  RUN_TEST(test_tables_spare);
+  RUN_TEST(test_theme_fallback);
+  RUN_TEST(test_theme_damaged_page);
+  RUN_TEST(test_theme_info);
+  RUN_TEST(test_theme_install_checks);
+  RUN_TEST(test_theme_legacy_root);
+  RUN_TEST(test_viewer_discovery);
+  RUN_TEST(test_theme_read_boundary);
+  RUN_TEST(test_theme_representation);
+  RUN_TEST(test_theme_document_revalidation);
+  RUN_TEST(test_theme_types_and_flash_validator);
   RUN_TEST(test_webui_served_embedded);
   RUN_TEST(test_webui_without_gzip);
   RUN_TEST(test_webui_sd_override);
@@ -3092,6 +4206,8 @@ int main(int, char**){
   RUN_TEST(test_torn_message_rename);
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
+  RUN_TEST(test_delete_depth);
+  RUN_TEST(test_delete_count);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_current_replacement_does_not_inherit_origin);
   RUN_TEST(test_delete_both_with_one_log);
@@ -3105,6 +4221,8 @@ int main(int, char**){
   RUN_TEST(test_remote_burst);
   RUN_TEST(test_remote_low_heap);
   RUN_TEST(test_remote_boundaries);
+  RUN_TEST(test_edit_flash_without_writable_sd);
+  RUN_TEST(test_edit_cancel_before_publish); // fences the fixture log generation
 #ifndef IOTAWATT_XFER
   RUN_TEST(test_release_import_paths);
 #else
@@ -3114,6 +4232,7 @@ int main(int, char**){
   RUN_TEST(test_xfer_resume);
   RUN_TEST(test_xfer_admission);
   RUN_TEST(test_xfer_partial_progress);
+  RUN_TEST(test_xfer_short_reply);
   RUN_TEST(test_xfer_put_sync);
   RUN_TEST(test_xfer_live_resume);
   RUN_TEST(test_xfer_odd_tail);

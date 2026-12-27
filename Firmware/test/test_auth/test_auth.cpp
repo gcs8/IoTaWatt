@@ -86,7 +86,9 @@ static void test_password_file_keeps_its_realm(void){
   TEST_ASSERT_TRUE(Settings::Slots(Settings::Auth).read(1, backup));
   TEST_ASSERT_EQUAL_STRING(file.c_str(),backup.c_str());
   TEST_ASSERT_TRUE(file.startsWith("realm:house\n"));
+  auto revision = authRevision;
   authLoadPwds();                                              // frees what it replaces
+  TEST_ASSERT_NOT_EQUAL(revision,authRevision); // invalidate any parked /edit decision
   TEST_ASSERT_EQUAL_STRING("house", authRealm);
   TEST_ASSERT_NOT_NULL(adminH1);
   TEST_ASSERT_NOT_NULL(userH1);
@@ -296,6 +298,7 @@ static void test_lan_access_reads_only(void){
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_TRUE_MESSAGE(auth(authUser), "LAN access: a local read needed a login");
   TEST_ASSERT_FALSE_MESSAGE(auth(authAdmin), "LAN access opened the admin level");
+  TEST_ASSERT_TRUE(authLocalRead());
   for(auto action : {"rtcset", "rtcrestore", "sdro", "dnsset", "dnsrestore"}){
     server.reset(); server._uri = "/command"; server.argv["lab"] = action;
     server.reqHeaders["X-IotaWatt-Request"] = "1";
@@ -315,6 +318,32 @@ static void test_lan_access_reads_only(void){
   authOptions = {};
   server.reset(); server._uri = "/status"; server._client.ip = IPAddress(192, 168, 0, 77);
   TEST_ASSERT_FALSE(auth(authUser));
+  localIP = subnetMask = 0;
+}
+
+// Reading without a login must not hide that the admin's nonce ran out: the browser would never be told
+// and the admin would be shown as a viewer. Everybody else reads as before.
+static void test_open_reading_renews_the_admin(void){
+  hex2bin(userH1 = new uint8_t[16], calcH1("user", deviceName, "reader").c_str(), 16);
+  localIP = 0x0a00a8c0; subnetMask = 0x00ffffff;
+  const String gone("0123456789abcdef0123456789abcdef");
+  for(auto mode : {ReadMode::Open, ReadMode::Lan}){
+    auto reads = [&](const char* user, const char* pwd){
+      Login l; l.user = user; l.pwd = pwd;
+      const String header = *user ? digestHeader(gone, l) : String();
+      server.reset();
+      authDecide("GET", String("/status"), header, 0x4d00a8c0);
+      return auth(authUser);
+    };
+    authOptions.mode = mode;
+    TEST_ASSERT_FALSE(reads("admin", "secret"));
+    requestAuth();
+    TEST_ASSERT_TRUE(lastChallengeStale());
+    TEST_ASSERT_TRUE(reads("admin", "wrong"));
+    TEST_ASSERT_TRUE(reads("user", "reader"));
+    TEST_ASSERT_TRUE(reads("", ""));
+    Login l; TEST_ASSERT_TRUE(login(challenge(), l));
+  }
   localIP = subnetMask = 0;
 }
 
@@ -1037,6 +1066,7 @@ int main(int, char**){
   RUN_TEST(test_hook_decision_reused);
   RUN_TEST(test_lan_access_reads_only);
   RUN_TEST(test_modes_with_and_without_card);
+  RUN_TEST(test_open_reading_renews_the_admin);
   RUN_TEST(test_no_admin_password_is_open);
   RUN_TEST(test_password_commit_cuts);
   RUN_TEST(test_damage_to_either_initial_copy_locks);

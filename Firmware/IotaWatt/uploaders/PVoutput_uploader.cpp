@@ -277,6 +277,7 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     reqData.flush();
     _reqEntries = 0;
     _lastReqTime = _lastPostTime;
+    _noEnergyUntil = 0;
     _readRetry.reset();
     _state = uploadStatus;
     return 1;
@@ -341,6 +342,14 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     
     if(_readRetry.retryAt > UTCtime()) return _readRetry.retryAt;
 
+    // PVOutput has one slot per wall time. In autumn local2UTC selects
+    // the later occurrence: wait for that sample and include both hours
+    // in the day's energy. In spring advance to the next real boundary.
+    uint32_t start = local2UTC(_lastReqTime);
+    uint32_t end = local2UTC(_lastReqTime + _interval);
+    if(end <= start) end = start + _interval;
+    const bool waiting = end <= start || end > History_log.lastKey();
+
             // Write buffer if not empty and any one of the following is true:
             // Maximum enries per write
             // reqData larger than PV_REQDATA_LIMIT
@@ -348,16 +357,17 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Last entry is last entry for a day
             
     if(_reqEntries &&
-      (_reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
+      (_lastReqTime == _noEnergyUntil ||    // the refused rows end here
+       _reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
       (reqData.available() >= PV_REQDATA_LIMIT) ||
-      (_lastReqTime + _interval) > UTC2Local(History_log.lastKey()) ||
+      waiting ||
       (_lastReqTime % UNIX_DAY) == 0)){
         return postBatch();
     }
 
             // If up-to-date, just return.
 
-    if((_lastReqTime + _interval) > UTC2Local(History_log.lastKey())){
+    if(waiting){
         trace(T_PVoutput,85);
         delete oldRecord;
         oldRecord = nullptr;
@@ -373,6 +383,12 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         return UTCtime() + 1;
     }
 
+    // A resume date or a skipped read can itself land in the spring gap.
+    if(UTC2Local(start) != _lastReqTime){
+        _lastReqTime += _interval;
+        return 1;
+    }
+
             // Insure base energy values for the current day are set.
 
     uint32_t dayStart = _lastReqTime - _lastReqTime % UNIX_DAY;
@@ -381,9 +397,9 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         if( ! oldRecord){
             oldRecord = new IotaLogRecord;
         }
-        oldRecord->UNIXtime = local2UTC(dayStart);
+        const uint32_t midnight = local2UTC(dayStart);
         // The first retained day may start after midnight.
-        oldRecord->UNIXtime = MAX(oldRecord->UNIXtime, History_log.firstKey());
+        oldRecord->UNIXtime = MAX(midnight, History_log.firstKey());
         if(History_log.readKey(oldRecord)){
             oldRecord->UNIXtime = 0;
             if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
@@ -394,20 +410,28 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             _baseTime = dayStart;
             return 1;
         }
+        // Ask integrators for midnight itself. One that starts later has no
+        // total for it, so its part of a day never passes for the whole day.
+        oldRecord->UNIXtime = midnight;
         bool validBase = true;
         Script* script = _outputs->first();
         while(script){
             if(strcmp_P(script->name(), PSTR("generation")) == 0){
-                _baseGeneration = script->run(nullptr, oldRecord, Wh);
+                _baseGeneration = script->totalWh(oldRecord);
                 if(!isfinite(_baseGeneration)) validBase = false;
             }
             else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
-                _baseConsumption = script->run(nullptr, oldRecord, Wh);
+                _baseConsumption = script->totalWh(oldRecord);
                 if(!isfinite(_baseConsumption)) validBase = false;
             }
             script = script->next();
         }
-        if(validBase) _baseTime = dayStart;
+        // A transient integration read must not blank the whole day. Bound
+        // retries like History above; catch-up also invalidates a missing base.
+        if(!validBase){
+            if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
+        }
+        _baseTime = dayStart;
     }
 
             // Get the bracketing history log records (careful to convert to UTC)
@@ -419,7 +443,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
         newRecord = new IotaLogRecord;
     }
     uint32_t first = History_log.firstKey();
-    uint32_t start = MAX(local2UTC(_lastReqTime), first);
+    start = MAX(start, first);
     if(oldRecord->UNIXtime != start){
         trace(T_PVoutput,86);
         if(newRecord->UNIXtime == start){
@@ -434,7 +458,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             }
         }
     }
-    newRecord->UNIXtime = MAX(local2UTC(_lastReqTime + _interval), first);
+    newRecord->UNIXtime = MAX(end, first);
     if(History_log.readKey(newRecord)){
         newRecord->UNIXtime = 0;
         return readFailed();
@@ -447,7 +471,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,87);
     double elapsedHours = newRecord->logHours - oldRecord->logHours;
     if(elapsedHours <= 0 || !isfinite(elapsedHours)){
-        _lastReqTime += _interval;
+        _lastReqTime = UTC2Local(end);
         if(_reqEntries == 0){
             _lastPostTime = _lastReqTime;
         }
@@ -486,11 +510,11 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,88);
     while(script){
         if(strcmp_P(script->name(), PSTR("generation")) == 0){
-            energyGeneration = script->run(nullptr, newRecord, Wh) - _baseGeneration;
+            energyGeneration = script->totalWh(newRecord) - _baseGeneration;
             powerGeneration = script->run(oldRecord, newRecord, Watts);
         }
         else if(strcmp_P(script->name(), PSTR("consumption")) == 0){
-            energyConsumption = script->run(nullptr, newRecord, Wh) - _baseConsumption;
+            energyConsumption = script->totalWh(newRecord) - _baseConsumption;
             powerConsumption = script->run(oldRecord, newRecord, Watts);  
         }
         else if(strcmp_P(script->name(), PSTR("voltage")) == 0){
@@ -515,7 +539,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     trace(T_PVoutput,88);
     auto addPower = [this](double energy, double power){
         if(!isfinite(power) || power < 0) reqData.print(F(",,"));
-        else if(!isfinite(energy)) reqData.printf_P(PSTR(",,%.0f"), power);
+        else if(_lastReqTime < _noEnergyUntil || !isfinite(energy) || energy < 0) reqData.printf_P(PSTR(",,%.0f"), power);
         else reqData.printf_P(PSTR(",%.0f,%.0f"), energy, power);
     };
     addPower(energyGeneration, powerGeneration);
@@ -537,7 +561,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Increment interval and do it again.
 
     trace(T_PVoutput,89);
-    _lastReqTime += _interval;
+    _lastReqTime = UTC2Local(end);
     return 1;
 }
 
@@ -545,6 +569,17 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
     trace(T_PVoutput,90);
     switch (_HTTPresponse) {
         default:{
+            // PVOutput takes no energy below an earlier value of the day, and one such
+            // row spoils the batch. Send the same rows once more with the power only.
+            if(request->responseHTTPcode() == 400 && _HTTPresponse == UNRECOGNIZED && _lastReqTime > _noEnergyUntil){
+                // Not if the scripts or integrators changed meanwhile: build the rows from those.
+                _noEnergyUntil = _baseTime ? _lastReqTime : 0;
+                _lastReqTime = _lastPostTime;
+                reqData.flush();
+                _reqEntries = 0;
+                _state = uploadStatus;
+                return UTCtime() + 15;
+            }
             delete[] _statusMessage;
             _statusMessage = charstar(F("Unrecognized HTTP completion, upload "), response->peek(80).c_str());
             log("%s: %s", _id, _statusMessage);
@@ -780,7 +815,7 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
             _HTTPresponse = DATE_TOO_OLD;
             return 1;
         }
-        if(response->contains(F("Moon powered"))){
+        if(response->contains(F("Moon "))){
             _HTTPresponse = MOON_POWERED;
             return 1;
         }
@@ -852,6 +887,8 @@ bool PVoutput_uploader::config(const char* configObj){
         return true;                        // B124: also rebuilt when the integration list changed
     }
     _revision = jInt<int32_t>(config[F("revision")]);
+    invalidateBase();                       // the midnight totals belong to the old scripts,
+    _noEnergyUntil = 0;                     // and so does a refused energy
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
     if(_reload && _started){

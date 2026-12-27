@@ -42,6 +42,10 @@ void loop()
 #endif
   SdMedia::startVisit();
   Boot::storageEvents();
+  if(Boot::progress.reportStorageHeld){
+    Boot::progress.reportStorageHeld = false;
+    log("StorageHeld: DataStall restarts paused until a durable Current write.");
+  }
   samplerHealth.visit(millis());
   setLedState();
 
@@ -61,6 +65,10 @@ void loop()
     if(!maxInputs || !inputChannel[nextChannel]->isActive()){
       // No crossing to wait for. Give services (including those checking bingoTime) a slice.
       sampling = false;
+      // Only startup waits for sampling. Don't cancel a pending writer,
+      // terminal log failure or the independent stopped-media deadline.
+      if(SdMedia::canWrite() && !Boot::progress.logSeeded && !logFailed)
+        Boot::progress.logExpected = false;
       bingoTime = micros() + 6333;
     }
     else {
@@ -92,8 +100,15 @@ void loop()
   trace(T_LOOP,3);
   wifiPortalPoll();
   if(serverAvailable){
-    authRequestReset();                 // S37: one request per handleClient() call: its own login decision
-    server.handleClient();
+    // A parked POST owns the core client, upload buffer and Digest
+    // decision. Each visit still samples first and dispatches below.
+#ifdef CORE_3_0
+    if(!webPollEdit())
+#endif
+    {
+      authRequestReset();
+      server.handleClient();
+    }
     trace(T_LOOP,3);
     yield();
   }
@@ -103,17 +118,22 @@ void loop()
   // Upon closing an updated config file, getNewConfig is set.
   // Process that config here.
   
-  if(getNewConfig){
+  // It stays set if the saved file couldn't be read. Try that again a few
+  // times, 2 seconds apart, and not while the card is being recovered.
+
+  static uint32_t configTried;
+  if(getNewConfig && SdMedia::ready() && (getNewConfig == 1 || uint32_t(millis() - configTried) >= 2000)){
     trace(T_LOOP,4);
-    getNewConfig = false;
     if(updateConfig()){
       wifiRefreshName();
       validConfig = true;    // allow series discovery after repairing a bad startup config
       trace(T_LOOP,4);
     }
-    else {
+    else if(!getNewConfig || ++getNewConfig > 5){
+      getNewConfig = false;
       log("Config update failed.");
     }
+    configTried = millis();
   }
 
 // If the head of the service queue is dispatchable

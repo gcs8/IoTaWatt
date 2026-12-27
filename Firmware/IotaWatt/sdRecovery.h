@@ -59,7 +59,7 @@ static uint32_t failed(){
   since = millis();
   // A large config, an unreadable selector or a credential timeout is
   // not evidence of a marginal bus. Never promote a live mount either.
-  if(stage == Reset && SdSlice::answered && target < 2){
+  if(stage == Reset && SdSlice::dataClock && target < 2){
     Boot::rememberRate(++target);
     stage = Reset;
     return 100;

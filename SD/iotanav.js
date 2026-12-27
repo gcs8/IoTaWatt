@@ -49,7 +49,8 @@
         ["backup", "Backup and restore", "toolsBackup"],
         ["wifi", "Wi-Fi", "toolsWiFi"],
         ["update", "Firmware update", "toolsUpload"],
-        ["restart", "Restart", "toolsRestart"]
+        ["restart", "Restart", "toolsRestart"],
+        ["recovery", "Recovery", null, "/recovery"]             // in flash, works whatever is on the card
     ];
     var sections = {};
     setup.concat(tools).concat([["status", "Status", "statusBegin"]]).forEach(function (s) {
@@ -150,7 +151,7 @@
     var configReady = false;
     var shownHash = "";                                  // the '#' of the section on show
     function open(key) {
-        if (!isMain() || !configReady) return false;
+        if (!isMain() || (!configReady && key !== "restart")) return false;
         var fn = sections[key] || sections.status;
         if (typeof window[fn] === "function" && typeof window.mainMenuButton === "function") {
             return window.mainMenuButton(null, window[fn]) !== false;
@@ -182,13 +183,19 @@
             if (n) n.textContent = name || "";
             document.title = name ? name + " · " + pageTitle : pageTitle;
         },
-        configLoaded: function () {                     // called after every config load: route only the first
-            if (configReady) return;
+        configLoaded: function () {
+            var links = document.querySelectorAll("#iotanav a[data-section]");
+            for (var i = 0; i < links.length; i++) {
+                links[i].classList.remove("disabled");
+                links[i].removeAttribute("aria-disabled");
+            }
             configReady = true;
             route();
         },
-        // The main page couldn't load its configuration: its sections can't open (Files still can, to fix it).
+        // The main page has no configuration, or is loading it: its sections can't open (Restart and Files
+        // still can, to fix it).
         configFailed: function () {
+            configReady = false;
             var links = document.querySelectorAll("#iotanav a[data-section]");
             for (var i = 0; i < links.length; i++) {
                 if (links[i].getAttribute("data-section") === "restart") continue;
@@ -211,10 +218,21 @@
     };
     window.addEventListener("hashchange", route);
 
+    // "/" ends here with ?fallback=missing:<theme> when the chosen theme can't be shown.
+    function explain(nav) {
+        var lost = /[?&]fallback=missing:([a-z][a-z0-9-]*)(?:&|$)/.exec(location.search);
+        if (!lost) return;
+        var box = el("div", { "class": "alert alert-warning m-2", role: "status" },
+                     "The theme \"" + lost[1] + "\" is missing or damaged, so this is the built-in UI. ");
+        box.appendChild(el("a", { "class": "alert-link", href: "/recovery#themes" }, "Repair it in Recovery"));
+        nav.parentNode.insertBefore(box, nav.nextSibling);
+    }
+
     function start() {
         var nav = document.getElementById("iotanav");
         if (!nav) return;
         build(nav);
+        if (isMain()) explain(nav);
         if (!isMain()) {
             var x = new XMLHttpRequest();
             x.onload = function () {

@@ -68,7 +68,10 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
         return handle_stopped_s();
     }
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
-    if(!timeValid || !Boot::ledger.uploads()){
+    // A missing remote cursor can mean "start at the log's end", even on a late reply.
+    const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
+    if(!timeValid || !Boot::ledger.uploads() ||
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
@@ -346,7 +349,8 @@ uint32_t Uploader::handle_delay_s(){
         stop();
         return 1;
     }
-    if(UTCtime() >= _delayResumeTime){
+    // Short retry delays may cross the last unsigned second.
+    if(int32_t(UTCtime() - _delayResumeTime) >= 0){
         _state = _delayResumeState;
         return 1;
     }
@@ -478,7 +482,10 @@ uint32_t Uploader::firstBoundary(){
 }
 
 bool Uploader::dataForPost(){
-    return Current_log.lastKey() >= firstBoundary() + (_interval * _bulkSend);
+    // An ACK can leave less than one batch before the last Unix key.
+    // Don't wrap the baseline itself, or the end of the bulk after it.
+    if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
+    return uint64_t(firstBoundary()) + (_interval * _bulkSend) <= Current_log.lastKey();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){

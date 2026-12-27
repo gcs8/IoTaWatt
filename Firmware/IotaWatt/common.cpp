@@ -198,7 +198,7 @@ bool    logFailed = false;
 boolean serverAvailable = true;           // Set false when asynchronous handler active to avoid new requests
 uint32_t wifiConnectTime = 0;             // Time WiFi was connected, 0 if disconnected
 uint8_t configSHA256[32];                 // Hash of config file last time read or written
-bool getNewConfig = false;                // process new configuration file;
+uint8_t getNewConfig = false;             // process new configuration file;
 
       // ******************* WiFi connection  *************************************
 

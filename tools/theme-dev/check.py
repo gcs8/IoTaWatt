@@ -1,8 +1,9 @@
-"""Validate theme sources and installed files with the Python standard library."""
+"""Validate theme sources and installed files with optional Acorn comment parsing."""
 import argparse
 import gzip
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import posixpath
@@ -12,6 +13,8 @@ import subprocess
 
 sys.dont_write_bytecode = True
 from scan_private import ROOT, inflate, scan
+sys.path.insert(0, str(ROOT / 'Firmware/scripts'))
+import recovery_page
 
 THEMES = ROOT / 'themes'
 SCHEMA = json.loads((THEMES / 'theme.schema.json').read_bytes())
@@ -80,15 +83,36 @@ def manifest(path, folder):
     return data
 
 
-# Retain strings while removing comments, so a quoted //host is not a comment.
-COMMENTS = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|/\*.*?\*/|<!--.*?-->""", re.S)
+class Markup(HTMLParser):
+    """Only actual HTML comments may hide text, not JS/CSS delimiters."""
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        self.parts.append(self.get_starttag_text())
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+BLOCK_COMMENTS = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|/\*.*?\*/""", re.S)
 BLOCK = re.compile(r"""(?ix)
-    https?\s*:// | //(?=[a-z0-9_\[]) | (?:fetch|import)\s*\(\s*['"`]https?:
+    https?\s*: | //(?=[a-z0-9_\[])
     | new\s+WebSocket\s*\( | \b(?:eval|Function)\s*\( | document\s*\.\s*write
     | \b(?:setTimeout|setInterval)\s*\(\s*['"`] | <meta\b[^>]*\bhttp-equiv\s*=\s*['"]?\s*refresh\b
     | navigator\s*\.\s*sendBeacon | <script\b(?![^>]*\ssrc\s*=\s*['"]?[^\s'">])
     | /(?:feed/(?:list|data)\.json|nullreq|metrics|DSTtest)\b
 """)
+
+
+# Setup shows or stores these. They are never requested: a default server, two
+# examples in empty fields and the address that Prometheus asks for. Allowed only in
+# the two files that need it and in the bundle they are built into. This is a lint
+# against mistakes, not a sandbox: the device's CSP is what stops requests to other addresses.
+SHOWS = re.compile(r'setup-uploads(?:-model)?\.js|setup-[0-9a-z]{8}\.js')
+SHOWN = re.compile(r"""(?x)\burl\s*:\s*(['"])http://emoncms\.org\1(?=,\s*apikey\b)
+    |\bplaceholder\s*:\s*(['"])http://192\.168\.1\.\d+:\d+\2|(?<==)\s*`\$\{location\.origin\}/metrics`""")
 
 
 def lint(name, content, recovery=False):
@@ -97,18 +121,35 @@ def lint(name, content, recovery=False):
                       '.jpg': b'\xff\xd8', '.ico': b'\0\0\1\0'}
         require(content.startswith(signatures[Path(name).suffix]), 'invalid binary asset')
         return
-    text = html.unescape(content.decode())
+    text = content.decode()
     if name.endswith(('.js', '.mjs')):
-        # A regex literal can look like the start of a block comment. Check
-        # before stripping too, ignoring only standalone comment lines.
-        text = re.sub(r'(?m)^[ \t]*//[^\r\n\u2028\u2029]*', '', text)
-        text = re.sub(r'\A\s*/\*.*?\*/', '', text, flags=re.S)
-    else:
-        text = COMMENTS.sub(lambda m: m[1] or '', text)
-    text = text.replace('http://${peer}/api/v1/summary', '')
+        parser = Path(__file__).with_name('comments.mjs')
+        if (ROOT / 'tools/node_modules/acorn').is_dir():
+            parsed = subprocess.run(['node', parser], input=content, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=10)
+            require(parsed.returncode == 0, 'C4: invalid JavaScript module')
+            text = parsed.stdout.decode()
+        else:
+            # Without the locked parser, stay conservative: // inside a
+            # template and /* inside a regexp need not start comments.
+            text = re.sub(r'\A(?:\s*(?://[^\r\n\u2028\u2029]*|/\*.*?\*/))+', '', text, flags=re.S)
+    elif name.endswith(('.htm', '.html', '.svg')):
+        markup = Markup()
+        markup.feed(text)
+        markup.close()
+        text = '\n'.join(markup.parts)
+    elif name.endswith('.css'):
+        text = BLOCK_COMMENTS.sub(lambda m: m[1] or '', text)
+    text = html.unescape(text).replace('http://${peer}/api/v1/summary', '')
+    if SHOWS.fullmatch(name):
+        text = SHOWN.sub('', text)
     if recovery:
         text = text.replace('https://gcs8.github.io/IoTaWatt/themes/catalog.json', '')
-    for source in (text, COMMENTS.sub(lambda m: m[1] or '', text)):
+    sources = [text]
+    if name.endswith(('.js', '.mjs')):
+        # Also catch calls split by block comments, e.g. eval/**/(...).
+        sources.append(BLOCK_COMMENTS.sub(lambda m: m[1] or '', text))
+    for source in sources:
         require(not BLOCK.search(source.replace(r'\/', '/')),
                 'C4: external URL, unsafe code or excluded route')
 
@@ -164,7 +205,7 @@ def measure(folder, package, base):
         seen.add(name)
         if not name.endswith(('.htm', '.js', '.mjs', '.css')):
             continue
-        for ref in re.findall(r"""(?:\b(?:src|href)\s*=|\bfrom\s*|@?import\s*|url\()\s*['"]?([^'"\s)>]+)""", files[name][0].decode()):
+        for ref in re.findall(r"""(?:\b(?:src|href)\s*=|\bfrom\s*|@?import\s*|url\()\s*['"]?([^'"\s)>{]+)""", files[name][0].decode()):
             ref = re.split('[?#]', ref)[0]
             if not ref or ref.startswith(('/', 'data:', '(')):
                 continue
@@ -233,9 +274,12 @@ def main():
         for p in recovery.rglob('*'):
             if p.is_file():
                 lint(p.name, p.read_bytes(), True)
-        for name, limit in [('index.htm', 16), ('steadfast-api.v1.js', 4)]:
-            require(len(gzip.compress((recovery / name).read_bytes(), mtime=0)) <= limit * 1024,
-                    'C3: embedded asset too large')
+        # As embedded: one document, not its sources.
+        for name, data, limit in [('recovery', recovery_page.page()[0], 16),
+                                  (recovery_page.LIBRARY, recovery_page.library(), 4)]:
+            size = len(gzip.compress(data, mtime=0))
+            print(f'{name}: raw {len(data)}, gzip {size} of {limit * 1024}')
+            require(size <= limit * 1024, 'C3: embedded asset too large')
     print('C1/C3/C4 passed')
 
 

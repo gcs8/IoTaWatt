@@ -28,7 +28,11 @@ static void* headRealloc(void* p, size_t n){ return headNoRAM ? nullptr : reallo
 #include "webui.cpp"
 
 void setUp() {}
-void tearDown() {}
+void tearDown() {
+  delete[] adminH1;
+  adminH1 = nullptr;
+  ESP.maxBlock = UINT32_MAX;
+}
 static std::ofstream capture;
 
 static void get(std::string url, int expected = 200, unsigned heap = 40000){
@@ -124,13 +128,16 @@ static void record_poll(){
   digestGet("/status?datalogs=yes");
   const std::string wh = "/query?select=[time.iso,Main.wh.d3,Double.wh.d3]&begin=";
   const std::string current = "/query?select=[Volts.volts,Main.watts,Double.watts]";
-  for(int day = 0; day < 2; ++day){
-    hostUTC = hostLocalTime = start + 3570 + day * 60;
+  auto poll = [&](unsigned offset){
+    hostUTC = hostLocalTime = start + offset;
     digestGet("/status?inputs=yes&outputs=yes");
     digestGet("/query?show=series");
     digestGet(current + "&begin=s-30s&end=s&group=30s");
     digestGet("/query?select=[time.iso,Main.wh,Double.wh]&begin=d&end=s&group=all");
     digestGet(wh + "1795388400&end=s&group=all");
+  };
+  for(int day = 0; day < 2; ++day){
+    poll(3570 + day * 60);
     digestGet(wh + (day ? "2026-11-22T23:59:30Z&end=2026-11-23T00:00:30Z" :
                           "2026-11-22T23:59:00Z&end=2026-11-22T23:59:30Z") + "&group=all");
   }
@@ -144,6 +151,81 @@ static void record_poll(){
   }
   digestGet("/status?stats=yes", 5000);
   TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
+
+  // Keep the historical wire capture byte-identical. HA omits per-period
+  // sensors and polls twice as often, including the zero-length daily range.
+  if(capture.is_open()){
+    capture.close();
+    capture.open(std::string(getenv("IOTA_HA_CAPTURE")) + ".cadence");
+  }
+  Boot::begin(Boot::PowerOn,"test");
+  digestGet("/status?wifi=yes");
+  digestGet("/status?datalogs=yes");
+  for(auto offset : {3570,3600,3630}) poll(offset);
+}
+
+// Outside the capture: exercise both sides of the admission boundary
+// without adding synthetic controls to the HA wire contract.
+static void test_pressure_status_login(){
+  for(bool capped : {false, true}){
+    Boot::begin(Boot::PowerOn, "test");
+    if(capped) for(int i = 0; i < 3; ++i){
+      Boot::restart(Boot::Heap);
+      Boot::begin(Boot::Software, "test");
+    }
+    adminH1 = new uint8_t[16]{};
+    for(auto url : {"/status", "/status?stats=yes"}){
+      get(url, 401, 5000);
+      TEST_ASSERT_TRUE(server.sentHeaders.count("WWW-Authenticate"));
+    }
+    delete[] adminH1;
+    adminH1 = nullptr;
+    get("/status?stats=yes", capped ? 200 : 503, 5000);
+    if(capped) TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":1}})", server.responses.at(0).body.c_str());
+    get("/status?inputs=yes&outputs=yes", 503, 5000);
+  }
+}
+
+// Only a card with a History that was set aside adds the field (#165).
+static void test_history_damaged_status(){
+  Boot::begin(Boot::PowerOn, "test");
+  for(uint32_t when : {0u, 1797037215u}){
+    IotaLog::damagedHistory = when;
+    get("/status?stats=yes");
+    JsonDocument doc;
+    const auto& body = server.responses.at(0).body;
+    TEST_ASSERT_FALSE(deserializeJson(doc, body.empty() ? server.content : body));
+    TEST_ASSERT_EQUAL(when != 0, !doc["stats"]["history_damaged"].isNull());
+    TEST_ASSERT_EQUAL_UINT32(when, doc["stats"]["history_damaged"] | 0u);
+  }
+  IotaLog::damagedHistory = 0;
+}
+
+static void test_capped_status_budget(){
+  Boot::begin(Boot::PowerOn, "test");
+  for(int i = 0; i < 3; ++i){
+    Boot::restart(Boot::Fragmentation);
+    Boot::begin(Boot::Software, "test");
+  }
+  get("/status?stats=yes");
+  {
+    JsonDocument doc;
+    const auto& body = server.responses.at(0).body;
+    TEST_ASSERT_FALSE(deserializeJson(doc, body.empty() ? server.content : body));
+    TEST_ASSERT_TRUE(doc["stats"]["build"] == "test");
+    TEST_ASSERT_TRUE(doc["stats"]["pressure_degraded"] == 2);
+  }
+  ESP.maxBlock = 1024;
+  digestGet("/status?stats=yes", 4096);
+  TEST_ASSERT_EQUAL_STRING(R"({"stats":{"pressure_degraded":2}})", server.responses.at(0).body.c_str());
+  hostLog.clear();
+  get("/status?stats=yes", 503, 4095);
+  TEST_ASSERT_TRUE(hostLog.empty()); // no extra logging work below the absolute floor
+  TEST_ASSERT_TRUE(server.sentHeaders["Retry-After"] == "5");
+  ESP.maxBlock = 1023;
+  adminH1 = new uint8_t[16]{};
+  get("/status", 503, 5000);
+  TEST_ASSERT_FALSE(server.sentHeaders.count("WWW-Authenticate"));
 }
 
 // Same real router and Digest implementation, outside the HA capture.
@@ -223,6 +305,9 @@ int main(){
   }
   RUN_TEST(record_poll);
   if(capture.is_open()) capture.close();
+  RUN_TEST(test_pressure_status_login);
+  RUN_TEST(test_history_damaged_status);
+  RUN_TEST(test_capped_status_budget);
 #ifdef IOTA_CORE_TEST
   RUN_TEST(test_split_poll);
   RUN_TEST(test_late_request_beside_another);
@@ -233,6 +318,15 @@ int main(){
   RUN_TEST(test_form_framing);
   RUN_TEST(test_argument_budget);
   RUN_TEST(test_core_uploads);
+  RUN_TEST(test_core_remove);
+  RUN_TEST(test_encoded_names);
+  RUN_TEST(test_login_before_the_card);
+  RUN_TEST(test_head_requests);
+  RUN_TEST(test_password_needs_a_usable_name);
+  RUN_TEST(test_edit_handover);
+  RUN_TEST(test_edit_cancelled_at_handover);
+  RUN_TEST(test_theme_cookie);
+  RUN_TEST(test_other_headers);
   RUN_TEST(test_cross_site);
   RUN_TEST(test_browser_confirms);
   RUN_TEST(test_confirm_closes_once);

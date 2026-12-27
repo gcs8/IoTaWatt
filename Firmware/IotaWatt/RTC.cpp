@@ -1,52 +1,5 @@
 #include <RTC.h>
-
-/**************************************************************************/
-// utility code, some of this could be exposed in the DateTime API if needed
-/**************************************************************************/
-
-/**
-  Number of days in each month, from January to November. December is not
-  needed. Omitting it avoids an incompatibility with Paul Stoffregen's Time
-  library. C.f. https://github.com/adafruit/RTClib/issues/114
-*/
-const uint8_t daysInMonth[] PROGMEM = {31, 28, 31, 30, 31, 30,
-                                       31, 31, 30, 31, 30};
-
-/**************************************************************************/
-/*!
-    @brief  Given a date, return number of days since 2000/01/01,
-            valid for 2000--2099
-    @param y Year
-    @param m Month
-    @param d Day
-    @return Number of days
-*/
-/**************************************************************************/
-static uint16_t date2days(uint16_t y, uint8_t m, uint8_t d) {
-  if (y >= 2000U)
-    y -= 2000U;
-  uint16_t days = d;
-  for (uint8_t i = 1; i < m; ++i)
-    days += pgm_read_byte(daysInMonth + i - 1);
-  if (m > 2 && y % 4 == 0)
-    ++days;
-  return days + 365 * y + (y + 3) / 4 - 1;
-}
-
-/**************************************************************************/
-/*!
-    @brief  Given a number of days, hours, minutes, and seconds, return the
-   total seconds
-    @param days Days
-    @param h Hours
-    @param m Minutes
-    @param s Seconds
-    @return Number of seconds total
-*/
-/**************************************************************************/
-static uint32_t time2ulong(uint16_t days, uint8_t h, uint8_t m, uint8_t s) {
-  return ((days * 24UL + h) * 60 + m) * 60 + s;
-}
+#include "civilTime.h"
 
 /**************************************************************************/
 /*!
@@ -71,30 +24,13 @@ static uint32_t time2ulong(uint16_t days, uint8_t h, uint8_t m, uint8_t s) {
 */
 /**************************************************************************/
 DateTime::DateTime(uint32_t t) {
-  t -= SECONDS_FROM_1970_TO_2000; // bring to 2000 timestamp from 1970
-
+  Civil::Date date = Civil::fromDays(t / 86400);
+  yOff = date.year >= 2000 ? date.year - 2000 : UINT8_MAX;
+  m = date.month;
+  d = date.day;
+  hh = t / 3600 % 24;
+  mm = t / 60 % 60;
   ss = t % 60;
-  t /= 60;
-  mm = t % 60;
-  t /= 60;
-  hh = t % 24;
-  uint16_t days = t / 24;
-  uint8_t leap;
-  for (yOff = 0;; ++yOff) {
-    leap = yOff % 4 == 0;
-    if (days < 365U + leap)
-      break;
-    days -= 365 + leap;
-  }
-  for (m = 1; m < 12; ++m) {
-    uint8_t daysPerMonth = pgm_read_byte(daysInMonth + m - 1);
-    if (leap && m == 2)
-      ++daysPerMonth;
-    if (days < daysPerMonth)
-      break;
-    days -= daysPerMonth;
-  }
-  d = days + 1;
 }
 
 /**************************************************************************/
@@ -104,8 +40,8 @@ DateTime::DateTime(uint32_t t) {
            the constructed DateTime will be invalid.
     @see   The `isValid()` method can be used to test whether the
            constructed DateTime is valid.
-    @param year Either the full year (range: 2000--2099) or the offset from
-        year 2000 (range: 0--99).
+    @param year Either the full year (range: 2000--2106) or the offset from
+        year 2000 (range: 0--106).
     @param month Month number (1--12).
     @param day Day of the month (1--31).
     @param hour,min,sec Hour (0--23), minute (0--59) and second (0--59).
@@ -115,7 +51,7 @@ DateTime::DateTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
                    uint8_t min, uint8_t sec) {
   if (year >= 2000U)
     year -= 2000U;
-  yOff = year;
+  yOff = year <= 106 ? year : UINT8_MAX;
   m = month;
   d = day;
   hh = hour;
@@ -147,6 +83,11 @@ static uint8_t conv2d(const char *p) {
   return 10 * v + *++p - '0';
 }
 
+static uint8_t yearOffset(const char* p) {
+  int offset = (conv2d(p) - 20) * 100 + conv2d(p + 2);
+  return offset >= 0 && offset <= 106 ? offset : UINT8_MAX;
+}
+
 /**************************************************************************/
 /*!
     @brief  Constructor for generating the build time.
@@ -163,7 +104,7 @@ static uint8_t conv2d(const char *p) {
 */
 /**************************************************************************/
 DateTime::DateTime(const char *date, const char *time) {
-  yOff = conv2d(date + 9);
+  yOff = yearOffset(date + 7);
   // Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
   switch (date[0]) {
   case 'J':
@@ -213,7 +154,7 @@ DateTime::DateTime(const __FlashStringHelper *date,
                    const __FlashStringHelper *time) {
   char buff[11];
   memcpy_P(buff, date, 11);
-  yOff = conv2d(buff + 9);
+  yOff = yearOffset(buff + 7);
   // Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
   switch (buff[0]) {
   case 'J':
@@ -258,7 +199,7 @@ DateTime::DateTime(const __FlashStringHelper *date,
     ```
     DateTime dt("2020-06-25T15:29:37");
     ```
-    @note The year must be > 2000, as only the yOff is considered.
+    @note The year must fit the software calendar (2000 through the last Unix key).
     @param iso8601dateTime
            A dateTime string in iso8601 format,
            e.g. "2020-06-25T15:29:37".
@@ -267,7 +208,7 @@ DateTime::DateTime(const __FlashStringHelper *date,
 DateTime::DateTime(const char *iso8601dateTime) {
   char ref[] = "2000-01-01T00:00:00";
   memcpy(ref, iso8601dateTime, min(strlen(ref), strlen(iso8601dateTime)));
-  yOff = conv2d(ref + 2);
+  yOff = yearOffset(ref);
   m = conv2d(ref + 5);
   d = conv2d(ref + 8);
   hh = conv2d(ref + 11);
@@ -282,11 +223,7 @@ DateTime::DateTime(const char *iso8601dateTime) {
 */
 /**************************************************************************/
 bool DateTime::isValid() const {
-  if (yOff >= 100)
-    return false;
-  DateTime other(unixtime());
-  return yOff == other.yOff && m == other.m && d == other.d && hh == other.hh &&
-         mm == other.mm && ss == other.ss;
+  return unixtime() != 0; // the DateTime epoch starts in 2000
 }
 
 /**************************************************************************/
@@ -297,7 +234,7 @@ bool DateTime::isValid() const {
     the following specifiers:
     | specifier | output                                                 |
     |-----------|--------------------------------------------------------|
-    | YYYY      | the year as a 4-digit number (2000--2099)              |
+    | YYYY      | the year as a 4-digit number (2000--2106)              |
     | YY        | the year as a 2-digit number (00--99)                  |
     | MM        | the month as a 2-digit number (01--12)                 |
     | MMM       | the abbreviated English month name ("Jan"--"Dec")      |
@@ -390,7 +327,7 @@ char *DateTime::toString(char *buffer) {
     if (buffer[i] == 'Y' && buffer[i + 1] == 'Y' && buffer[i + 2] == 'Y' &&
         buffer[i + 3] == 'Y') {
       buffer[i] = '2';
-      buffer[i + 1] = '0';
+      buffer[i + 1] = '0' + yOff / 100;
       buffer[i + 2] = '0' + (yOff / 10) % 10;
       buffer[i + 3] = '0' + yOff % 10;
     } else if (buffer[i] == 'Y' && buffer[i + 1] == 'Y') {
@@ -441,8 +378,7 @@ uint8_t DateTime::twelveHour() const {
 */
 /**************************************************************************/
 uint8_t DateTime::dayOfTheWeek() const {
-  uint16_t day = date2days(yOff, m, d);
-  return (day + 6) % 7; // Jan 1, 2000 is a Saturday, i.e. returns 6
+  return (unixtime() / 86400 + 4) % 7; // 1970-01-01 was Thursday
 }
 
 /**************************************************************************/
@@ -454,12 +390,7 @@ uint8_t DateTime::dayOfTheWeek() const {
 */
 /**************************************************************************/
 uint32_t DateTime::unixtime(void) const {
-  uint32_t t;
-  uint16_t days = date2days(yOff, m, d);
-  t = time2ulong(days, hh, mm, ss);
-  t += SECONDS_FROM_1970_TO_2000; // seconds from 1970 to 2000
-
-  return t;
+  return Civil::epoch(year(), m, d, hh, mm, ss);
 }
 
 /**************************************************************************/
@@ -473,10 +404,8 @@ uint32_t DateTime::unixtime(void) const {
 */
 /**************************************************************************/
 uint32_t DateTime::secondstime(void) const {
-  uint32_t t;
-  uint16_t days = date2days(yOff, m, d);
-  t = time2ulong(days, hh, mm, ss);
-  return t;
+  uint32_t epoch = unixtime();
+  return epoch ? epoch - SECONDS_FROM_1970_TO_2000 : 0;
 }
 
 /**************************************************************************/
@@ -734,8 +663,8 @@ bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
         if((b & 15) > 9 || (b >> 4) > 9) return false;
         b = bcd2bin(b);
     }
-    // Bound the month before isValid() indexes daysInMonth.
-    if(fields[4] < 1 || fields[4] > 12 || fields[5] < 18) return false;
+    // Neither driver infers a century from a rolled-over BCD year.
+    if(fields[5] < 18) return false;
     DateTime dt(2000 + fields[5], fields[4], fields[3], fields[2], fields[1], fields[0]);
     if(!dt.isValid()) return false;
     epoch = dt.unixtime();
@@ -743,7 +672,7 @@ bool RTC::readTime(uint32_t& epoch, bool& low, bool& switched){
 }
 
 bool RTC::adjust(const DateTime& dt){
-    if(_model == unknown || !dt.isValid()) return false;
+    if(_model == unknown || dt.year() >= 2100 || !dt.isValid()) return false;
     uint8_t ss = bin2bcd(dt.second()), mm = bin2bcd(dt.minute()), hh = bin2bcd(dt.hour());
     uint8_t day = bin2bcd(dt.day()), month = bin2bcd(dt.month()), year = bin2bcd(dt.year() - 2000);
     if(_model == PCF8523){

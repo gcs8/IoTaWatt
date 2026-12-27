@@ -29,6 +29,7 @@ struct HostFileData {
   static const uint64_t PAGE = 4096;
   static inline uint32_t nextSector = 1;
   uint32_t sector = nextSector++;
+  uint32_t modified = 0;
   uint64_t size = 0;
   bool shortRead = false, failSeek = false, failSync = false;
   unsigned reads = 0, syncs = 0, backwardSeeks = 0;
@@ -216,9 +217,17 @@ class File {
   }
   const char* name() const { size_t s = _name.rfind('/'); return s == std::string::npos ? _name.c_str() : _name.c_str() + s + 1; }
   bool isDirectory() const { return _isDir; }
-  File openNextFile() { return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
+  bool fileStamp(uint32_t& modified, uint32_t& cluster) const {
+    if (!_d || hostReadFail) return false;
+    modified = _d->modified;
+    cluster = onCard() ? _h->first : fileSector();
+    return true;
+  }
+  static inline int failNext = -1;                 // the read after this many more entries fails, once
+  File openNextFile() { if (failNext >= 0 && !failNext--) return File(); return _next < _entries.size() ? hostOpenChild(_name, _entries[_next++]) : File(); }
   void rewindDirectory() { _next = 0; _entries = hostListDir(_name); }
   // Arduino Stream search helpers (no timeouts on a file)
+  void setTimeout(unsigned long) {}
   bool findUntil(const char* target, size_t tlen, const char* term, size_t termlen) {
     // Exact: compares the end of what was read with the target and the terminator, so overlapping
     // prefixes ("aab" in "aaab") match as Arduino's findMulti() does (B94).
@@ -271,6 +280,12 @@ class File {
 class SDClass {
  public:
   unsigned opens = 0, directoryScans = 0;
+  // In-memory volume: fail a single directory entry, not sibling lookups.
+  std::string failLookup;
+  bool lookupFails(const std::string& path) const {
+    return !failLookup.empty() && !strcasecmp(path.c_str(), failLookup.c_str());
+  }
+  const char* missOnce = nullptr;
   void (*onOpen)() = nullptr;
   File open(const char* path, int mode = FILE_READ) {
     if(onOpen){ auto callback = onOpen; onOpen = nullptr; callback(); }
@@ -278,6 +293,7 @@ class SDClass {
     // SDFS "r" / "a+" (SDFS.h:234-253): O_RDONLY, or O_RDWR | O_CREAT | O_AT_END.
     if (hostCard) return openCard(path, mode == FILE_WRITE ? HOST_O_RDWR | HOST_O_CREAT | HOST_O_AT_END : HOST_O_RDONLY, true);
     std::string p = norm(path);
+    if (lookupFails(p)) return File();
     if (isDir(p)) return mode == FILE_WRITE ? File() : File::directory(p);
     auto it = _files.find(p);
     if (mode == FILE_WRITE && it != _files.end() && it->second->readOnly) return File();
@@ -314,6 +330,7 @@ class SDClass {
     return File(it->second, writable, p, h);
   }
   bool exists(const char* path) {
+    if(missOnce && !strcmp(missOnce,path)){ missOnce = nullptr; return false; }
     std::string p = norm(path);
     if (hostCard) return hostCard->exists(p);
     return _files.count(p) || _dirs.count(p);
@@ -374,7 +391,7 @@ class SDClass {
   // test helpers
   std::shared_ptr<HostFileData> data(const char* path) { auto it = _files.find(norm(path)); return it == _files.end() ? nullptr : it->second; }
   std::shared_ptr<HostFileData> create(const char* path) { return _files[norm(path)] = std::make_shared<HostFileData>(); }
-  void reset() { cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
+  void reset() { failLookup.clear(); missOnce = nullptr; cutBytes = failSyncAt = -1; _files.clear(); _dirs.clear(); failCreate = failRename = false; hostSDSpace = -1; }
   // Directory-only slice of the ESP8266SdFat sector model: the last SFN
   // in one 512-byte sector moves to the next sector. The shared cache
   // flushes link-new before unlink-old. A cut discards the dirty cache.
