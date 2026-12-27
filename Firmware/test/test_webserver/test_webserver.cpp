@@ -3095,6 +3095,32 @@ static void test_slow_file_streams(){
   }
 }
 
+// Faults around the exchange: none may put in stale or missing bytes, or leave neither file.
+static void test_upload_publish_faults(void){
+  hostAuthResult = hostAdminResult = true;
+  for(int fault = 0; fault < 3; ++fault){
+    SD.reset();
+    auto put = [](const char* path, const char* text){ auto f = SD.open(path, FILE_WRITE); f.write(text); f.close(); };
+    put("/keep.txt", "old");
+    if(fault == 0){ put("/keep.txt.part", "stale"); SD.missOnce = "/keep.txt.part"; }   // its lookup fails once
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    HTTPUpload& u = server.upload();
+    u.filename = "/keep.txt"; u.status = UPLOAD_FILE_START; handleFileUpload();
+    memcpy(u.buf, "new", 3); u.currentSize = 3; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    if(fault == 1) SD.onOpen = []{ SD.data("/keep.txt.part")->size = 0; };              // the close didn't reach the card
+    if(fault == 2) SD.failRename = true;
+    u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+    TEST_ASSERT_EQUAL(1, server.responses.size());
+    TEST_ASSERT_EQUAL(500, server.responses.at(0).code);
+    if(fault < 2) TEST_ASSERT_EQUAL_STRING("old", sdText("/keep.txt").c_str());
+    else {
+      TEST_ASSERT_EQUAL_STRING("new", sdText("/keep.txt.part").c_str());
+      TEST_ASSERT_TRUE(server.responses.at(0).body.find("/keep.txt.part") != std::string::npos);
+    }
+  }
+  SD.reset(); SD.onOpen = nullptr;
+}
+
 static void test_upload_answers(void){
   SD.reset(); hostAuthResult = hostAdminResult = true;
   auto k = SD.create("/keep.txt"); k->writeAt(0, (const uint8_t*)"old", 3); k->size = 3;
@@ -4090,6 +4116,7 @@ int main(int, char**){
   RUN_TEST(test_edit_flash_stage);
   RUN_TEST(test_edit_request_budget);
   RUN_TEST(test_slow_file_streams);
+  RUN_TEST(test_upload_publish_faults);
   RUN_TEST(test_upload_answers);
   RUN_TEST(test_no_403_in_the_sources);
   RUN_TEST(test_protected_file_one_answer);

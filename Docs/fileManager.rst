@@ -57,7 +57,9 @@ when 1.5 ms or less remains before sampling. A single card operation, flash
 erase or settings validation can still delay a sample. Other HTTP requests
 wait for this upload to finish. A disconnect or timeout before publication
 cancels the staged upload. A failed or removed card can leave a ``.part``
-file; the meter does not remove it from a replacement card. If the reply is
+file; the meter does not remove it from a replacement card. If the complete
+new file can't take its name, the reply is 500 and the file stays on the card
+as ``<name>.part`` until the next upload under that name. If the reply is
 lost, check the destination before retrying.
 
 Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must

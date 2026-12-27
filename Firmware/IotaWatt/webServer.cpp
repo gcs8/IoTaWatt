@@ -1329,6 +1329,12 @@ static bool uploadPutInPlace(const char* part, const char* path){
   return SdMedia::rename(part, path);
 }
 
+        // Closing reports no error, and a failed one can leave the directory entry empty. Read it back.
+static bool uploadStored(const String& path, uint32_t size){
+  SdMedia::Fat file;
+  return file.open(path.c_str(), O_RDONLY) && file.fileSize() == size && file.close();
+}
+
 static bool uploadAccepted = false;       // this upload's START accepted it; handleUploadDone() answers
 static bool uploadFailed = false;         // a write fell short
 static bool uploadStarted = false;        // a START was seen for this request
@@ -1684,7 +1690,9 @@ void handleFileUpload(){
     partPath = upload.filename + F(".part");
     if(partPath.length() != upload.filename.length()+5) return unavailable();
     if(!sdRemove(partPath)) return returnFail(F("Unsafe SD delete"), 409);
-    if( ! (uploadFile = SdMedia::open(partPath.c_str(), FILE_WRITE))){
+    uploadFile = SdMedia::open(partPath.c_str(), FILE_WRITE);
+    if(!uploadFile || uploadFile.size()){             // appends to an old .part whose lookup failed
+      uploadFile.close();
       server.send(500, txtPlain_P, F("Couldn't create the file."));
       return;
     }
@@ -1713,7 +1721,8 @@ void handleFileUpload(){
   else if(upload.status == UPLOAD_FILE_END){
     if(uploadAccepted && !uploadFile) uploadFailed = true;
     if(uploadFile){
-      if(!uploadFile.close()) uploadFailed = true;
+      const uint32_t size = uploadFile.size();
+      if(!uploadFile.close() || !uploadStored(partPath, size)) uploadFailed = true;
       if(uploadFailed){
         sdRemove(partPath.c_str());
         return;
@@ -1734,9 +1743,9 @@ void handleFileUpload(){
         }
       }
       if( ! uploadPutInPlace(partPath.c_str(), upload.filename.c_str())){
-        sdRemove(partPath.c_str());
-        uploadFailed = true;
-        return;
+        uploadAccepted = false;           // the old file is gone, so this is the only copy
+        log("Upload: can't rename, the new file is %s", partPath.c_str());
+        return returnFail(String(F("Can't rename. The new file is complete: ")) + partPath);
       }
     }
   } else if(upload.status == UPLOAD_FILE_ABORTED){
