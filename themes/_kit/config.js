@@ -136,6 +136,8 @@ export async function save(doc, board) {
     const foreign = result.state !== 'unchanged';
     try {
       if (!equal(await get(BURDEN), board.now)) return result;
+      // The other page saved the same values. They are its own now.
+      if (foreign && equal((await loadConfig()).json?.device?.burden, board.now)) return result;
       await putBurden(board.was);
       return foreign ? {...result, burden: 'loaded'} : result;
     } catch { return {...result, burden: foreign ? 'new' : 'left'}; }

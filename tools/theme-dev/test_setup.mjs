@@ -989,6 +989,8 @@ test('if the configuration does not follow, the old burden values go back', asyn
     [(p, method, m) => { if (isBurden(p) && m.config === '{}' && method === 'POST') return 'drop'; if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'new', false],
     // The other page stored burden values of its own. Those stay.
     [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; m.files.set(BURDEN, '[0,33]'); return 'drop'; } }, 'different', 'save', undefined, false],
+    // The other page saved the same values first. They belong to its configuration.
+    [(p, method, m) => { if (isConfig(p)) m.config = plain.replace('"burden":[0,20,', '"burden":[0,24,'); }, 'conflict', 'save', undefined, false],
   ];
   for (const [i, [fault, state, step, flag, old]] of cases.entries()) {
     const {m, s} = await bench(plain, fault), was = JSON.stringify(s.fitted);
