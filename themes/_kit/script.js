@@ -86,7 +86,8 @@ export function check(tokens, {inputs = [], integrators = [], unit = 'Watts'} = 
     // It reads numbers as 32-bit floats.
     if (t.type === 'number' && !Number.isFinite(Math.fround(t.value))) add('error', at, `${name(t)} is too large for the meter.`);
     if (t.type === 'number' && t.value && !Math.fround(t.value)) add('error', at, `${name(t)} is too small for the meter, which reads it as 0.`);
-    if (t.type === 'integrator' && !integrators.some(i => i?.name === t.name)) add('error', at, `There is no integrator called "${t.name}".`);
+    // integrators is false inside an integrator.
+    if (t.type === 'integrator' && !(Array.isArray(integrators) && integrators.some(i => i?.name === t.name))) add('error', at, integrators ? `There is no integrator called "${t.name}".` : 'An integrator can’t use another integrator.');
     if (isOp(before, '/') && t.type === 'number' && !t.value) add('warning', at, 'Dividing by 0 gives 0.');
   });
   const last = tokens.at(-1);

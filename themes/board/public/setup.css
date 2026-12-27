@@ -215,6 +215,9 @@
 .su-copied {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .su-copied input {flex:1 1 20rem}
 .su-open {font:normal .6875rem var(--mono);color:var(--warn)}
+.su-ask {display:grid;gap:.8125rem;padding:.8125rem;border:1px solid var(--a);border-radius:.1875rem}
+.su-users {display:grid;gap:.375rem;font-size:.8125rem}
+.su-users .su-note {margin-top:.375rem}
 
 @media (min-width:1650px) {
   .su {--gap:1.125rem}
@@ -248,7 +251,7 @@
   .su-tabs {width:100%;flex-wrap:wrap}
   .su-access .su-toggle {align-items:center}
   .su-tabs li {flex:1 0 auto}
-  .su-tabs a {justify-content:center;padding:0 .5rem}
+  .su-tabs a {justify-content:center;padding:0 .25rem;font-size:.8125rem}
   .su-state {margin:0;text-align:left;max-width:none}
   .su-else {margin:0}
   .su-group,.su-head,.su-end {padding-inline:.8125rem}

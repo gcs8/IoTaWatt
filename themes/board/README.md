@@ -16,8 +16,8 @@ Use a new archive name and remove obsolete files from `dist/` before committing.
 C2 checks the entire committed directory against a fresh build.
 
 This preview doesn't change firmware defaults. Setup changes the device, the
-inputs, the virtual outputs and the uploads. Tools has the messages, Wi-Fi,
-backup and restart. Files, themes and firmware are in Recovery. The browser handles login; close it to
+inputs, the virtual outputs, the integrators and the uploads. Tools has the
+messages, Wi-Fi, backup and restart. Files, themes and firmware are in Recovery. The browser handles login; close it to
 end a Digest login.
 
 ## Pages
@@ -69,15 +69,16 @@ that ships inside its own file.
 
 ## Setup
 
-`#/setup/device`, `#/setup/inputs`, `#/setup/outputs` and `#/setup/uploaders` are the
+`#/setup/device`, `#/setup/inputs`, `#/setup/outputs`,
+`#/setup/integrators` and `#/setup/uploaders` are the
 [shared Setup pages](../_kit/README.md#change-a-configuration) with Board's
 style sheet. Changes collect until you choose **Review and save**, which lists
 them with what happens to the sensors in Home Assistant. A viewer sees readings
-and no save button. Integrators, burden values and voltage calibration are
-still in the built-in UI. `#/setup/passwords` changes the logins and who may
-read, at once and not with the draft. On a blank card Setup offers to start the
-first configuration. After a new device name it shows the new address and
-offers a restart. The price of electricity is on the
+and no save button. Burden values and voltage calibration are still in the
+built-in UI. `#/setup/passwords` changes the logins and who may read, at once
+and not with the draft. On a blank card Setup offers to start the first
+configuration. After a new device name it shows the new address and offers a
+restart. The price of electricity is on the
 Device page. A price with periods is shown as set elsewhere and kept.
 
 ## Tools

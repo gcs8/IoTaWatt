@@ -12,6 +12,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {access} from './access.mjs';
+import {integrators} from './integrators.mjs';
 import {recovery} from './recovery.mjs';
 import {deviceTrip} from './setup_more.mjs';
 import {toolsTrip} from './tools.mjs';
@@ -1006,6 +1007,7 @@ try {
     const folder = join(themes, process.argv[3] ?? 'board');
     await setupTrip(browser, folder, load(join(folder, 'theme.json')));
   } else if (process.argv[2] === 'access') await access(browser, preview, join(themes, 'board'));
+  else if (process.argv[2] === 'integrators') await integrators(browser, preview, join(themes, 'board'));
   else if (process.argv[2] === 'tools') { // the Tools pages alone
     await toolsTrip(browser, preview, join(themes, 'board'), boardPage);
   } else await recovery(browser, preview, themes, shots, process.argv[3]);
@@ -1023,6 +1025,7 @@ try {
       await boardUploads(browser, folder);
       await access(browser, preview, folder);
       await toolsTrip(browser, preview, folder, boardPage);
+      await integrators(browser, preview, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {
