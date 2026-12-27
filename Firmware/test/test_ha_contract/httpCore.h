@@ -696,6 +696,17 @@ static void test_encoded_names(){
   }
 }
 
+// Who may not read a file hears that first, however the slash is written, and the card stays untouched.
+static void test_login_before_the_card(){
+  SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
+  SD.create("/backup/a.txt")->size = 1; SD.create("/iotawatt/iotamsgs.txt")->size = 1; SD.create("/iotawatt/auth.a")->size = 1;
+  login("GET","/"); authOptions.mode = ReadMode::Open;
+  for(std::string uri : {"/iotawatt%2Fauth.a","/recovery%2Fx","/backup%2Fa.txt","/iotawatt%2Fiotamsgs.txt?textpos=0"})
+    TEST_ASSERT_EQUAL_MESSAGE(401,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+  authOptions = {}; logout();
+  for(std::string uri : {"/%","/%a","/a%2"}) TEST_ASSERT_EQUAL_MESSAGE(404,answer("GET "+uri+" HTTP/1.1\r\nHost: m\r\n\r\n"),uri.c_str());
+}
+
 static void test_head_requests(){
   SD.reset(); Boot::ledger = {}; hasSD = true; webuiFromSD = false;
   auto f = SD.create("/backup/a.txt"); f->writeAt(0,(const uint8_t*)"0123456789",10); f->size = 10;

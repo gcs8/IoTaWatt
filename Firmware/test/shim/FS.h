@@ -54,7 +54,7 @@ struct HostSpiffs {
   bool remove(const char* p) { return files.erase(p) > 0; }
   bool remove(const String& p) { return remove(p.c_str()); }
   Dir openDir(const char* prefix) {
-    std::vector<std::string> v; std::string pre = prefix;
+    std::vector<std::string> v; std::string pre = String(prefix).c_str();  // the core copies it, too
     for(auto& f : files) if(f.first.rfind(pre, 0) == 0) v.push_back(f.first);
     return Dir(v);
   }

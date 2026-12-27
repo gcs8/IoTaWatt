@@ -1217,7 +1217,7 @@ static void decodePath(String& path){
   unsigned to = 0;
   for(unsigned from = 0; from < path.length(); ++from){
     char c = path[from];
-    if(c == '%' && isxdigit((unsigned char)path[from+1]) && isxdigit((unsigned char)path[from+2])){
+    if(c == '%' && from + 2 < path.length() && isxdigit((unsigned char)path[from+1]) && isxdigit((unsigned char)path[from+2])){
       const char hex[] = {path[from+1], path[from+2], 0};
       c = strtol(hex, nullptr, 16);
       from += 2;
@@ -1243,6 +1243,7 @@ bool loadFromSdCard(String path){
     returnFail(F("BAD PATH"), 400);
     return true;
   }
+  if(!authenticate(sdLevel(path))) return true; // the router asked for the name before it was decoded
 
 #ifdef IOTAWATT_EMBED_WEBUI
   // dispatch() has served the right names. The rest isn't there, not even in
@@ -1817,7 +1818,14 @@ void handleSpiffsUpload(){
 
 // Limit simultaneously open directories and stack frames, including the
 // requested directory. As with other SD errors, earlier removals stand.
-static bool deleteRecursive(String path, unsigned remaining){
+// Empty without enough memory. A path that lacks a part could be a neighbour's.
+static __attribute__((noinline)) String childPath(const String& folder, const char* name){
+  String path = folder;
+  if(!path.concat("/") || !path.concat(name) || path.length() != folder.length() + 1 + strlen(name)) path = String();
+  return path;
+}
+
+static bool deleteRecursive(const String& path, unsigned remaining){
   SdMedia::Stream file = SdMedia::open(path.c_str());
   if(!file.isDirectory()){
     file.close();
@@ -1825,7 +1833,8 @@ static bool deleteRecursive(String path, unsigned remaining){
   }
   file.rewindDirectory();
   while(SdMedia::Stream entry = file.openNextFile()){
-    String child = path + "/" + entry.name();
+    String child = childPath(path, entry.name());
+    if(!child.length()) return false;
     bool directory = entry.isDirectory();
     entry.close();
     if(!(directory ? remaining > 1 && deleteRecursive(child, remaining - 1) : sdRemove(child))) return false;
@@ -1853,7 +1862,7 @@ static void handleRemove(){
 static void removePath(const String& path){
   if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
-    if( ! spiffsRemove(path.substring(11).c_str())) return returnFail(F("BAD PATH"), 400);   // as for the SD card
+    if( ! spiffsRemove(path.c_str()+11)) return returnFail(F("BAD PATH"), 400);   // as for the SD card
     returnOK();
     return;
   } 
@@ -1863,6 +1872,7 @@ static void removePath(const String& path){
   }
 
   String lowerPath = path;              // the SD card (FAT) ignores case, so must this check
+  if(!lowerPath.length()) return unavailable();
   lowerPath.toLowerCase();
   if(lowerPath.startsWith(F(IOTA_CONFIG_PATH)) ||
      lowerPath == (F(IOTA_CURRENT_LOG_PATH)) ||

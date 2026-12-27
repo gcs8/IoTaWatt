@@ -32,4 +32,4 @@ IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
 # call sdRemove directly (<=32 + sdCanRemove 32 + sdUnique 144, subtotal
 # 1360). A seventh directory returns 409 without entering it; as on I/O
 # failure, earlier siblings may already be gone. Delete deeper paths first.
-IotaWatt/webServer.cpp: bool deleteRecursive(String, unsigned int)
+IotaWatt/webServer.cpp: bool deleteRecursive(const String&, unsigned int)
