@@ -172,7 +172,7 @@ static void test_reject_wrapped_ranges(void){
     query({{"select", "[time.utc.unix]"}, {"begin", bad}, {"end", "4294967295"}, {"group", "all"}}, false);
     query({{"select", "[time.utc.unix]"}, {"begin", "0000000005"}, {"end", bad}, {"group", "all"}}, false);
   }
-  hostLocalTime = 5; hostLocalOffset = 3600;
+  hostUTC = hostLocalTime = 5; hostLocalOffset = 3600;
   query({{"select", "[time.utc.unix]"}, {"begin", "s"}, {"end", "4294967295"}, {"group", "all"}}, false);
 }
 
@@ -423,6 +423,48 @@ static void test_iso8601_exhaustive_and_boundaries(void){
   buildLog();
 }
 
+// The live log ends at now. A wall-clock round trip put both endpoints
+// of HA's poll an hour beyond the newest sample on the first pass.
+static void test_dst_live_and_calendar(){
+  tzRule rule; rule.adjMinutes = 60; rule.begPeriod.time = 120;
+  timezoneRule = &rule;
+  for(bool south : {false, true}){
+    localTimeDiff = south ? 570 : -300; // Adelaide and New York
+    rule.begPeriod.month = south ? 10 : 3; rule.begPeriod.instance = south ? 1 : 2;
+    rule.endPeriod.month = south ? 4 : 11; rule.endPeriod.time = south ? 180 : 120;
+    for(bool fall : {true, false}){
+      const uint32_t day = south ? (fall ? 1775309400 : 1791037800) : (fall ? 1793505600 : 1772946000);
+      const uint32_t change = day + (south && fall ? 3 : 2) * 3600;
+      Current_log.end(); SD.reset(); Current_log.begin("/current.log");
+      auto sample = [&](uint32_t t){
+        hostUTC = t; hostLocalTime = UTC2Local(t);
+        IotaLogRecord r; r.UNIXtime = t; r.logHours = (t - day) / 3600.0;
+        r.accum1[1] = 1200 * r.logHours; r.accum1[0] = 120 * r.logHours;
+        TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+      };
+      sample(day);
+      for(auto now : {change - 1800, change + 1800}){
+        sample(now - 30); sample(now);
+        auto live = query({{"select","[Volts.volts,Main.watts]"},{"begin","s-30s"},{"end","s"},{"group","30s"}});
+        TEST_ASSERT_EQUAL_STRING("[[120,1200]]", live.c_str());
+        auto start = [](const char* begin){
+          return query({{"select","[time.utc.unix]"},{"begin",begin},{"end","s"},{"group","all"}});
+        };
+        TEST_ASSERT_EQUAL_STRING(("[[" + U(now - 7200) + "]]").c_str(), start("s-2h").c_str());
+        TEST_ASSERT_EQUAL_STRING(("[[" + U(now - 1800) + "]]").c_str(), start("h").c_str());
+      }
+      sample(day + (fall ? 25 : 23) * 3600);
+      sample(hostUTC + 86400);
+      auto days = query({{"select","[Main.wh]"},{"begin","w"},{"end","d"},{"group","1d"}});
+      TEST_ASSERT_EQUAL_STRING(fall ? "[[30000],[28800]]" : "[[27600],[28800]]", days.c_str());
+    }
+    if(!south){
+      query({{"select","[time]"},{"begin","2026-03-08T02:30"},{"end","2026-03-08T03:30"},{"group","all"}}, false);
+    }
+  }
+  timezoneRule = nullptr;
+}
+
 // Five divides UINT32_MAX, but a ten-second log would round this begin back to 4.
 static void test_range_rounding_overflow(){
   Current_log.~IotaLog(); new (&Current_log) IotaLog(256,10,365,24);
@@ -461,6 +503,7 @@ int main(int, char**){
   RUN_TEST(test_groups_always_advance);
   RUN_TEST(test_iso8601_exhaustive_and_boundaries);
   RUN_TEST(test_fuzz_random_arguments);
+  RUN_TEST(test_dst_live_and_calendar);
   RUN_TEST(test_range_rounding_overflow);
   return UNITY_END();
 }
