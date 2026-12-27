@@ -401,7 +401,8 @@ async function boardOthers(browser, folder) {
       await button('Review and save').click();
       await button('Save to the meter').click();
       await first.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor();
-      await second.locator('.pad b', {hasText: 'Service_L1'}).waitFor();
+      // Two tabs can overlap. The preview answers that with 429, and a page then pauses for 10 s.
+      await second.locator('.pad b', {hasText: 'Service_L1'}).waitFor({timeout: 25000});
       assert.equal(await second.locator('.pad b', {hasText: 'Main_Phase_1'}).count(), 0);
     } finally { await context.close(); }
     for (const outage of [false, true]) await boardPage(browser, origin, async page => {
@@ -417,8 +418,10 @@ async function boardOthers(browser, folder) {
       });
       await page.goto(origin + '/themes/board/');
       await page.locator('.pad', {hasText: 'no reference voltage'}).waitFor();
-      assert.match(await page.innerText('#alerts'), /Older firmware/);
-      assert.match(await page.innerText('#alerts'), /Input fault: no reference voltage/);
+      assert.match(await page.innerText('#alerts'), /CH02 fault/);
+      await page.goto(origin + '/themes/board/#/status');
+      await page.locator('#page li', {hasText: 'no reference voltage'}).waitFor();
+      assert.match(await page.innerText('#page'), /Older firmware/);
       await page.goto(origin + '/themes/board/#/tools');
       await page.locator('#stage a[href="/recovery"]').waitFor();
       const note = async () => {
@@ -715,6 +718,55 @@ async function boardUploads(browser, folder) {
     });
   } finally { front.close(); front.closeAllConnections(); }
   console.log('C7 board: uploads are seen, changed without showing a secret, and equal to those of the built-in UI');
+}
+
+// Status: what needs someone, with what to do. Only an admin sees names and addresses.
+async function boardStatus(browser, folder) {
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      const asked = [];
+      page.on('request', request => { const url = new URL(request.url()); if (/^\/status$/.test(url.pathname) && !url.search.includes('outputs') && !url.search.includes('uploaders')) asked.push(url.search); });
+      await page.clock.install();
+      await page.goto(origin + '/themes/board/');
+      await page.locator('#state.live').waitFor();
+      // Calm at first: a clamp is not called reversed after one reading.
+      const alerts = page.locator('#alerts a');
+      assert.deepEqual(await alerts.allInnerTexts(), ['Wi-Fi weak', 'Clock battery low', 'Unsigned updates allowed', 'No admin password']);
+      for (let i = 0; i < 5; i++) {
+        await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, 31000)]);
+        await page.locator('#age').filter({hasText: fresh}).waitFor();
+      }
+      await alerts.filter({hasText: 'CH03 may be reversed'}).waitFor();
+      assert.equal(await page.locator('.pad.turned').count(), 1);
+      assert.deepEqual(asked.filter(search => search.includes('stats')).length, 1, 'statistics again within five minutes');
+      await alerts.first().click();
+      const item = name => page.locator('#page li').filter({hasText: name});
+      await page.locator('#alerts').waitFor({state: 'hidden'});
+      assert.equal(await item('CH03 may be reversed').getByRole('link').getAttribute('href'), '#/setup/inputs/3');
+      assert.equal(await item('Unsigned updates allowed').getByRole('link').getAttribute('href'), '/recovery');
+      assert.equal(await item('No admin password').getByRole('link').getAttribute('href'), '#/setup/passwords');
+      const text = await page.innerText('.status');
+      for (const part of ['HomeNet', '192.0.2.72', '02:00:5E:00:00:72', 'Samples per AC cycle', 'to now']) assert.ok(text.includes(part), part);
+      // A selection survives new readings.
+      await page.locator('.status dd', {hasText: '192.0.2.72'}).evaluate(node => getSelection().selectAllChildren(node));
+      await Promise.all([page.waitForResponse(origin + '/status?inputs&outputs'), forward(page, 6000)]);
+      await page.locator('#age').filter({hasText: fresh}).waitFor();
+      assert.equal(await page.evaluate(() => String(getSelection())), '192.0.2.72');
+      assert.match(await page.innerText('footer'), /© 2017–2021 IoTaWatt, Inc\..*GPL-3\.0, no warranty\. Not affiliated/);
+      await Promise.all([page.waitForResponse(origin + '/status?stats'), forward(page, 301000)]);
+    });
+  }, null, 'attention');
+  const phrase = randomUUID();
+  await preview(folder, 'legacy-fw', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.goto(origin + '/themes/board/#/status');
+      await page.locator('.status').waitFor();
+      const text = await page.innerText('main');
+      for (const part of ['HomeNet', '192.0.2.72', '02:00:5E', 'password', 'reversed']) assert.ok(!text.includes(part), part);
+      assert.match(text, /Only an admin sees/);
+    });
+  }, `admin:${phrase}`);
+  console.log('C6 board: Status names what needs someone, and keeps the network to admins');
 }
 
 function verifyMarkers(config, overlay) {
@@ -1024,6 +1076,7 @@ try {
       await boardOthers(browser, folder);
       await boardUploads(browser, folder);
       await access(browser, preview, folder);
+      await boardStatus(browser, folder);
       await toolsTrip(browser, preview, folder, boardPage);
       await integrators(browser, preview, folder);
     }

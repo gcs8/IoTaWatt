@@ -281,6 +281,15 @@ function flow(row, trace) {
   point(trace);
 }
 
+// The meter shows these as positive, although they are negative.
+export function showTurned(channels) {
+  for (const [ch, {node}] of pads) {
+    const on = channels.includes(ch);
+    node.classList.toggle('turned', on);
+    node.title = on ? 'Negative, but shown as positive. See Status.' : '';
+  }
+}
+
 export function draw(next, reset, data, setting, card = true) {
   model = next;
   // Without its card the meter cannot read the configuration. Do not send
