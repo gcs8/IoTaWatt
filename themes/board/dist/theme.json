@@ -26,8 +26,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "698cd8e2f4df6b7c6d2d0935c2a6d0defd7b9667ce44ebfef6c5266cc1cb48ff",
-      "size": 9940
+      "sha256": "6c1b1bb894f87915bd3988a931e29794108583517116fb80404e1b3e5f494100",
+      "size": 9949
     },
     {
       "gz": true,
@@ -37,21 +37,27 @@
     },
     {
       "gz": true,
-      "path": "chunk-6wohquxa.js",
-      "sha256": "a72c8a36a41eb7a2895964b75c3fbaecddb2b8e954f811ffc21fb2bf88d0de48",
-      "size": 6073
+      "path": "chunk-okbga4in.js",
+      "sha256": "903e2f8900dcf3f6cf128c5ceba644b711f3e9436fc2249e6b422758b945c975",
+      "size": 5480
     },
     {
       "gz": true,
-      "path": "chunk-o2ku4rug.js",
-      "sha256": "8cce5b3f8cc3636e91dd5569a9701c0dfd81218d0be3ff28b28f90359fdd7267",
-      "size": 6571
+      "path": "chunk-qixw7utp.js",
+      "sha256": "f1088c05f48d8224b97c90ef63731d26219beeee02c91365b51c3b82dbf9ac81",
+      "size": 18409
     },
     {
       "gz": true,
       "path": "chunk-qv6rodpq.js",
       "sha256": "4c617f224ecab33df3f6fe1df1b925c44af8cbffb53e7a0e57a11ed13e7fba26",
       "size": 2330
+    },
+    {
+      "gz": true,
+      "path": "chunk-xdsfy26a.js",
+      "sha256": "4bc459b0af219257d98d5e5785230f0e98b2df11a4e83388730e153cff7e4be1",
+      "size": 762
     },
     {
       "gz": true,
@@ -73,9 +79,9 @@
     },
     {
       "gz": true,
-      "path": "setup-ujgmh5hm.js",
-      "sha256": "be234811afb8c82e846f2552bbdaaededececc428b18fba0a29bc6dc1af65dd3",
-      "size": 58297
+      "path": "setup-t4a33dso.js",
+      "sha256": "588a9b3f38ab114081675ba933a95185115089a6c31b924418aeb475a7b66d5b",
+      "size": 47487
     },
     {
       "gz": true,
@@ -91,9 +97,9 @@
     },
     {
       "gz": true,
-      "path": "tools-ok23htbh.js",
-      "sha256": "fd591cbe8810d7538c03f6f6ad32674a3d0089fd6f75c3a1eaf52e70314c1498",
-      "size": 11297
+      "path": "tools-lxy5usv3.js",
+      "sha256": "660ab00285378d9e246db9a7792056535b4a8fb0af74d57baf50f9bae03a3d55",
+      "size": 11313
     }
   ],
   "id": "board",
@@ -128,8 +134,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 128222,
-    "raw": 331277
+    "gz": 129444,
+    "raw": 332613
   },
   "version": "0.2.0"
 }

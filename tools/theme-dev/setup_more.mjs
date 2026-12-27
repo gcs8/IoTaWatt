@@ -347,6 +347,12 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       assert.deepEqual(await stored(page, origin, burden), want.device.burden);
       await button(page, 'Done').click();
       assert.equal(await page.getByRole('region', {name: 'Changes'}).isVisible(), false);
+      // The next save must not take the new values for a mistake in the file.
+      await show(page, origin, 2, want.inputs[2].name);
+      await page.getByLabel('Name', {exact: true}).fill(want.inputs[2].name = 'Other');
+      await save(page);
+      assert.deepEqual((await stored(page, origin)).device.burden, want.device.burden);
+      await button(page, 'Done').click();
       // The built-in UI sees both, and what it saves is read here.
       await classic(page, origin, 'burden');
       const box = page.locator('#burdenTable input').nth(1);

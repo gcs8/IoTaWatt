@@ -10,7 +10,7 @@ import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
-import {burdensOf, staleBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {burdensOf, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
@@ -175,7 +175,7 @@ export function setup(root, ctx) {
     if (state === 'saved') {
       const live = ctx.device.info.api >= 1; // takes a new name without a restart
       const factors = replaced(result.before, result.doc.base);
-      Object.assign(s, {doc: result.doc, fitted: [...s.burdens], calibrate: undefined, changes: [], problems: []});
+      Object.assign(s, {doc: result.doc, ...storedBurdens(s), calibrate: undefined, changes: [], problems: []});
       cfg = undefined;
       trust = Date.now() + 8000; // a reading can still be from before the save
       shown = undefined;
