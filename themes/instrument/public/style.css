@@ -67,6 +67,7 @@ nav svg { display: none; width: 1.4rem; stroke-width: 1.5; }
 footer { grid-column: 1; align-self: end; position: sticky; bottom: 0; padding: 1.2rem; display: grid; gap: .7rem; font-size: .88rem; color: var(--muted); }
 footer label { display: flex; justify-content: space-between; align-items: center; }
 footer select { width: 6.6rem; color: var(--ink); }
+footer details p { margin-top: .4rem; font-size: .8rem; }
 main { grid-area: 2 / 2 / 4; min-width: 0; padding: 1.1rem; container-type: inline-size; }
 main > h1 { margin: .3rem 0 1rem; }
 
@@ -169,6 +170,7 @@ dt { color: var(--muted); }
 dd { text-align: right; overflow-wrap: anywhere; }
 .problems li { padding: .8rem 1rem; border-top: 1px solid var(--line); box-shadow: inset 4px 0 var(--warn); }
 .problems li:first-child { border: 0; }
+.problems a { display: inline-block; margin-top: .4rem; }
 .problems .bad { box-shadow: inset 4px 0 var(--bad); }
 
 @container (min-width: 62rem) {

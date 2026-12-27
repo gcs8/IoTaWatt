@@ -326,7 +326,7 @@ async function packages(browser, preview, theme, themes) {
         [build(m => m, {'../config.txt': Buffer.from('{}')}), 'Not a usable theme package'],
         [build(m => m, {'zeros.bin': Buffer.alloc(262145)}), 'Not a usable theme package'],
         [build(m => m, {'a.bin': Buffer.alloc(200000), 'b.bin': Buffer.alloc(200000), 'c.bin': Buffer.alloc(200000)}), 'Not a usable theme package'],
-        [build(m => m, {'a.bin': Buffer.alloc(180000), 'b.bin': Buffer.alloc(180000)}), 'does not match its file list'], // within limits, next to a Board of 150 KiB
+        [build(m => m, {'a.bin': Buffer.alloc(180000), 'b.bin': Buffer.alloc(180000)}), 'does not match its file list'], // within limits, next to a theme of 150 KB
         [Buffer.alloc((1 << 20) + 1), 'The package is too large'],
         [build(m => m, {'extra.js': Buffer.from('x')}), 'does not match its file list'],
         [build(m => m, {'pad55.txt': Buffer.alloc(55)}), 'does not match its file list'],

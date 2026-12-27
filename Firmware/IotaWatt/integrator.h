@@ -61,6 +61,7 @@ class integrator {
         intRecord _cache1, _cache2;     // The integration log cache reduces reads during queries
         intRecord *oldInt = &_cache1;
         intRecord *newInt = &_cache2;
+        bool load(intRecord* slot, uint32_t key);
 
         enum states {
             initialize_s,

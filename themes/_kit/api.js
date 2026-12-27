@@ -191,6 +191,8 @@ export function reader(device) {
     // phase legend and totals, even when the channel numbers haven't changed.
     return {legacy: true, cfg: shape ? shape + round : 'pending:' + signature, meta: {name: device.name, in: inputs,
       out: outputs.map(o => ({n: o.name, u: o.units}))}, out: outputs.map(o => o.value),
+      // Negative readings that the meter turned around, because the input does not allow them.
+      turned: data.inputs.filter(i => i.reversed).map(i => i.channel),
       ...data.stats && {stats: data.stats}, // sent unasked while the SD card is gone
       in: data.inputs.map(i => [i.channel, 'Vrms' in i ? i.Vrms : i.Watts, i.Hz, i.sample_fault, i.Pf])};
   };

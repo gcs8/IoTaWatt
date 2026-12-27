@@ -45,6 +45,7 @@ jobs:
           node --test tools/theme-dev/test_uploads.mjs
           node --test tools/theme-dev/test_integrators.mjs
           node --test tools/theme-dev/test_firmware.mjs
+          node --test tools/theme-dev/test_status.mjs
           node tools/theme-dev/test_instrument.mjs
           python3 -B tools/theme-dev/test_gates.py
       - name: C1 manifest, C3 size, C4 local assets, C5 private data

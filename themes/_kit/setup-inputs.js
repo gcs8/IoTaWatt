@@ -23,7 +23,7 @@ export function inputsView(s, chosen) {
   const count = tree.inputs?.filter(Boolean).length ?? 0;
   const view = el('div', {class: 'su-split', 'data-open': n === undefined ? undefined : ''},
     el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Inputs'), el('span', {}, `${count} of ${CHANNELS} in use`)), list), side);
-  const burden = i => s.burdens[i];
+  const burden = i => s.burdens[i], assumed = i => i < s.known ? '' : ' (assumed, the meter has no value)';
 
   const rows = Array.from({length: CHANNELS}, (_, i) => {
     const row = el('li');
@@ -60,7 +60,7 @@ export function inputsView(s, chosen) {
       if (type === 'VT' && first) useModel(x, s.tables.VT.find(m => m.model === base.inputs?.[0]?.model) ?? first, 0);
     });
     swap(side, el('div', {class: 'su-panel'}, back(), group(`Input ${n} is free`,
-      el('p', {}, fits ? `It has a ${burden(n)} Ω burden, so it takes a CT with a current output.` : 'It has no burden resistor, so it takes a voltage input or a CT with a voltage output.'),
+      el('p', {}, fits ? `It has a ${burden(n)} Ω burden${assumed(n)}, so it takes a CT with a current output.` : 'It has no burden resistor, so it takes a voltage input or a CT with a voltage output.'),
       el('div', {class: 'su-actions'}, base.inputs?.[n] && button(`Put ${base.inputs[n].name} back`, () => again(() => {
         restore(s.doc.slots[n], base.inputs[n]);
         tree.inputs[n] = s.doc.slots[n];
@@ -89,7 +89,7 @@ export function inputsView(s, chosen) {
     const summary = el('p', {class: 'su-help'});
     summary.sync = () => {
       const cal = calibration(x, burdened);
-      summary.textContent = turns ? `${fmt(x.turns)} turns with the ${burdened} Ω burden: ${fmt(cal, 'A', cal < 100 ? 1 : 0)} per volt.` : '';
+      summary.textContent = turns ? `${fmt(x.turns)} turns with the ${burdened} Ω burden${assumed(x.channel)}: ${fmt(cal, 'A', cal < 100 ? 1 : 0)} per volt.` : '';
       summary.hidden = !turns || !Number.isFinite(cal);
     };
     return [pick, ...values, summary];

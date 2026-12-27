@@ -103,6 +103,15 @@ To try the Wi-Fi page in the preview, any password of eight characters works exc
 `wrong-password`. `Basement` is out of range, and on `Attic` the meter gets another
 address. Leave out `--fast` for real waiting times.
 
+## Status
+
+The line above the board names problems and stays empty otherwise. Status says
+what each means and what to do, and lists hints that are no problem below. The
+network name and addresses appear for an admin only. The meter's statistics are
+read again every five minutes. A clamp may be reversed if it reads
+negative with 60 W or more for two minutes without a break. Smaller loads give
+no warning. Dates are in the meter's time zone.
+
 ## Dashboard
 
 - A pad shows the live reading, today's net energy and a small graph of the

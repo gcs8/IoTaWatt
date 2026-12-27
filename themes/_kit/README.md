@@ -202,6 +202,18 @@ A theme with its own forms can use the parts:
 - `setup-phases.js` explains what a CT's phase, shift, scale and Reverse add up
   to. It offers other settings only if the line or scale is wrong, never for
   a half turn alone. Use this rather than `suggestion()` in new code.
+- `status.js` reads what the meter reports besides its readings. Call
+  `read(frame, device)` of `statusReader(get)` with every poll. It sends two
+  requests every five minutes, again after a restart, and later after a failure.
+  A third tiny one learns the meter's time zone once an hour. `network`,
+  `unlocked` and `turned()` are filled in for an admin only. `turned()` lists
+  the inputs with at least 60 W that were negative, but shown as positive, at
+  every look for two minutes. Call `changed()` after a save. Pass `offset` to
+  `span()` and `since()`, or they write UTC.
+- `health.js` turns that into warnings, worst first. Each has a `label`, a
+  `detail` that says what to do, and `to`, the place to do it. Map `to` to an
+  address of your theme. Both official themes show the same list. Add a warning
+  only if someone can act on it.
 - `uploads.js` judges `/status?uploaders`. `watch(get)` returns a reader: give it
   the configuration with `plan(tree)` if an admin looks, call `read(now)` with
   each poll, `changed()` after a save, and draw `list(now, tier)`. Each entry has
