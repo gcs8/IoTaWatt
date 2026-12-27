@@ -138,7 +138,8 @@ manager, or admin commands. See <a class="reference internal" href="api.html"><s
 <h2>Read access<a class="headerlink" href="#read-access" title="Link to this heading"></a></h2>
 <p>Set an admin password before sharing a read-only view. Without one, anyone
 who can reach the unit can also change settings, whatever mode you choose.
-With an admin password, choose one of these modes through <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>:</p>
+With an admin password, choose one of these modes in Board under <strong>Setup -&gt;
+Passwords</strong>, or through <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>:</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">login</span></code> (default): sign in as <strong>user</strong> or <strong>admin</strong> to see readings.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">lan</span></code>: anyone on the meter’s IPv4 subnet can read. This is the existing
@@ -151,6 +152,12 @@ network details and files normally available to <strong>user</strong>.</p></li>
 Prometheus needs access from another subnet, leave the mode at <code class="docutils literal notranslate"><span class="pre">login</span></code>
 and issue a token for <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/metrics</span></code> instead. Copy the token when it
 appears. The meter keeps only a hash. If you lose it, rotate it.</p>
+<p>Board’s Passwords page says what a change means for Home Assistant and other
+readers before you save it, and makes, replaces and clears the metrics token.
+It asks for the current admin password with every change. After a new admin
+password it logs your browser in again. Other browsers and programs need the
+new password. A new admin password needs the user password entered again,
+because the meter stores the two together.</p>
 </section>
 <section id="sd-card-and-flash-recovery">
 <h2>SD card and flash recovery<a class="headerlink" href="#sd-card-and-flash-recovery" title="Link to this heading"></a></h2>
