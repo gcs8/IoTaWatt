@@ -600,6 +600,46 @@ static void test_emoncms_input_number_bounded(void){
   }
 }
 
+static void test_emoncms_replacement_log(){
+  buildLog(1);
+  for(uint32_t begin : {0u, T0 + 1800}){
+    Current_log.detachMedia(true);
+    Emoncms_uploader u;
+    auto cfg = emoncmsConfig("42");
+    cfg.insert(1, "\"begdate\":" + std::to_string(begin) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    auto sb = hostServices.back();
+    runUntil(sb, 1, 5); // time is valid before the replacement log opens
+    TEST_ASSERT_EQUAL(0, Current_log.begin("/iotawatt/iotalog.log"));
+    runUntil(sb, 1, 10);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(begin ? begin : Current_log.lastKey(), o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_EQUAL(begin ? 1 : 0, hostHttpLog.size());
+  }
+}
+
+static void test_influx_first_record(){
+  Current_log.detachMedia(true);
+  SD.reset();
+  TEST_ASSERT_EQUAL(0, Current_log.begin("/iotawatt/iotalog.log"));
+  influxDB_uploader u;
+  TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1000, sb->service(sb));
+  TEST_ASSERT_TRUE(u.config(influxV1Config(2, ",\"stop\":true").c_str()));
+  sb->service(sb);
+  TEST_ASSERT_EQUAL(Uploader::stopped_s, u._state);
+  TEST_ASSERT_TRUE(u.config(influxV1Config(3).c_str()));
+  runUntil(sb, 1, 5); // restarting goes straight to query_s
+  TEST_ASSERT_TRUE(hostHttpLog.empty());
+  IotaLogRecord first; first.UNIXtime = T0;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&first));
+  runUntil(sb, 1, 5);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  sb->service(sb); // release the HTTP token
+}
+
 static void test_emoncms_unsigned_resume(void){
   for(uint32_t remote : {2147483647u, 2147483648u, 2208988817u}){
     uint32_t cursor = remote - remote % 10;
@@ -1662,6 +1702,8 @@ int main(int, char**){
   RUN_TEST(test_one_service_per_uploader);
   RUN_TEST(test_bingo_wrap_influx_and_emoncms);
   RUN_TEST(test_fuzz_server_replies);
+  RUN_TEST(test_emoncms_replacement_log);
+  RUN_TEST(test_influx_first_record);
   RUN_TEST(test_emoncms_unsigned_resume);
   RUN_TEST(test_influx2_cursor_retries);
   RUN_TEST(test_influx2_scan_restarts_clean);

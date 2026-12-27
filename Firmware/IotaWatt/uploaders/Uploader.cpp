@@ -68,7 +68,10 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
         return handle_stopped_s();
     }
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
-    if(!timeValid || !Boot::ledger.uploads()){
+    // A missing remote cursor can mean "start at the log's end", even on a late reply.
+    const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
+    if(!timeValid || !Boot::ledger.uploads() ||
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
