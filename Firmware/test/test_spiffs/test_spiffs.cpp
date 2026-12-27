@@ -126,6 +126,30 @@ static void test_edit_interrupted(){
   TEST_ASSERT_EQUAL(3, SPIFFS.files.size());
 }
 
+// One parked copy that wasn't removed, or a user's file named like a stage, stopped the clean-up at the
+// first name: another file wasn't put back, and a deleted one returned at the next boot.
+static void test_edit_settles_every_file(){
+  SPIFFS.files = {{"/.edit-notes.txt","mine"}, {"/.edit-0123abcd.old","orphan"},
+                  {"/a.txt","new"}, {"/~/a.txt","old"}, {"/~/b.txt","only"}, {"/~/c.txt","only"}};
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/c.txt").c_str());
+  TEST_ASSERT_EQUAL_STRING("new", spiffsRead("/a.txt").c_str());
+  TEST_ASSERT_EQUAL(5, SPIFFS.files.size());
+  // A stage next to a parked copy: kept, but the others still go back, and a deleted file stays deleted.
+  SPIFFS.files = {{"/.edit-00000000",""}, {"/d/a.txt","new"}, {"/~/d/a.txt","old"}, {"/~/b.txt","only"}};
+  mountState = 0;
+  TEST_ASSERT_EQUAL_STRING("only", spiffsRead("/b.txt").c_str());
+  TEST_ASSERT_TRUE(SPIFFS.exists("/.edit-00000000") && SPIFFS.exists("/~/d/a.txt"));
+  auto files = SPIFFS.files;
+  for(const char* gone : {"/d/a.txt", "/d"}){
+    SPIFFS.files = files;
+    TEST_ASSERT_TRUE(spiffsRemove(gone));
+    mountState = 0;
+    TEST_ASSERT_FALSE(spiffsFileExists("/d/a.txt"));
+    TEST_ASSERT_EQUAL(1, SPIFFS.files.size());
+  }
+}
+
 static void test_remove_missing_file(void){
   spiffsWrite("/nope2", String("keep"));
   TEST_ASSERT_FALSE(spiffsRemove("/nope"));                     // nothing by that name: says so
@@ -243,6 +267,7 @@ int main(int, char**){
   RUN_TEST(test_edit_boot_cleanup);
   RUN_TEST(test_edit_publish);
   RUN_TEST(test_edit_interrupted);
+  RUN_TEST(test_edit_settles_every_file);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
   RUN_TEST(test_directory_listing);
