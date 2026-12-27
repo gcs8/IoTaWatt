@@ -1769,7 +1769,7 @@ void handleSpiffsUpload(){
     // Files on flash must also survive a disconnect. Use a short sibling
     // independent of the target length (SPIFFS names are at most 31 B).
     upload.filename.toLowerCase();
-    if(editStageName(upload.filename.c_str()+11)){
+    if(editReserved(upload.filename.c_str()+11)){
       authorized = false;
       return returnFail(F("Reserved flash staging name"), 423);
     }

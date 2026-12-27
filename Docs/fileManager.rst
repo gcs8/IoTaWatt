@@ -62,10 +62,12 @@ lost, check the destination before retrying.
 
 Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must
 have room for **both the old and new copies** plus filesystem overhead.
-Keep a separate backup: a power cut between renames can lose the destination.
-At boot, the meter checks up to 32 names starting with ``/.edit-`` on flash
-and removes reserved staging files named ``/.edit-xxxxxxxx`` or
-``/.edit-xxxxxxxx.old`` (eight lowercase hexadecimal digits).
+While the new file takes its place, the old one waits as ``/~/<its name>``.
+After a power cut the next boot puts it back. A file can be replaced only if
+its path on flash has at most 29 characters. The boot also checks up to 32
+names starting with ``/.edit-`` on flash and removes staging files named
+``/.edit-xxxxxxxx`` (eight lowercase hexadecimal digits). Both kinds of name
+are reserved.
 
 SD downloads (including text previews) still pause sampling. They close
 early after a 3-second write stall or 10 seconds total. Check the received

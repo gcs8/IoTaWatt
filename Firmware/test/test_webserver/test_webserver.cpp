@@ -3027,10 +3027,10 @@ static void test_edit_flash_without_writable_sd(){
 
 static void test_edit_flash_stage(){
   hostSpiffs = {{"/keep.txt","old"}}; webGuard = {};
-  request({{"path","/esp_spiffs/.edit-01ab89ef.old"}}); handleCreate();
+  request({{"path","/esp_spiffs/.edit-01ab89ef"}}); handleCreate();
   TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
-  upload("/esp_spiffs/.edit-00000000", "reserved");
+  upload("/esp_spiffs/~/keep.txt", "reserved");
   TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
   std::string body = editHead + std::string(4096,'x') + "\r\n--b--\r\n";
   body.insert(body.find("/keep.txt"),"/esp_spiffs");
