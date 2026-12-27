@@ -735,7 +735,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
 
 // Zero is already the invalid-range sentinel in parseRange. Check before
 // narrowing, including for Z dates, and reject wrap in the local offset.
-static uint32_t calendarSeconds(struct tm* calendar, bool local){
+static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = false){
     // Limit the incoming day/week count: newlib walks months to normalize
     // tm_mday. Other fields (e.g. hours) can still carry days into it.
     if(calendar->tm_mday < -50000 || calendar->tm_mday > 50000) return 0;
@@ -744,6 +744,8 @@ static uint32_t calendarSeconds(struct tm* calendar, bool local){
     uint32_t epoch = uint32_t(seconds);
     if(!local) return epoch;
     uint32_t utc = UTCtime(epoch);
+    // A skipped local ISO time must not silently select an earlier hour.
+    if(exact && timezoneRule && UTC2Local(utc) != epoch) return 0;
     uint32_t delta = utc > epoch ? utc - epoch : epoch - utc;
     return delta > 86400 ? 0 : utc;
 }
@@ -761,7 +763,7 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
         result = time_t(time) + (3600 * inc) - (time % 3600);
     }
     else {
-        time_t local = localTime(time);
+        time_t local = UTC2Local(time);
         _tm = gmtime(&local);
         _tm->tm_hour = _tm->tm_min = _tm->tm_sec = 0;
         if(units == tUnitsDays){
@@ -835,7 +837,6 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
 //*****************************************************************************************
 uint32_t CSVquery::parseTimeArg(const String& timeArg){
     if(timeArg.length() > 31 || timeArg.length() != strlen(timeArg.c_str())) return 0;
-    time_t local = localTime();
     char arg[32];
     strncpy(arg, timeArg.c_str(), 31);
     arg[31] = 0;
@@ -881,7 +882,7 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
                 }
             }
         }
-        if(!*ptr) return calendarSeconds(&date, true);
+        if(!*ptr) return calendarSeconds(&date, true, true);
         if(*ptr == 'Z' && !ptr[1]) return calendarSeconds(&date, false);
         return 0;
     }
@@ -889,6 +890,9 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
         // Check for starting identifier
 
     ptr = arg;
+    bool elapsed = timezoneRule && (*ptr == 's' || *ptr == 'm' || *ptr == 'h');
+    const time_t now = UTCtime();
+    time_t local = UTC2Local(now);
     _tm = gmtime(&local);
     _tm->tm_sec -= _tm->tm_sec % 5;
     switch (*ptr){
@@ -919,17 +923,21 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
         if(mult == 0 || mult > INT32_MAX/16 || mult < INT32_MIN/16) return 0;
         switch (*ptr){
             default: return 0;
-            case 'y': _tm->tm_year += mult; break;
-            case 'M': _tm->tm_mon += mult; break;
-            case 'w': _tm->tm_mday += 7 * mult; break;
-            case 'd': _tm->tm_mday += mult; break;
+            case 'y': elapsed = false; _tm->tm_year += mult; break;
+            case 'M': elapsed = false; _tm->tm_mon += mult; break;
+            case 'w': elapsed = false; _tm->tm_mday += 7 * mult; break;
+            case 'd': elapsed = false; _tm->tm_mday += mult; break;
             case 'h': _tm->tm_hour += mult; break;
             case 'm': _tm->tm_min += mult; break;
             case 's': _tm->tm_sec += mult - (mult % 5); break;
         }
         ptr++;
     }
-    return calendarSeconds(_tm, true);
+    // Round locally (including half-hour zones), but apply elapsed offsets
+    // in UTC. Keep the offset at now, not the one at the target wall time:
+    // a local round trip would lose the first pass through a repeated hour.
+    if(elapsed) _tm->tm_min += (now - local) / 60;
+    return calendarSeconds(_tm, !elapsed);
 }
 
 int    CSVquery::parseInt(char** ptr){
