@@ -624,6 +624,40 @@ static void test_a_full_batch_is_repeated_as_it_was(){
   delete sb;
 }
 
+// The refused rows contain the clock change: the same labels again, then energy.
+static void test_a_refused_batch_across_a_clock_change(){
+  tzRule eastern; eastern.adjMinutes = 60;
+  eastern.begPeriod.month = 3; eastern.begPeriod.instance = 2; eastern.endPeriod.month = 11;
+  eastern.begPeriod.time = eastern.endPeriod.time = 120;
+  for(uint32_t midnight : {1772946000u, 1793505600u}){     // March 8 and November 1, 2026
+    setUp();
+    timezoneRule = &eastern; localTimeDiff = -300;
+    Days days; days.midnight = midnight; days.write(midnight - 86400, midnight + 12*3600);
+    const uint32_t local = UTC2Local(midnight);
+    JsonDocument doc; deserializeJson(doc, days.config("@1")); doc["begdate"] = local;
+    std::string cfg; serializeJson(doc, cfg);
+    PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+    auto sb = hostServices.back(); hostServices.pop_back();
+    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
+    std::vector<std::string> sent;
+    // The first request holds the change.
+    hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
+    for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+    runSteps(sb, 900);
+    for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
+    PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
+    delete sb; timezoneRule = nullptr; localTimeDiff = 0;
+    size_t at = 0; while(at + 1 < sent.size() && sent[at].substr(0, 14) != sent[at + 1].substr(0, 14)) at++;
+    TEST_ASSERT_TRUE(at + 2 < sent.size());
+    auto labels = [](const std::string& b){ std::string l; for(size_t p = 0; p != std::string::npos; p = b.find(';', p + 1)) l += b.substr(p + (p > 0), 14) + " "; return l; };
+    TEST_ASSERT_EQUAL_STRING(labels(sent[at]).c_str(), labels(sent[at + 1]).c_str());
+    TEST_ASSERT_TRUE(labels(sent[at]).find(",01:55") != std::string::npos && labels(sent[at]).find(",03:00") != std::string::npos);
+    TEST_ASSERT_TRUE(sent[at + 1].find(",,,,1200,") != std::string::npos);
+    for(size_t p = 0; p != std::string::npos; p = sent[at + 1].find(';', p + 1)) TEST_ASSERT_EQUAL_STRING(",,,,", sent[at + 1].substr(p + (p > 0) + 14, 4).c_str());
+    TEST_ASSERT_TRUE(sent[at + 2].substr(14, 3) == ",,," && sent[at + 2][17] != ',');
+  }
+}
+
 // These say nothing about the energy: no second try, wait as before.
 static void test_other_refusals_get_no_second_try(){
   for(auto& [code, text] : {std::pair<int,const char*>{401, "Unauthorized 401: Invalid API Key"}, {400, "Bad request 400: Moon Powered"}}){
@@ -708,6 +742,7 @@ int main(int, char**){
   RUN_TEST(test_rows_after_a_refused_one_keep_energy);
   RUN_TEST(test_a_new_configuration_forgets_the_refusal);
   RUN_TEST(test_a_full_batch_is_repeated_as_it_was);
+  RUN_TEST(test_a_refused_batch_across_a_clock_change);
   RUN_TEST(test_other_refusals_get_no_second_try);
   RUN_TEST(test_infinite_energy_is_left_out);
   RUN_TEST(test_negative_energy_is_left_out);
