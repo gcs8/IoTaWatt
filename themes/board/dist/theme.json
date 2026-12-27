@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "9dbc3afa0d3a9492a64b4e11f4ba38344dd7852dd6849118ca0c6e71f816cadf",
+      "sha256": "7cf6f0e67e31f8f09a0dd4c21b181433ba80696aa96aa5787b74a12b8412f398",
       "size": 9909
     },
     {
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-tzud2kr7.js",
-      "sha256": "03c44e0a908e95d64566cba0d5e8d4f8afd2d963aabab44823c57a6a9807ab33",
-      "size": 51223
+      "path": "setup-ci72fo2a.js",
+      "sha256": "9564adc8b15a4b63031045f0b1d4df1b65d332a34ccd146633290ba6a1bb3e86",
+      "size": 51563
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 120397,
-    "raw": 309995
+    "gz": 120737,
+    "raw": 310808
   },
   "version": "0.2.0"
 }

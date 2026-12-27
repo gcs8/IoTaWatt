@@ -207,11 +207,28 @@ function outputProblems(doc, kind, say) {
   });
 }
 // The meter refuses the section if a series name gets too long or empty.
-const fill = (text, o, tree) => String(text).replaceAll('$device', tree.device?.name ?? '').replaceAll('$name', o.name ?? '').replaceAll('$units', unitOf(o));
+// In one pass and with the meter's own spelling of the unit, as varStr() does.
+const spelled = ['Watts', 'Volts', 'Amps', 'VA', 'VAh', 'Hz', 'Wh', 'kWh', 'PF', 'VAR', 'VARh'];
+const fill = (text, o, tree) => String(text).replace(/\$(device|name|units)/g, (_, word) =>
+  word === 'device' ? tree.device?.name ?? '' : word === 'name' ? o.name ?? '' : spelled.find(u => u.toLowerCase() === unitOf(o).toLowerCase()) ?? 'Watts');
 function series(node, o, tree) {
   const parts = [fill(blank(node.measurement) ? '$name' : node.measurement, o, tree), fill(blank(node.fieldkey) ? 'value' : node.fieldkey, o, tree), ...(node.tagset ?? []).map(t => fill(t.value ?? '', o, tree))];
   return {parts, length: parts.join('').length + (node.tagset ?? []).reduce((n, t) => n + String(t.key ?? '').length + 2, 0)};
 }
+// InfluxDB keeps one value for each time, measurement, tag set and field. Two
+// values with the same ones overwrite each other there, without a message.
+// Returns [{i, one, other, old}]; old: the stored configuration has this pair too.
+function clashes(doc, kind) {
+  const at = (node, o, tree) => JSON.stringify(series(node, o, tree).parts), first = new Map(), found = [];
+  (doc.tree[kind].outputs ?? []).forEach((one, i) => {
+    if (blank(one.name)) return;
+    const place = at(doc.tree[kind], one, doc.tree), other = first.get(place), [a, b] = [one, other].map(o => o && stored(doc, kind, o));
+    if (other) found.push({i, one, other, old: Boolean(a && b) && at(doc.base[kind], a, doc.base) === at(doc.base[kind], b, doc.base)});
+    else first.set(place, one);
+  });
+  return found;
+}
+const both = ({one, other}) => `"${one.name}" (${unitOf(one)}) and "${other.name}" (${unitOf(other)}) have the same measurement, tags and field, so one overwrites the other in InfluxDB. Give one another name, or use $name or $units in the measurement, the field key or a tag.`;
 
 // {page, at, field, sub, text}. Like all of Setup it judges what was changed, so
 // an old oddity does not block an unrelated edit.
@@ -245,6 +262,7 @@ export function uploadProblems(doc) {
       if (bad) say('measurement', bad.length > 320 ? 'Measurement, field key and tags are too long together. The meter allows 320 characters.' : 'A measurement, field key or tag would be empty.');
     }
     if (now.outputs) outputProblems(doc, kind, say);
+    if (influx(kind)) for (const clash of clashes(doc, kind)) if (!clash.old) say('name', both(clash), clash.i);
     if (changed('outputs')) {
       if (kind === 'pvoutput' ? !now.outputs?.some(o => ['generation', 'consumption'].includes(o.name)) : !now.outputs?.length) {
         say('outputs', kind === 'pvoutput' ? 'Add generation or consumption. PVOutput needs one of them.' : 'Add at least one value to send.');
@@ -326,6 +344,8 @@ export function uploadWarnings(doc) {
       say('It stops, and its settings with the password or key leave the meter. Data on the server stays. If you may need it again, stop it instead.');
       continue;
     }
+    // Also when something else was changed: one of the two is being lost all the time.
+    if (influx(kind) && editable(now)) for (const clash of clashes(doc, kind)) if (clash.old) say(both(clash));
     if (!editable(now) || (old !== undefined && !editable(old)) || (plain(old) && equal(bare(now), bare(old)) && tree.device?.name === base.device?.name && !memory(doc).wake.has(kind))) continue;
     const was = plain(old) ? old : {}, fresh = !plain(old), changed = (...names) => names.some(n => !equal(now[n], was[n]) && !(blank(now[n]) && blank(was[n])));
     const day = dayOf(tree, kind), begin = day ? `from ${day} on, as far as the meter's log goes back` : 'now';
