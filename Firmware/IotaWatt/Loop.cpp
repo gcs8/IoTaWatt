@@ -118,17 +118,22 @@ void loop()
   // Upon closing an updated config file, getNewConfig is set.
   // Process that config here.
   
-  if(getNewConfig){
+  // It stays set if the saved file couldn't be read. Try that again a few
+  // times, 2 seconds apart, and not while the card is being recovered.
+
+  static uint32_t configTried;
+  if(getNewConfig && SdMedia::ready() && (getNewConfig == 1 || uint32_t(millis() - configTried) >= 2000)){
     trace(T_LOOP,4);
-    getNewConfig = false;
     if(updateConfig()){
       wifiRefreshName();
       validConfig = true;    // allow series discovery after repairing a bad startup config
       trace(T_LOOP,4);
     }
-    else {
+    else if(!getNewConfig || ++getNewConfig > 5){
+      getNewConfig = false;
       log("Config update failed.");
     }
+    configTried = millis();
   }
 
 // If the head of the service queue is dispatchable

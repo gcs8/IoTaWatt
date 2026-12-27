@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
+import {replay} from './replay.mjs';
 
 const home = '/themes/board/#/tools/';
 const button = (page, name) => page.getByRole('button', {name, exact: true});
@@ -115,7 +116,7 @@ async function wifi(browser, preview, folder, boardPage) {
     let left;
     const gone = new Promise(done => { left = done; });
     await page.route(origin + '/wifi', async route => {
-      assert.equal((await route.fetch()).status(), 202);
+      assert.equal((await replay(route)).status(), 202);
       assert.equal(await word.inputValue(), '');
       await page.click('nav a[href="#/"]');
       await page.locator('.to-form').waitFor({state: 'detached'});
@@ -149,7 +150,7 @@ async function wifi(browser, preview, folder, boardPage) {
     await connect();
     await says(page, 'Trying “Workshop”');
     await page.route(origin + '/status?wifi', async route => {
-      const {wifi} = await (await route.fetch()).json();
+      const {wifi} = await (await replay(route)).json();
       wifi.connecttime += 66;
       await route.fulfill({json: {wifi}});
     }, {times: 1});
@@ -179,7 +180,7 @@ async function wifi(browser, preview, folder, boardPage) {
   await preview(folder, 'mains-72', null, async origin => boardPage(browser, origin, async page => {
     const seen = record(page, origin);
     await page.clock.install();
-    await page.route(origin + '/wifi', async route => { await route.fetch(); await route.abort('connectionreset'); });
+    await page.route(origin + '/wifi', async route => { await replay(route); await route.abort('connectionreset'); });
     await page.goto(origin + home + 'wifi');
     await button(page, 'Change network…').click();
     await page.getByLabel('Network name', {exact: true}).fill('Garden guests');

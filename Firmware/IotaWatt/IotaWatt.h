@@ -256,7 +256,7 @@ extern bool     logFailed;
 extern boolean  serverAvailable;          // Set false when asynchronous handler active to avoid new requests
 extern uint32_t wifiConnectTime;          // Time of connection (zero if disconnected)
 extern uint8_t  configSHA256[32];         // Hash of config file
-extern bool     getNewConfig;             // Set to update config after running WebServer
+extern uint8_t  getNewConfig;             // Set to update config after running WebServer; then counts the tries
 
 #define HTTPrequestMax 1                  // Maximum number of concurrent HTTP requests  
 extern int16_t  HTTPrequestFree;          // Request semaphore

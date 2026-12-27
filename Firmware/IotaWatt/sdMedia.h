@@ -444,6 +444,7 @@ public:
   int read(){ return valid() ? file.read() : -1; }
   int read(uint8_t* data, size_t n){ return valid() ? file.read(data,n) : -1; }
   String readString(){ return valid() ? file.readString() : String(); }
+  void setTimeout(uint32_t ms){ file.setTimeout(ms); }
   template<class T> bool find(T target){ return valid() && file.find(target); }
   template<class... A> bool findUntil(A... args){ return valid() && file.findUntil(args...); }
   size_t readBytesUntil(char c, char* buf, size_t n){ return valid() ? file.readBytesUntil(c,buf,n) : 0; }
