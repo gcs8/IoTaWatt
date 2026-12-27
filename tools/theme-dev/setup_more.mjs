@@ -131,6 +131,7 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await save(page);
       const {device, inputs, outputs} = await stored(page, origin);
       assert.deepEqual([device.name, inputs.length, inputs[0], outputs], ['Iotw01', 15, {channel: 0, name: 'Input_0', type: 'VT', model: 'Jameco/112336', phase: 0.6, cal: 11.43}, []]);
+      assert.deepEqual([device.burden, await stored(page, origin, '/esp_spiffs/config/device/burden.txt')], [[0, ...Array(14).fill(24)], [0, ...Array(14).fill(24)]]);
       assert.equal(await button(page, 'Restart the meter').count(), 0, 'the name did not change');
       await button(page, 'Done').click();
       await classic(page, origin, 'inputs');
@@ -167,4 +168,146 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
     });
   });
   console.log('C7: device settings, new name, blank card and the round trip with the built-in UI');
+}
+
+export async function measureTrip(browser, {preview, boardPage, folder, home}) {
+  const show = async (page, origin, route, title) => {
+    await page.goto(origin + home + '#/setup/inputs/' + route);
+    await page.locator('.su-side h3').filter({hasText: title}).first().waitFor();
+  };
+  const burden = '/esp_spiffs/config/device/burden.txt';
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      page.on('dialog', dialog => dialog.accept());
+      page.setDefaultTimeout(15000);
+      const sent = [], want = await stored(page, origin), was = want.inputs[0].cal;
+      page.on('request', request => {
+        const path = request.url().slice(origin.length);
+        if (path.startsWith('/vcal')) sent.push(path);
+        if (path === '/edit') sent.push(/filename="([^"]+)"/.exec(request.postData())[1].replace(/^\/?/, '/').replace(/config-.*/, 'copy'));
+        else if (request.method() !== 'GET') sent.push(path);
+      });
+      await show(page, origin, 0, 'Calibration with a voltmeter');
+      assert.deepEqual(sent, [], 'the input is sampled only on request');
+      // Nothing to calibrate without a voltage.
+      let volts = 0;
+      await page.route('**/vcal?*', route => volts === undefined ? route.continue() : route.fulfill({json: {vrms: volts}}));
+      await button(page, 'Calibrate').click();
+      const typed = page.getByLabel('The voltmeter shows, volts', {exact: true}), use = page.locator('[data-k=use]');
+      await page.getByText(/The meter sees no voltage here/).waitFor();
+      await typed.fill('121');
+      assert.ok(await use.isDisabled());
+      volts = undefined;
+      await page.getByText('steady', {exact: true}).waitFor();
+      await use.and(page.getByRole('button', {name: /^Use factor 10\.5/})).waitFor();
+      // Another model draws the panel again. It must go on measuring there.
+      await page.getByLabel('Model', {exact: true}).selectOption({index: 3});
+      volts = 0;
+      await page.getByText(/The meter sees no voltage here/).waitFor();
+      volts = undefined;
+      await page.getByText('steady', {exact: true}).waitFor();
+      await button(page, 'Undo changes here').click();
+      await use.and(page.getByRole('button', {name: /^Use factor 10\.5/})).waitFor();
+      // A voltage typed during an outage must not meet the readings from before.
+      const away = route => route.abort();
+      await page.route('**/vcal?*', away);
+      await page.getByText('The meter does not answer. Trying again.').waitFor();
+      await page.getByText('steady', {exact: true}).waitFor({state: 'detached'});
+      await typed.fill('122');
+      assert.ok(await use.isDisabled(), 'a factor from an old reading');
+      await page.unroute('**/vcal?*', away);
+      await use.and(page.getByRole('button', {name: /^Use factor 10\.[56]/})).and(page.locator(':enabled')).waitFor();
+      // A slip needs a second look, and an impossible number is refused.
+      await typed.fill('241');
+      await page.getByText(/About double or half/).waitFor();
+      assert.ok(await use.isDisabled());
+      await page.getByLabel('I checked them, use it anyway').check();
+      assert.ok(await use.isEnabled());
+      await typed.fill('12');
+      await page.getByText(/Enter the voltage between 50 and 600/).waitFor();
+      assert.ok(await use.isDisabled());
+      await typed.fill('121,0');
+      const chosen = Number((await use.innerText()).replace('Use factor ', ''));
+      assert.ok(Math.abs(chosen - 10.52) <= 0.02, `${chosen}`);
+      assert.equal(await page.getByRole('region', {name: 'Changes'}).isVisible(), false, 'nothing changes before it is used');
+      await use.click();
+      assert.equal(await page.getByLabel('Calibration', {exact: true}).inputValue(), String(chosen));
+      await button(page, 'Review and save').click();
+      const review = page.locator('.su-sheet');
+      assert.match(await review.innerText(), new RegExp(`${was}\\s*→\\s*${chosen}`));
+      assert.match(await review.innerText(), /Main_Phase_1\s+[\d,]+ W\s+[\d,]+ W[^]*Total_Power/);
+      // On a phone too, the table says which column is which.
+      await page.setViewportSize({width: 390, height: 844});
+      const head = await review.locator('.su-effect th', {hasText: 'After saving'}).boundingBox(), cell = await review.locator('.su-effect td:last-child').first().boundingBox();
+      assert.ok(head.height > 10 && Math.abs(head.x - cell.x) < 2, 'the headings are gone on a phone');
+      await page.setViewportSize({width: 1280, height: 720});
+      assert.ok(!sent.some(path => !path.startsWith('/vcal')), 'written before it was confirmed');
+      await button(page, 'Save to the meter').click();
+      await ending(page, 'Saved and verified');
+      want.inputs[0].cal = chosen;
+      assert.deepEqual(await stored(page, origin), want);
+      // Back to the old one: at once, or later from the copy on the card.
+      await button(page, `Go back to ${was}`).click();
+      assert.equal(await page.getByLabel('Calibration', {exact: true}).inputValue(), String(was));
+      await button(page, 'Undo changes here').click();
+      await button(page, 'Calibrate').click();
+      await page.getByText('Go back to another factor').click();
+      await button(page, 'Look for earlier factors').click();
+      await page.getByText(/^was in use until/).waitFor();
+      await button(page, `Use ${was}`).click();
+      await save(page);
+      want.inputs[0].cal = was;
+      assert.deepEqual(await stored(page, origin), want);
+      await button(page, 'Done').click();
+      // Leaving the page ends the sampling.
+      await button(page, 'Calibrate').click();
+      await page.getByText('steady', {exact: true}).waitFor();
+      await show(page, origin, 'burden', 'Burden resistors');
+      const count = sent.length;
+      await delay(1800);
+      assert.ok(sent.length <= count + 1, 'still sampling');
+
+      // Burden: values that could not be read can't be edited, or one edit would
+      // replace the whole list in flash with assumed values.
+      const first = page.getByLabel('Input 1 · Main_Phase_1', {exact: true}), deaf = route => route.request().method() === 'GET' ? route.fulfill({status: 503, body: 'Busy'}) : route.continue();
+      await page.route('**' + burden, deaf);
+      await page.goto(origin + home);
+      await show(page, origin, 'burden', 'Burden resistors');
+      await page.getByText('The meter did not answer with its stored values.').waitFor();
+      assert.ok(await first.isDisabled());
+      await page.unroute('**' + burden, deaf);
+      await button(page, 'Read them again').click();
+      await page.getByText('The meter did not answer with its stored values.').waitFor({state: 'detached'});
+      assert.ok(await first.isEnabled());
+      assert.equal(await first.inputValue(), '20');
+      // Stored before the configuration that makes the meter load it.
+      await first.fill('');
+      await page.getByText(/^Enter the burden of input 1/).first().waitFor();
+      assert.ok(await button(page, 'Review and save').isDisabled());
+      await first.fill('24');
+      await button(page, 'Review and save').click();
+      assert.match(await review.innerText(), /Burden resistors\s+Input 1\s+20 Ω\s*→\s*24 Ω[^]*Main_Phase_1\s+[\d,]+ W\s+[\d,]+ W/);
+      sent.length = 0;
+      await button(page, 'Save to the meter').click();
+      await ending(page, 'Saved and verified');
+      assert.deepEqual(sent.filter(path => !path.startsWith('/vcal')).slice(0, 3), [burden, '/backup/copy', '/config+1.txt']);
+      want.device.burden[1] = 24;
+      want.inputs[1].cal = Number((want.inputs[1].turns / 24).toPrecision(4));
+      assert.deepEqual(await stored(page, origin), want);
+      assert.deepEqual(await stored(page, origin, burden), want.device.burden);
+      await button(page, 'Done').click();
+      assert.equal(await page.getByRole('region', {name: 'Changes'}).isVisible(), false);
+      // The built-in UI sees both, and what it saves is read here.
+      await classic(page, origin, 'burden');
+      const box = page.locator('#burdenTable input').nth(1);
+      assert.equal(await box.inputValue(), '24');
+      await box.fill('25');
+      await page.click('#burdenSave');
+      await arrived(page, origin, config => config.inputs[1].cal === want.inputs[1].turns / 25);
+      await page.goto(origin + home); // a document of its own, so that Setup starts over
+      await show(page, origin, 'burden', 'Burden resistors');
+      assert.equal(await first.inputValue(), '25');
+    });
+  });
+  console.log('C7: calibration with a voltmeter, the way back, and burden values in both UIs');
 }

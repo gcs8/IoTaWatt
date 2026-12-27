@@ -31,6 +31,9 @@ const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
 const extras = await import(kit + 'setup-extras.js');
+const board = await import(kit + 'setup-burden.js');
+const calibrate = await import(kit + 'setup-calibrate.js');
+const {effects} = await import(kit + 'setup-effect.js');
 const session = await import(kit + 'setup-session.js');
 const {parsed, hint} = await import(kit + 'setup-ui.js');
 const {reader} = await import(kit + 'api.js');
@@ -40,6 +43,8 @@ const hash = text => createHash('sha256').update(text).digest('base64').replaceA
 const text = value => typeof value === 'string' ? value : JSON.stringify(value);
 
 // ---- A meter ----
+
+const BURDEN = '/esp_spiffs/config/device/burden.txt';
 
 // fault(path, method) may return a Response, 'drop' (never arrived) or
 // 'lost' (done, but the answer got lost).
@@ -53,7 +58,8 @@ function meter(config, fault = () => {}) {
     if (wrong instanceof Response) return wrong;
     if (wrong === 'drop') throw new TypeError('network');
     let reply;
-    if (pathname === '/config.txt') reply = new Response(m.config, {headers: {'X-configSHA256': hash(m.config)}});
+    if (pathname === BURDEN && method === 'GET') reply = m.files.has(BURDEN) ? new Response(m.files.get(BURDEN)) : new Response('', {status: 404});
+    else if (pathname === '/config.txt') reply = new Response(m.config, {headers: {'X-configSHA256': hash(m.config)}});
     else if (pathname === '/list') reply = Response.json([...m.files.keys()].map(name => ({type: 'file', name: name.slice(8)})));
     else if (pathname === '/api/v1/info') reply = m.caps ? Response.json({api: 1, api_min: 1, caps: m.caps}) : new Response('', {status: 404});
     else if (method === 'DELETE' || (method === 'POST' && pathname === '/api/v1/remove' && m.caps?.includes('remove'))) {
@@ -63,6 +69,7 @@ function meter(config, fault = () => {}) {
       if (headers['X-configSHA256'] !== hash(m.config)) return new Response('Config not current', {status: 409});
       m.config = await file.text();
       m.writes++;
+      m.loaded = m.files.get(BURDEN); // the only moment at which the meter reads it
       reply = new Response('OK');
     } else if (method === 'POST') { m.files.set(target, await file.text()); reply = new Response('OK'); }
     else reply = new Response('', {status: 404});
@@ -757,7 +764,6 @@ test('a blank card gets its first configuration, and only one', async () => {
   const m = meter(''), doc = await startConfig(first('Meter1'));
   assert.equal(m.writes, 0);
   assert.deepEqual(model.problems(doc, model.support()), []);
-  assert.ok(!('burden' in doc.tree.device), 'nobody has said what is on the board');
   const result = await save(doc);
   assert.equal(result.state, 'saved');
   assert.equal(m.files.size, 0, 'there was nothing to copy');
@@ -809,6 +815,205 @@ test('a restart is sent once, and believed only if the meter ran for less time',
   assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : up(5000)), ['same', 3]);
   assert.deepEqual(await run(path => path === '/command' ? new Response('no', {status: 401}) : up(0)), ['refused', 0]);
   assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : gone()), ['silent', 36]);
+});
+
+// ---- Burden resistors ----
+
+// Setup's state around an open document, as setup.js keeps it.
+async function bench(config = plain, fault) {
+  const m = meter(config, fault), doc = await openConfig(), fitted = [0, ...Array(14).fill(20)];
+  m.files.set(BURDEN, JSON.stringify(fitted));
+  return {m, s: {doc, tables, fitted, burdens: [...fitted], problems: [], inputs: undefined}};
+}
+const issues = s => [...model.problems(s.doc, {turn: 360}, s.burdens), ...board.burdenProblems(s)].map(p => [p.at, p.text]);
+
+test('a burden changes the calibration that depends on it, and trying one leaves no trace', async () => {
+  const {s} = await bench(), {tree, base} = s.doc;
+  board.setBurden(s, 1, 25);
+  assert.equal(tree.inputs[1].cal, 160); // 4000 turns
+  assert.deepEqual(tree.device.burden, [0, 25, ...Array(13).fill(20)]);
+  assert.deepEqual(board.burdenChanges(s).map(c => [c.what, c.from, c.to]), [['Input 1', '20 Ω', '25 Ω']]);
+  assert.deepEqual(issues(s), []);
+  // On the way to another number, and back.
+  for (const step of [undefined, NaN, 0, 0.5, 2, 20]) board.setBurden(s, 1, step);
+  assert.equal(s.doc.print(), s.doc.text);
+  assert.equal(board.plan(s), undefined);
+  assert.deepEqual(base.inputs[1], tree.inputs[1]);
+});
+
+test('a burden that does not fit its input is refused', async () => {
+  const {s} = await bench(), {tree} = s.doc;
+  for (const [value, text] of [[NaN, /Write decimals/], [-1, /0 or more/], [Infinity, /0 or more/], [undefined, /burden of input 1/]]) {
+    board.setBurden(s, 1, value);
+    assert.match(issues(s).find(([at]) => at === 'burden')[1], text);
+  }
+  // Without a resistor the turns mean nothing, and the old factor would be wrong.
+  board.setBurden(s, 1, 0);
+  assert.deepEqual(issues(s), [[1, 'Enter a calibration above 0.']]);
+  model.useModel(tree.inputs[1], tables.CT.find(m => m.model === 'SCT013-050'), 0);
+  assert.deepEqual(issues(s), []);
+  // And the other way around.
+  s.fitted[1] = 0;
+  board.setBurden(s, 1, 20);
+  assert.ok(issues(s).some(([at, text]) => at === 1 && /has a burden now/.test(text)));
+  model.useModel(tree.inputs[1], tables.CT.find(m => m.model === 'SCT013-000'), 20);
+  assert.deepEqual(issues(s), []);
+});
+
+test('turns far from the usual are allowed with a warning, but not for models from the list', () => {
+  const warn = (turns, burden, name = 'generic') => Boolean(board.turnsWarning({type: 'CT', model: name, turns}, burden));
+  for (const [turns, burden, odd] of [[100, 20, false], [99, 20, true], [18000, 20, false], [18001, 20, true], [2000, 24, false], [2000, 2.4, false], [2000, 0.24, true]]) assert.equal(warn(turns, burden), odd, `${turns} ${burden}`);
+  assert.equal(warn(40000, 20, 'ECS120-2000'), false);
+});
+
+test('new burden values are in place before the meter loads the configuration', async () => {
+  const {m, s} = await bench();
+  board.setBurden(s, 1, 24);
+  const result = await save(s.doc, board.plan(s));
+  assert.equal(result.state, 'saved');
+  assert.deepEqual(JSON.parse(m.loaded), s.burdens);
+  const at = what => m.log.indexOf(what);
+  assert.ok(at('POST ' + BURDEN) < at('GET ' + BURDEN) && at('GET ' + BURDEN) < at('POST /config+1.txt'));
+  // The configuration can say the new value already. The meter must still load it.
+  const same = await bench(plain.replace('"burden":[0,20,', '"burden":[0,24,'));
+  same.s.burdens[1] = 24;
+  assert.notEqual(same.s.doc.text, plain);
+  assert.equal((await save(same.s.doc, board.plan(same.s))).state, 'saved');
+  assert.deepEqual([same.m.writes, same.m.loaded], [1, JSON.stringify(same.s.burdens)]);
+  assert.deepEqual(JSON.parse(same.m.config), JSON.parse(same.s.doc.text));
+});
+
+test('if the configuration does not follow, the old burden values go back', async () => {
+  const isBurden = p => p === BURDEN;
+  const once = refusal => { let sent = 0; return (p, method) => isBurden(p) && method === 'POST' && !sent++ ? refusal : undefined; };
+  const cases = [ // fault, state, step, burden flag, stored values are the old ones
+    [once(new Response('no', {status: 401})), 'unchanged', 'burden', undefined, true],
+    [once('drop'), 'unchanged', 'burden', undefined, true],
+    [once('lost'), 'saved', undefined, undefined, false],
+    [p => p.startsWith('/backup/') ? 'drop' : undefined, 'unchanged', 'backup', undefined, true],
+    [p => isConfig(p) ? refuse(400, 'Invalid settings file')() : undefined, 'unchanged', 'save', undefined, true],
+    [p => isConfig(p) ? 'drop' : undefined, 'unchanged', 'save', undefined, true],
+    [p => isConfig(p) ? 'lost' : undefined, 'saved', 'save', undefined, false],
+    // It can't be put back either: say so.
+    [(p, method, m) => isConfig(p) ? refuse(400)() : isBurden(p) && method === 'POST' && m.log.includes('POST /config+1.txt') ? 'drop' : undefined, 'unchanged', 'save', 'left', false],
+    // Someone else's configuration loaded the new values. The old ones go back,
+    // but the meter runs on the new ones until it restarts.
+    [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'loaded', true],
+    [(p, method, m) => { if (isBurden(p) && method === 'GET' && m.config === plain) m.config = '{}'; }, 'conflict', undefined, 'loaded', true],
+    // The same, but the old ones can't be stored.
+    [(p, method, m) => { if (isBurden(p) && m.config === '{}' && method === 'POST') return 'drop'; if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'new', false],
+    // The other page stored burden values of its own. Those stay.
+    [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; m.files.set(BURDEN, '[0,33]'); return 'drop'; } }, 'different', 'save', undefined, false],
+  ];
+  for (const [i, [fault, state, step, flag, old]] of cases.entries()) {
+    const {m, s} = await bench(plain, fault), was = JSON.stringify(s.fitted);
+    board.setBurden(s, 1, 24);
+    const result = await quick(() => save(s.doc, board.plan(s)));
+    assert.deepEqual([result.state, result.step, result.burden], [state, step, flag], `case ${i}`);
+    assert.equal(m.files.get(BURDEN) === was, old, `case ${i}: ${m.files.get(BURDEN)}`);
+    if (!['different', 'conflict'].includes(state)) assert.equal(m.config === plain, state !== 'saved', `case ${i}`);
+  }
+  // Nothing is touched if someone else saved first.
+  const {m, s} = await bench();
+  board.setBurden(s, 1, 24);
+  m.config = '{}';
+  assert.equal((await save(s.doc, board.plan(s))).state, 'conflict');
+  assert.ok(!m.log.includes('POST ' + BURDEN));
+});
+
+// ---- Calibration ----
+
+test('readings count once they are steady. No voltage and no answer are told apart', () => {
+  const g = calibrate.gauge();
+  assert.equal(g.state, 'waiting');
+  for (let i = 0; i < 7; i++) g.add(120, 10);
+  assert.ok(!g.steady);
+  g.add(120.6, 10);
+  assert.equal(g.state, 'steady');
+  assert.ok(Math.abs(g.mean - 12.0075) < 1e-9);
+  g.add(125, 10); // a jump
+  assert.equal(g.state, 'waiting');
+  for (let i = 0; i < 12; i++) g.add(125, 10);
+  assert.equal(g.mean, 12.5);
+  for (let i = 0; i < 4; i++) g.add(-1, 10);
+  assert.equal(g.state, 'steady');
+  for (const odd of [-1, undefined]) g.add(odd, 10);
+  assert.equal(g.state, 'failed');
+  g.add(0, 10);
+  assert.deepEqual([g.state, g.count, g.steady], ['silent', 0, false]);
+  g.add(120, 10);
+  assert.equal(g.state, 'waiting');
+});
+
+test('old readings do not count, whether the meter was away or the page was', () => {
+  let now = 0;
+  const g = calibrate.gauge(() => now), fill = n => { for (let i = 0; i < n; i++) { now += 1000; g.add(120, 10); } };
+  fill(8);
+  now += 10000;
+  assert.ok(g.steady, 'one lost answer is no outage');
+  now += 1;
+  assert.deepEqual([g.steady, g.count, g.mean, g.state], [false, 0, NaN, 'waiting']);
+  fill(7);
+  assert.ok(!g.steady, 'it starts over');
+  fill(1);
+  assert.ok(g.steady);
+  now += 60000;
+  g.add(120, 10);
+  assert.equal(g.count, 1, 'also if nobody looked in between');
+});
+
+test('the factor comes from both readings, and a strange one needs a second look', () => {
+  const {solve} = calibrate, mean = 122.4 / 10.64;
+  assert.deepEqual(solve(121, mean, {listed: 10.79, stored: 10.64}), {factor: 10.52});
+  assert.deepEqual([solve(undefined, mean), solve(121, NaN)], [{}, {}]);
+  for (const bad of [NaN, 0, -120, 49.9, 601, 1210]) assert.ok(solve(bad, mean).reason, `${bad}`);
+  assert.match(solve(NaN, mean).reason, /Write decimals/);
+  assert.match(solve(120, 0.3).reason, /would need a factor of 400/);
+  assert.match(solve(240, mean, {listed: 10.79}).odd, /93 % more than usual for this model\. About double/);
+  assert.match(solve(61, mean, {stored: 10.64}).odd, /50 % less than before\. About double or half/);
+  assert.match(solve(100, mean, {listed: 10.79}).odd, /^This is 19 % less than usual for this model\. Check/);
+  assert.equal(solve(240, mean, {}).odd, undefined, 'nothing to compare a new generic transformer with');
+});
+
+test('typed factors far from the usual are pointed out in the review', async () => {
+  const warn = async (cal, name) => { const {s} = await bench(), vt = s.doc.tree.inputs[0]; vt.cal = cal; if (name) vt.model = name; return calibrate.calibrationWarnings(s).length; };
+  for (const [cal, count] of [[10.64, 0], ['10.64', 0], [10.5, 0], [12.3, 0], [12.5, 1], [21, 1], [4, 1], [301, 1]]) assert.equal(await warn(cal), count, `${cal}`);
+  assert.equal(await warn(20.5, 'generic240V'), 0);
+  assert.equal(await warn(20, 'generic'), 0);
+});
+
+test('the effect on every reading and output is what the meter would then report', async () => {
+  const {s} = await bench(), {tree} = s.doc, status = body('mains-72', '/status?inputs&outputs');
+  const frame = {legacy: true, meta: {in: status.inputs.map(i => ({ch: i.channel, t: 'Vrms' in i ? 'V' : 'P', n: tree.inputs[i.channel].name})), out: []}, in: status.inputs.map(i => [i.channel, i.Vrms ?? i.Watts, i.Hz, undefined, i.Pf])};
+  assert.deepEqual(effects(s), [], 'nothing read yet');
+  ({inputs: s.inputs} = readings(frame, seen(s.doc.base)));
+  assert.deepEqual(effects(s), []);
+  const digits = text => Number(text.replace(/[^\d.-]/g, '')), get = name => { const row = effects(s).find(r => r.name === name); return row && digits(row.to) / digits(row.from); };
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} instead of ${b}`);
+  tree.inputs[0].cal = 10.64 * 1.1; // power follows, current does not
+  for (const name of ['Input_0', 'Main_Phase_1', 'Main_Phase_2', 'Total_Power', 'Phase_1_VA']) near(get(name), 1.1);
+  assert.equal(get('Phase_1_Amps'), undefined);
+  assert.equal(get('iottawatt_1_Hz'), undefined);
+  board.setBurden(s, 1, 40); // half the amps per volt
+  near(get('Main_Phase_1'), 0.55);
+  near(get('Phase_1_Amps'), 0.5);
+  near(get('Main_Phase_2'), 1.1);
+  tree.inputs[0].cal = s.doc.base.inputs[0].cal;
+  near(get('Main_Phase_1'), 0.5);
+  assert.equal(get('Main_Phase_2'), undefined);
+});
+
+test('earlier factors come from the copies on the card', async () => {
+  const {m, s} = await bench();
+  for (const [day, cal] of [[1, 9], [2, 11], [3, 11], [4, 10.64], [5, 12], [6, 13]]) m.files.set(`/backup/config-2026010${day}000000-0000000${day}.txt`, plain.replace('"cal":10.64', `"cal":${cal}`));
+  m.files.set('/backup/config-20260107000000-00000007.txt', '{broken');
+  m.files.set('/backup/mine.txt', 'x');
+  const {fetch} = globalThis;
+  globalThis.fetch = (url, init) => { const path = new URL(url).pathname; return path.startsWith('/backup/') ? Promise.resolve(new Response(m.files.get(path))) : fetch(url, init); };
+  assert.equal(s.doc.base.inputs[0].cal, 10.64);
+  assert.deepEqual((await calibrate.earlier(0)).map(f => [f.cal, f.until.toISOString().slice(0, 10)]), [[13, '2026-01-06'], [12, '2026-01-05'], [10.64, '2026-01-04'], [11, '2026-01-03']]);
+  assert.deepEqual(await calibrate.earlier(1), [], 'a CT has none');
+  assert.deepEqual(calibrate.replaced(s.doc.base, {inputs: [{type: 'VT', name: 'V', cal: 12}]}), [{channel: 0, name: 'V', cal: 10.64, now: 12}]);
 });
 
 // What setConfig.cpp does with each number: turns uint16_t, the rest float.

@@ -157,7 +157,8 @@ Voltage type CTs are typically described with an output in volts (V) and
 have an internal burden resistor that causes them to produce an output 
 voltage rather than current.  They are connected to a modified IoTaWatt 
 input that has had the internal burden resistor removed and specified as zero 
-in the device configuration burden menu.  Steadfast will ask for a **Cal**
+in the device configuration burden menu, or in Board under Setup, Inputs,
+Burden resistors.  Steadfast will ask for a **Cal**
 factor. This is the primary current in amps that corresponds to 1 volt 
 of output from the CT. An example of this is the SCT013-050 from YHDC.  
 It is marked 50A/1V, so the **Cal** is 50.  Simple enough.

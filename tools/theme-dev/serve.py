@@ -232,6 +232,11 @@ class Device:
         self.integrators = Integrators(args.fault == 'integrators')
         if args.fault == 'integrators':
             self.config = encode({**json.loads(self.config or '{}'), **SUMS})
+        # Flash keeps the burden of the first configuration that had one. Later
+        # ones do not change it, as in setConfig.cpp.
+        self.burden = json.loads(self.config or '{}').get('device', {}).get('burden')
+        self.factors = {x['channel']: float(x.get('cal') or 0) for x in json.loads(self.config or '{}').get('inputs') or []
+                        if x and x.get('type') == 'VT'}
         self.series = None  # recorded, until a save changes the names
         self.record = None
         if args.record:
@@ -254,6 +259,15 @@ class Device:
         for o in outputs:
             channels = [int(ch) for ch in re.findall(r'@(\d+)', str(o['script']))]
             self.history.names[o['name']] = [ch for ch in channels if ch in self.history.inputs] or [0]
+
+    def volts(self, channel, factor):
+        """/vcal: the recorded voltage with another factor. 0 on an input without a transformer."""
+        rows = self.routes['/status?inputs&outputs'][0]['body']['inputs'] if '/status?inputs&outputs' in self.routes else []
+        volts = next((row['Vrms'] for row in rows if row['channel'] == channel and 'Vrms' in row), 0)
+        self.looks = getattr(self, 'looks', 0) + 1
+        if not volts or not self.factors.get(channel):
+            return 0
+        return round(volts * factor / self.factors[channel] * (1 + .001 * (self.looks % 3 - 1)), 5)
 
     @staticmethod
     def parents(path):
@@ -564,8 +578,12 @@ class Handler(BaseHTTPRequestHandler):
             old = json.loads(dev.config or '{}')
             dev.config = payload
             dev.reconfigure(old)
+            if dev.burden is None:
+                dev.burden = obj.get('device', {}).get('burden')
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
+        elif target == BURDEN and self.command == 'POST':
+            dev.burden = request_json(payload)
         elif path == '/edit' or removing:
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
                 return self.refuse(423)
@@ -719,8 +737,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data)
         if path == '/wifi/scan':
             return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
-        if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
-            return self.reply(200, json.loads(dev.config).get('device', {}).get('burden', []))
+        if path == BURDEN and dev.burden is not None:
+            return self.reply(200, dev.burden)
+        if path == '/vcal':
+            if not {'channel', 'cal'} <= query.keys():
+                return self.reply(400, 'Missing parameters')
+            channel = int(query['channel'][0] or 0)
+            if not 0 <= channel < 15:
+                return self.reply(400, 'Invalid channel')
+            return self.reply(200, {'vrms': dev.volts(channel, float(query['cal'][0]))}, {'Content-Type': 'application/json'})
         if path == '/list':
             prefix = query.get('dir', ['/'])[0].rstrip('/') + '/'
             entries = dev.listing(prefix)

@@ -1,7 +1,7 @@
 // The only way Setup writes to a meter. Loading, the conflict check, the copy
 // on the card, the upload and the read-back are the flash client's.
 import {ready} from './config-quiet.js';
-import {loadConfig, saveConfig, failure, sleep} from '../../recovery/steadfast-api.v1.js';
+import {loadConfig, saveConfig, send, upload, failure, sleep} from '../../recovery/steadfast-api.v1.js';
 import {exclusive} from './api.js';
 import {parse} from './config-json.js';
 
@@ -74,6 +74,32 @@ async function settle(text, sha, tries = 4) {
   return {state: 'unknown', kind};
 }
 
+// The burden resistors are a file in the meter's flash. The meter reads it only
+// while it loads a configuration, so it has to be in place before the save.
+const BURDEN = '/esp_spiffs/config/device/burden.txt';
+async function putBurden(values) {
+  let lost;
+  try { await upload(BURDEN, JSON.stringify(values), {unsafe: true}); }
+  catch (error) { if (error.status) throw Object.assign(error, {untouched: true}); lost = error; }
+  for (let i = 0; i < 4; i++) {
+    let stored;
+    try {
+      if (i) await sleep(2000 * i);
+      stored = JSON.parse((await send(BURDEN)).text);
+    } catch (error) { lost = error; continue; }
+    if (JSON.stringify(stored) === JSON.stringify(values)) return;
+    throw failure('http', 'The meter has other burden values than the ones that were sent');
+  }
+  throw lost;
+}
+
+// board is {was, now} if the burden values change too. They are written first.
+// If the configuration doesn't follow, the old ones go back. Otherwise the next
+// restart would change what the meter measures. burden in the result says what
+// is left to do: 'left' the new ones are stored but not loaded, 'loaded' the old
+// ones are stored but a configuration from elsewhere may have loaded the new
+// ones, until the next restart, and 'new' both stored and perhaps loaded.
+//
 // Never throws. state is one of
 //   saved       stored and read back byte for byte. doc is the new document
 //   conflict    someone else saved first. Nothing was written
@@ -82,21 +108,44 @@ async function settle(text, sha, tries = 4) {
 //   unknown     the meter doesn't answer, or wants a login first (kind is auth
 //               or forbidden). Call again() before anything else
 // step says where it stopped, backup is the copy on the card if one was made.
-export async function save(doc) {
-  let text;
+export async function save(doc, board) {
+  let text, placed = false;
   const done = (state, more) => ({state, ...more});
   try { text = doc.print(); }
   catch (error) { return done('unchanged', {step: 'check', reason: error.message}); }
-  if (text === doc.text) return done('saved', {doc, same: true});
+  if (text === doc.text) {
+    if (!board) return done('saved', {doc, same: true});
+    text += '\n'; // the meter must load it again, and a lost answer must be told apart
+  }
+  const settled = async result => {
+    if (!placed || ['saved', 'unknown'].includes(result.state)) return result;
+    // A configuration from elsewhere made the meter load what was in place then.
+    const foreign = result.state !== 'unchanged';
+    try {
+      if (foreign && JSON.stringify(JSON.parse((await send(BURDEN)).text)) !== JSON.stringify(board.now)) return result; // it brought its own
+      await putBurden(board.was);
+      return foreign ? {...result, burden: 'loaded'} : result;
+    } catch { return {...result, burden: foreign ? 'new' : 'left'}; }
+  };
   if (size(text) > LIMIT) return done('unchanged', {step: 'check', reason: 'The configuration would exceed 16 KiB'});
   const later = async (error, tries) => {
     const more = {step: error.step, backup: error.backup, written: error.saved, reason: error.message, again: () => exclusive(() => later(error, 1))};
     const result = await settle(text, doc.sha, tries);
     if (error.saved && result.state === 'unchanged') result.state = 'unknown';
-    return {...more, ...result};
+    return settled({...more, ...result});
   };
   return exclusive(async () => {
     let stored;
+    if (board) {
+      try {
+        if ((await loadConfig()).sha !== doc.sha) return done('conflict');
+        placed = true;
+        await putBurden(board.now);
+      } catch (error) {
+        const result = done('unchanged', {step: placed ? 'burden' : 'read', kind: error.kind, reason: error.message});
+        return error.untouched ? result : settled(result);
+      }
+    }
     try {
       stored = await saveConfig(text, {prevSha: doc.sha});
       return done('saved', {backup: stored.backup, doc: open(stored)});
@@ -107,12 +156,12 @@ export async function save(doc) {
       if (step === 'save' && !saved) {
         // A definite refusal comes with one of these. After anything else,
         // the configuration may have been stored although the answer got lost.
-        if (status === 409 && /not current/i.test(reason)) return done('conflict', {step, backup});
-        if ([400, 401, 403, 409, 413, 423, 428].includes(status)) return done('unchanged', {step, backup, kind, reason});
+        if (status === 409 && /not current/i.test(reason)) return settled(done('conflict', {step, backup}));
+        if ([400, 401, 403, 409, 413, 423, 428].includes(status)) return settled(done('unchanged', {step, backup, kind, reason}));
       }
       if (step === 'save') return later(error);
-      if (kind === 'conflict' && !status) return done('conflict');
-      return done('unchanged', {step: step ?? 'read', kind, reason});
+      if (kind === 'conflict' && !status) return settled(done('conflict'));
+      return settled(done('unchanged', {step: step ?? 'read', kind, reason}));
     }
   });
 }

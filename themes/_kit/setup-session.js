@@ -28,8 +28,8 @@ export function launch(work, changed) {
       kept = {...kept, settling: result.state === 'unknown' ? result : undefined};
       if (result.state === 'saved') {
         const name = kept.doc.named ?? kept.doc.base.device?.name;
-        result = {...result, renamed: name !== result.doc.base.device?.name && (name || true)};
-        kept = {...kept, doc: result.doc, cfg: undefined};
+        result = {...result, before: kept.doc.base, renamed: name !== result.doc.base.device?.name && (name || true)};
+        kept = {...kept, doc: result.doc, fitted: [...kept.burdens ?? []], cfg: undefined};
       }
       if (screen) screen(result);
       else news = result;

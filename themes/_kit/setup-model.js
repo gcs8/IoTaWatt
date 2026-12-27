@@ -309,11 +309,11 @@ export function consequence({what, ids, from, to, energy}) {
 // ---- What the reading would become ----
 
 // {value} in the reading's own unit, or {reason}. saved and next are input
-// entries, reading is the meter's value for saved.
-export function preview(tree, saved, next, burden, reading) {
+// entries, reading is the meter's value for saved, was its burden back then.
+export function preview(tree, saved, next, burden, reading, was = burden) {
   if (reading === null || reading === undefined) return {reason: 'No reading'};
   if (!saved || saved.type !== next.type) return {reason: 'Known after saving'};
-  const ratio = calibration(next, burden) / calibration(saved, burden);
+  const ratio = calibration(next, burden) / calibration(saved, was);
   if (!Number.isFinite(ratio)) return {reason: 'Known after saving'};
   if (next.type === 'VT') return {value: reading * ratio};
   if (Number(saved.vchan ?? 0) !== Number(next.vchan ?? 0)) return {reason: 'Known after saving, because the voltage reference changes'};

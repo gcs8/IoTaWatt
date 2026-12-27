@@ -187,6 +187,17 @@ A theme with its own forms can use the parts:
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.
+  `save(doc, {was, now})` also stores new burden values, see the next entry.
+- `setup-burden.js` edits the burden resistors. The meter reads `burden.txt` only
+  while it loads a configuration. So the file is written first, then the
+  configuration, even if that did not change. If the configuration is not
+  accepted, the old values go back. `burden` in the result says if
+  something is left to do, for example a restart after someone else's save made
+  the meter load the new values.
+- `setup-calibrate.js` finds the factor of a voltage input with a voltmeter. It
+  asks `/vcal` about once a second while the panel is open, for 10 minutes at
+  most, and changes only the draft. `setup-effect.js` lists the readings and
+  outputs that a draft would change.
 - `setup-extras.js` has the time servers, the sync interval, roaming and the
   switch for pages from the card, with the limits the firmware applies.
 - `restart.js` restarts the meter and waits until it answers again. It holds the
