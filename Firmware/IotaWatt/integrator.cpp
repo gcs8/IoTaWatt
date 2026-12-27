@@ -2,6 +2,7 @@
 #include "host_uploader_deps.h"          // host unit tests (Firmware/test/shim)
 #else
 #include "IotaWatt.h"
+#include "uploaders/PVoutput_uploader.h"
 #endif
 #include "liveLogs.h"
 #include "sdDelete.h"
@@ -174,6 +175,7 @@ uint32_t integrator::handle_initialize_s(){
     _ioFailures = 0;
     _intRec = start;
     if(SdMedia::blocked){
+        if(PVoutput) PVoutput->invalidateBase();
         _synchronized = true; // serve the existing tail, never catch up on read-only media
         return 0;
     }
@@ -218,6 +220,9 @@ uint32_t integrator::handle_integrate_s(){
         _rebuilt = true;
         _quarantined = false;
     }
+    // A rebuilt log can have a different origin. Discard cached daily totals
+    // even if the entire rebuild happened between two uploader ticks.
+    if(PVoutput) PVoutput->invalidateBase();
     _synchronized = true;
     return 0;
 }
@@ -387,10 +392,31 @@ uint32_t integrator::handle_end_s(){
     return 0;
 }
 
+// Publish the cache key only with its sums, never on a failed read.
+bool integrator::load(intRecord* slot, uint32_t key){
+    if(slot->UNIXtime == key) return true;
+    intRecord rec;
+    rec.UNIXtime = key;
+    if(_log->readKey((IotaLogRecord*)&rec)) return false;
+    *slot = rec;
+    return true;
+}
+
 double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method){
     trace(T_integrator, 0);
     if(!_synchronized || newRecord->UNIXtime < _log->firstKey()) return NAN;
-    
+
+    if(Units == WhTotal){
+        uint32_t key = newRecord->UNIXtime;
+        // Keep the previous endpoint for the power calculation in the same row.
+        if(key > _log->lastKey()) return NAN;
+        if(newInt->UNIXtime != key) std::swap(oldInt, newInt);
+        if(!load(newInt, key)) return NAN;
+        if(method == '+') return newInt->sumPositive;
+        if(method == '-') return newInt->sumNegative;
+        return newInt->sumPositive + newInt->sumNegative;
+    }
+
     // If being called for stats, no need for integration
 
     if (!oldRecord)
@@ -448,15 +474,6 @@ double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units
         newInt = swap;
     }
 
-    // Publish the cache key only with its sums, never on a failed read.
-    auto load = [this](intRecord* slot, uint32_t key){
-        if(slot->UNIXtime == key) return true;
-        intRecord rec;
-        rec.UNIXtime = key;
-        if(_log->readKey((IotaLogRecord*)&rec)) return false;
-        *slot = rec;
-        return true;
-    };
     // CSVquery preserves the requested timestamp even when its end sample was clamped.
     if(!load(oldInt, MAX(oldRecord->UNIXtime, _log->firstKey())) ||
        !load(newInt, MIN(newRecord->UNIXtime, _log->lastKey()))) return NAN;
