@@ -129,6 +129,32 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await delay(1100);
       await button(page, 'Try again').click();
       await page.locator('.su-editor').first().waitFor();
+      // Cut off is no answer. Asked again, also more than once.
+      const says = list => async route => { const next = list.length > 1 ? list.shift() : list[0]; await route.fulfill(typeof next === 'string' ? {body: next} : next); };
+      const start = async (list, text) => {
+        await page.unrouteAll({behavior: 'wait'});
+        await page.route(flash, says(list));
+        await page.reload();
+        await page.locator('.su-editor').waitFor({timeout: 9000});
+        await page.locator('.su-editor').getByText(text).waitFor();
+      };
+      const twenty = JSON.stringify([0, ...Array(14).fill(20)]), damaged = page.getByText('The burden values in the meter are damaged');
+      await start(['', '[0,2', twenty], 'turns with the 20 Ω burden:');
+      assert.equal(await damaged.count(), 0);
+      await start(['[0,2'], /turns with the \d+ Ω burden:/); // the list in the configuration
+      await damaged.waitFor();
+      // A short list: the rest is assumed, and said to be.
+      await start(['[0]'], 'turns with the 24 Ω burden (assumed, the meter has no value):');
+      // The file has other values than the meter. The next save corrects it.
+      await start([twenty.replace('20', '33')], 'turns with the 33 Ω burden:');
+      await page.goto(origin + home + '#/setup/device');
+      await page.getByLabel('Time servers', {exact: true}).fill('192.0.2.1');
+      await button(page, 'Review and save').click();
+      await page.locator('.su-sheet').getByText('This save corrects them.').waitFor();
+      await button(page, 'Save to the meter').click();
+      await ending(page, 'Saved and verified');
+      assert.deepEqual((await stored(page, origin)).device.burden, JSON.parse(twenty.replace('20', '33')));
+      await button(page, 'Done').click();
     });
   });
   // A blank card: nothing is written before the save, and the file is complete.

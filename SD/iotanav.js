@@ -151,7 +151,7 @@
     var configReady = false;
     var shownHash = "";                                  // the '#' of the section on show
     function open(key) {
-        if (!isMain() || !configReady) return false;
+        if (!isMain() || (!configReady && key !== "restart")) return false;
         var fn = sections[key] || sections.status;
         if (typeof window[fn] === "function" && typeof window.mainMenuButton === "function") {
             return window.mainMenuButton(null, window[fn]) !== false;
@@ -183,13 +183,19 @@
             if (n) n.textContent = name || "";
             document.title = name ? name + " · " + pageTitle : pageTitle;
         },
-        configLoaded: function () {                     // called after every config load: route only the first
-            if (configReady) return;
+        configLoaded: function () {
+            var links = document.querySelectorAll("#iotanav a[data-section]");
+            for (var i = 0; i < links.length; i++) {
+                links[i].classList.remove("disabled");
+                links[i].removeAttribute("aria-disabled");
+            }
             configReady = true;
             route();
         },
-        // The main page couldn't load its configuration: its sections can't open (Files still can, to fix it).
+        // The main page has no configuration, or is loading it: its sections can't open (Restart and Files
+        // still can, to fix it).
         configFailed: function () {
+            configReady = false;
             var links = document.querySelectorAll("#iotanav a[data-section]");
             for (var i = 0; i < links.length; i++) {
                 if (links[i].getAttribute("data-section") === "restart") continue;

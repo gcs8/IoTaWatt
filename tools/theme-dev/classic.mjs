@@ -13,7 +13,7 @@ const start = {format: 2, timezone: 0, device: {name: 'Fixture', channels: 15, b
   influxdb: {type: 'influxdb', revision: 3, postInterval: 10, bulksend: 1, url: 'http://192.0.2.10:8086', database: 'iotawatt',
     tagset: [], outputs: [{name: 'Mains', units: 'Watts', script: '@1'}]}};
 
-async function open(browser, access, visit, {burden = () => ({json: [0, ...Array(14).fill(24)]}), from = start, first = '#divStatus'} = {}) {
+async function open(browser, access, visit, {burden = () => ({json: [0, ...Array(14).fill(24)]}), from = start, first = '#divStatus', wait = 5000} = {}) {
   const page = await browser.newPage(), asked = [], sent = [], faults = [];
   let config = structuredClone(from), answer = true, gate = Promise.resolve();
   const saves = [];
@@ -28,8 +28,9 @@ async function open(browser, access, visit, {burden = () => ({json: [0, ...Array
     if (pathname === '/status') return route.fulfill({json: {passwords: access, inputs: [], outputs: [], stats: {version: '26_12_00', runseconds: 9, stack: 20000, cyclerate: 600, chanrate: 30, frequency: 60}}});
     if (pathname === '/auth') { sent.push(JSON.parse(Buffer.from(request.postData(), 'base64'))); return route.fulfill({body: 'Passwords reset.'}); }
     if (pathname === '/edit') {
-      config = JSON.parse(/\r\n\r\n([^]*)\r\n--/.exec(request.postData())[1]);
-      saves.push(config);
+      const body = JSON.parse(/\r\n\r\n([^]*)\r\n--/.exec(request.postData())[1]);
+      saves.push(body);
+      if (!Array.isArray(body)) config = body; // else the burden values
       return route.fulfill({body: 'OK'});
     }
     const name = pathname === '/' ? 'index.htm' : pathname.slice(1);
@@ -37,7 +38,7 @@ async function open(browser, access, visit, {burden = () => ({json: [0, ...Array
   });
   try {
     await page.goto(origin + '/');
-    await page.locator(first).waitFor();
+    await page.locator(first).waitFor({timeout: wait});
     const menu = async (group, name) => {
       await page.getByRole('button', {name: group, exact: true}).click();
       await page.getByRole('link', {name, exact: true}).click();
@@ -137,9 +138,9 @@ try {
     await t.page.evaluate(() => uploadConfig());
     await t.page.waitForTimeout(100);
     assert.deepEqual(t.saves.at(-1), {...start, device: {...start.device, burden: t.saves.at(-1).device.burden}}, 'a cancelled change was saved');
-    assert.equal(t.saves.at(-1).device.burden[1], 24);
+    assert.equal(t.saves.at(-1).device.burden[1], 20);
     go();
-  });
+  }, {burden: () => ({json: start.device.burden})});
   for (const kind of ['InfluxDB_v1', 'Emoncms', 'PVoutput']) {
     await cancel(async ({page, menu}) => {
       await menu('Setup', 'Data uploaders');
@@ -219,18 +220,126 @@ try {
       assert.deepEqual([await board(page), count, saves], [flash, 2, []]);
     }, {from: bare, burden: () => count++ ? {json: flash} : fault});
   }
-  // Not readable at all: say so, and save nothing.
-  await open(browser, nobody, async ({page, saves}) => {
+  // Cut off is no answer either.
+  for (const cut of ['', '[0,2', '{}']) {
+    let count = 0;
+    await open(browser, nobody, async ({page, saves}) => {
+      assert.deepEqual([await board(page), count, saves], [flash, 2, []], cut);
+    }, {from: bare, burden: () => ({body: count++ ? JSON.stringify(flash) : cut})});
+  }
+  const menuOff = page => page.locator('#iotanav a[data-section=burden]').evaluate(a => a.classList.contains('disabled'));
+  // Not readable at all: say so, save nothing, and offer to try again.
+  let dead = true;
+  await open(browser, nobody, async ({page, menu, saves}) => {
     assert.match(await page.innerText('#panicList'), /burden/);
     await page.evaluate(() => uploadConfig());
     await page.waitForTimeout(200);
     assert.deepEqual(saves, []);
-    assert.ok(await page.locator('#iotanav a[data-section=burden]').evaluate(a => a.classList.contains('disabled')));
-  }, {from: bare, burden: () => ({status: 503, body: 'Busy'}), first: '#panicMessageDiv'});
-  // Nothing in flash yet, or damaged there: the meter uses the list in the configuration, else 24.
-  for (const answer of [{status: 404, body: 'Not Found'}, {body: '[0,2'}]) {
-    await open(browser, nobody, async ({page}) => assert.deepEqual(await board(page), start.device.burden), {burden: () => answer});
-    await open(browser, nobody, async ({page}) => assert.deepEqual(await board(page), [0, ...Array(14).fill(24)]), {from: bare, burden: () => answer});
+    assert.ok(await menuOff(page));
+    dead = false;
+    await page.getByRole('button', {name: 'Try again'}).click();
+    await page.locator('#divStatus').waitFor();
+    assert.ok(!await menuOff(page));
+    await menu('Setup', 'Burden resistors');
+    assert.equal(await page.locator('#burdenTable input').nth(1).inputValue(), '20');
+  }, {from: bare, burden: () => dead ? {status: 503, body: 'Busy'} : {json: flash}, first: '#panicMessageDiv'});
+  // Nothing in flash, or damaged there: the meter uses the list in the configuration,
+  // else 24. That is shown as assumed, and stored only from its own page.
+  for (const answer of [{status: 404, body: 'Not Found'}, {body: ''}, {body: '[0,2'}, {body: '{}'}]) {
+    await open(browser, nobody, async ({page, saves}) => assert.deepEqual([await board(page), saves], [start.device.burden, []]), {burden: () => answer, wait: 8000});
+    // No channels and an old format too: these are written at once, as ever.
+    const old = structuredClone(bare);
+    delete old.device.channels;
+    await open(browser, nobody, async ({page, menu, saves}) => {
+      assert.deepEqual(await board(page), [0, ...Array(14).fill(24)]);
+      await menu('Setup', 'Outputs');
+      await page.locator('#outputTable tr', {hasText: 'Total'}).getByRole('button').click();
+      await page.locator('#calcSave').click();
+      await page.locator('#outputTable').waitFor();
+      assert.equal(saves.length, 2);
+      for (const saved of saves) assert.ok(!('burden' in saved.device), 'a guess was saved');
+      await menu('Setup', 'Burden resistors');
+      assert.match(await page.innerText('#configBurden'), /24 ohms is assumed/);
+      await page.locator('#burdenTable input').nth(1).fill('33');
+      await page.locator('#burdenTable input').nth(1).blur();
+      await page.locator('#burdenSave').click();
+      await page.waitForTimeout(300);
+      assert.deepEqual(saves.slice(2), [[0, 33, ...Array(13).fill(24)], {...saves[1], device: {...saves[1].device, burden: [0, 33, ...Array(13).fill(24)]}, inputs: saves.at(-1).inputs}]);
+      await menu('Setup', 'Burden resistors');
+      assert.doesNotMatch(await page.innerText('#configBurden'), /assumed/);
+    }, {from: old, burden: () => answer, wait: 8000});
   }
+  // Read as the meter does: null is 0, text counts, the rest of a short list is 24.
+  for (const [list, want] of [[[0, null, '20', 20.5], [0, 0, 20, 20.5]], [[], [0]], [[0, 20], [0, 20]]]) {
+    await open(browser, nobody, async ({page, menu, saves}) => {
+      assert.deepEqual(await board(page), [...want, ...Array(15 - want.length).fill(24)]);
+      await menu('Setup', 'Inputs');
+      for (const i of [1, 2, 3]) { await page.evaluate(n => inputEdit(n), i); await page.locator('#inputBurden').waitFor(); await page.locator('#inputEditCancel').click(); }
+      if (list[1] === null) assert.equal(await page.evaluate(() => config.inputs[1].cal), 100, 'divided by zero');
+      await page.evaluate(() => uploadConfig());
+      await page.waitForTimeout(200);
+      assert.deepEqual(saves.at(-1).device.burden, list, 'something the meter did not say');
+    }, {burden: () => ({json: list})});
+  }
+  // A list in the configuration that differs from flash is corrected by the next save.
+  await open(browser, nobody, async ({page, saves}) => {
+    await page.evaluate(() => uploadConfig());
+    await page.waitForTimeout(200);
+    assert.deepEqual(saves[0].device.burden, flash);
+  }, {from: {...start, device: {...start.device, burden: [0, ...Array(14).fill(24)]}}, burden: () => ({json: flash})});
+
+  // Cancel, then a save, while the meter is slow or refuses: nothing older may follow.
+  let bad = false;
+  await open(browser, nobody, async ({page, menu, saves, slow}) => {
+    await menu('Setup', 'Burden resistors');
+    await page.locator('#burdenTable input').nth(1).fill('99');
+    bad = true;
+    const go = slow();
+    await page.locator('#burdenCancel').click();
+    await menu('Setup', 'Burden resistors');
+    assert.equal(await page.locator('#burdenTable input').nth(1).inputValue(), '20');
+    await page.locator('#burdenTable input').nth(1).fill('30');
+    await page.locator('#burdenTable input').nth(1).blur();
+    await page.locator('#burdenSave').click();
+    await page.waitForTimeout(200);
+    go();
+    await page.waitForTimeout(3500);
+    assert.equal((await board(page))[1], 30);
+    await page.evaluate(() => uploadConfig());
+    await page.waitForTimeout(200);
+    assert.equal(saves.at(-1).device.burden[1], 30);
+    assert.ok(!await menuOff(page), 'the menu is locked');
+  }, {burden: () => bad ? {status: 503, body: 'Busy'} : {json: flash}});
+  // A reload in the middle of a session: closed until the answer is there, then open again.
+  let calls = 0;
+  await open(browser, nobody, async ({page, menu, slow}) => {
+    await menu('Setup', 'Inputs');
+    const go = slow();
+    await page.evaluate(() => setup());
+    await page.waitForTimeout(100);
+    assert.ok(await menuOff(page));
+    assert.equal(await page.locator('#configInputs').isVisible(), false);
+    go();
+    await page.locator('#divStatus').waitFor();
+    calls = -3; // refuses three times
+    await page.evaluate(() => setup());
+    await page.locator('#panicMessageDiv').waitFor();
+    await page.getByRole('button', {name: 'Try again'}).click();
+    await page.locator('#divStatus').waitFor();
+    await menu('Setup', 'Inputs');
+    await page.locator('#configInputs').waitFor();
+  }, {burden: () => calls++ < 0 ? {status: 503, body: 'Busy'} : {json: flash}});
+  // The values were refused: say so, and do not store the rest without them.
+  await open(browser, nobody, async ({page, menu, asked, saves}) => {
+    await page.route('**/edit', route => route.fulfill({status: 503, body: 'Busy'}), {times: 1});
+    await menu('Setup', 'Burden resistors');
+    await page.locator('#burdenTable input').nth(1).fill('30');
+    await page.locator('#burdenTable input').nth(1).blur();
+    await page.locator('#burdenSave').click();
+    await page.waitForTimeout(500);
+    assert.match(asked.at(-1), /not saved/);
+    assert.deepEqual(saves, []);
+    assert.equal((await board(page))[1], 20);
+  }, {burden: () => ({json: flash})});
   console.log('Classic burden values: read before anything is shown or saved, never guessed');
 } finally { await browser.close(); }

@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "1ec07b4810cd08f7be4370fae3d3f42050ed260c7246e399a436b19812c1e14e",
+      "sha256": "e68e4b235f44e48a5ac5de880b05de7b774ecc087ebcd7dc37361f4b64f06bf2",
       "size": 5433
     },
     {
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-ojm3eziy.js",
-      "sha256": "481733ee46283defba45cdfed844a3cae6cbb41804e523831fca7041e8c14758",
-      "size": 51261
+      "path": "setup-76os2hbn.js",
+      "sha256": "6096b7fa7b36f4d06413a80634e76b7c4b6f97aacd60558f5caad21e9576a10c",
+      "size": 51628
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 115434,
-    "raw": 297572
+    "gz": 115801,
+    "raw": 298616
   },
   "version": "0.2.0"
 }
