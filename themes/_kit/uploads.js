@@ -48,11 +48,13 @@ const DAY = 86400;
 const sent = (row, now) => row?.lastpost > 1262304000 && row.lastpost < now + DAY ? row.lastpost : null;
 
 // rows are the meter's, plan comes from plans() or is missing for a viewer.
-// loading: the configuration has just changed. paused: a restricted boot.
+// loading: the configuration has just changed. tier: the recovery stage. The meter
+// uploads in stages 0 and 3 (bootLedger.h). The page may know an old stage, so
+// values that have just been sent count for more.
 // before is {rows, now} of an earlier look: it tells catching up from being stuck.
 // Returns {kind, name, state, level, note, message, last, lag}. level is ok, off
 // (on purpose), info, warn or bad.
-export function judge(rows, plan, {now, loading, paused, before} = {}) {
+export function judge(rows, plan, {now, loading, tier, before} = {}) {
   if (!Array.isArray(rows)) return null;
   const known = Object.keys(kinds), list = [];
   const keys = [...new Set([...known.filter(kind => plan?.[kind] || rows.some(r => String(r.id).toLowerCase() === kind)), ...rows.map(r => String(r.id).toLowerCase())])];
@@ -72,7 +74,7 @@ export function judge(rows, plan, {now, loading, paused, before} = {}) {
       else if (loading) add('Starting', 'info');
       else add('Stopped by the meter', 'bad', why || (kind === 'influxdb' ? 'Usually the server refused the user name or password.' : 'The message log names the reason.'));
     } else if (want?.stop) add('Stopping', 'info');
-    else if (paused) add('Paused', 'warn', 'The meter runs in safe mode and sends nothing until that ends.');
+    else if ([1, 2].includes(tier) && (late || last === null)) add('Paused', 'warn', 'The meter runs in safe mode and sends nothing until that ends.');
     else if (message) add(late || last === null ? 'Not sending' : 'Retrying', late || last === null ? 'bad' : 'warn', why);
     else if (last === null) add('Nothing sent yet', 'info');
     else if (late) {
@@ -91,12 +93,24 @@ export function judge(rows, plan, {now, loading, paused, before} = {}) {
 
 // One reader for a page. read() asks at most every 30 seconds, and later after a refusal.
 export function watch(get) {
-  let rows, at = 0, before, due = 0, plan, hold = 0, missing = false;
+  let rows, at = 0, before, due = 0, plan, hold = 0, missing = false, stage, low = false, checked = '', again = 0;
+  // Someone else may have changed the settings, or a recovery may have moved on.
+  // Neither is announced, so look again when the answer doesn't fit.
+  async function recheck() {
+    if (low) stage = (await get('/api/v1/info')).tier;
+    if (!plan || Date.now() < hold) return;
+    const odd = Object.keys(kinds).filter(kind => { const row = rows.find(r => String(r.id).toLowerCase() === kind); return Boolean(row) !== Boolean(plan[kind]) || row && (row.status === 'stopped') !== plan[kind].stop; }).join();
+    if (odd && (odd !== checked || Date.now() > again)) {
+      plan = plans(await get('/config.txt'));
+      again = Date.now() + 600000;
+    }
+    checked = odd;
+  }
   return {
     plan(tree) { plan = tree && plans(tree); },
     // Call after a save: the meter needs a moment to load the file.
-    changed() { hold = Date.now() + 10000; due = 0; before = undefined; },
-    forget() { rows = before = plan = undefined; at = due = 0; },
+    changed() { hold = Date.now() + 10000; due = 0; before = undefined; checked = ''; },
+    forget() { rows = before = plan = stage = undefined; at = due = 0; checked = ''; },
     async read(now) {
       if (Date.now() < due) return false;
       due = Date.now() + (Date.now() < hold ? 5000 : 30000);
@@ -108,6 +122,7 @@ export function watch(get) {
         if (rows && now - at > 20) before = {rows, now: at};
         ({uploaders: rows} = reply);
         at = now;
+        await recheck().catch(() => { /* The next look tries again. */ });
         return true;
       } catch (error) {
         due = Date.now() + Math.max(60000, 1000 * (error.retryAfter || 0));
@@ -116,6 +131,10 @@ export function watch(get) {
     },
     get known() { return Boolean(plan); },
     get missing() { return missing; },
-    list: (now, paused) => judge(rows, plan, {now: Math.min(now, at + 90), loading: Date.now() < hold, paused, before}),
+    list: (now, known) => {
+      const tier = stage ?? known;
+      low = Boolean(known);
+      return judge(rows, plan, {now: Math.min(now, at + 90), loading: Date.now() < hold, tier, before});
+    },
   };
 }

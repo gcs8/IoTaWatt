@@ -313,7 +313,8 @@ class Device:
             seed = seed or {}
             row = dict(id=name, status=seed.get('status', 'stopped' if section.get('stop') else 'running'))
             # gain: seconds of backlog sent per second
-            behind = seed.get('age', 5) - (seed.get('gain', 1) - 1) * (time.monotonic() - self.booted)
+            # Stopped: the newest value sent stays the same.
+            behind = seed.get('age', 5) - (seed.get('gain', 0 if row['status'] == 'stopped' else 1) - 1) * (time.monotonic() - self.booted)
             row['lastpost'] = seed.get('lastpost', self.now() - int(max(5, behind)))
             if 'message' in seed:
                 row['message'] = seed['message']
@@ -325,7 +326,7 @@ class Device:
         new = json.loads(self.config)
         for key in ('emoncms', 'influxdb', 'influxdb2', 'pvoutput'):
             if isinstance(new.get(key), dict) and new[key].get('revision') != (old.get(key) or {}).get('revision'):
-                self.uploads[key] = {}
+                self.uploads[key] = {'lastpost': self.now() - 5} if new[key].get('stop') else {}
 
     def restart(self):
         self.restarted = True

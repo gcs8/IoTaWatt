@@ -248,7 +248,7 @@ async function sample() {
     config = undefined;
     uploads.plan();
     wiringAttempts = 0;
-    wiringDue = device.admin && data.meta.in.length ? 0 : Infinity;
+    wiringDue = device.admin ? 0 : Infinity;
   }
   if (received >= wiringDue) {
     wiringDue = Infinity;

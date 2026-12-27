@@ -85,7 +85,7 @@ export function createFeed(cadence) {
       sends.plan();
       feed.reads = [];
       attempts = 0;
-      due = feed.device.admin && data.meta.in.length ? 0 : Infinity;
+      due = feed.device.admin ? 0 : Infinity;
     }
     // The wiring is optional. Try it with a live poll, at most three times.
     if (received >= due) {

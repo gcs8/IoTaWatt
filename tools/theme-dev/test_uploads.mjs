@@ -46,7 +46,11 @@ test('each answer of the meter gets its own state', () => {
   assert.deepEqual([one({message: 'Post failed 401'}).state, one({message: 'Post failed 401'}).note], ['Retrying', 'The server refused the login.']);
   assert.deepEqual([one({message: 'Post failed -4', lastpost: now - 5000}).state, one({message: 'x', lastpost: 0}).level], ['Not sending', 'bad']);
   assert.equal(one({lastpost: 0}).state, 'Nothing sent yet');
-  assert.equal(one({}, plan, {paused: 1}).state, 'Paused');
+  // Only stages 1 and 2 of a recovery stop uploads.
+  const late = {lastpost: now - 5000}, failed = {...late, message: 'Post failed 401'};
+  assert.deepEqual([0, 1, 2, 3].map(tier => one(failed, plan, {tier}).state), ['Not sending', 'Paused', 'Paused', 'Not sending']);
+  assert.deepEqual([1, 3].map(tier => one(late, plan, {tier}).state), ['Paused', 'Behind']);
+  assert.equal(one({}, plan, {tier: 1}).state, 'Sending', 'the stage is an old one');
   // Refused settings: the meter drops the section and says nothing here.
   assert.deepEqual([one(null).state, one(null).level, one(null, plan, {loading: true}).state], ['Refused', 'bad', 'Loading']);
   // Stopped on purpose, by the meter (a 401 leaves no message), and unknown to a viewer.
@@ -84,7 +88,8 @@ test('the reader asks at most every 30 seconds, and again soon after a save', as
   let time = 1e12, asked = 0, fail;
   Date.now = () => time;
   try {
-    const w = watch(async () => { asked++; if (fail) throw fail; return {uploaders: [{id: 'influxDB', status: 'running', lastpost: now}]}; });
+    let config = start(), looks = [];
+    const w = watch(async url => { if (url !== '/status?uploaders') { looks.push(url); return url === '/config.txt' ? config : {tier: 0}; } asked++; if (fail) throw fail; return {uploaders: [{id: 'influxDB', status: 'running', lastpost: now}]}; });
     w.plan(start());
     for (const step of [0, 5000, 24000]) { time += step; await w.read(now); }
     assert.equal(asked, 1);
@@ -95,6 +100,19 @@ test('the reader asks at most every 30 seconds, and again soon after a save', as
     fail = Object.assign(new Error(), {kind: 'busy', retryAfter: 120}); time += 5000; await w.read(now); assert.equal(asked, 4);
     time += 119000; await w.read(now); assert.equal(asked, 4);
     assert.ok(w.list(now), 'keeps the last answer');
+    // One look at the settings per new contradiction, not one per poll.
+    assert.deepEqual(looks, ['/config.txt']);
+    fail = undefined; time += 60000; await w.read(now); time += 30000; await w.read(now);
+    assert.equal(looks.length, 2, 'the save counts as new');
+    time += 600000; await w.read(now);
+    assert.equal(looks.length, 3);
+    // Removed in another browser: not "Refused".
+    config = {influxdb: start().influxdb}; w.plan(start()); w.changed(); time += 11000; await w.read(now);
+    assert.deepEqual(w.list(now).map(u => u.kind), ['influxdb']);
+    // A stage from the page's start is asked for again.
+    looks = []; w.list(now, 1); time += 30000; await w.read(now);
+    assert.deepEqual(looks, ['/api/v1/info']);
+    assert.equal(w.list(now + 5000, 1)[0].state, 'Sending');
   } finally { Date.now = real; }
 });
 
@@ -247,6 +265,35 @@ test('an old Emoncms section keeps its meaning', () => {
   doc.tree.emoncms.node = 'n2';
   const {emoncms} = saved(doc);
   assert.deepEqual([emoncms.userid, 'username' in emoncms], ['1234', false]);
+  // Clearing it is a change that lasts, typing it again is none.
+  const other = open(config);
+  model.put(other, 'emoncms', 'userid', '');
+  model.settle(other);
+  assert.deepEqual(words(other), ['User ID 1234 not set']);
+  assert.match(told(other), /unencrypted/);
+  model.put(other, 'emoncms', 'userid', '1234');
+  model.settle(other);
+  assert.equal(other.print(), other.text);
+  model.put(other, 'emoncms', 'userid', '');
+  const next = saved(other).emoncms;
+  assert.deepEqual([next.userid ?? '', 'username' in next], ['', false]);
+  // Back from the review, where the old name is already gone.
+  model.put(other, 'emoncms', 'userid', '1234');
+  assert.equal(saved(other).emoncms.userid, '1234');
+});
+
+test('a section in an unknown form is kept and breaks nothing', () => {
+  for (const odd of [{tagset: {}}, {outputs: 'x'}, {outputs: [null]}]) {
+    const config = start();
+    Object.assign(config.influxdb, odd);
+    const doc = open(config);
+    assert.deepEqual([words(doc), told(doc), wrong(doc)], [[], '', []]);
+    doc.tree.device.name = 'other';
+    doc.tree.emoncms.node = 'n2';
+    const {influxdb} = saved(doc);
+    assert.deepEqual([words(doc).length, {...influxdb, revision: 7}], [1, config.influxdb]);
+    told(doc); wrong(doc);
+  }
 });
 
 test('what the meter would refuse is refused here', () => {

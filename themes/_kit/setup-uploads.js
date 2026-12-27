@@ -1,7 +1,7 @@
 // Setup / Uploads: where the meter sends its values by itself, and who may fetch
 // them. The rules are in setup-uploads-model.js.
 import {kinds, flag, metricsMode} from './uploads.js';
-import {units, statuses, secrets, editable, shown, inside, retyped, secure, ported, dayOf, setDay, put, memory, stored, add, bringBack, wake, fixedUnit} from './setup-uploads-model.js';
+import {units, statuses, secrets, editable, shown, inside, retyped, secure, ported, dayOf, setDay, put, memory, stored, add, bringBack, wake, idOf, fixedUnit} from './setup-uploads-model.js';
 import {restore, set} from './setup-model.js';
 import {calculator, valueOf, show} from './setup-outputs.js';
 import * as script from './script.js';
@@ -116,7 +116,7 @@ export function uploadsView(s, chosen, sub) {
         const every = Number(node.postInterval) * Math.min(10, Number(node.bulksend));
         return `${every > 0 ? `One request every ${every < 60 ? `${every} s` : duration(every)}. ` : ''}${Number(old?.bulksend) > 10 && node.bulksend === old.bulksend ? 'The meter uses 10, its limit. ' : ''}A larger number means fewer requests and later values. Over the internet 6 or more is kinder.`;
       }}),
-      start(() => node.type === 'emoncms' && (node.userid ?? node.username) ? 'With a user ID the meter keeps its position on the SD card and continues from there. The date counts only for a new server, node or user ID. Without a date it then starts now.' : days),
+      start(() => node.type === 'emoncms' && idOf(node) ? 'With a user ID the meter keeps its position on the SD card and continues from there. The date counts only for a new server, node or user ID. Without a date it then starts now.' : days),
     ];
   }
   const start = help => field('Start date', el('input', {type: 'date', value: dayOf(tree, at), oninput: e => edit(() => { if (e.target.validity.badInput) tree[at].begdate = NaN; else setDay(doc, at, e.target.value); })}), {error: error('begdate'), focus: 'begdate', help});
@@ -208,7 +208,7 @@ export function uploadsView(s, chosen, sub) {
       plainText('Organization ID', node, 'orgid', {help: '16 digits, not the name. InfluxDB shows it under About.'}), secret('Token', node, old, 'authtoken', {help: 'An API token that may read and write this bucket. It has 88 characters.'})));
     if (kind === 'emoncms') {
       sections.push(group('Server', ...server(node, old), plainText('Node', node, 'node', {help: 'Groups the values of this meter in Emoncms.'}), secret('API key', node, old, 'apikey', {help: 'The read & write key from your Emoncms account, 32 digits.'}),
-        plainText('User ID', node, 'userid', {value: node.userid ?? node.username, placeholder: 'Optional', inputMode: 'numeric', help: () => (node.userid ?? node.username) ? 'The values are sent encrypted.' : 'Recommended. With it the meter encrypts what it sends. It is at the top of My Account in Emoncms.'})));
+        plainText('User ID', node, 'userid', {value: idOf(node), placeholder: 'Optional', inputMode: 'numeric', help: () => idOf(node) ? 'The values are sent encrypted.' : 'Recommended. With it the meter encrypts what it sends. It is at the top of My Account in Emoncms.'})));
     }
     if (kind === 'pvoutput') {
       sections.push(group('Account', secret('API key', node, old, 'apikey', {help: '40 digits, from pvoutput.org under Settings.'}), plainText('System ID', node, 'systemid', {inputMode: 'numeric', help: 'From pvoutput.org under Settings, Registered Systems. The time zone there must be the meter’s.'}),

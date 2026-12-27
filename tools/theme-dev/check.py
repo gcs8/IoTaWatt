@@ -107,8 +107,10 @@ BLOCK = re.compile(r"""(?ix)
 
 
 # Setup shows or stores these. They are never requested: a default server, two
-# examples in empty fields and the address that Prometheus asks for.
-SHOWN = re.compile(r"""\b(?:url|placeholder)\s*:\s*(['"])http://(?:emoncms\.org|192\.168\.1\.\d+:\d+)\1|\$\{location\.origin\}/metrics(?=`)""")
+# examples in empty fields and the address that Prometheus asks for. Each only in
+# the one form Setup uses, so that the same text in a request is still refused.
+SHOWN = re.compile(r"""(?x)\burl\s*:\s*(['"])http://emoncms\.org\1(?=,\s*apikey\b)
+    |\bplaceholder\s*:\s*(['"])http://192\.168\.1\.\d+:\d+\2|(?<==)\s*`\$\{location\.origin\}/metrics`""")
 
 
 def lint(name, content, recovery=False):

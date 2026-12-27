@@ -502,7 +502,7 @@ async function boardUploads(browser, folder) {
       const was = JSON.parse(before), next = await stored(page);
       const {pwd, revision} = next.influxdb;
       assert.deepEqual([pwd, revision], [typed, 8]);
-      Object.assign(next.influxdb, was.influxdb);
+      for (const name of ['pwd', 'revision']) next.influxdb[name] = was.influxdb[name];
       assert.deepEqual(next, was, 'something else changed');
       // Prometheus and syslog.
       await page.goto(origin + home + page$ + '/prometheus');

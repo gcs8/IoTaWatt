@@ -18,6 +18,9 @@ const labels = Object.fromEntries([
   ['node', 'Node'], ['userid', 'User ID'], ['systemid', 'System ID'], ['postInterval', 'Interval'], ['bulksend', 'Intervals per request'], ['begdate', 'Start date'], ['reload', 'Reload history'], ['measurement', 'Measurement'], ['fieldkey', 'Field key'], ['stop', 'Uploads'],
 ]);
 
+// The Emoncms user ID. Old configurations call it `username`.
+export const idOf = node => ['userid', 'username'].map(name => node[name]).find(x => x !== undefined);
+
 // Can this page edit it without guessing?
 export const editable = node => plain(node) && ['outputs', 'tagset'].every(name => node[name] === undefined || (Array.isArray(node[name]) && node[name].every(plain)));
 
@@ -60,7 +63,12 @@ export function setDay(doc, kind, day) {
 // Text from a field. Back at the stored value nothing has changed, not even its
 // type: a system ID can be a number in the file, and an empty name can be there.
 export function put({tree, base}, kind, name, value) {
-  const old = base[kind]?.[name];
+  const legacy = name === 'userid' && base[kind]?.username, old = base[kind]?.[name];
+  if (legacy && old === undefined) {
+    // An empty text is an answer here: it must not bring the old name back.
+    if (String(legacy) === value && 'username' in tree[kind]) delete tree[kind][name]; else tree[kind][name] = value;
+    return;
+  }
   if (old !== undefined && String(old ?? '') === value) tree[kind][name] = old;
   else set(tree[kind], name, value);
 }
@@ -129,7 +137,7 @@ export function tidy(doc) {
     }
     // An old name for the same thing. The meter reads only `userid`.
     if (kind === 'emoncms' && now.username !== undefined && !equal(bare(now), bare(old ?? {}))) {
-      if (blank(now.userid)) set(now, 'userid', now.username);
+      set(now, 'userid', idOf(now));
       delete now.username;
     }
   }
@@ -254,9 +262,10 @@ export function uploadChanges(doc) {
     if (old === undefined && now === undefined) continue;
     if (now === undefined) { line('Removed'); continue; }
     if (old === undefined) { line('Added', undefined, kind === 'pvoutput' ? 'pvoutput.org' : shown(now.url)); continue; }
-    if (!plain(now) || !plain(old)) continue;
+    if (!editable(now) || !editable(old)) continue;
     for (const [field, what] of Object.entries(labels)) {
-      const a = old[field], b = now[field];
+      // The old name of the user ID counts until the new one is there.
+      const [a, b] = [old, now].map(x => field === 'userid' ? idOf(x) : x[field]);
       if (equal(a, b) || (blank(a) && blank(b))) continue;
       if (field === secrets[kind]) line(what, undefined, blank(b) ? 'removed' : blank(a) ? 'set' : 'replaced');
       else if (field === 'stop') { if (flag(a) !== flag(b)) line(what, flag(a) ? 'stopped' : 'running', flag(b) ? 'stopped' : 'running'); }
@@ -304,7 +313,7 @@ export function uploadWarnings(doc) {
       say('It stops, and its settings with the password or key leave the meter. Data on the server stays. If you may need it again, stop it instead.');
       continue;
     }
-    if (!plain(now) || (plain(old) && equal(bare(now), bare(old)) && tree.device?.name === base.device?.name)) continue;
+    if (!editable(now) || (old !== undefined && !editable(old)) || (plain(old) && equal(bare(now), bare(old)) && tree.device?.name === base.device?.name)) continue;
     const was = plain(old) ? old : {}, fresh = !plain(old), changed = (...names) => names.some(n => !equal(now[n], was[n]) && !(blank(now[n]) && blank(was[n])));
     const day = dayOf(tree, kind), begin = day ? `from ${day} on, as far as the meter's log goes back` : 'now';
     if (!fresh && flag(now.stop) && !flag(was.stop)) say('While it is stopped nothing is lost: the values stay in the log, and it sends them after a start.');
@@ -326,7 +335,7 @@ export function uploadWarnings(doc) {
     if (influx(kind) && !fresh && (now.outputs ?? []).some(o => { const w = stored(doc, kind, o); return w && !equal(series(now, o, tree).parts, series(now, w, tree).parts); }) && !changed('measurement', 'fieldkey', 'tagset')) {
       say('A new name or unit makes a new series. The old one stays on the server and ends here.');
     }
-    if (kind === 'emoncms' && !blank(was.userid ?? was.username) && blank(now.userid ?? now.username)) say('Without the user ID the values and the API key go unencrypted.');
+    if (kind === 'emoncms' && !blank(idOf(was)) && blank(idOf(now))) say('Without the user ID the values and the API key go unencrypted.');
   }
   if (metricsMode(tree.metrics) === 'open' && metricsMode(base.metrics) !== 'open') found.push({kind: 'prometheus', name: 'Prometheus', text: 'Anyone who reaches the meter can read channel names, consumption and device health, without a login.'});
   return found;
