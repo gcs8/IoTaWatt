@@ -129,13 +129,15 @@ export const wake = (doc, kind) => { memory(doc).wake.add(kind); };
 // save, and only if the section changed or something it uses did.
 const bare = ({revision, ...rest}) => rest;
 const says = (node, word) => JSON.stringify([node.measurement, node.fieldkey, node.tagset]).includes(word);
+// A new device name moves the data, if a name at the server contains it.
+const renamed = ({tree, base}, kind) => influx(kind) && says(tree[kind], '$device') && tree.device?.name !== base.device?.name;
 export function settle(doc) {
   const {tree, base} = doc;
   memory(doc);
   for (const kind of keys) {
     const now = tree[kind], old = base[kind];
     if (!plain(now) || !plain(old)) continue;
-    const moved = memory(doc).wake.has(kind) || !equal(bare(now), bare(old)) || (influx(kind) && says(now, '$device') && tree.device?.name !== base.device?.name) ||
+    const moved = memory(doc).wake.has(kind) || !equal(bare(now), bare(old)) || renamed(doc, kind) ||
       (kind !== 'pvoutput' && secure(now.url) && !equal(tree.device?.httpsproxy, base.device?.httpsproxy));
     const n = Number(old.revision);
     if (moved) now.revision = Number.isInteger(n) && n >= 0 && n < 2 ** 31 - 1 ? n + 1 : 1;
@@ -238,7 +240,7 @@ export function uploadProblems(doc) {
   const proxy = tree.device?.httpsproxy, proxied = !equal(proxy, base.device?.httpsproxy);
   for (const kind of keys) {
     const now = tree[kind], old = plain(base[kind]) ? base[kind] : {};
-    if (!editable(now) || (plain(base[kind]) && equal(bare(now), bare(old)) && !(proxied && secure(now.url)))) continue;
+    if (!editable(now) || (plain(base[kind]) && equal(bare(now), bare(old)) && !(proxied && secure(now.url)) && !renamed(doc, kind))) continue;
     const {name} = kinds[kind], changed = (...names) => names.some(n => !equal(now[n], old[n])) || !plain(base[kind]);
     const say = (field, text, sub) => put(kind, field, text && `${name}: ${text}`, sub);
     if (kind !== 'pvoutput') {
@@ -363,9 +365,9 @@ export function uploadWarnings(doc) {
     }
     // A place the server has no data for: the meter starts at the date, or now.
     const place = kind === 'emoncms' ? ['url', 'node', 'userid'] : kind === 'influxdb' ? ['url', 'database', 'retp', 'measurement', 'fieldkey', 'tagset'] : ['url', 'bucket', 'orgid', 'measurement', 'fieldkey', 'tagset'];
-    const renamed = !fresh && influx(kind) && says(now, '$device') && tree.device?.name !== base.device?.name;
-    if (!fresh && (changed(...place) || renamed)) {
-      const what = [...place.filter(n => changed(n)).map(n => n === 'tagset' ? 'tags' : labels[n].toLowerCase()), ...(renamed ? ['device name'] : [])].join(', ');
+    const moved = !fresh && renamed(doc, kind);
+    if (!fresh && (changed(...place) || moved)) {
+      const what = [...place.filter(n => changed(n)).map(n => n === 'tagset' ? 'tags' : labels[n].toLowerCase()), ...(moved ? ['device name'] : [])].join(', ');
       say(`New ${what}: this is a new place for the data. If the server has nothing from this meter there, it starts ${begin}.${day ? ' That can send a lot again.' : ' Values it has not sent yet are skipped. Set a start date to send older ones.'}`);
     } else if (fresh) say(`If the server has nothing from this meter yet, it starts ${begin}.${day ? '' : ' Set a start date to send older values too.'}`);
     else if (changed('begdate') && day) say('A later start date skips what was not sent before it. An earlier one does not fill in older data where the server has newer.');

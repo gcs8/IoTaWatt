@@ -26,7 +26,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "7cf6f0e67e31f8f09a0dd4c21b181433ba80696aa96aa5787b74a12b8412f398",
+      "sha256": "cb298d6cdfce08c962a8500bc41676df10ff37edbadf17520669a5f2c8e761a8",
       "size": 9909
     },
     {
@@ -73,9 +73,9 @@
     },
     {
       "gz": true,
-      "path": "setup-ci72fo2a.js",
-      "sha256": "9564adc8b15a4b63031045f0b1d4df1b65d332a34ccd146633290ba6a1bb3e86",
-      "size": 51563
+      "path": "setup-oyqwtnyx.js",
+      "sha256": "26a6bfa1071eff6cf6f264a45adc8305c8d290969debc3568eea910229d4ebce",
+      "size": 51575
     },
     {
       "gz": true,
@@ -128,8 +128,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 120737,
-    "raw": 310808
+    "gz": 120749,
+    "raw": 310805
   },
   "version": "0.2.0"
 }

@@ -525,6 +525,15 @@ for (const kind of ['influxdb', 'influxdb2']) test(`${kind}: two values may not 
   // Equal names that end up apart are fine.
   for (const more of [{...pair('fieldkey', '$units')}, {measurement: '$name_$units'}, {tagset: [tag('unit', '$units')]}]) assert.deepEqual(refused(added(twice, more)), [], JSON.stringify(more));
   assert.deepEqual(refused(added([value('A'), value('B')])), []);
+  // A new device name can bring two together, or make a name too long.
+  const device = from([value('a', 'kWh'), value('ak', 'Wh')], {measurement: '$name$device$units'});
+  assert.deepEqual(refused(device), []);
+  device.tree.device.name = 'kkkk';
+  assert.equal(refused(device).length, 1);
+  const wide = from([value('A')], {measurement: '$name' + '$device'.repeat(30)});
+  wide.tree.device.name = 'fifteen_letters';
+  model.settle(wide);
+  assert.match(wrong(wide).map(p => p.text).join(), /320 characters/);
   // Expanded once, as the meter does it.
   assert.deepEqual(refused(added([value('$units', 'Watts'), value('Watts', 'Watts')])), []);
   assert.deepEqual(refused(added([value('a$&', 'Watts'), value('a$name', 'Watts')])), []);
