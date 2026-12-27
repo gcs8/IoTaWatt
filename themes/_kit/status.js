@@ -30,9 +30,10 @@ export function statusReader(get) {
     // Seconds from UTC to the meter's wall clock, or null. As in history.js,
     // assume that this computer's zone changes its clock on the same days.
     offset: t => place ? place.offset + zone(t) - zone(place.t) : null,
-    // After a save: a clamp or a password may be right now.
+    // After a save: a clamp, a password or the time zone may be right now.
     changed() {
       seen.clear();
+      place = undefined;
       Object.assign(second, {due: 0, delay: 0});
     },
     forget() {
@@ -52,6 +53,8 @@ export function statusReader(get) {
       // Any other look breaks a run. A known one ends with a clear positive reading.
       else if (old && (says > 0 || !steady(old))) seen.delete(ch);
     }
+    // Removed, or the card with the inputs is gone.
+    for (const ch of seen.keys()) if (!rows.some(row => row.channel === ch)) seen.delete(ch);
   }
   // Nobody knows what happened in between.
   const undecided = () => [...seen].filter(([, run]) => !steady(run));
@@ -95,7 +98,7 @@ export function statusReader(get) {
     if (!status.logs?.some(log => log.lastkey) || place && Math.abs(t - place.t) < 3600) return;
     try {
       const reply = await get('/query?select=[time.utc.unix,time.local.unix]&begin=s-5s&end=s&group=all'), [utc, local] = (reply.data ?? reply)[0];
-      if (Number.isFinite(local - utc)) place = {t, offset: local - utc};
+      if (Number.isFinite(utc) && Number.isFinite(local)) place = {t, offset: local - utc};
     } catch { /* Dates are in UTC until then, and say so. */ }
   }
 

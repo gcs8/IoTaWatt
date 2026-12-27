@@ -247,6 +247,7 @@ async function sample() {
   let reset = !frame || identity !== names;
   identity = names;
   if (reset) {
+    if (frame) status.changed(); // saved elsewhere
     config = undefined;
     uploads.plan();
     wiringAttempts = 0;

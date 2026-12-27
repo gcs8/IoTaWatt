@@ -160,6 +160,16 @@ test('the closer looks are for an admin, and stop when they fail', () => meter(a
   assert.deepEqual(status.turned(), []);
 }, {more: turned(true)}));
 
+test('an input that is gone is forgotten, and not asked for again', () => meter(async ({status, asked, reply, later}) => {
+  const live = {admin: true, live: true, info: {}}, negative = {channel: 3, Watts: 500, reversed: true};
+  reply.more = {inputs: [negative]};
+  await later(0, {in: [1]}, live);
+  reply.more = {inputs: []};
+  for (let t = 0; t < 200; t += 5) await later(5, {in: [1]}, live);
+  assert.equal(asked.filter(path => path === '/status?inputs').length, 1);
+  assert.deepEqual(status.turned(), []);
+}));
+
 test('a viewer is told nothing about clamps on older firmware either', () => meter(async ({status, later}) => {
   for (let i = 0; i < 60; i++) await later(5, reading(900), viewer);
   assert.deepEqual(status.turned(), []);
