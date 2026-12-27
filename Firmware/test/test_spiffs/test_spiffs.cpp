@@ -107,6 +107,13 @@ static void test_remove_folder(void){
 }
 
 // The Files page lists the flat names as directories: "/a/x" and "/a/y" are one "a" dir entry.
+// The Files page names the whole file system /esp_spiffs. That must not delete every file in it.
+static void test_whole_file_system_stays(void){
+  spiffsWrite("/config/device/burden.txt", String("[0,24]"));
+  TEST_ASSERT_FALSE(spiffsRemove(""));
+  TEST_ASSERT_TRUE(spiffsFileExists("/config/device/burden.txt"));
+}
+
 static void test_directory_listing(void){
   spiffsWrite("/a/x", String("1"));
   spiffsWrite("/a/y", String("2"));
@@ -205,6 +212,7 @@ int main(int, char**){
   RUN_TEST(test_edit_publish);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
+  RUN_TEST(test_whole_file_system_stays);
   RUN_TEST(test_directory_listing);
   return UNITY_END();
 }

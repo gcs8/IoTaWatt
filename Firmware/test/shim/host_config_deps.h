@@ -20,6 +20,7 @@ bool loadConfig(bool upstream = false);
 
 #ifndef IOTAWATT_HOST_AUTH  // already provided by the web/utility shims in test_auth
 inline bool authNeedsRealm(){ return false; }
+inline bool usableRealm(const char*, size_t){ return false; }   // asked only when the line above says so
 inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     deviceName = nullptr;

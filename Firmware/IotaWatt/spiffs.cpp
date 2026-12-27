@@ -189,7 +189,7 @@ String spiffsRead(const char* path){
 }
 //************************************* remove a file from the SPIFFS ****************************************************
 bool spiffsRemove(const char* path, bool recursive){
-    if( ! spiffsBegin()) return false;
+    if( ! *path || ! spiffsBegin()) return false; // no name would be all files
         // B140: openDir() matches every file whose name starts with path, so removing /table.txt also
         // removed /table.txt.bak. A file is removed by its own name. SPIFFS has no folders: the Files page
         // shows the names with a '/' in them as folders (spiffsDirectory), and deleting one of those takes

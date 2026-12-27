@@ -30,4 +30,9 @@ inline bool sdPathSafe(const char* path){
   }
 }
 
+// A decoded NUL ends the name for the card, but not for checks that compare the String.
+inline bool sdPathSafe(const String& path){
+  return path.length() == strlen(path.c_str()) && sdPathSafe(path.c_str());
+}
+
 #endif

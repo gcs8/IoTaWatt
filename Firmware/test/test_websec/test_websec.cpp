@@ -556,6 +556,21 @@ static void test_early_check(void){
 // S37: the level each request needs, from one table (routes) and one rule (files). Data plane = user;
 // everything else = admin; SD files: root, /user/ = user; /config*, other folders, the ESP's
 // files = admin, in any letter case (S3). Uploads are listed though their handlers are separate.
+// An answer made without memory can't be wrong for lack of it: the lower level was the fallback.
+static size_t levelMallocs = 0;
+static bool countMallocs = false;
+extern "C" void __sanitizer_malloc_hook(const volatile void*, size_t){ if(countMallocs) ++levelMallocs; }
+static void test_sd_level_needs_no_memory(void){
+  for(auto p : {"/backup/config-20261227000000-0123abcd.txt", "/IotaWatt/iotamsgs-long-name.txt", "/themes/board/long-file-name.js"}){
+    const String path(p);
+    countMallocs = true;
+    const authLevel level = sdLevel(path);
+    countMallocs = false;
+    TEST_ASSERT_EQUAL_MESSAGE(p[1] == 't' ? authUser : authAdmin, level, p);
+  }
+  TEST_ASSERT_EQUAL(0, levelMallocs);
+}
+
 static void test_route_levels(void){
   struct { const char* uri; HTTPMethod m; authLevel level; } cases[] = {
     {"/status", HTTP_GET, authUser}, {"/query", HTTP_GET, authUser}, {"/feed/data.json", HTTP_GET, authUser},
@@ -614,6 +629,7 @@ int main(int, char**){
   RUN_TEST(test_peek_headers);
   RUN_TEST(test_refused_connection_drained);
   RUN_TEST(test_early_check);
+  RUN_TEST(test_sd_level_needs_no_memory);
   RUN_TEST(test_route_levels);
   RUN_TEST(test_router_login_first);
   return UNITY_END();

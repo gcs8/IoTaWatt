@@ -51,6 +51,17 @@ void  getNonce(uint8_t* nonce);
 String calcH1(const char* username, const char* realm, const char* password);
 bool authSavePwds(bool* mirrorFailed = nullptr);
 void authLoadPwds();
+
+// The stale Digest challenge has 49 bytes left for the quoted realm.
+// Reject unsafe bytes rather than changing the name the hashes were made with.
+inline bool usableRealm(const char* name, size_t size){
+  if(!size || size > 49) return false;
+  for(size_t i = 0; i < size; ++i){
+    unsigned char c = name[i];
+    if(c < 32 || c == 127 || c == '"' || c == '\\') return false;
+  }
+  return true;
+}
 bool authNeedsRealm();              // the password record has no Digest realm, or couldn't be read yet
 void authNameLoaded(char* name, bool primary); // for such a record: takes the name, saves it only if from the card's current config
 void authPublishLegacy();
