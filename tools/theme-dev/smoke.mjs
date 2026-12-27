@@ -16,6 +16,7 @@ import {integrators} from './integrators.mjs';
 import {recovery} from './recovery.mjs';
 import {deviceTrip} from './setup_more.mjs';
 import {toolsTrip} from './tools.mjs';
+import {replay} from './replay.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
 const scenarios = ['mains-72', 'main-73', 'fresh', 'busy', 'restricted', 'legacy-fw', 'single', 'three-wye'];
@@ -285,7 +286,7 @@ async function boardWiring(browser, folder) {
       await page.route(origin + '/config.txt', async route => {
         if (++attempts === 1) return route.fulfill({status: 503,
           headers: {'Retry-After': '60'}, body: 'Unavailable during recovery'});
-        const config = await (await route.fetch()).json();
+        const config = await (await replay(route)).json();
         config.inputs[1].role = 'grid';
         await route.fulfill({json: config});
       });
@@ -325,7 +326,7 @@ async function boardWiring(browser, folder) {
       await page.clock.install();
       await page.route(origin + '/status?device&passwords', route => route.abort('connectionreset'), {times: 1});
       await page.route(origin + '/config.txt', async route => {
-        const config = await (await route.fetch()).json();
+        const config = await (await replay(route)).json();
         config.inputs[1].role = 'grid';
         await route.fulfill({json: config});
       });
@@ -407,12 +408,12 @@ async function boardOthers(browser, folder) {
     } finally { await context.close(); }
     for (const outage of [false, true]) await boardPage(browser, origin, async page => {
       await page.route(origin + '/status?inputs&outputs', async route => {
-        const reply = await route.fetch(), body = await reply.json();
+        const reply = await replay(route), body = await reply.json();
         body.inputs[2].sample_fault = 2;
         await route.fulfill({response: reply, json: body});
       });
       await page.route(origin + '/query?*volts*', async route => {
-        const reply = await route.fetch(), body = await reply.json();
+        const reply = await replay(route), body = await reply.json();
         if (outage) (body.data ?? body).forEach((row, at) => { if (at % 2 && row[2] !== null) row[2] = 0; });
         await route.fulfill({response: reply, json: body});
       });
@@ -944,7 +945,7 @@ async function setupTrip(browser, folder, manifest) {
         let quiet = false;
         await page.route(origin + '/config.txt', route => quiet ? route.abort('connectionreset') : route.continue());
         await page.route(origin + '/edit', async route => {
-          await route.fetch();
+          await replay(route);
           if (!route.request().postData()?.includes('config+1')) return route.fulfill({body: 'OK'});
           quiet = true;
           await route.abort('connectionreset');
