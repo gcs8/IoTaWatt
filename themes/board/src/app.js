@@ -6,6 +6,7 @@ import {follow} from './logs.js';
 import plotStyle from '../../_kit/plot.css';
 import {views} from './views.js';
 import {watch, reads} from '../../_kit/uploads.js';
+import {judge, troubles, names as integrators} from '../../_kit/integrators.js';
 import {showUploads} from './uploads.js';
 
 function toggle(group, value, apply) {
@@ -54,7 +55,17 @@ let device, read, frame, model, config, last, ready = false;
 let stats, logs, signal, statsRequested = false;
 let journal, skew = 0, identity;
 let mounted, stop;
-const uploads = watch(get);
+// The integrators, read together with the uploads. One that is missing counts as
+// not running only if the meter was asked well after its settings were read.
+let summed, summedAt;
+const sums = () => summed && judge(summed, config?.sums, {loading: !(summedAt > config?.at + 15000)});
+const uploads = watch(async path => {
+  if (!path.startsWith('/status?')) return get(path);
+  const reply = await get(path + '&integrations');
+  summed = reply;
+  summedAt = Date.now();
+  return reply;
+});
 const sending = () => uploads.list(clock(), stats?.tier ?? device?.info.tier);
 const opened = new Set(); // modules of pages with their own file
 // The dashboard needs fresh readings. Other pages only need to know that the
@@ -107,6 +118,7 @@ function health() {
   const faults = new Set(model.inputs.filter(i => i.fault).map(i => fault(i.fault)));
   if (faults.size) warnings.push('Input fault: ' + [...faults].join(', '));
   for (const u of sending() ?? []) if (['warn', 'bad'].includes(u.level)) warnings.push(`${u.name}: ${u.state.toLowerCase()}`);
+  for (const i of troubles(sums())) warnings.push(`Integrator ${i.name}: ${i.state.toLowerCase()}`);
   if (frame.trunc) warnings.push('Output list truncated by the meter');
   // Readings without the live route say nothing about the firmware's age.
   if (!device.info.api) warnings.push('Older firmware');
@@ -120,7 +132,12 @@ function health() {
     age != null && `Log age ${duration(age)}`, pairs[0][1] !== '—' && `Heap ${pairs[0][1]}`].filter(Boolean).join(' · ');
   return [...pairs, ['Firmware', version || '—'], ['Boot tier', fmt(tier)],
     ['SD card', stats?.sd_readonly ? 'Read only' : stats?.sd_ok == null ? 'Not reported' : stats.sd_ok ? 'Mounted' : 'Unavailable'],
-    ...(logs || []).map(l => [l.id, `${fmt(l.size / 1e6, 'MB', 1)} · ${duration(l.interval)} interval`])];
+    ...(logs || []).map((l, at) => {
+      const sum = at > 1 && sums()?.find(i => i.name === l.id), size = fmt(l.size / 1e6, 'MB', 1);
+      return sum ? [`Integrator ${l.id}`, `${sum.state} · ${size}`] : [l.id, `${size} · ${duration(l.interval)} interval`];
+    }),
+    // One that can't open its log is not among the logs.
+    ...(sums() ?? []).filter(i => !logs?.some(l => l.id === i.name)).map(i => [`Integrator ${i.name}`, i.state])];
 }
 
 // Seconds since 1970 by the meter's clock, which stamps the logs.
@@ -146,6 +163,7 @@ function named(data) {
 function changed() {
   read.forget();
   uploads.changed();
+  summed = undefined;
   identity = undefined;
   journal?.close(); // update() starts a new one
   journal = undefined;
@@ -255,7 +273,7 @@ async function sample() {
       if (tree) {
         config = wiring(tree);
         uploads.plan(tree);
-        config.reads = reads(tree);
+        Object.assign(config, {reads: reads(tree), sums: integrators(tree), at: Date.now()});
         reset = true; // Rebuild phase labels and invalidate energy for the old scope.
       }
     } catch (error) {
@@ -330,6 +348,7 @@ function failed(error, delay, stopped) {
     unmount();
     for (const module of opened) module.forget?.();
     uploads.forget();
+    summed = undefined;
     showUploads();
     $('#dashboard').hidden = $('#outputs').hidden = page.hidden = true;
     $('#start').hidden = false;
