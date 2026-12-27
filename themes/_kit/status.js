@@ -16,8 +16,9 @@ const denied = error => ['auth', 'forbidden'].includes(error.kind);
 const zone = t => -60 * new Date(t * 1000).getTimezoneOffset();
 
 export function statusReader(get) {
-  // Two requests, each with its own time and pause: the second can fail alone.
-  const first = {due: 0, delay: 0}, second = {due: Infinity, delay: 0};
+  // Two requests, each with its own time and pause: either can fail alone. The
+  // statistics need more memory, so the meter refuses them first.
+  const first = {due: 0, delay: 0}, second = {due: 0, delay: 0};
   let uptime, before, looked = 0, place;
   const seen = new Map(); // channel: {since, last, looks} of an unbroken negative reading
   const blank = () => ({stats: null, statsAt: 0, signal: null, logs: null, network: null, unlocked: false, trust: null, trouble: {}});
@@ -32,13 +33,12 @@ export function statusReader(get) {
     // After a save: a clamp or a password may be right now.
     changed() {
       seen.clear();
-      if (first.due) Object.assign(second, {due: 0, delay: 0});
+      Object.assign(second, {due: 0, delay: 0});
     },
     forget() {
       Object.assign(status, blank(), {missed: 0});
       seen.clear();
-      Object.assign(first, {due: 0, delay: 0});
-      Object.assign(second, {due: Infinity, delay: 0});
+      for (const job of [first, second]) Object.assign(job, {due: 0, delay: 0});
       uptime = before = place = undefined;
     },
     read
@@ -69,7 +69,6 @@ export function statusReader(get) {
       // The policy is part of this answer. Without a warning, signatures are required.
       Object.assign(status, {stats, statsAt: Date.now(), missed: 0, trust: !reply.update_warning ? null : reply.update_persistent_unsigned ? 'always' : 'once'});
       done(first);
-      second.due = 0;
       // Older firmware puts no time in its readings.
       if (!timed && stats.currenttime) status.skew = stats.currenttime - Date.now() / 1000;
     } catch (error) {
@@ -110,7 +109,7 @@ export function statusReader(get) {
     if (restarted) {
       Object.assign(status, blank());
       seen.clear();
-      Object.assign(first, {due: 0, delay: 0});
+      for (const job of [first, second]) Object.assign(job, {due: 0, delay: 0});
     }
     if (device.admin && data.turned) look(data.in.map(([channel, Watts, , sample_fault]) => ({channel, Watts, sample_fault, reversed: data.turned.includes(channel)})), now);
     if (data.stats) {
@@ -119,7 +118,7 @@ export function statusReader(get) {
       done(first);
     } else if (!first.delay && (before?.stats || before && !before.in.length !== !data.in.length)) {
       // A card that came or went and took the inputs with it.
-      first.due = 0;
+      first.due = second.due = 0;
     }
     before = data;
     if (Date.now() >= first.due) await statistics(data.t);

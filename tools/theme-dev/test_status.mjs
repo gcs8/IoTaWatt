@@ -36,16 +36,16 @@ test('two requests every five minutes, none in between', () => meter(async ({ask
 
 test('a failure is repeated with a growing pause, a refusal is not', () => meter(async ({status, asked, reply, later}) => {
   reply.stats = Object.assign(new Error(), {kind: 'busy', retryAfter: 1});
-  const times = [];
-  for (let t = 0; t < 400; t += 5) { const before = asked.length; await later(5); if (asked.length > before) times.push(t); }
+  const times = [], count = () => asked.filter(path => path === '/status?stats').length;
+  for (let t = 0; t < 400; t += 5) { const before = count(); await later(5); if (count() > before) times.push(t); }
   assert.deepEqual(times, [0, 15, 45, 105, 225]);
   assert.equal(status.missed, 5);
   assert.deepEqual(listed({stats: null, missed: 2}).map(c => c.id), ['stats']);
   reply.stats = Object.assign(new Error(), {kind: 'auth'});
   await later(400);
-  const {length} = asked;
+  const before = count();
   for (let i = 0; i < 10; i++) await later(400);
-  assert.equal(asked.length, length);
+  assert.equal(count(), before);
 }));
 
 test('a restart, and a card that comes or goes, are looked at at once', () => meter(async ({status, asked, later}) => {
@@ -184,6 +184,17 @@ test('the second request is repeated soon if it fails alone', () => meter(async 
     for (let t = 0; t < 290; t += 5) await later(5);
     assert.equal(second() - before, expected, error.kind);
   }
+}, {more: {wifi: {RSSI: -52}, passwords: {admin: false}}}));
+
+test('the second request does not wait for statistics the meter refuses', () => meter(async ({status, asked, reply, later}) => {
+  reply.stats = Object.assign(new Error(), {kind: 'busy', status: 503});
+  const second = () => asked.filter(path => path.includes('datalogs')).length;
+  await later(0);
+  assert.deepEqual([second(), status.unlocked, status.signal, status.stats], [1, true, -52, null]);
+  for (let t = 0; t < 290; t += 5) await later(5);
+  assert.equal(second(), 1, 'every five minutes, however often the statistics are tried');
+  await later(10);
+  assert.equal(second(), 2);
 }, {more: {wifi: {RSSI: -52}, passwords: {admin: false}}}));
 
 test('a restart forgets a reversed clamp', () => meter(async ({status, later}) => {
