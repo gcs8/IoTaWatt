@@ -73,14 +73,17 @@ export function wifiView(s) {
     const body = new URLSearchParams([['ssid', to], ['psk', word.value]]);
     word.value = '';
     news.say('Sending…');
-    const sent = Date.now();
+    // Leaving can cancel the answer after the meter has accepted the change.
+    trial = {from: current, to, sent: Date.now()};
     try { await ask('/wifi', {method: 'POST', body, signal}); }
     catch (error) {
       if (error.kind === 'cancelled') return;
       // Without an answer it may have arrived. Look, but never send it again.
-      if (error.kind !== 'offline') return news.say(`Not changed. ${explain(error)} Enter the password again.`, 'warn');
+      if (error.kind !== 'offline') {
+        trial = undefined;
+        return news.say(`Not changed. ${explain(error)} Enter the password again.`, 'warn');
+      }
     }
-    trial = {from: current, to, sent};
     form.hidden = true;
     await watch();
   }
@@ -140,6 +143,7 @@ export function wifiView(s) {
   }, {class: 'su-danger'}));
   const steps = el('div', {});
 
+  opener.hidden = Boolean(trial);
   load().then(() => { steps.replaceChildren(way()); if (trial) watch(); });
   sync();
   return el('div', {class: 'su-columns'}, el('div', {class: 'su-panel'}, group('Connected to', now), group('Change network', news, later, opener, form)),

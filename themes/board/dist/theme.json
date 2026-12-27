@@ -23,8 +23,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "7004c87dd3fa0b9cd15f532bb8c259a29b535968e729838ee9e2f50af9664ad4",
-      "size": 4745
+      "sha256": "5a7bcecbf127c2dfbe61e50fc57af5c44bf1a92fbac9faa181f1a4cf934bd72f",
+      "size": 4744
     },
     {
       "gz": true,
@@ -88,9 +88,9 @@
     },
     {
       "gz": true,
-      "path": "tools-wbjf3645.js",
-      "sha256": "7cbac3512199308c6f2eac50525f049f8ef53e1a13bce878bdfbbf181c20a1f0",
-      "size": 10902
+      "path": "tools-ydm7ogx3.js",
+      "sha256": "f9f31875ff3155808b0aebbde710f9897d0817d751a5cac7d33d415b90d35903",
+      "size": 10908
     }
   ],
   "id": "board",
@@ -121,8 +121,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 83827,
-    "raw": 207825
+    "gz": 83832,
+    "raw": 207839
   },
   "version": "0.2.0"
 }

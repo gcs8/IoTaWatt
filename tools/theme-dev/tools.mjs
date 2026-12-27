@@ -102,11 +102,15 @@ async function wifi(browser, preview, folder, boardPage) {
     assert.deepEqual(seen.filter(r => r.text.startsWith('POST')), []);
     // With a wrong password the meter is gone for a minute and comes back.
     const connect = async () => { await word.press('Enter'); await button(page, 'Connect').click(); };
+    // Leave after the meter accepts the change but before its answer arrives.
+    await page.route(origin + '/wifi', async route => {
+      assert.equal((await route.fetch()).status(), 202);
+      assert.equal(await word.inputValue(), '');
+      await page.click('nav a[href="#/"]');
+      await page.locator('.to-form').waitFor({state: 'detached'});
+      await route.abort('connectionreset');
+    }, {times: 1});
     await connect();
-    await says(page, 'Trying “Workshop”');
-    assert.equal(await word.inputValue(), '');
-    // Another page in between does not lose the outcome.
-    await page.click('nav a[href="#/"]');
     await page.locator('.to-form').waitFor({state: 'detached'});
     await page.goto(origin + home + 'wifi');
     await advance(page, () => news.filter({hasText: 'Not connected to “Workshop”. The meter went back to “HomeNet”'}).isVisible());
