@@ -5,7 +5,9 @@ import {addInput} from './setup-model.js';
 import {restart} from './restart.js';
 import {el, button, link} from './setup-ui.js';
 
-// One voltage input and 14 free ones. Leave the burden list to the meter.
+// As the built-in UI makes it: one voltage input and 14 free ones. The burden
+// is left out, because nobody has said what is on the board. The meter then
+// goes on with the values in its flash, or 24 Ω.
 export function first(name = 'IotaWatt') {
   const tree = {format: 2, timezone: 0, device: {name, version: 3, channels: 15}, inputs: Array(15).fill(null), outputs: []};
   const zone = browserZone();

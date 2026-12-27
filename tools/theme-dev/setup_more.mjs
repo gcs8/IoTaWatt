@@ -132,7 +132,7 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       // Cut off is no answer. Asked again, also more than once.
       const says = list => async route => { const next = list.length > 1 ? list.shift() : list[0]; await route.fulfill(typeof next === 'string' ? {body: next} : next); };
       const start = async (list, text) => {
-        await page.unroute(flash);
+        await page.unrouteAll({behavior: 'wait'});
         await page.route(flash, says(list));
         await page.reload();
         await page.locator('.su-editor').waitFor({timeout: 9000});
@@ -143,42 +143,16 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       assert.equal(await damaged.count(), 0);
       await start(['[0,2'], /turns with the \d+ Ω burden:/); // the list in the configuration
       await damaged.waitFor();
-      const burdens = origin + home + '#/setup/inputs/burden', review = button(page, 'Review and save');
-      const checked = page.getByRole('checkbox', {name: 'I checked the burden of every input'});
-      const write = async list => {
-        await page.unroute(flash);
-        const posted = page.waitForRequest(r => r.url() === origin + '/edit' && r.postData().includes('burden.txt'));
-        await button(page, 'Save to the meter').click();
-        await posted;
-        await ending(page, 'Saved and verified');
-        await button(page, 'Done').click();
-        assert.equal(await checked.count(), 0);
-        assert.deepEqual(await stored(page, origin, flash.slice(origin.length)), list);
-        assert.deepEqual((await stored(page, origin)).device.burden, list);
-        await page.goto(origin + home + '#/setup/inputs/1');
-      };
-      await page.goto(burdens);
-      await page.locator('[data-k=burden1]').waitFor();
-      assert.ok(await checked.isVisible(), 'repair even when the configuration already has the right values');
-      await checked.check();
-      await page.goto(origin + home + '#/');
-      await page.locator('.su-editor').waitFor({state: 'detached'});
-      await page.goto(burdens);
-      assert.ok(await checked.isChecked());
-      await review.click();
-      await page.locator('.su-sheet').getByText('stored again').waitFor();
-      await write((await stored(page, origin)).device.burden);
-      assert.equal(await damaged.count(), 0);
       // A short list: the rest is assumed, and said to be.
       await start(['[0]'], 'turns with the 24 Ω burden (assumed, the meter has no value):');
-      await page.goto(burdens);
-      await page.locator('[data-k=burden1]').fill('20');
-      assert.ok(await review.isDisabled(), 'the other burdens have not been checked');
-      assert.equal(await page.locator('.su-fix').getAttribute('href'), '#/setup/inputs/burden');
-      await checked.check();
-      await review.click();
-      assert.equal(await page.locator('.su-sheet del').filter({hasText: '24 Ω, assumed'}).count(), 14);
-      await write([0, 20, ...Array(13).fill(24)]);
+      await page.goto(origin + home + '#/setup/inputs/burden');
+      const list = page.locator('.su-side');
+      await list.getByRole('heading', {name: 'Burden resistors'}).waitFor();
+      assert.equal(await list.locator('input, select, textarea').count(), 0);
+      assert.equal(await list.locator('dt').count(), 15);
+      assert.match(await list.innerText(), /Input 0 · Input_0\s+0 Ω\s+Input 1 · Main_Phase_1\s+24 Ω \(assumed\)/);
+      assert.equal(await list.getByRole('link', {name: /built-in UI/}).getAttribute('href'), '/?ui=classic');
+      await page.goto(origin + home + '#/setup/inputs/1');
       // The file has other values than the meter. The next save corrects it.
       await start([twenty.replace('20', '33')], 'turns with the 33 Ω burden:');
       await page.goto(origin + home + '#/setup/device');
@@ -249,7 +223,6 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
     await page.goto(origin + home + '#/setup/inputs/' + route);
     await page.locator('.su-side h3').filter({hasText: title}).first().waitFor();
   };
-  const burden = '/esp_spiffs/config/device/burden.txt';
   await preview(folder, 'mains-72', null, async origin => {
     await boardPage(browser, origin, async page => {
       page.on('dialog', dialog => dialog.accept());
@@ -345,59 +318,8 @@ export async function measureTrip(browser, {preview, boardPage, folder, home}) {
       const count = sent.length;
       await delay(1800);
       assert.ok(sent.length <= count + 1, 'still sampling');
-
-      // Burden: deviceTrip has the values that can't be read.
-      // Flash differs from the file for input 14. An edit of input 1 must keep that value.
-      const first = page.getByLabel('Input 1 · Main_Phase_1', {exact: true}), flash = await stored(page, origin, burden);
-      flash[14] = 33;
-      assert.ok((await page.request.post(origin + '/edit', {headers: {'X-IotaWatt-Request': '1'}, multipart: {file: {name: burden, mimeType: 'text/plain', buffer: Buffer.from(JSON.stringify(flash))}}})).ok());
-      await page.goto(origin + home);
-      await show(page, origin, 'burden', 'Burden resistors');
-      want.device.burden[14] = 33;
-      assert.equal(await first.inputValue(), '20');
-      // Stored before the configuration that makes the meter load it.
-      await first.fill('');
-      await page.getByText(/^Enter the burden of input 1/).first().waitFor();
-      assert.ok(await button(page, 'Review and save').isDisabled());
-      await first.fill('0');
-      await show(page, origin, 1, 'Main_Phase_1');
-      await button(page, 'Undo changes here').click();
-      assert.ok(await button(page, 'Review and save').isDisabled(), 'undo cannot restore turns without a resistor');
-      await show(page, origin, 'burden', 'Burden resistors');
-      await first.fill('24');
-      await show(page, origin, 1, 'Main_Phase_1');
-      const model = page.getByLabel('Model', {exact: true});
-      await model.selectOption('generic');
-      await model.selectOption(want.inputs[1].model);
-      await button(page, 'Review and save').click();
-      assert.match(await review.innerText(), /Burden resistors\s+Input 1\s+20 Ω\s*→\s*24 Ω[^]*Main_Phase_1\s+[\d,]+ W\s+[\d,]+ W/);
-      sent.length = 0;
-      await button(page, 'Save to the meter').click();
-      await ending(page, 'Saved and verified');
-      assert.deepEqual(sent.filter(path => !path.startsWith('/vcal')).slice(0, 3), [burden, '/backup/copy', '/config+1.txt']);
-      want.device.burden[1] = 24;
-      want.inputs[1].cal = Number((want.inputs[1].turns / 24).toPrecision(4));
-      assert.deepEqual(await stored(page, origin), want);
-      assert.deepEqual(await stored(page, origin, burden), want.device.burden);
-      await button(page, 'Done').click();
-      assert.equal(await page.getByRole('region', {name: 'Changes'}).isVisible(), false);
-      // The next save must not take the new values for a mistake in the file.
-      await show(page, origin, 2, want.inputs[2].name);
-      await page.getByLabel('Name', {exact: true}).fill(want.inputs[2].name = 'Other');
-      await save(page);
-      assert.deepEqual((await stored(page, origin)).device.burden, want.device.burden);
-      await button(page, 'Done').click();
-      // The built-in UI sees both, and what it saves is read here.
-      await classic(page, origin, 'burden');
-      const box = page.locator('#burdenTable input').nth(1);
-      assert.equal(await box.inputValue(), '24');
-      await box.fill('25');
-      await page.click('#burdenSave');
-      await arrived(page, origin, config => config.inputs[1].cal === want.inputs[1].turns / 25);
-      await page.goto(origin + home); // a document of its own, so that Setup starts over
-      await show(page, origin, 'burden', 'Burden resistors');
-      assert.equal(await first.inputValue(), '25');
+      assert.deepEqual(sent.filter(path => !path.startsWith('/vcal')), ['/backup/copy', '/config+1.txt', '/backup/copy', '/config+1.txt']);
     });
   });
-  console.log('C7: calibration with a voltmeter, the way back, and burden values in both UIs');
+  console.log('C7: calibration with a voltmeter and the way back');
 }

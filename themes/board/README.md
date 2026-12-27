@@ -76,8 +76,11 @@ style sheet. Changes collect until you choose **Review and save**, which lists
 them with what happens to the sensors in Home Assistant. A viewer sees readings
 and no save button. `#/setup/passwords` changes the logins and who may read, at
 once and not with the draft. A voltage input has **Calibrate**, which compares
-the meter with a voltmeter. `#/setup/inputs/burden` has the burden resistors. On
-a blank card Setup offers to start the first configuration. After a new device
+the meter with a voltmeter. `#/setup/inputs/burden` shows each burden resistor
+and marks assumed values. Change them in the built-in UI under **Burden
+resistors** until the meter supports one upload for both files
+([#221](https://github.com/gcs8/IoTaWatt/issues/221)).
+On a blank card Setup offers to start the first configuration. After a new device
 name it shows the new address and offers a restart. The price of electricity is on the
 Device page. A price with periods is shown as set elsewhere and kept.
 

@@ -3,10 +3,9 @@ import {refs as places, tags, tag, label, infer} from './phases.js';
 import {wiring, explain, direct, names, degrees} from './setup-phases.js';
 import {CHANNELS, roles, models, model, useModel, setTurns, addInput, changeType, calibration, users, vts, vtOf, put, set, restore, preview, entities, consequence} from './setup-model.js';
 import {fmt} from './format.js';
-import {applyBurden, burdenView, turnsWarning} from './setup-burden.js';
-import {calibrator} from './setup-calibrate.js';
+import {calibrator, turnsWarning} from './setup-calibrate.js';
 import {stray} from './setup-device.js';
-import {el, field, text, number, select, toggle, group, note, button, swap, phase} from './setup-ui.js';
+import {el, link, field, text, number, select, toggle, group, note, button, swap, phase} from './setup-ui.js';
 
 const unit = x => x?.type === 'VT' ? 'V' : 'W';
 const digits = x => x?.type === 'VT' ? 1 : 0;
@@ -25,7 +24,7 @@ export function inputsView(s, chosen) {
   const count = tree.inputs?.filter(Boolean).length ?? 0;
   const view = el('div', {class: 'su-split', 'data-open': n === undefined && chosen !== 'burden' ? undefined : ''},
     el('div', {class: 'su-panel'}, el('div', {class: 'su-title'}, el('h3', {}, 'Inputs'), el('span', {}, `${count} of ${CHANNELS} in use`), el('a', {href: '#/setup/inputs/burden', 'aria-current': chosen === 'burden' ? 'true' : undefined}, 'Burden resistors')), list), side);
-  const burden = i => s.burdens[i], assumed = i => i < s.known || burden(i) !== s.fitted[i] ? '' : ' (assumed, the meter has no value)';
+  const burden = i => s.burdens[i], assumed = i => i < s.known ? '' : ' (assumed, the meter has no value)';
 
   const rows = Array.from({length: CHANNELS}, (_, i) => {
     const row = el('li');
@@ -52,12 +51,7 @@ export function inputsView(s, chosen) {
 
   let parts = [];
   const edit = change => { change(); s.touch(); };
-  const again = change => {
-    change();
-    if (burden(n) !== s.fitted[n]) applyBurden(s, n);
-    editor();
-    s.touch();
-  };
+  const again = change => { change(); editor(); s.touch(); };
 
   function empty() {
     const fits = burden(n) > 0;
@@ -72,7 +66,7 @@ export function inputsView(s, chosen) {
         restore(s.doc.slots[n], base.inputs[n]);
         tree.inputs[n] = s.doc.slots[n];
       })), button('Add a CT', () => add('CT')), button('Add a voltage input', () => add('VT'))),
-      fits && note('A voltage input needs an input without a burden resistor. If this one has none, set its burden to 0 first.'))));
+      fits && note('A voltage input needs an input without a burden resistor. Check the board and the burden setting first.'))));
     parts = [];
   }
   const back = () => el('a', {class: 'su-back', href: '#/setup/inputs'}, '← All inputs');
@@ -87,7 +81,7 @@ export function inputsView(s, chosen) {
     })));
     const free = x.model === 'generic' || !known, turns = x.type === 'CT' && burdened > 0;
     const values = [];
-    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old, s.fitted[n])), {whole: true}), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
+    if (turns && free) values.push(field('Turns', number(x.turns, value => edit(() => setTurns(x, value, burdened, old)), {whole: true}), {help: 'Turns ratio, for example 2000 for a 100 A : 50 mA CT. The meter takes whole numbers up to 65535.', error: wrong(/turns/)}));
     if (!turns) values.push(field(x.type === 'VT' ? 'Calibration' : 'Amps per volt', number(x.cal, value => edit(() => put(x, old, 'cal', value))), {error: wrong(/calibration/), help: () => {
       const listed = model(s.tables, x)?.cal;
       return x.type === 'VT' ? `A higher value gives a higher voltage.${listed ? ` The model list says ${listed}.` : ''}` : 'Full-scale amps divided by output volts.';
@@ -167,7 +161,7 @@ export function inputsView(s, chosen) {
       const live = s.live(n), stored = base.inputs?.[n];
       big.textContent = live?.fault ? 'Sampling fault' : fmt(live?.value ?? null, unit(stored ?? x), digits(stored ?? x));
       more.textContent = !live || live.fault ? stored ? 'Waiting for the meter' : 'Not measured yet' : live.vt ? fmt(live.hz, 'Hz', 1) : [fmt(live.amps, 'A', 1), live.pf && `PF ${fmt(live.pf, '', 2)}`].filter(Boolean).join(' · ');
-      const changed = stored && !(s.same(stored, x) && burden(n) === s.fitted[n]), p = changed && preview(tree, stored, x, burden(n), live?.value, s.fitted[n]);
+      const changed = stored && !s.same(stored, x), p = changed && preview(tree, stored, x, burden(n), live?.value);
       const text = !p ? '' : p.reason ? `After saving: ${p.reason.toLowerCase()}.` : `After saving about ${fmt(p.value, unit(x), digits(x))}${p.sign ? '. It can be negative, the meter hides the sign until then' : ''}`;
       next.textContent = Math.round(p?.value * 10) === Math.round(live?.value * 10) && !p?.sign ? '' : text;
       next.hidden = !next.textContent;
@@ -177,9 +171,13 @@ export function inputsView(s, chosen) {
 
   function editor() {
     if (chosen === 'burden') {
-      const board = burdenView(s, back());
-      swap(side, board);
-      parts = [board];
+      const values = s.burdens.flatMap((value, i) => [
+        el('dt', {}, `Input ${i} · ${tree.inputs?.[i]?.name || 'Not set up'}`),
+        el('dd', {}, `${value} Ω${i < s.known ? '' : ' (assumed)'}`)]);
+      swap(side, el('div', {class: 'su-panel su-editor'}, back(), group('Burden resistors',
+        el('p', {}, 'These resistors turn the current from a CT into a voltage the meter can measure.'),
+        el('p', {}, 'To change a value, open the ', link('built-in UI', '/?ui=classic'), ' and choose Burden resistors.'),
+        el('dl', {}, ...values))));
       return;
     }
     if (n === undefined) {

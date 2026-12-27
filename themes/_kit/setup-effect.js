@@ -22,7 +22,7 @@ export function effects(s, tree = s.doc.tree) {
     const old = base.inputs?.[row.ch], now = tree.inputs?.[row.ch], lost = {...row, value: null, va: null};
     if (!old || !now || row.value === null) return lost;
     if (row.vt) return now.type === 'VT' ? {...row, value: row.value * factor(row.ch)} : lost;
-    const vt = Number(old.vchan ?? 0), volts = factor(vt), sign = old.signed && now.signed && turned(vt) ? -1 : 1, at = value => preview(tree, old, now, s.burdens[row.ch], value, s.fitted[row.ch]).value;
+    const vt = Number(old.vchan ?? 0), volts = factor(vt), sign = old.signed && now.signed && turned(vt) ? -1 : 1, at = value => preview(tree, old, now, s.burdens[row.ch], value).value;
     const size = Math.abs(at(1)) * volts;
     return Number.isFinite(size) ? {...row, value: at(row.value) * volts * sign, va: row.va === null ? null : row.va * size} : lost;
   });

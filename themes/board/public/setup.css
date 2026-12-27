@@ -241,7 +241,6 @@
   .su {--gap:1.125rem}
   .su-inputs a {grid-template-columns:1.625rem minmax(0,1fr) 7.5rem 6.875rem 6.875rem;padding-block:.625rem}
   .su-pair {grid-template-columns:1fr 1fr}
-  .su-ohms {grid-template-columns:1fr 1fr;align-items:start;gap:.8125rem 1.75rem}
 }
 @media (max-width:1330px) {
   .su-inputs a {grid-template-columns:1.25rem minmax(0,1fr) 5.5rem 5rem;gap:2px .5625rem}

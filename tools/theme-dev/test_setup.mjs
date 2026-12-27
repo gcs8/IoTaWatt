@@ -20,7 +20,7 @@ globalThis.window = globalThis;
 globalThis.location = {origin: 'http://meter.test', href: 'http://meter.test/', pathname: '/', hash: ''};
 globalThis.document = {hidden: false, addEventListener() {}, removeEventListener() {}};
 
-const {parse: parseJson} = await import(kit + 'config-json.js');
+const {parse: parseJson, equal} = await import(kit + 'config-json.js');
 const {openConfig, startConfig, save} = await import(kit + 'config.js');
 const {restart} = await import(kit + 'restart.js');
 const {first, says} = await import(kit + 'setup-start.js');
@@ -31,7 +31,6 @@ const {wiring, direct, explain} = await import(kit + 'setup-phases.js');
 const model = await import(kit + 'setup-model.js');
 const zones = await import(kit + 'setup-zones.js');
 const extras = await import(kit + 'setup-extras.js');
-const board = await import(kit + 'setup-burden.js');
 const calibrate = await import(kit + 'setup-calibrate.js');
 const {effects} = await import(kit + 'setup-effect.js');
 const session = await import(kit + 'setup-session.js');
@@ -43,8 +42,6 @@ const hash = text => createHash('sha256').update(text).digest('base64').replaceA
 const text = value => typeof value === 'string' ? value : JSON.stringify(value);
 
 // ---- A meter ----
-
-const BURDEN = '/esp_spiffs/config/device/burden.txt';
 
 // fault(path, method) may return a Response, 'drop' (never arrived) or
 // 'lost' (done, but the answer got lost).
@@ -58,8 +55,7 @@ function meter(config, fault = () => {}) {
     if (wrong instanceof Response) return wrong;
     if (wrong === 'drop') throw new TypeError('network');
     let reply;
-    if (pathname === BURDEN && method === 'GET') reply = m.files.has(BURDEN) ? new Response(m.files.get(BURDEN)) : new Response('', {status: 404});
-    else if (pathname === '/config.txt') reply = new Response(m.config, {headers: {'X-configSHA256': hash(m.config)}});
+    if (pathname === '/config.txt') reply = new Response(m.config, {headers: {'X-configSHA256': hash(m.config)}});
     else if (pathname === '/list') reply = Response.json([...m.files.keys()].map(name => ({type: 'file', name: name.slice(8)})));
     else if (pathname === '/api/v1/info') reply = m.caps ? Response.json({api: 1, api_min: 1, caps: m.caps}) : new Response('', {status: 404});
     else if (method === 'DELETE' || (method === 'POST' && pathname === '/api/v1/remove' && m.caps?.includes('remove'))) {
@@ -69,7 +65,6 @@ function meter(config, fault = () => {}) {
       if (headers['X-configSHA256'] !== hash(m.config)) return new Response('Config not current', {status: 409});
       m.config = await file.text();
       m.writes++;
-      m.loaded = m.files.get(BURDEN); // the only moment at which the meter reads it
       reply = new Response('OK');
     } else if (method === 'POST') { m.files.set(target, await file.text()); reply = new Response('OK'); }
     else reply = new Response('', {status: 404});
@@ -793,6 +788,7 @@ test('a blank card gets its first configuration, and only one', async () => {
   const m = meter(''), doc = await startConfig(first('Meter1'));
   assert.equal(m.writes, 0);
   assert.deepEqual(model.problems(doc, model.support()), []);
+  assert.ok(!('burden' in doc.tree.device), 'nobody has said what is on the board');
   const result = await save(doc);
   assert.equal(result.state, 'saved');
   assert.equal(m.files.size, 0, 'there was nothing to copy');
@@ -846,272 +842,27 @@ test('a restart is sent once, and believed only if the meter ran for less time',
   assert.deepEqual(await run(path => path === '/command' ? new Response('ok') : gone()), ['silent', 36]);
 });
 
-// ---- Burden resistors ----
+// ---- Calibration ----
 
-// Setup's state around an open document, as setup.js keeps it.
-async function bench(config = plain, fault) {
-  const m = meter(config, fault), doc = await openConfig(), fitted = [0, ...Array(14).fill(20)];
-  m.files.set(BURDEN, JSON.stringify(fitted));
-  return {m, s: {doc, tables, fitted, burdens: [...fitted], problems: [], inputs: undefined}};
+async function bench() {
+  const m = meter(plain), doc = await openConfig();
+  return {m, s: {doc, tables, burdens: doc.tree.device.burden, same: equal}};
 }
-const issues = s => [...model.problems(s.doc, {turn: 360}, s.burdens), ...board.burdenProblems(s)].map(p => [p.at, p.text]);
-
-test('a damaged burden list can be stored again without changing any values', async () => {
-  const {s, m} = await bench();
-  m.files.set(BURDEN, '[0,2');
-  Object.assign(s, {known: 15, damaged: true});
-  assert.equal(board.plan(s), undefined);
-  assert.deepEqual(issues(s), []);
-  s.checkedBurdens = true;
-  assert.deepEqual(board.burdenChanges(s).map(c => [c.from, c.to]), [['damaged', 'stored again']]);
-  const result = await save(s.doc, board.plan(s));
-  assert.equal(result.state, 'saved');
-  assert.deepEqual(JSON.parse(m.loaded), s.burdens);
-  Object.assign(s, model.storedBurdens(s));
-  assert.ok(!s.damaged && !s.checkedBurdens && !board.plan(s));
-  assert.deepEqual(s.flash, s.burdens);
-});
-
-test('an edit cannot promote assumed burdens without checking every input', async () => {
-  const {s} = await bench();
-  s.flash = [0, 20];
-  Object.assign(s, model.burdensOf(s.flash));
-  s.fitted = [...s.burdens];
-  assert.deepEqual(issues(s), []);
-  assert.equal(board.plan(s), undefined);
-  board.setBurden(s, 1, 21);
-  assert.ok(issues(s).some(([at]) => at === 'burden'));
-  assert.equal(board.plan(s), undefined);
-  s.checkedBurdens = true;
-  board.setBurden(s, 1, 20);
-  assert.deepEqual(issues(s), []);
-  assert.deepEqual(board.burdenChanges(s).map(c => [c.what, c.from, c.to]),
-    Array.from({length: 13}, (_, i) => [`Input ${i + 2}`, '24 Ω, assumed', '24 Ω']));
-  assert.deepEqual(s.doc.tree.device.burden, board.plan(s).now);
-  assert.equal(model.storedBurdens(s).known, 15);
-});
-
-test('a refused save never puts assumed burdens in flash', async () => {
-  for (const flash of [null, undefined, [0, 20]]) {
-    const {m, s} = await bench(plain, path => isConfig(path) ? refuse(400)() : undefined);
-    await firmware(m, news);
-    Object.assign(s, model.burdensOf(flash), {flash, damaged: flash === undefined, checkedBurdens: true});
-    s.fitted = [...s.burdens];
-    if (flash === null) m.files.delete(BURDEN);
-    else m.files.set(BURDEN, flash ? JSON.stringify(flash) : '[0,2');
-    board.setBurden(s, 1, 21);
-    const result = await save(s.doc, board.plan(s));
-    assert.equal(result.state, 'unchanged');
-    assert.deepEqual(m.files.has(BURDEN) ? JSON.parse(m.files.get(BURDEN)) : undefined, flash ?? undefined, 'no list before, none now');
-    assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, flash ? 2 : 1);
-  }
-});
-
-test('old burden values that could not go back are tried again before anything else', async () => {
-  for (const flash of [[0, ...Array(14).fill(20)], null]) {
-    let dead = true;
-    const {m, s} = await bench(plain, (path, method, meter) => isConfig(path) ? refuse(400)() : dead && meter.log.includes('POST /config+1.txt') && method !== 'GET' ? 'drop' : undefined);
-    await firmware(m, news);
-    Object.assign(s, {flash, known: flash ? 15 : 0, checkedBurdens: !flash});
-    if (!flash) m.files.delete(BURDEN);
-    board.setBurden(s, 1, 24);
-    const first = await quick(() => save(s.doc, board.plan(s))), second = await quick(first.again);
-    for (const result of [first, second]) assert.deepEqual([result.state, result.step], ['unknown', 'rollback']);
-    assert.equal(JSON.parse(m.files.get(BURDEN))[1], 24);
-    dead = false;
-    assert.equal((await second.again()).state, 'unchanged');
-    assert.deepEqual(m.files.has(BURDEN) ? JSON.parse(m.files.get(BURDEN)) : null, flash);
-  }
-});
-
-test('negative zero is not a burden change', async () => {
-  const {s} = await bench();
-  board.setBurden(s, 0, -0);
-  assert.deepEqual(board.burdenChanges(s), []);
-});
-
-test('a burden changes the calibration that depends on it, and trying one leaves no trace', async () => {
-  const {s} = await bench(), {tree, base} = s.doc;
-  board.setBurden(s, 1, 25);
-  assert.equal(tree.inputs[1].cal, 160); // 4000 turns
-  assert.deepEqual(tree.device.burden, [0, 25, ...Array(13).fill(20)]);
-  assert.deepEqual(board.burdenChanges(s).map(c => [c.what, c.from, c.to]), [['Input 1', '20 Ω', '25 Ω']]);
-  assert.deepEqual(issues(s), []);
-  // On the way to another number, and back.
-  for (const step of [undefined, NaN, 0, 0.5, 2, 20]) board.setBurden(s, 1, step);
-  assert.equal(s.doc.print(), s.doc.text);
-  assert.equal(board.plan(s), undefined);
-  assert.deepEqual(base.inputs[1], tree.inputs[1]);
-});
-
-test('a burden that does not fit its input is refused', async () => {
-  const {s} = await bench(), {tree} = s.doc;
-  for (const [value, text] of [[NaN, /Write decimals/], [-1, /0 or more/], [Infinity, /0 or more/], [undefined, /burden of input 1/]]) {
-    board.setBurden(s, 1, value);
-    assert.match(issues(s).find(([at]) => at === 'burden')[1], text);
-  }
-  // Without a resistor the turns mean nothing, and the old factor would be wrong.
-  board.setBurden(s, 1, 0);
-  assert.deepEqual(issues(s), [[1, 'Enter a calibration above 0.']]);
-  model.useModel(tree.inputs[1], tables.CT.find(m => m.model === 'SCT013-050'), 0);
-  assert.deepEqual(issues(s), []);
-  // And the other way around.
-  s.fitted[1] = 0;
-  board.setBurden(s, 1, 20);
-  assert.ok(issues(s).some(([at, text]) => at === 1 && /has a burden now/.test(text)));
-  model.useModel(tree.inputs[1], tables.CT.find(m => m.model === 'SCT013-000'), 20);
-  assert.deepEqual(issues(s), []);
-});
-
-test('a CT restored beside a different burden cannot keep its old factor', async () => {
-  const {s} = await bench(), x = s.doc.tree.inputs[1], old = s.doc.base.inputs[1];
-  board.setBurden(s, 1, 0);
-  model.restore(x, old);
-  const zero = issues(s);
-  board.setBurden(s, 1, 24);
-  model.restore(x, old);
-  assert.deepEqual([zero, issues(s)].map(list => list.some(([at]) => at === 1)), [true, true]);
-});
 
 test('turns the built-in UI left on an input without a burden do not block other changes', async () => {
   const {s} = await bench(), x = s.doc.tree.inputs[1];
-  s.fitted[1] = s.burdens[1] = 0;
+  s.burdens[1] = 0;
   x.name = 'Other';
-  assert.deepEqual(issues(s), []);
+  assert.deepEqual(model.problems(s.doc, {turn: 360}, s.burdens), []);
   x.turns = 100;
-  assert.ok(issues(s).some(([at]) => at === 1));
-});
-
-test('typing the old turns again uses the new burden', async () => {
-  const {s} = await bench(), x = s.doc.tree.inputs[1];
-  board.setBurden(s, 1, 24);
-  model.setTurns(x, 4000, 24, s.doc.base.inputs[1], 20);
-  assert.equal(x.cal, 166.7);
-});
-
-test('burdens must fit a meter float', async () => {
-  const {s} = await bench();
-  assert.deepEqual([1e39, 1e-46].map(value => {
-    board.setBurden(s, 4, value);
-    return issues(s).some(([at]) => at === 'burden');
-  }), [true, true]);
-});
-
-test('review shows the stored burden even below a hundredth of an ohm', async () => {
-  const {s} = await bench();
-  for (const value of [24.125, 0.004]) {
-    board.setBurden(s, 4, value);
-    assert.equal(board.burdenChanges(s)[0].to, `${board.plan(s).now[4]} Ω`);
-  }
+  assert.ok(model.problems(s.doc, {turn: 360}, s.burdens).some(p => p.at === 1));
 });
 
 test('turns far from the usual are allowed with a warning, but not for models from the list', () => {
-  const warn = (turns, burden, name = 'generic') => Boolean(board.turnsWarning({type: 'CT', model: name, turns}, burden));
+  const warn = (turns, burden, name = 'generic') => Boolean(calibrate.turnsWarning({type: 'CT', model: name, turns}, burden));
   for (const [turns, burden, odd] of [[100, 20, false], [99, 20, true], [18000, 20, false], [18001, 20, true], [2000, 24, false], [2000, 2.4, false], [2000, 0.24, true]]) assert.equal(warn(turns, burden), odd, `${turns} ${burden}`);
   assert.equal(warn(40000, 20, 'ECS120-2000'), false);
 });
-
-test('new burden values are in place before the meter loads the configuration', async () => {
-  const {m, s} = await bench();
-  board.setBurden(s, 1, 24);
-  const result = await save(s.doc, board.plan(s));
-  assert.equal(result.state, 'saved');
-  assert.deepEqual(JSON.parse(m.loaded), s.burdens);
-  const at = what => m.log.indexOf(what);
-  assert.ok(at('POST ' + BURDEN) < at('GET ' + BURDEN) && at('GET ' + BURDEN) < at('POST /config+1.txt'));
-  // The configuration can say the new value already. The meter must still load it.
-  const same = await bench(plain.replace('"burden":[0,20,', '"burden":[0,24,'));
-  same.s.burdens[1] = 24;
-  assert.notEqual(same.s.doc.text, plain);
-  assert.equal((await save(same.s.doc, board.plan(same.s))).state, 'saved');
-  assert.deepEqual([same.m.writes, same.m.loaded], [1, JSON.stringify(same.s.burdens)]);
-  assert.deepEqual(JSON.parse(same.m.config), JSON.parse(same.s.doc.text));
-});
-
-test('a second page can replace the burden between verification and loading', async () => {
-  for (const reply of [undefined, 'lost']) {
-    const {m, s} = await bench(plain, (path, method, meter) => {
-      if (isConfig(path)) {
-        meter.files.set(BURDEN, '[0,33]');
-        return reply;
-      }
-    });
-    board.setBurden(s, 1, 24);
-    const result = await quick(() => save(s.doc, board.plan(s)));
-    assert.equal(m.loaded, '[0,33]');
-    assert.equal(m.files.get(BURDEN), m.loaded);
-    assert.deepEqual([result.state, result.step, result.stored], ['different', 'burden', [0, 33]]);
-  }
-});
-
-test('a failed save never puts the old burden over another page’s values', async () => {
-  let reads = 0;
-  const {m, s} = await bench(plain, (path, method, meter) => {
-    if (path === BURDEN && method === 'GET' && !reads++) meter.files.set(BURDEN, '[0,33]');
-  });
-  board.setBurden(s, 1, 24);
-  const result = await save(s.doc, board.plan(s));
-  assert.equal(result.state, 'unchanged');
-  assert.equal(m.writes, 0);
-  assert.equal(m.files.get(BURDEN), '[0,33]');
-  assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, 1);
-});
-
-test('a missing final burden read is checked again without another write', async () => {
-  let offline = true;
-  const {m, s} = await bench(plain, (path, method, meter) => {
-    if (offline && path === BURDEN && meter.writes) return 'drop';
-  });
-  board.setBurden(s, 1, 24);
-  const result = await save(s.doc, board.plan(s));
-  assert.equal(result.state, 'unknown');
-  offline = false;
-  assert.equal((await result.again()).state, 'saved');
-  assert.equal(m.writes, 1);
-  assert.equal(m.log.filter(line => line === 'POST ' + BURDEN).length, 1);
-});
-
-test('if the configuration does not follow, the old burden values go back', async () => {
-  const isBurden = p => p === BURDEN;
-  const once = refusal => { let sent = 0; return (p, method) => isBurden(p) && method === 'POST' && !sent++ ? refusal : undefined; };
-  const cases = [ // fault, state, step, burden flag, stored values are the old ones
-    [once(new Response('no', {status: 401})), 'unchanged', 'burden', undefined, true],
-    [once('drop'), 'unchanged', 'burden', undefined, true],
-    [once('lost'), 'saved', undefined, undefined, false],
-    [p => p.startsWith('/backup/') ? 'drop' : undefined, 'unchanged', 'backup', undefined, true],
-    [p => isConfig(p) ? refuse(400, 'Invalid settings file')() : undefined, 'unchanged', 'save', undefined, true],
-    [p => isConfig(p) ? 'drop' : undefined, 'unchanged', 'save', undefined, true],
-    [p => isConfig(p) ? 'lost' : undefined, 'saved', 'save', undefined, false],
-    // It can't be put back either: say so.
-    [(p, method, m) => isConfig(p) ? refuse(400)() : isBurden(p) && method === 'POST' && m.log.includes('POST /config+1.txt') ? 'drop' : undefined, 'unknown', 'rollback', undefined, false],
-    // Someone else's configuration loaded the new values. The old ones go back,
-    // but the meter runs on the new ones until it restarts.
-    [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'different', 'save', 'loaded', true],
-    [(p, method, m) => { if (isBurden(p) && method === 'GET' && m.config === plain) m.config = '{}'; }, 'conflict', undefined, 'loaded', true],
-    // The same, but the old ones can't be stored.
-    [(p, method, m) => { if (isBurden(p) && m.config === '{}' && method === 'POST') return 'drop'; if (isConfig(p)) { m.config = '{}'; return 'drop'; } }, 'unknown', 'rollback', undefined, false],
-    // The other page stored burden values of its own. Those stay.
-    [(p, method, m) => { if (isConfig(p)) { m.config = '{}'; m.files.set(BURDEN, '[0,33]'); return 'drop'; } }, 'different', 'save', undefined, false],
-    // The other page saved the same values first. They belong to its configuration.
-    [(p, method, m) => { if (isConfig(p)) m.config = plain.replace('"burden":[0,20,', '"burden":[0,24,'); }, 'conflict', 'save', undefined, false],
-  ];
-  for (const [i, [fault, state, step, flag, old]] of cases.entries()) {
-    const {m, s} = await bench(plain, fault), was = JSON.stringify(s.fitted);
-    board.setBurden(s, 1, 24);
-    const result = await quick(() => save(s.doc, board.plan(s)));
-    assert.deepEqual([result.state, result.step, result.burden], [state, step, flag], `case ${i}`);
-    assert.equal(m.files.get(BURDEN) === was, old, `case ${i}: ${m.files.get(BURDEN)}`);
-    if (!['different', 'conflict', 'unknown'].includes(state)) assert.equal(m.config === plain, state !== 'saved', `case ${i}`);
-  }
-  // Nothing is touched if someone else saved first.
-  const {m, s} = await bench();
-  board.setBurden(s, 1, 24);
-  m.config = '{}';
-  assert.equal((await save(s.doc, board.plan(s))).state, 'conflict');
-  assert.ok(!m.log.includes('POST ' + BURDEN));
-});
-
-// ---- Calibration ----
 
 test('readings count once they are steady. No voltage and no answer are told apart', () => {
   const g = calibrate.gauge();
@@ -1192,7 +943,7 @@ test('the effect on every reading and output is what the meter would then report
   for (const name of ['Input_0', 'Main_Phase_1', 'Main_Phase_2', 'Total_Power', 'Phase_1_VA']) near(get(name), 1.1);
   assert.equal(get('Phase_1_Amps'), undefined);
   assert.equal(get('iottawatt_1_Hz'), undefined);
-  board.setBurden(s, 1, 40); // half the amps per volt
+  model.setTurns(tree.inputs[1], 2000, s.burdens[1]); // half the amps per volt
   near(get('Main_Phase_1'), 0.55);
   near(get('Phase_1_Amps'), 0.5);
   near(get('Main_Phase_2'), 1.1);
@@ -1200,7 +951,7 @@ test('the effect on every reading and output is what the meter would then report
   near(get('Main_Phase_1'), 0.5);
   assert.equal(get('Main_Phase_2'), undefined);
   // Reverse on the voltage input: signed CTs change their sign, the rest does not.
-  board.setBurden(s, 1, 20);
+  model.restore(tree.inputs[1], s.doc.base.inputs[1]);
   for (const t of [tree, s.doc.base]) Object.assign(t.inputs[1], {signed: true}), delete t.inputs[2].signed;
   assert.deepEqual(effects(s), []);
   tree.inputs[0].reverse = !s.doc.base.inputs[0].reverse;

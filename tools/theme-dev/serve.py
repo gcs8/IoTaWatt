@@ -232,9 +232,6 @@ class Device:
         self.integrators = Integrators(args.fault == 'integrators')
         if args.fault == 'integrators':
             self.config = encode({**json.loads(self.config or '{}'), **SUMS})
-        # Flash keeps the burden of the first configuration that had one. Later
-        # ones do not change it, as in setConfig.cpp.
-        self.burden = json.loads(self.config or '{}').get('device', {}).get('burden')
         self.factors = {x['channel']: float(x.get('cal') or 0) for x in json.loads(self.config or '{}').get('inputs') or []
                         if x and x.get('type') == 'VT'}
         self.series = None  # recorded, until a save changes the names
@@ -589,12 +586,8 @@ class Handler(BaseHTTPRequestHandler):
             old = json.loads(dev.config or '{}')
             dev.config = payload
             dev.reconfigure(old)
-            if dev.burden is None:
-                dev.burden = obj.get('device', {}).get('burden')
             dev.rename()
             headers['X-configSHA256'] = digest(payload)
-        elif target == BURDEN and self.command == 'POST':
-            dev.burden = request_json(payload)
         elif path == '/edit' or removing:
             if not re.fullmatch(r'/(?:themes|user|backup)/[a-zA-Z0-9._/-]+', target) or '..' in target:
                 return self.refuse(423)
@@ -748,8 +741,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, tail(data, query['textpos'][0]) if 'textpos' in query else data)
         if path == '/wifi/scan':
             return self.reply(*dev.radio.scan(), {'Content-Type': 'application/json'})
-        if path == BURDEN and dev.burden is not None:
-            return self.reply(200, dev.burden)
+        if path == BURDEN and dev.config:  # moved to flash from the first configuration that had it
+            burden = json.loads(dev.config).get('device', {}).get('burden')
+            return self.reply(404) if burden is None else self.reply(200, burden)
         if path == '/vcal':
             if not {'channel', 'cal'} <= query.keys():
                 return self.reply(400, 'Missing parameters')

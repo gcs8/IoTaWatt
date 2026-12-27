@@ -28,7 +28,7 @@ export function restore(node, old) {
   }
 }
 // The meter keeps these in 32-bit floats: too large is infinite, too small is 0.
-export const real = value => { const n = Math.fround(num(value)); return Number.isFinite(n) && n !== 0; };
+const real = value => { const n = Math.fround(num(value)); return Number.isFinite(n) && n !== 0; };
 // Typed, but no number: say how to write one. The field itself shows an example.
 const typed = value => Number.isNaN(value) ? ' Write decimals with a point.' : '';
 const num = value => value === undefined || value === null || value === '' ? NaN : Number(value);
@@ -58,16 +58,11 @@ export function burdensOf(flash, own) {
 }
 // A backup is restored with the list in the file. Correct one that says something else than flash.
 export const staleBurdens = ({tree}, flash) => Array.isArray(flash) && tree.device?.burden !== undefined && !equal(burdensOf(flash).burdens, burdensOf(undefined, tree.device.burden).burdens);
-// A checked list was written even if it matched every assumed value.
-export function storedBurdens({burdens = [], fitted, flash, known, damaged, checkedBurdens}) {
-  if (!checkedBurdens && equal(burdens, fitted)) return {fitted, flash, known, damaged};
-  return {fitted: [...burdens], flash: [...burdens], known: burdens.length, damaged: false, checkedBurdens: false};
-}
 export function correctBurdens(doc, flash) { if (staleBurdens(doc, flash)) doc.tree.device.burden = [...flash]; }
 // Only CTs that fit the input: a current output needs a burden, a voltage output none.
 export const models = (tables, type, burden) => tables[type].filter(m => type === 'VT' || (m.type !== 'U' && (m.type === 'V') === !(burden > 0)));
 export const model = (tables, input) => tables[input.type]?.find(m => m.model === input.model);
-export const ctFactor = (turns, burden) => Number((turns / burden).toPrecision(4));
+const round = n => Number(n.toPrecision(4));
 // Amps per volt for a CT, or line volts per input volt for a VT. The meter
 // recomputes it from the turns when it has a burden.
 export const calibration = (input, burden) => input.type !== 'VT' && num(input.turns) && burden > 0 ? num(input.turns) / burden : num(input.cal);
@@ -79,17 +74,17 @@ export function useModel(input, entry, burden) {
   set(input, 'phase', entry.phase);
   if (input.type === 'CT' && burden > 0) {
     input.turns = entry.turns;
-    input.cal = ctFactor(entry.turns, burden);
+    input.cal = round(entry.turns / burden);
   } else {
     delete input.turns;
     input.cal = entry.cal;
   }
 }
-export function setTurns(input, turns, burden, old, was = burden) {
-  // The original calibration only goes with the original resistor.
-  if (was === burden && old && old.model === input.model && (equal(old.turns, turns) || num(old.turns) === num(turns))) { set(input, 'turns', old.turns); set(input, 'cal', old.cal); return; }
+export function setTurns(input, turns, burden, old) {
+  // Back at the stored turns the stored calibration is right again.
+  if (old && old.model === input.model && (equal(old.turns, turns) || num(old.turns) === num(turns))) { set(input, 'turns', old.turns); set(input, 'cal', old.cal); return; }
   input.turns = turns;
-  if (burden > 0 && turns > 0) input.cal = ctFactor(turns, burden);
+  if (burden > 0 && turns > 0) input.cal = round(turns / burden);
 }
 export function addInput(tree, channel, type, burden) {
   tree.inputs ??= [];
@@ -200,7 +195,8 @@ export function problems(doc, can, burdens = []) {
       // The meter keeps turns in 16 bits and drops a fraction. A CT with a
       // burden needs them, unless the file had only a calibration before.
       const turns = num(x.turns), must = x.type === 'CT' && burdens[i] > 0 && old?.type !== 'CT';
-      if ((must || !equal(x.turns, old?.turns)) && x.type === 'CT' && (burdens[i] > 0 || x.turns !== undefined) && !(Number.isInteger(turns) && turns >= 1 && turns <= 65535)) say('Enter the turns as a whole number from 1 to 65535.');
+      if (x.type === 'CT' && burdens[i] === 0 && x.turns !== undefined && !equal(x.turns, old?.turns)) say('A CT with turns needs a burden resistor.');
+      else if ((must || !equal(x.turns, old?.turns)) && x.type === 'CT' && (burdens[i] > 0 || x.turns !== undefined) && !(Number.isInteger(turns) && turns >= 1 && turns <= 65535)) say('Enter the turns as a whole number from 1 to 65535.');
       else if (!(real(cal) && cal > 0)) say('Enter a calibration above 0.' + typed(x.cal));
       if (x.phase !== old?.phase && x.phase !== undefined && !(Math.abs(num(x.phase)) <= 90)) say('The sensor phase must be between −90° and +90°.' + typed(x.phase));
       if (x.type === 'CT') {
@@ -325,11 +321,11 @@ export function consequence({what, ids, from, to, energy}) {
 // ---- What the reading would become ----
 
 // {value} in the reading's own unit, or {reason}. saved and next are input
-// entries, reading is the meter's value for saved, was its burden back then.
-export function preview(tree, saved, next, burden, reading, was = burden) {
+// entries, reading is the meter's value for saved.
+export function preview(tree, saved, next, burden, reading) {
   if (reading === null || reading === undefined) return {reason: 'No reading'};
   if (!saved || saved.type !== next.type) return {reason: 'Known after saving'};
-  const ratio = calibration(next, burden) / calibration(saved, was);
+  const ratio = calibration(next, burden) / calibration(saved, burden);
   if (!Number.isFinite(ratio)) return {reason: 'Known after saving'};
   if (next.type === 'VT') return {value: reading * ratio};
   if (Number(saved.vchan ?? 0) !== Number(next.vchan ?? 0)) return {reason: 'Known after saving, because the voltage reference changes'};

@@ -187,15 +187,9 @@ A theme with its own forms can use the parts:
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.
-  `save(doc, {was, now})` also stores new burden values, see the next entry.
-- `setup-burden.js` edits the burden resistors. The meter reads `burden.txt` only
-  while it loads a configuration. So the file is written first, then the
-  configuration, even if that did not change. A final read checks flash again:
-  `different` at step `burden` means the configuration was accepted but the
-  meter returned other values in `stored`. If the configuration is refused,
-  restore the old values only if flash still holds ours. `burden` in the result says if
-  something is left to do, for example a restart after someone else's save made
-  the meter load the new values.
+- `setup-inputs.js` shows the burden values and marks assumptions. Only the
+  built-in UI edits them until the meter can accept both files in one upload
+  ([#221](https://github.com/gcs8/IoTaWatt/issues/221)).
 - `setup-calibrate.js` finds the factor of a voltage input with a voltmeter. It
   asks `/vcal` about once a second while the panel is open, for 10 minutes at
   most, and changes only the draft. `setup-effect.js` lists the readings and

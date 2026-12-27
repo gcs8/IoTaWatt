@@ -1,7 +1,6 @@
 import {ask, explain, sleep, failure} from './tools-io.js';
 import {el, button, group} from './setup-ui.js';
 import {question, status, single} from './tools-ui.js';
-import {recall} from './setup-session.js';
 
 let sent; // Keep the start, not the poll, while the reader visits another page.
 export const forget = () => { sent = undefined; };
@@ -28,7 +27,6 @@ export function restartView(s) {
   const go = () => run(async () => {
     try {
       if (sent === undefined) {
-        if (recall()?.settling?.step === 'rollback') return news.say('Setup has to put the old burden values back first. The meter would start with the new ones. Open Setup.', 'warn');
         if (!await question(s.root, {title: 'Restart the meter?', go: 'Restart', lines: ['It does not measure or answer for up to 30 seconds. The logs keep a small gap. Settings and logs stay as they are.']})) return;
         sent = performance.now();
         news.say('Restarting…');

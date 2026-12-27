@@ -3,7 +3,7 @@
 // result goes into the draft, and only a save changes the meter.
 import {get} from './api.js';
 import {fmt} from './format.js';
-import {model, vts} from './setup-model.js';
+import {calibration, model, vts} from './setup-model.js';
 import {effects, effectTable} from './setup-effect.js';
 import {el, button, field, number, swap} from './setup-ui.js';
 
@@ -47,10 +47,20 @@ export function solve(measured, mean, {listed, stored} = {}) {
   const [from, what] = listed > 0 ? [listed, 'usual for this model'] : [stored, 'before'], off = factor / from - 1;
   return {factor, ...Math.abs(off) > ODD && {odd: `This is ${fmt(Math.abs(off) * 100, '%')} ${off > 0 ? 'more' : 'less'} than ${what}. ${Math.abs(off - 1) < 0.2 || Math.abs(off + 0.5) < 0.1 ? 'About double or half often means that one of the two is on 240 V and the other on 120 V. ' : ''}Check the model, the outlet and the number you typed.`}};
 }
+// Allowed, but probably a slip. Models from the list are known to be right.
+export function turnsWarning(x, burden) {
+  if (x?.type !== 'CT' || x.model !== 'generic' || !(burden > 0) || !(num(x.turns) >= 1)) return '';
+  const cal = calibration(x, burden), usual = [5, 900]; // amps per volt, as in the built-in UI
+  return cal >= usual[0] && cal <= usual[1] ? '' : `That is ${fmt(cal, 'A', cal < 10 ? 1 : 0)} per volt. With ${burden} Ω the usual range is ${fmt(Math.ceil(usual[0] * burden))} to ${fmt(Math.floor(usual[1] * burden))} turns. Check for a wrong digit.`;
+}
 export function calibrationWarnings(s) {
   const {tree, base} = s.doc;
   return (tree.inputs ?? []).flatMap((x, i) => {
     const old = base.inputs?.[i], cal = num(x?.cal);
+    if (x?.type === 'CT' && !s.same(x, old)) {
+      const text = turnsWarning(x, s.burdens[i]);
+      return text ? [{name: x.name, text}] : [];
+    }
     if (x?.type !== 'VT' || !(cal > 0) || cal === num(old?.cal)) return [];
     const listed = list(s.tables, x), stored = old?.type === 'VT' && old.model === x.model ? num(old.cal) : NaN, from = listed > 0 ? listed : stored;
     if (cal < FACTOR.least || cal > FACTOR.most) return [{name: x.name, text: `The calibration ${cal} is outside the usual ${FACTOR.least} to ${FACTOR.most}.`}];

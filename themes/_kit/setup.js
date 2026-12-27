@@ -10,11 +10,10 @@ import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
-import {burdensOf, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {burdensOf, staleBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
-import {plan, burdenChanges, burdenProblems, burdenWarnings} from './setup-burden.js';
 import {calibrationWarnings, replaced} from './setup-calibrate.js';
 import {effects, effectTable} from './setup-effect.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
@@ -35,7 +34,7 @@ export function setup(root, ctx) {
   const kept = recall();
   // Draw the new page at once. hashchange comes a moment later, and until then
   // keys would still reach the editor of the previous entry.
-  const s = {go: hash => { ctx.navigate(hash); route(); }, can: support(ctx.device.info), problems: [], changes: [], tables: catalogue(), burdens: [], fitted: [], same: equal, ...kept};
+  const s = {go: hash => { ctx.navigate(hash); route(); }, can: support(ctx.device.info), problems: [], changes: [], tables: catalogue(), burdens: [], same: equal, ...kept};
   s.find = name => [...stage.querySelectorAll('[data-k]')].find(x => x.dataset.k === name);
   s.live = channel => s.inputs?.find(i => i.ch === channel);
   s.output = name => s.outputs?.find(o => o.name === name)?.value;
@@ -84,8 +83,8 @@ export function setup(root, ctx) {
   s.touch = () => {
     if (planned !== s.doc.base) sends.plan(planned = s.doc.base);
     settle(s.doc);
-    s.changes = [...changes(s.doc), ...burdenChanges(s), ...integratorChanges(s.doc), ...uploadChanges(s.doc)];
-    s.problems = [...problems(s.doc, s.can, s.burdens), ...burdenProblems(s), ...integratorProblems(s.doc), ...uploadProblems(s.doc)];
+    s.changes = [...changes(s.doc), ...integratorChanges(s.doc), ...uploadChanges(s.doc)];
+    s.problems = [...problems(s.doc, s.can, s.burdens), ...integratorProblems(s.doc), ...uploadProblems(s.doc)];
     view?.sync();
     drawTabs();
     const n = s.changes.length, bad = s.problems.length;
@@ -112,7 +111,7 @@ export function setup(root, ctx) {
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
     const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc), summing = integratorWarnings(s.doc);
-    const slips = [...burdenWarnings(s), ...calibrationWarnings(s)], shift = effects(s);
+    const slips = calibrationWarnings(s), shift = effects(s);
     const go = button('Save to the meter', send, {class: 'su-primary'});
     spoken.textContent = '';
     sheet.replaceChildren(el('h2', {id: 'su-review'}, 'Review changes'),
@@ -128,14 +127,13 @@ export function setup(root, ctx) {
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
         el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
-      !plan(s) && staleBurdens(s.doc, s.flash) ? el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.') : '',
+      staleBurdens(s.doc, s.flash) ? el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.') : '',
       s.doc.text && el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
       el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
     if (!dialog.open) dialog.showModal();
     go.focus();
   }
-  // An edit writes the whole list. Without one, correct what the file says about flash.
-  const send = () => track('Saving. Keep this page open.', () => { const board = plan(s); if (!board) correctBurdens(s.doc, s.flash); return save(s.doc, board); });
+  const send = () => track('Saving. Keep this page open.', () => { correctBurdens(s.doc, s.flash); return save(s.doc); });
   function working(title) {
     spoken.textContent = title;
     dialog.dataset.state = 'busy';
@@ -168,13 +166,10 @@ export function setup(root, ctx) {
       dialog.querySelector('button')?.focus();
     };
     const close = () => dialog.close(), fresh = button('Load what the meter has now', () => { close(); reload(); }), keep = button('Keep my changes open', close);
-    const resistors = result.burden === 'loaded' && 'The other save may have made the meter use your new burden values. The old ones are stored again, but the meter takes them only after a restart. Until then the inputs can read wrong. Restart it in Recovery.';
-    const recover = result.burden === 'loaded' && link('Open Recovery', '/recovery');
     if (state === 'saved') {
       const live = ctx.device.info.api >= 1; // takes a new name without a restart
       const factors = replaced(result.before, result.doc.base);
-      if (s.damaged && s.checkedBurdens) notice.replaceChildren();
-      Object.assign(s, {doc: result.doc, ...storedBurdens(s), calibrate: undefined, changes: [], problems: []});
+      Object.assign(s, {doc: result.doc, calibrate: undefined, changes: [], problems: []});
       cfg = undefined;
       trust = Date.now() + 8000; // a reading can still be from before the save
       shown = undefined;
@@ -183,22 +178,16 @@ export function setup(root, ctx) {
       say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && says(result.doc.base.device.name, result.renamed, live), ...factors.map(f => `The factor of ${f.name} was ${f.cal} and is ${f.now} now. If the readings are wrong, go back to ${f.cal} and save again.`)], button('Done', close, {class: 'su-primary'}),
         ...factors.map(f => button(`Go back to ${f.cal}${factors.length > 1 ? ` for ${f.name}` : ''}`, () => { close(); s.doc.tree.inputs[f.channel].cal = f.cal; shown = undefined; s.go('#/setup/inputs/' + f.channel); s.touch(); })), result.renamed && afterRename(sheet, result.doc.base.device.name, result.renamed, live, ctx.changed));
     } else if (state === 'conflict') {
-      say('Someone else changed the configuration', [resistors ?? 'Nothing was written.', 'Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep, recover);
-    } else if (state === 'different' && step === 'burden') {
-      const flash = result.stored;
-      const values = s.burdens.flatMap((value, i) => flash?.[i] === value ? [] :
-        [`Input ${i}: ${Number.isFinite(flash?.[i]) ? flash[i] + ' Ω' : 'unknown'} in flash, ${value} Ω on the card.`]);
-      say('The meter has different burden values', ['The configuration was stored, but another page may have changed the burden values. Readings can be wrong.', ...values,
-        'Load the settings again and check the burden of each input before saving.', copy], fresh);
+      say('Someone else changed the configuration', ['Nothing was written. Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep);
     } else if (state === 'different') {
-      say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', resistors, copy], fresh, keep, recover);
+      say('The meter has a different configuration', ['It is neither the old one nor yours. Another page may have saved at the same time.', copy], fresh, keep);
     } else if (state === 'unknown') {
-      const locked = ['auth', 'forbidden'].includes(kind), undo = step === 'rollback';
-      say(locked ? 'Log in to check the last save' : undo ? 'The old burden values are not back yet' : 'The meter does not answer', [undo ? 'The save did not go through, but the meter still has its new burden values. It would use them after the next start, and the inputs could read wrong. Do not restart it before the old ones are back.' : step === 'burden' ? 'The configuration was stored, but the burden values could not be checked.' : result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
+      const locked = ['auth', 'forbidden'].includes(kind);
+      say(locked ? 'Log in to check the last save' : 'The meter does not answer', [result.written ? 'The configuration was written but could not be checked.' : 'The configuration was sent, but it is not known whether it was stored. Do not save again until this is settled.',
         locked && 'The meter wants the admin login before it says more. Check again and enter it when the browser asks.', copy],
-        result.again ? button(undo ? 'Put the old values back' : 'Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
+        result.again ? button('Check again', () => track('Asking the meter.', result.again), {class: 'su-primary'}) : fresh, button('Close', close));
     } else {
-      const first = {check: 'It was not sent.', backup: 'The copy on the SD card failed, so nothing was changed. Check the card in Recovery.', read: 'The meter could not be read, so nothing was sent.', burden: 'The burden values could not be stored, so nothing was changed.', save: 'The meter kept its old configuration.'}[step];
+      const first = {check: 'It was not sent.', backup: 'The copy on the SD card failed, so nothing was changed. Check the card in Recovery.', read: 'The meter could not be read, so nothing was sent.', save: 'The meter kept its old configuration.'}[step];
       say('Not saved', [first, reason && `Reason: ${reason}`, kind === 'auth' && 'Log in as admin and save again.', 'Your changes are still here.'], button('Try again', send, {class: 'su-primary'}), keep);
     }
     keepDraft();
@@ -208,7 +197,7 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, known: s.known, flash: s.flash, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
   // Missing is an answer. Busy or cut off is none: do not guess.
   const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
@@ -227,9 +216,8 @@ export function setup(root, ctx) {
   async function board(doc) {
     s.tables = catalogue(await optional('/tables.txt'));
     s.flash = await flashBurdens();
-    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, calibrate: undefined});
-    s.fitted = [...s.burdens]; // what the meter has. burdens is the draft
-    if (s.damaged) notice.replaceChildren(note('The burden values in the meter are damaged. Check them under Inputs, Burden resistors.', 'warn'));
+    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden));
+    if (s.flash === undefined) notice.replaceChildren(note('The burden values in the meter are damaged. It uses those in its configuration, or 24 Ω. Enter them again in the built-in UI, under Burden resistors.', 'warn'));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;
     s.locked = s.access?.admin !== false;
   }
