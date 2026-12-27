@@ -180,13 +180,17 @@ tells it that the list and the editor are shown one at a time. Load it with
 A theme with its own forms can use the parts:
 
 - `config.js` is the only way to write. `openConfig()` returns a document, or
-  null on a blank card. Edit `doc.tree` in place, so moved and renamed entries
+  null on a blank card, where `startConfig(tree)` begins the first one. Edit `doc.tree` in place, so moved and renamed entries
   keep their identity. `save(doc)` checks for a conflict, copies the old file
   to `/backup/` on the card, uploads, reads back, compares and only then
   removes copies beyond the newest five. It never throws. Handle all five states it can return: `saved`, `conflict`,
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.
+- `setup-extras.js` has the time servers, the sync interval, roaming and the
+  switch for pages from the card, with the limits the firmware applies.
+- `restart.js` restarts the meter and waits until it answers again. It holds the
+  request queue meanwhile and never sends the command twice.
 - `setup-session.js` keeps the document and the outcome of a save while the
   reader looks at another page. Start saves with its `launch()`.
 - `config-json.js` prints an edited tree. Values nobody touched keep their

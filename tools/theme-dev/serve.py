@@ -45,6 +45,8 @@ LOW_MEMORY = next(row['body'] for row in map(json.loads, (ROOT / 'Firmware/test/
                   if row['url'] == '/status?stats=yes' and row['body'].startswith('{"stats":{"pressure_degraded"'))
 # Fields current firmware adds to the upstream status captures.
 HEALTH = dict(sd_ok=True, sd_readonly=False, storage_state=1, log_failed=False, min_heap=14200, reset_reason=4)
+# What the built-in UI loads. Its pages come from SD/, as in a firmware build.
+CLASSIC = ('iotanav.js', 'cnfstyle.css', 'bootstrap.min.css', 'bootstrap.min.js', 'edit.htm')
 MAX = 1 << 20
 REQUEST_SECONDS = 20
 WORKERS = 8
@@ -558,8 +560,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('/', '/index.htm'):
             name = query.get('theme', [None])[0]
             if query.get('ui') == ['classic']:
-                return self.reply(200, '<h1>Built-in UI</h1><p>Not part of this preview.</p>'
-                                  '<a href="/recovery">Recovery</a>', {'Content-Type': 'text/html'})
+                return self.reply(200, (ROOT / 'SD/index.htm').read_bytes(), {'Content-Type': 'text/html'})
             if name == 'recovery' or query.get('ui') == ['embedded']:
                 return self.reply(302, headers={'Location': '/recovery?fallback=forced_recovery'})
             if name is not None:
@@ -671,6 +672,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, entries, {'Content-Type': 'application/json'})
         if path == '/tables.txt' and path not in dev.routes:
             return self.reply(200, (ROOT / 'SD/tables.txt').read_bytes())
+        if path[1:] in CLASSIC:
+            return self.reply(200, (ROOT / 'SD' / path[1:]).read_bytes(), {'Content-Type': mimetypes.guess_type(path)[0]})
         if path.startswith('/api/v1/') and args.scenario == 'legacy-fw':
             return self.reply(404)
         if path == '/api/v1/live' or (path == '/status' and 'inputs' in query):
@@ -779,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
             # Measure data traffic before the serialization lock. Parallel
             # static asset downloads are expected. Hold the slot through reply.
-            observe = self.dev.args.smoke and not url.path.startswith('/themes/')
+            observe = self.dev.args.smoke and not url.path.startswith('/themes/') and url.path[1:] not in CLASSIC
             # The client can have the whole reply before the last handler lets
             # go. Allow for that, but less than the 25 ms a real overlap takes.
             if observe and not self.dev.in_flight.acquire(timeout=.02):

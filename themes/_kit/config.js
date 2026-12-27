@@ -46,6 +46,15 @@ export const openConfig = () => exclusive(async () => {
   }
 });
 
+// The first configuration of a blank card. Nothing is written before save().
+export const startConfig = tree => exclusive(async () => {
+  const {text, sha} = await loadConfig();
+  if (text.trim()) throw failure('conflict', 'The meter has a configuration now');
+  if (!sha) throw failure('http', 'The meter did not send a checksum, so a save could not be checked');
+  const doc = parse(JSON.stringify(tree));
+  return {tree: doc.root, base: {}, named: tree.device.name, text, sha, print: doc.print, entries: [], slots: [...doc.root.inputs]};
+});
+
 // What a lost answer left behind. The meter has one configuration and says
 // which, so ask until it answers instead of guessing or sending it again.
 async function settle(text, sha, tries = 4) {
