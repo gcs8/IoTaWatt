@@ -504,6 +504,42 @@ async function boardUploads(browser, folder) {
       assert.deepEqual([pwd, revision], [typed, 8]);
       for (const name of ['pwd', 'revision']) next.influxdb[name] = was.influxdb[name];
       assert.deepEqual(next, was, 'something else changed');
+      // PVOutput has Reload on. Any change would send the history again.
+      await page.goto(origin + home + page$ + '/pvoutput');
+      await field(page, 'System ID').fill('54321');
+      await button(page, 'Review and save').click();
+      await page.locator('dialog', {hasText: 'Reload is still on'}).waitFor();
+      await button(page, 'Turn Reload off').click();
+      await page.locator('dialog', {hasNotText: 'Reload is still on'}).getByText('Reload history').waitFor();
+      await button(page, 'Save to the meter').click();
+      await page.locator('dialog h2').filter({hasText: 'Saved and verified'}).waitFor();
+      await button(page, 'Done').click();
+      assert.equal('reload' in (await stored(page)).pvoutput, false);
+      // A login in an address: half-typed text does not cost it, removing it is final.
+      await page.goto(origin + home + page$ + '/emoncms');
+      const server = field(page, 'Server address'), name = ['me', 'made-up'].join(':');
+      await server.fill('http://' + name + '@emon.lan');
+      await page.goto(origin + home + page$ + '/influxdb');
+      await page.goto(origin + home + page$ + '/emoncms');
+      assert.equal(await server.inputValue(), 'http://emon.lan');
+      const about = page.locator('.su-login');
+      await about.getByText('It is kept.').waitFor();
+      await server.press('End');
+      await server.press('Backspace');
+      await about.getByText('another server').waitFor();
+      await server.press('n');
+      await about.getByText('It is kept.').waitFor();
+      await button(page, 'Remove the login').click();
+      await about.waitFor({state: 'hidden'});
+      await server.fill('');
+      await server.fill('http://emon.lan');
+      assert.ok(await about.isHidden());
+      await button(page, 'Undo changes here').click();
+      // A new tag is ready to be typed.
+      await page.goto(origin + home + page$ + '/influxdb');
+      await button(page, 'Add a tag').click();
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Tag 2, key');
+      await button(page, 'Undo changes here').click();
       // Prometheus and syslog.
       await page.goto(origin + home + page$ + '/prometheus');
       assert.equal(await field(page, 'Address').inputValue(), origin + '/metrics');

@@ -18,9 +18,6 @@ const labels = Object.fromEntries([
   ['node', 'Node'], ['userid', 'User ID'], ['systemid', 'System ID'], ['postInterval', 'Interval'], ['bulksend', 'Intervals per request'], ['begdate', 'Start date'], ['reload', 'Reload history'], ['measurement', 'Measurement'], ['fieldkey', 'Field key'], ['stop', 'Uploads'],
 ]);
 
-// The Emoncms user ID. Old configurations call it `username`.
-export const idOf = node => ['userid', 'username'].map(name => node[name]).find(x => x !== undefined);
-
 // Can this page edit it without guessing?
 export const editable = node => plain(node) && ['outputs', 'tagset'].every(name => node[name] === undefined || (Array.isArray(node[name]) && node[name].every(plain)));
 
@@ -30,11 +27,6 @@ const address = /^([a-z]+:\/\/)?(?:([^/?]*)@)?(.*)$/i;
 export const shown = url => { const [, scheme = '', , rest] = address.exec(String(url ?? '')) ?? [, '', , '']; return scheme + rest; };
 export const inside = url => address.exec(String(url ?? ''))?.[2];
 const host = url => /^[^/?:]*/.exec(address.exec(String(url ?? ''))?.[3] ?? '')[0].toLowerCase();
-// What was typed, with the login of the old address if it is still the same server.
-export function retyped(typed, old) {
-  const login = inside(old), [, scheme = '', own, rest] = address.exec(typed) ?? [];
-  return login !== undefined && own === undefined && host(old) === host(typed) ? `${scheme}${login}@${rest}` : typed;
-}
 export const secure = url => /^https\b/i.test(address.exec(String(url ?? ''))?.[1] ?? '');
 export const ported = url => /:\d+$/.test(/^[^/?]*/.exec(address.exec(String(url ?? ''))?.[3] ?? '')[0]);
 function addressProblem(url, {proxy, plainOnly} = {}) {
@@ -43,6 +35,33 @@ function addressProblem(url, {proxy, plainOnly} = {}) {
   if (!part || (part[1] && !/^https?$/i.test(part[1])) || part[2] < 1 || part[2] > 65535) return 'Write a name or IP address, with the port if it needs one, like in the empty field. No spaces and no "?".';
   if (plainOnly) return secure(url) ? 'The meter reaches the proxy itself without encryption, so this address can’t be HTTPS.' : undefined;
   if (secure(url) && !proxy) return 'An HTTPS address needs the HTTPS proxy. Set the proxy up in the list on this page too, or use HTTP.';
+}
+
+// The login to keep with an address, and the server it is for. It comes from the
+// stored address or from one that was typed with a login, never from half-typed
+// text. place is a kind or 'proxy'.
+const spot = (doc, place) => place === 'proxy' ? [doc.tree.device ??= {}, 'httpsproxy', doc.base.device?.httpsproxy] : [doc.tree[place], 'url', doc.base[place]?.url];
+export function loginOf(doc, place) {
+  const {logins} = memory(doc), [node, name, old] = spot(doc, place);
+  if (!(place in logins)) logins[place] = inside(old) === undefined ? null : {login: inside(old), host: host(old)};
+  // One that was typed whole.
+  if (inside(node[name]) !== undefined) logins[place] = {login: inside(node[name]), host: host(node[name])};
+  return logins[place];
+}
+export function typeAddress(doc, place, typed) {
+  if (!(place in memory(doc).logins)) loginOf(doc, place);
+  const kept = memory(doc).logins[place], [node, name, old] = spot(doc, place);
+  const [, scheme = '', own, rest] = address.exec(typed) ?? [];
+  const next = kept && own === undefined && host(typed) === kept.host ? `${scheme}${kept.login}@${rest}` : typed;
+  if (next === old) node[name] = old;
+  else if (place === 'proxy') set(node, name, next);
+  else node[name] = next;
+}
+// Final: only typing a login again brings one back.
+export function dropLogin(doc, place) {
+  const [node, name] = spot(doc, place);
+  memory(doc).logins[place] = null;
+  node[name] = shown(node[name]);
 }
 
 // ---- Start date. PVOutput counts in local time, the others in UTC. ----
@@ -63,12 +82,7 @@ export function setDay(doc, kind, day) {
 // Text from a field. Back at the stored value nothing has changed, not even its
 // type: a system ID can be a number in the file, and an empty name can be there.
 export function put({tree, base}, kind, name, value) {
-  const legacy = name === 'userid' && base[kind]?.username, old = base[kind]?.[name];
-  if (legacy && old === undefined) {
-    // An empty text is an answer here: it must not bring the old name back.
-    if (String(legacy) === value && 'username' in tree[kind]) delete tree[kind][name]; else tree[kind][name] = value;
-    return;
-  }
+  const old = base[kind]?.[name];
   if (old !== undefined && String(old ?? '') === value) tree[kind][name] = old;
   else set(tree[kind], name, value);
 }
@@ -78,13 +92,14 @@ export function put({tree, base}, kind, name, value) {
 const memories = new WeakMap();
 // Taken before the first edit: identity tells a renamed value from a new one.
 export function memory(doc) {
-  if (!memories.has(doc)) memories.set(doc, {wake: new Set(), nodes: Object.fromEntries(keys.map(kind => [kind, doc.tree[kind]])),
+  if (!memories.has(doc)) memories.set(doc, {wake: new Set(), logins: {}, nodes: Object.fromEntries(keys.map(kind => [kind, doc.tree[kind]])),
     outputs: Object.fromEntries(keys.map(kind => [kind, Array.isArray(doc.tree[kind]?.outputs) ? [...doc.tree[kind].outputs] : []]))});
   return memories.get(doc);
 }
 export const stored = (doc, kind, output) => doc.base[kind]?.outputs?.[memory(doc).outputs[kind].indexOf(output)];
 
 export function add(doc, kind) {
+  memory(doc).logins[kind] = null;
   const {tree} = doc, channels = Number(tree.device?.channels) || tree.inputs?.length || 0;
   const inputs = Array.from({length: channels}, (_, i) => ({name: i + 1, units: 'Watts', script: '@' + i}));
   const every = {type: kind, revision: 0, postInterval: 10, bulksend: 1};
@@ -103,6 +118,7 @@ export function bringBack(doc, kind, restore) {
   node.outputs?.forEach((o, i) => restore(o, doc.base[kind].outputs[i]));
   restore(node, doc.base[kind]);
   memory(doc).wake.delete(kind);
+  delete memory(doc).logins[kind];
   doc.tree[kind] = node;
 }
 
@@ -134,11 +150,6 @@ export function tidy(doc) {
     if (!editable(now)) continue;
     if (now.outputs && !equal(now.outputs, old?.outputs)) {
       now.outputs.sort((a, b) => kind === 'emoncms' ? Number(a.name) - Number(b.name) : String(a.name).localeCompare(String(b.name)));
-    }
-    // An old name for the same thing. The meter reads only `userid`.
-    if (kind === 'emoncms' && now.username !== undefined && !equal(bare(now), bare(old ?? {}))) {
-      set(now, 'userid', idOf(now));
-      delete now.username;
     }
   }
 }
@@ -254,6 +265,7 @@ export function uploadProblems(doc) {
 // ---- What a save would change. Never the value of a secret. ----
 
 const seconds = x => `${x} s`;
+const loginFate = (a, b) => { const [x, y] = [a, b].map(inside); return x === y ? x !== undefined && 'kept' : y === undefined ? 'removed' : x === undefined ? 'set' : 'changed'; };
 export function uploadChanges(doc) {
   const {tree, base} = doc, list = [];
   for (const kind of keys) {
@@ -264,8 +276,7 @@ export function uploadChanges(doc) {
     if (old === undefined) { line('Added', undefined, kind === 'pvoutput' ? 'pvoutput.org' : shown(now.url)); continue; }
     if (!editable(now) || !editable(old)) continue;
     for (const [field, what] of Object.entries(labels)) {
-      // The old name of the user ID counts until the new one is there.
-      const [a, b] = [old, now].map(x => field === 'userid' ? idOf(x) : x[field]);
+      const a = old[field], b = now[field];
       if (equal(a, b) || (blank(a) && blank(b))) continue;
       if (field === secrets[kind]) line(what, undefined, blank(b) ? 'removed' : blank(a) ? 'set' : 'replaced');
       else if (field === 'stop') { if (flag(a) !== flag(b)) line(what, flag(a) ? 'stopped' : 'running', flag(b) ? 'stopped' : 'running'); }
@@ -273,7 +284,8 @@ export function uploadChanges(doc) {
       else if (field === 'begdate') line(what, dayOf(base, kind) || 'not set', dayOf(tree, kind) || 'not set');
       else if (field === 'url') {
         if (shown(a) !== shown(b)) line(what, shown(a) || 'not set', shown(b) || 'not set');
-        if (inside(a) !== inside(b)) line('Login in the address', undefined, inside(b) === undefined ? 'removed' : 'changed');
+        const fate = loginFate(a, b);
+        if (fate) line('Login in the address', undefined, fate);
       } else { const show = x => blank(x) ? 'not set' : field === 'postInterval' ? seconds(x) : String(x); line(what, show(a), show(b)); }
     }
     if (memory(doc).wake.has(kind)) line('Start it again');
@@ -297,8 +309,9 @@ export function uploadChanges(doc) {
   const target = x => plain(x) ? `${x.host ?? ''}:${x.port ?? 514}` : 'off';
   other('syslog', 'Syslog', 'Send messages to', target(base.syslog), target(tree.syslog));
   if (!equal(tree.device?.httpsproxy, base.device?.httpsproxy)) {
-    const [a, b] = [base, tree].map(x => shown(x.device?.httpsproxy) || 'not set');
-    other('proxy', 'HTTPS proxy', a === b ? 'Login in the address' : 'Address', a === b ? 'old' : a, a === b ? 'changed' : b);
+    const [a, b] = [base, tree].map(x => x.device?.httpsproxy), fate = loginFate(a, b);
+    other('proxy', 'HTTPS proxy', 'Address', shown(a) || 'not set', shown(b) || 'not set');
+    if (fate) list.push({page: 'uploaders', at: 'proxy', title: 'HTTPS proxy', what: 'Login in the address', to: fate});
   }
   return list;
 }
@@ -308,18 +321,22 @@ export function uploadChanges(doc) {
 export function uploadWarnings(doc) {
   const {tree, base} = doc, found = [];
   for (const kind of keys) {
-    const now = tree[kind], old = base[kind], {name} = kinds[kind], say = text => found.push({kind, name, text});
+    const now = tree[kind], old = base[kind], {name} = kinds[kind], say = (text, fix) => found.push({kind, name, text, ...(fix && {fix})});
     if (plain(old) && now === undefined) {
       say('It stops, and its settings with the password or key leave the meter. Data on the server stays. If you may need it again, stop it instead.');
       continue;
     }
-    if (!editable(now) || (old !== undefined && !editable(old)) || (plain(old) && equal(bare(now), bare(old)) && tree.device?.name === base.device?.name)) continue;
+    if (!editable(now) || (old !== undefined && !editable(old)) || (plain(old) && equal(bare(now), bare(old)) && tree.device?.name === base.device?.name && !memory(doc).wake.has(kind))) continue;
     const was = plain(old) ? old : {}, fresh = !plain(old), changed = (...names) => names.some(n => !equal(now[n], was[n]) && !(blank(now[n]) && blank(was[n])));
     const day = dayOf(tree, kind), begin = day ? `from ${day} on, as far as the meter's log goes back` : 'now';
     if (!fresh && flag(now.stop) && !flag(was.stop)) say('While it is stopped nothing is lost: the values stay in the log, and it sends them after a start.');
-    if (Number(now.begdate) * 1000 > Date.now()) say(`The start date ${day} is in the future. It sends nothing until then.`);
+    if (Number(now.begdate) - (kind === 'pvoutput' ? 3600 * (Number(tree.timezone) || 0) : 0) > Date.now() / 1000) say(`The start date ${day} is in the future. It sends nothing until then.`);
     if (kind === 'pvoutput') {
       if (flag(now.reload) && !flag(was.reload)) say('Reload overwrites what PVOutput has for the last 14 days (90 with a donation) and can take hours. It repeats after every restart until you turn it off.');
+      // Any change loads the settings again, and with Reload that starts over.
+      if (!fresh && flag(now.reload) && flag(was.reload) && !flag(now.stop) && now.revision !== old.revision) {
+        say('Reload is still on, so this save makes it send the last 14 days (90 with a donation) again and overwrite them there.', {label: 'Turn Reload off', run: () => set(now, 'reload', undefined)});
+      }
       if (!fresh && changed('systemid')) say('This is another system. It continues from what PVOutput has there, at most 14 days back (90 with a donation).');
       if (!fresh && changed('begdate') && day && !(flag(now.reload))) say('A later start date skips what was not sent before it. An earlier one does not fill in older data.');
       continue;
@@ -335,8 +352,9 @@ export function uploadWarnings(doc) {
     if (influx(kind) && !fresh && (now.outputs ?? []).some(o => { const w = stored(doc, kind, o); return w && !equal(series(now, o, tree).parts, series(now, w, tree).parts); }) && !changed('measurement', 'fieldkey', 'tagset')) {
       say('A new name or unit makes a new series. The old one stays on the server and ends here.');
     }
-    if (kind === 'emoncms' && !blank(idOf(was)) && blank(idOf(now))) say('Without the user ID the values and the API key go unencrypted.');
+    if (kind === 'emoncms' && !blank(was.userid) && blank(now.userid)) say('Without the user ID the values and the API key go unencrypted.');
   }
+  if (!blank(base.device?.httpsproxy) && blank(tree.device?.httpsproxy) && plain(tree.pvoutput)) found.push({kind: 'proxy', name: 'HTTPS proxy', text: 'Without it the PVOutput API key and values go unencrypted.'});
   if (metricsMode(tree.metrics) === 'open' && metricsMode(base.metrics) !== 'open') found.push({kind: 'prometheus', name: 'Prometheus', text: 'Anyone who reaches the meter can read channel names, consumption and device health, without a login.'});
   return found;
 }

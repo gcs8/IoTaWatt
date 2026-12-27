@@ -1,7 +1,7 @@
 // Setup / Uploads: where the meter sends its values by itself, and who may fetch
 // them. The rules are in setup-uploads-model.js.
 import {kinds, flag, metricsMode} from './uploads.js';
-import {units, statuses, secrets, editable, shown, inside, retyped, secure, ported, dayOf, setDay, put, memory, stored, add, bringBack, wake, idOf, fixedUnit} from './setup-uploads-model.js';
+import {units, statuses, secrets, editable, shown, inside, loginOf, typeAddress, dropLogin, secure, ported, dayOf, setDay, put, memory, stored, add, bringBack, wake, fixedUnit} from './setup-uploads-model.js';
 import {restore, set} from './setup-model.js';
 import {calculator, valueOf, show} from './setup-outputs.js';
 import * as script from './script.js';
@@ -96,17 +96,27 @@ export function uploadsView(s, chosen, sub) {
     replace.parentNode.classList.add('su-secret');
     return shownRow;
   }
-  const plainText = (label, node, name, {help, optional, value: first = node[name], ...props} = {}) => field(label, text(first, value => edit(() => {
+  const plainText = (label, node, name, {help, optional, ...props} = {}) => field(label, text(node[name], value => edit(() => {
     put(doc, at, name, value.trim());
   }), {placeholder: optional ? 'Optional' : '', ...props}), {help, error: error(name), focus: name});
   const same = (old, name, value) => old && Number(old[name]) === value ? old[name] : value;
+  // What becomes of a login in the address, which is never shown.
+  function loginNote(place, url) {
+    const text_ = el('span'), drop = button('Remove the login', () => again(() => dropLogin(doc, place))), line = el('p', {class: 'su-help su-login'}, text_, ' ', drop);
+    line.sync = () => {
+      const kept = inside(url()) !== undefined, spare = !kept && memory(doc).logins[place];
+      line.hidden = !kept && !spare;
+      drop.hidden = !kept;
+      text_.textContent = kept ? 'This address contains a login, which is not shown. It is kept.' : spare ? 'The login of the old address is left out, because this is another server. If this one needs a login, write it into the address: http, then name:password@server.' : '';
+    };
+    loginOf(doc, place);
+    return line;
+  }
   function server(node, old) {
-    const login = inside(node.url);
-    const url = field('Server address', text(shown(node.url), value => edit(() => { node.url = retyped(value.trim(), node.url || old?.url); }), {inputMode: 'url', placeholder: 'http://192.168.1.20:8086'}), {error: error('url'), focus: 'url', help: () =>
+    const url = field('Server address', text(shown(node.url), value => edit(() => typeAddress(doc, at, value.trim())), {inputMode: 'url', placeholder: 'http://192.168.1.20:8086'}), {error: error('url'), focus: 'url', help: () =>
       [secure(node.url) ? 'Goes through the HTTPS proxy.' : 'Goes unencrypted. That is fine in your own network.',
         !ported(node.url) && (at === 'influxdb' ? 'Without a port the meter uses 8086.' : at === 'influxdb2' && 'Without a port the meter uses 80. InfluxDB usually listens on 8086.')].filter(Boolean).join(' ')});
-    const kept = login !== undefined && el('p', {class: 'su-help'}, 'This address contains a login, which is not shown. It is kept while the server stays the same. ', button('Remove the login', () => again(() => { node.url = shown(node.url); })));
-    return [url, kept];
+    return [url, loginNote(at, () => node.url)];
   }
   function timing(node, old) {
     const days = 'The meter asks the server for its newest value and continues from there, or from this date if that is later. Without a date it starts now if the server has nothing yet. It can’t fill gaps before the newest value.';
@@ -116,7 +126,7 @@ export function uploadsView(s, chosen, sub) {
         const every = Number(node.postInterval) * Math.min(10, Number(node.bulksend));
         return `${every > 0 ? `One request every ${every < 60 ? `${every} s` : duration(every)}. ` : ''}${Number(old?.bulksend) > 10 && node.bulksend === old.bulksend ? 'The meter uses 10, its limit. ' : ''}A larger number means fewer requests and later values. Over the internet 6 or more is kinder.`;
       }}),
-      start(() => node.type === 'emoncms' && idOf(node) ? 'With a user ID the meter keeps its position on the SD card and continues from there. The date counts only for a new server, node or user ID. Without a date it then starts now.' : days),
+      start(() => node.type === 'emoncms' && node.userid ? 'With a user ID the meter keeps its position on the SD card and continues from there. The date counts only for a new server, node or user ID. Without a date it then starts now.' : days),
     ];
   }
   const start = help => field('Start date', el('input', {type: 'date', value: dayOf(tree, at), oninput: e => edit(() => { if (e.target.validity.badInput) tree[at].begdate = NaN; else setDay(doc, at, e.target.value); })}), {error: error('begdate'), focus: 'begdate', help});
@@ -125,7 +135,7 @@ export function uploadsView(s, chosen, sub) {
     const box = el('div', {class: 'su-tags'}), all = node.tagset ?? [];
     const cell = (tag, name, i) => el('input', {type: 'text', value: tag[name] ?? '', placeholder: name[0].toUpperCase() + name.slice(1), 'aria-label': `Tag ${i + 1}, ${name}`, 'data-k': `tag${i}${name}`, spellcheck: false, autocomplete: 'off', oninput: e => edit(() => { tag[name] = e.target.value.trim(); })});
     box.append(...all.map((tag, i) => el('div', {}, cell(tag, 'key', i), '=', cell(tag, 'value', i), button('×', () => again(() => all.splice(i, 1)), {'aria-label': `Remove tag ${i + 1}`, 'data-k': 'untag' + i}))));
-    const more = button('Add a tag', () => { again(() => { (node.tagset ??= []).push({key: '', value: ''}); }); side.querySelector(`[data-k=tag${node.tagset.length - 1}kind]`)?.focus(); }, {disabled: all.length >= 16, 'aria-label': 'Add a tag'});
+    const more = button('Add a tag', () => { again(() => { (node.tagset ??= []).push({key: '', value: ''}); }); side.querySelector(`[data-k=tag${node.tagset.length - 1}key]`)?.focus(); }, {disabled: all.length >= 16, 'aria-label': 'Add a tag'});
     const row = field('Tags', more, {error: error('tagset'), focus: 'tagset', help: 'Optional. InfluxDB finds data by tags quickly. If several meters write to the same place, the tags together must be unique to this one, for example device = $device.'});
     more.before(box);
     return row;
@@ -208,7 +218,7 @@ export function uploadsView(s, chosen, sub) {
       plainText('Organization ID', node, 'orgid', {help: '16 digits, not the name. InfluxDB shows it under About.'}), secret('Token', node, old, 'authtoken', {help: 'An API token that may read and write this bucket. It has 88 characters.'})));
     if (kind === 'emoncms') {
       sections.push(group('Server', ...server(node, old), plainText('Node', node, 'node', {help: 'Groups the values of this meter in Emoncms.'}), secret('API key', node, old, 'apikey', {help: 'The read & write key from your Emoncms account, 32 digits.'}),
-        plainText('User ID', node, 'userid', {value: idOf(node), placeholder: 'Optional', inputMode: 'numeric', help: () => idOf(node) ? 'The values are sent encrypted.' : 'Recommended. With it the meter encrypts what it sends. It is at the top of My Account in Emoncms.'})));
+        plainText('User ID', node, 'userid', {placeholder: 'Optional', inputMode: 'numeric', help: () => node.userid ? 'The values are sent encrypted.' : (node.username ? `The old setting "username" (${node.username}) has no effect. If that is your user ID, enter it here. ` : '') + 'Recommended. With it the meter encrypts what it sends. It is at the top of My Account in Emoncms.'})));
     }
     if (kind === 'pvoutput') {
       sections.push(group('Account', secret('API key', node, old, 'apikey', {help: '40 digits, from pvoutput.org under Settings.'}), plainText('System ID', node, 'systemid', {inputMode: 'numeric', help: 'From pvoutput.org under Settings, Registered Systems. The time zone there must be the meter’s.'}),
@@ -227,7 +237,7 @@ export function uploadsView(s, chosen, sub) {
         if (!confirm(`Remove ${name}? ${secrets[kind] && old ? 'Its password or key leaves the meter too. ' : ''}Data on the server stays.`)) return;
         again(() => { delete tree[kind]; });
       }, {class: 'su-danger'})));
-    parts = [now, retry, ...side.querySelectorAll('.su-field'), list_, ...(undo ? [undo] : [])];
+    parts = [now, retry, ...side.querySelectorAll('.su-field, .su-login'), list_, ...(undo ? [undo] : [])];
   }
 
   // ---- One value ----
@@ -301,10 +311,10 @@ export function uploadsView(s, chosen, sub) {
   }
   function proxy() {
     const device = tree.device ??= {}, users = Object.entries(kinds).filter(([kind]) => plain(tree[kind]) && (kind === 'pvoutput' || secure(tree[kind].url))).map(([, k]) => k.name);
-    const url = field('Address', text(shown(device.httpsproxy), v => edit(() => set(device, 'httpsproxy', retyped(v.trim(), device.httpsproxy ?? base.device?.httpsproxy))), {inputMode: 'url', placeholder: 'http://192.168.1.10:8080'}), {error: error('httpsproxy'), focus: 'httpsproxy',
-      help: 'A small server in your own network that passes the uploads on with HTTPS, because the meter can’t encrypt by itself. The documentation says how to set one up. Leave it empty if you have none.'});
-    panel(back(home, 'All uploads'), head('Encryption', 'HTTPS proxy'), el('div', {class: 'su-group'}, url, users.length ? note(`Used by ${users.join(' and ')}.`) : null));
-    parts = [url];
+    const url = field('Address', text(shown(device.httpsproxy), v => edit(() => typeAddress(doc, 'proxy', v.trim())), {inputMode: 'url', placeholder: 'http://192.168.1.10:8080'}), {error: error('httpsproxy'), focus: 'httpsproxy',
+      help: 'A small server in your own network that passes the uploads on with HTTPS, because the meter can’t encrypt by itself. The documentation says how to set one up. Leave it empty if you have none.'}), login = loginNote('proxy', () => device.httpsproxy);
+    panel(back(home, 'All uploads'), head('Encryption', 'HTTPS proxy'), el('div', {class: 'su-group'}, url, login, users.length ? note(`Used by ${users.join(' and ')}.`) : null));
+    parts = [url, login];
   }
 
   function build() {

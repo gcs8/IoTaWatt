@@ -20,14 +20,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "2a806d03acb817660371f2dffc86db6855eb0638f2c2d9963b9a4df295c131ef",
-      "size": 5309
-    },
-    {
-      "gz": true,
-      "path": "chunk-4rebkzzp.js",
-      "sha256": "6e408dc99ee06fcf15616798ad3d75f053352bc4e0a0dc07ce5ed121bba265e8",
-      "size": 4747
+      "sha256": "95bfae24dc2daa099b4a2ba8822cf4be0e44fa0a1af4735a474105c1ffd7c90d",
+      "size": 5311
     },
     {
       "gz": true,
@@ -43,6 +37,12 @@
     },
     {
       "gz": true,
+      "path": "chunk-tv7bwgtv.js",
+      "sha256": "44b37501d0868ad2be4ea90df3de351411f91f65138f922a0e9562cf9538ec8c",
+      "size": 5299
+    },
+    {
+      "gz": true,
       "path": "graphs-tebk23fl.js",
       "sha256": "4a201d7d9698b34e5c6551faee9094b6fb6a414db8524e61ee311871d485b171",
       "size": 7781
@@ -55,9 +55,9 @@
     },
     {
       "gz": true,
-      "path": "setup-wjiwfrce.js",
-      "sha256": "cf2a8eb7761948b70e401ffaf4247b3baa78378867aae523ed38cdfb1694bc3d",
-      "size": 42828
+      "path": "setup-a4zgvy3e.js",
+      "sha256": "6da89937d7e785d00e98e6926a49b01e9a30ee8f2c7cc0db6132814362ff3346",
+      "size": 43355
     },
     {
       "gz": true,
@@ -98,8 +98,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 87870,
-    "raw": 224993
+    "gz": 88951,
+    "raw": 227648
   },
   "version": "0.2.0"
 }

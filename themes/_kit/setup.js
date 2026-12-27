@@ -99,6 +99,7 @@ export function setup(root, ctx) {
     if (s.settling) return outcome(s.settling);
     tidy(s.doc);
     s.touch();
+    if (s.problems.length) return; // the bar at the bottom names them
     const all = s.changes, names = entities(s.doc), groups = Map.groupBy ? Map.groupBy(all, c => c.title) : all.reduce((m, c) => m.set(c.title, [...m.get(c.title) ?? [], c]), new Map());
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
@@ -109,7 +110,7 @@ export function setup(root, ctx) {
       el('div', {class: 'su-scroll', tabIndex: 0}, ...[...groups].map(([title, list]) => el('section', {}, el('h3', {}, title), el('dl', {}, ...list.flatMap(c => [el('dt', {}, c.what),
         el('dd', {}, c.from !== undefined && el('del', {}, c.from), c.from !== undefined && ' → ', c.to !== undefined && el('ins', {}, c.to))])))),
       odd.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these first'), el('ul', {}, ...odd.map(x => el('li', {}, el('b', {}, x.name), ': ', explain(svc, x, vtOf(tree, x), labelsOf(tree.device)))))) : null,
-      sending.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Uploads: what this means'), el('ul', {}, ...sending.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text)))) : null,
+      sending.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Uploads: what this means'), el('ul', {}, ...sending.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text, w.fix && ' ', w.fix && button(w.fix.label, () => { w.fix.run(); s.touch(); shown = undefined; route(); if (s.changes.length) review(); else dialog.close(); }))))) : null,
       names.length ? el('section', {class: 'su-ha', 'data-level': names.every(e => e.what === 'label') ? 'info' : 'warn'}, el('h3', {}, 'Home Assistant'),
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),

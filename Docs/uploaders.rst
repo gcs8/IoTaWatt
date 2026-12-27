@@ -39,6 +39,9 @@ What the theme shows
   if the backlog gets shorter between two looks, 30 seconds apart.
 * **Retrying / Not sending.** The last attempt failed. The meter's own message
   is shown with it.
+* **Never sent.** It has been trying for 15 minutes or longer without any
+  success. For PVOutput that is 40 minutes. The browser remembers since when.
+* **Starts on.** The start date is still ahead.
 * **Refused.** The settings are stored, but the meter does not accept them. The
   message log names the reason.
 * **Stopped by the meter.** For example after a refused login. **Start it

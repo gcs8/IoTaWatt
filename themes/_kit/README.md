@@ -207,7 +207,8 @@ A theme with its own forms can use the parts:
   switch, syslog and the HTTPS proxy. `settle(doc)` raises a section's
   `revision`, without which the meter ignores a change. Call it after each edit
   and `tidy(doc)` before a save. Its changes, warnings and errors never contain
-  a secret.
+  a secret. `loginOf`, `typeAddress` and `dropLogin` handle an address that
+  may carry a login.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.

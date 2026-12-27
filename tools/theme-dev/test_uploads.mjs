@@ -256,30 +256,24 @@ test('Emoncms numbers go out in order, each once', () => {
   assert.deepEqual(saved(two).influxdb.outputs.map(o => o.name), ['Alpha', 'Mains', 'Mains']);
 });
 
-test('an old Emoncms section keeps its meaning', () => {
-  const config = start();
-  delete config.emoncms.userid;
-  config.emoncms.username = '1234';
-  const doc = open(config);
-  assert.equal(doc.print(), doc.text);
-  doc.tree.emoncms.node = 'n2';
-  const {emoncms} = saved(doc);
-  assert.deepEqual([emoncms.userid, 'username' in emoncms], ['1234', false]);
-  // Clearing it is a change that lasts, typing it again is none.
-  const other = open(config);
-  model.put(other, 'emoncms', 'userid', '');
-  model.settle(other);
-  assert.deepEqual(words(other), ['User ID 1234 not set']);
-  assert.match(told(other), /unencrypted/);
-  model.put(other, 'emoncms', 'userid', '1234');
-  model.settle(other);
-  assert.equal(other.print(), other.text);
-  model.put(other, 'emoncms', 'userid', '');
-  const next = saved(other).emoncms;
-  assert.deepEqual([next.userid ?? '', 'username' in next], ['', false]);
-  // Back from the review, where the old name is already gone.
-  model.put(other, 'emoncms', 'userid', '1234');
-  assert.equal(saved(other).emoncms.userid, '1234');
+test('the old Emoncms username is never put to use by itself', () => {
+  for (const name of ['1234', 'alice']) {
+    const config = start();
+    delete config.emoncms.userid;
+    config.emoncms.username = name;
+    const doc = open(config);
+    assert.equal(doc.print(), doc.text);
+    doc.tree.emoncms.postInterval = 30;
+    assert.deepEqual([wrong(doc), words(doc)], [[], ['Interval 10 s 30 s']]);
+    model.tidy(doc);
+    assert.deepEqual(wrong(doc), [], 'what passed before must pass after');
+    const {emoncms} = saved(doc);
+    assert.deepEqual(['userid' in emoncms, emoncms.username], [false, name], 'a user ID turns encryption on');
+    // Entering it is the reader's choice, and the review shows it.
+    model.put(doc, 'emoncms', 'userid', '1234');
+    model.settle(doc);
+    assert.ok(words(doc).includes('User ID not set 1234'));
+  }
 });
 
 test('a section in an unknown form is kept and breaks nothing', () => {
@@ -334,15 +328,179 @@ test('what the meter would refuse is refused here', () => {
   assert.deepEqual(wrong(odd), []);
 });
 
-test('a login in an address is kept, moved nowhere and never shown', () => {
+test('a login in an address is never shown', () => {
   const old = 'http://' + login + '@emon.lan:80/x';
   assert.equal(model.shown(old), 'http://emon.lan:80/x');
-  assert.equal(model.inside(old), 'me:hidden');
-  assert.equal(model.retyped('http://emon.lan:81/y', old), 'http://' + login + '@emon.lan:81/y');
-  assert.equal(model.retyped('http://other.lan', old), 'http://other.lan');
-  assert.equal(model.retyped(`http://${fresh}@other.lan`, old), `http://${fresh}@other.lan`);
+  assert.equal(model.inside(old), login);
   assert.equal(model.shown('http://x/a@b'), 'http://x/a@b');
   assert.deepEqual(['http://x', 'x:80', 'http://x:8086/a', `http://${login}@x`].map(model.ported), [false, true, true, false]);
+});
+
+for (const place of ['emoncms', 'proxy']) {
+  const old = 'http://' + login + '@emon.lan:80';
+  const at = doc => place === 'proxy' ? doc.tree.device.httpsproxy : doc.tree.emoncms.url;
+  const from = () => {
+    const config = start();
+    if (place === 'proxy') config.device.httpsproxy = old; else config.emoncms.url = old;
+    const doc = open(config);
+    model.loginOf(doc, place);
+    return doc;
+  };
+  const type = (doc, ...texts) => { for (const text of texts) { model.typeAddress(doc, place, text); model.settle(doc); } };
+  const letters = text => [...text].map((_, i) => text.slice(0, i + 1));
+  const said = doc => words(doc).filter(w => /^Login/.test(w));
+
+  test(`${place}: what is typed on the way does not cost the login`, () => {
+    const doc = from();
+    type(doc, 'http://emon.la', 'http://emon.lan:80');
+    assert.equal(doc.print(), doc.text, 'a letter taken away and typed again');
+    type(doc, '', ...letters('http://emon.lan:81'));
+    assert.equal(at(doc), 'http://' + login + '@emon.lan:81');
+    assert.deepEqual(said(doc), ['Login in the address kept']);
+    // Another server never gets it, and the review says so.
+    type(doc, 'http://other.lan');
+    assert.equal(at(doc), 'http://other.lan');
+    assert.deepEqual(said(doc), ['Login in the address removed']);
+  });
+
+  test(`${place}: a login that was removed stays removed`, () => {
+    const doc = from();
+    model.dropLogin(doc, place);
+    type(doc, '', 'http://emon.lan:82', ...letters('http://emon.lan:80'));
+    assert.equal(at(doc), 'http://emon.lan:80');
+    assert.deepEqual(said(doc), ['Login in the address removed']);
+    // Opening the page again changes nothing. A new one that is typed counts.
+    assert.equal(model.loginOf(doc, place), null);
+    type(doc, `http://${fresh}@emon.lan`);
+    model.loginOf(doc, place);
+    type(doc, 'http://emon.lan:83');
+    assert.equal(at(doc), `http://${fresh}@emon.lan:83`);
+    assert.deepEqual(said(doc), ['Login in the address changed']);
+  });
+}
+
+test('an uploader that was removed and added again starts without the old login', () => {
+  const config = start();
+  config.emoncms.url = 'http://' + login + '@emon.lan';
+  const doc = open(config);
+  model.loginOf(doc, 'emoncms');
+  delete doc.tree.emoncms;
+  model.add(doc, 'emoncms');
+  model.typeAddress(doc, 'emoncms', 'http://emon.lan');
+  assert.equal(doc.tree.emoncms.url, 'http://emon.lan');
+  delete doc.tree.emoncms;
+  model.bringBack(doc, 'emoncms', restore);
+  model.settle(doc);
+  assert.equal(doc.print(), doc.text);
+  model.typeAddress(doc, 'emoncms', 'http://emon.lan:81');
+  assert.equal(doc.tree.emoncms.url, 'http://' + login + '@emon.lan:81');
+});
+
+test('PVOutput with Reload on: any change sends the history again, and that is said', () => {
+  const config = start();
+  config.pvoutput.reload = true;
+  for (const change of [t => { t.pvoutput.outputs[0].script = '@2'; }, (t, doc) => model.wake(doc, 'pvoutput')]) {
+    const doc = open(config);
+    change(doc.tree, doc);
+    model.settle(doc);
+    const warning = model.uploadWarnings(doc).find(w => w.fix);
+    assert.match(warning.text, /again and overwrite/);
+    warning.fix.run();
+    model.settle(doc);
+    assert.ok(!('reload' in doc.tree.pvoutput));
+    assert.equal(model.uploadWarnings(doc).some(w => w.fix), false);
+  }
+  const doc = open(config);
+  doc.tree.emoncms.node = 'n2';
+  model.settle(doc);
+  assert.ok(!told(doc).includes('PVOutput'), 'another uploader does not restart it');
+});
+
+test('a start date in the future is not "Sending"', () => {
+  const config = start({timezone: 1}), day = new Date(1000 * (now + 86400)).toISOString().slice(0, 10);
+  for (const kind of ['influxdb', 'pvoutput']) {
+    const doc = open(config);
+    model.setDay(doc, kind, day);
+    const {begdate} = doc.tree[kind], id = kind === 'influxdb' ? 'influxDB' : 'PVoutput';
+    // The firmware takes the start date as the newest value sent.
+    const row = {id, status: 'running', lastpost: kind === 'pvoutput' ? begdate - 3600 : begdate};
+    for (const plan of [{[kind]: plans(doc.tree)[kind]}, null]) {
+      const [entry] = judge([row], plan, {now});
+      assert.match(entry.state, /^Starts on [A-Z][a-z]{2} \d+, 20\d\d$/);
+      assert.deepEqual([entry.level, entry.last, entry.lag], ['info', null, null]);
+    }
+    const [later] = judge([{...row, lastpost: begdate + 86400}], {[kind]: plans(doc.tree)[kind]}, {now: begdate + 86410});
+    assert.equal(later.state, 'Sending');
+  }
+});
+
+test('one that never sends becomes a problem, a new one does not', async () => {
+  const real = Date.now, stored = new Map();
+  let time = 1e12, config = start(), rows;
+  const silent = {id: 'Emoncms', status: 'running', lastpost: 0}, clock = () => time / 1000 + 8e8;
+  const page = () => { const w = watch(async url => url === '/config.txt' ? config : {uploaders: rows}); w.plan(config); return w; };
+  const state = async (w, seconds) => { time += 1000 * seconds; await w.read(clock()); return w.list(clock()).find(u => u.kind === 'emoncms'); };
+  Date.now = () => time;
+  globalThis.localStorage = {getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v)};
+  config = {emoncms: config.emoncms};
+  rows = [silent];
+  try {
+    const w = page();
+    for (let t = 0; t < 890; t += 40) assert.equal((await state(w, 40)).state, 'Nothing sent yet');
+    const bad = await state(w, 60);
+    assert.deepEqual([bad.state, bad.level], ['Never sent', 'bad']);
+    // Opened again later, it is known at first sight.
+    assert.equal((await state(page(), 7200)).state, 'Never sent');
+    assert.ok(![...stored.values()].join().includes('emon.lan'));
+    // New settings get their time.
+    config = {emoncms: {...config.emoncms, revision: 4}};
+    const next = page();
+    assert.equal((await state(next, 40)).state, 'Nothing sent yet');
+    // So does one that has sent and starts over after a restart of the meter.
+    rows = [{...silent, lastpost: clock() + 30}];
+    assert.equal((await state(next, 40)).state, 'Sending');
+    rows = [silent];
+    assert.equal((await state(next, 5000)).state, 'Nothing sent yet');
+    // And one that waits for its start date.
+    config = {emoncms: {...config.emoncms, revision: 5, begdate: Math.round(clock()) + 90000}};
+    const waiting = page();
+    await state(waiting, 40);
+    assert.match((await state(waiting, 7200)).state, /^Starts on/);
+  } finally { Date.now = real; delete globalThis.localStorage; }
+});
+
+test('an old look is judged by its own time', async () => {
+  const real = Date.now;
+  let time = 1e12, lastpost = now - 6000;
+  Date.now = () => time;
+  try {
+    const w = watch(async () => ({uploaders: [{id: 'influxDB', status: 'running', lastpost}]}));
+    w.plan({influxdb: {...start().influxdb, postInterval: 5, bulksend: 1}});
+    await w.read(now);
+    time += 30000; lastpost += 60;
+    await w.read(now + 30);
+    // Twice as fast as time goes by, also when nobody looks for a while.
+    for (const t of [0, 11, 25, 90, 4000]) assert.equal(w.list(now + 30 + t)[0].state, 'Catching up', `${t} s later`);
+    time += 30000; lastpost = now + 5;
+    await w.read(now + 60);
+    for (const t of [0, 90, 4000]) assert.deepEqual([w.list(now + 60 + t)[0].state, w.list(now + 60 + t)[0].lag], ['Sending', 55 + Math.min(t, 90)]);
+  } finally { Date.now = real; }
+});
+
+test('today is not the future in PVOutput\'s local time, and the proxy is missed', () => {
+  const real = Date.now;
+  Date.now = () => Date.UTC(2026, 6, 1, 23); // July 2 at +10
+  try {
+    const doc = open(start({timezone: 10}));
+    model.setDay(doc, 'pvoutput', '2026-07-02');
+    model.settle(doc);
+    assert.ok(!told(doc).includes('future'));
+    model.setDay(doc, 'pvoutput', '2026-07-03');
+    assert.ok(told(doc).includes('future'));
+  } finally { Date.now = real; }
+  const doc = open(start({device: {name: 'meter', httpsproxy: 'http://192.0.2.9'}}));
+  delete doc.tree.device.httpsproxy;
+  assert.match(told(doc), /HTTPS proxy: .*unencrypted/);
 });
 
 test('no secret reaches a review, a warning or an error', () => {

@@ -107,8 +107,10 @@ BLOCK = re.compile(r"""(?ix)
 
 
 # Setup shows or stores these. They are never requested: a default server, two
-# examples in empty fields and the address that Prometheus asks for. Each only in
-# the one form Setup uses, so that the same text in a request is still refused.
+# examples in empty fields and the address that Prometheus asks for. Allowed only in
+# the two files that need it and in the bundle they are built into. This is a lint
+# against mistakes, not a sandbox: the device's CSP is what stops requests to other addresses.
+SHOWS = re.compile(r'setup-uploads(?:-model)?\.js|setup-[0-9a-z]{8}\.js')
 SHOWN = re.compile(r"""(?x)\burl\s*:\s*(['"])http://emoncms\.org\1(?=,\s*apikey\b)
     |\bplaceholder\s*:\s*(['"])http://192\.168\.1\.\d+:\d+\2|(?<==)\s*`\$\{location\.origin\}/metrics`""")
 
@@ -139,7 +141,8 @@ def lint(name, content, recovery=False):
     elif name.endswith('.css'):
         text = BLOCK_COMMENTS.sub(lambda m: m[1] or '', text)
     text = html.unescape(text).replace('http://${peer}/api/v1/summary', '')
-    text = SHOWN.sub('', text)
+    if SHOWS.fullmatch(name):
+        text = SHOWN.sub('', text)
     if recovery:
         text = text.replace('https://gcs8.github.io/IoTaWatt/themes/catalog.json', '')
     sources = [text]
