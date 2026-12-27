@@ -945,7 +945,7 @@ async function setupTrip(browser, folder, manifest) {
         let quiet = false;
         await page.route(origin + '/config.txt', route => quiet ? route.abort('connectionreset') : route.continue());
         await page.route(origin + '/edit', async route => {
-          await route.fetch();
+          await replay(route);
           if (!route.request().postData()?.includes('config+1')) return route.fulfill({body: 'OK'});
           quiet = true;
           await route.abort('connectionreset');
