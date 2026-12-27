@@ -18,8 +18,27 @@ export async function stored(page, origin, path = '/config.txt') {
     await delay(50);
   }
 }
+// The built-in UI sends some requests at the same time and ignores a 429. Let
+// them wait for each other here, as they do on the meter.
+let line = Promise.resolve();
+const queued = job => line = line.catch(() => {}).then(job);
+const relay = route => queued(async () => route.fulfill({response: await route.fetch()})).catch(() => {});
+
+// The built-in UI closes a form before its save has arrived.
+async function arrived(page, origin, check) {
+  for (let i = 0; i < 100; i++) {
+    const config = await queued(() => stored(page, origin));
+    if (check(config)) {
+      await page.unroute(origin + '/**', relay);
+      return config;
+    }
+    await delay(100);
+  }
+  assert.fail('the built-in UI did not save');
+}
 // One section of the built-in UI, with its own configuration loaded.
 export async function classic(page, origin, section) {
+  await page.route(origin + '/**', relay);
   await page.goto(origin + '/?ui=classic#' + section);
   await page.locator({device: '#configDevice', inputs: '#configInputs', burden: '#configBurden'}[section]).waitFor();
   await page.waitForLoadState('networkidle');
@@ -69,12 +88,11 @@ export async function deviceTrip(browser, {preview, boardPage, folder, home}) {
       await page.uncheck('#deviceRoam');
       await page.uncheck('#deviceSdWebui');
       await page.click('#deviceSave');
-      await page.waitForLoadState('networkidle');
       delete want.device.ntpinterval;
       delete want.device.roam;
       delete want.device.sdwebui;
       Object.assign(want.device, {ntp: '192.0.2.9', tz: 'America/New_York'}); // it always writes the zone
-      const both = await stored(page, origin);
+      const both = await arrived(page, origin, config => config.device.ntp === '192.0.2.9');
       assert.deepEqual(both.device, want.device);
       assert.deepEqual(both.outputs, want.outputs);
       await open(page, origin);
