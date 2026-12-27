@@ -297,12 +297,12 @@ static bool webRouteFind(const char* uri, HTTPMethod method, webRoute& found){
         // serves its index.htm: loadFromSdCard() asks again with that path.
 
 authLevel sdLevel(const String& path){
-  String lower = path;
-  lower.toLowerCase();
-  if( ! lower.startsWith("/")) lower = '/' + lower;
-  if(lower.startsWith(F("/esp_spiffs/")) || lower.startsWith(F("/config"))) return authAdmin;
-  if(lower.startsWith(F("/user/")) || lower.startsWith(F("/themes/"))) return authUser;
-  return lower.substring(1).indexOf('/') == -1 ? authUser : authAdmin;
+  // Without a copy: one that failed for lack of memory would look like a root file.
+  const char* name = path.c_str();
+  if(*name == '/') ++name;
+  if(!strncasecmp_P(name, PSTR("config"), 6)) return authAdmin;
+  if(!strncasecmp_P(name, PSTR("user/"), 5) || !strncasecmp_P(name, PSTR("themes/"), 7)) return authUser;
+  return strchr(name, '/') ? authAdmin : authUser;
 }
 
 #ifdef IOTAWATT_EMBED_WEBUI
@@ -713,11 +713,7 @@ webEarlyAction webEarlyCheck(const char* method, const String& path, const char*
   headerLength = h.length;
   webSender = h.complete ? h.sender : 3;                // HttpInput waits for the whole head. If not: assume the worst
   if( ! h.complete) return webEarlyContinue;            // the router decides, as before
-  char getBuf[4];
-  strcpy_P(getBuf, PSTR("GET"));
-  const char* hashMethod = strcmp_P(method, PSTR("POST")) == 0 || strcmp_P(method, PSTR("PUT")) == 0 ||
-                           strcmp_P(method, PSTR("DELETE")) == 0 ? method : getBuf;   // as the hash has always named them
-  authDecide(hashMethod, path, h.authorization, remoteIP);
+  authDecide(method, path, h.authorization, remoteIP);
   HTTPMethod m = webMethod(method);
   if((m == HTTP_POST || m == HTTP_PUT || m == HTTP_PATCH || m == HTTP_DELETE) &&
      ((h.multipart && !h.contentLength) || ((h.multipart || h.encoded) && h.badLength))){
@@ -1098,7 +1094,7 @@ static void streamFile(SdMedia::Stream& file, const char* type, int32_t relPos =
     }
   }
   if(out.expired()) return transferLimit(503);
-  if(!out.begin(type, true, size-pos)) return;
+  if(!out.begin(type, true, size-pos) || server.method() == HTTP_HEAD) return;
   while(pos < size){
     if(out.expired()){ out.abort(true); return; }
     size_t n = MIN(out.payloadCap(), size-pos);
@@ -1216,8 +1212,24 @@ static __attribute__((noinline)) void serveConfig(){
   }
 }
 
+// The core decodes arguments, not the address. A plus sign is only a space in arguments.
+static void decodePath(String& path){
+  unsigned to = 0;
+  for(unsigned from = 0; from < path.length(); ++from){
+    char c = path[from];
+    if(c == '%' && from + 2 < path.length() && isxdigit((unsigned char)path[from+1]) && isxdigit((unsigned char)path[from+2])){
+      const char hex[] = {path[from+1], path[from+2], 0};
+      c = strtol(hex, nullptr, 16);
+      from += 2;
+    }
+    path[to++] = c;
+  }
+  path.remove(to);
+}
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
+  decodePath(path);                     // before every check below
   if( ! path.startsWith("/")) path = '/' + path;
   if(path.endsWith("/")) path += F("index.htm");
   if(path.equals(F("/edit"))){
@@ -1227,10 +1239,11 @@ bool loadFromSdCard(String path){
   bool source = path.endsWith(F(".src"));
   if(source) path.remove(path.length() - 4);
   const char* dataType = source ? txtPlain_P : contentType(path);
-  if( ! sdPathSafe(path.c_str())){                  // S20: what the checks below see is what SdFat opens
+  if( ! sdPathSafe(path)){                  // S20: what the checks below see is what SdFat opens
     returnFail(F("BAD PATH"), 400);
     return true;
   }
+  if(!authenticate(sdLevel(path))) return true; // the router asked for the name before it was decoded
 
 #ifdef IOTAWATT_EMBED_WEBUI
   // dispatch() has served the right names. The rest isn't there, not even in
@@ -1297,7 +1310,7 @@ bool loadFromSdCard(String path){
   }
 #endif
 
-  if(server.arg(F("download")) == F("yes")){
+  if(server.arg(F("download")) == F("yes") && server.method() != HTTP_HEAD){
     if(!webGuardRefuse(F("/query"))) handleQuery();
     return true;
   }
@@ -1669,7 +1682,7 @@ void handleFileUpload(){
     if(!upload.filename.startsWith("/")){
       upload.filename = "/" + upload.filename;
     }
-    if( ! sdPathSafe(upload.filename.c_str())){      // S20
+    if( ! sdPathSafe(upload.filename)){      // S20
       returnFail(F("BAD PATH"), 400);
       return;
     }
@@ -1814,7 +1827,14 @@ void handleSpiffsUpload(){
 
 // Limit simultaneously open directories and stack frames, including the
 // requested directory. As with other SD errors, earlier removals stand.
-static bool deleteRecursive(String path, unsigned remaining){
+// Empty without enough memory. A path that lacks a part could be a neighbour's.
+static __attribute__((noinline)) String childPath(const String& folder, const char* name){
+  String path = folder;
+  if(!path.concat("/") || !path.concat(name) || path.length() != folder.length() + 1 + strlen(name)) path = String();
+  return path;
+}
+
+static bool deleteRecursive(const String& path, unsigned remaining){
   SdMedia::Stream file = SdMedia::open(path.c_str());
   if(!file.isDirectory()){
     file.close();
@@ -1822,7 +1842,8 @@ static bool deleteRecursive(String path, unsigned remaining){
   }
   file.rewindDirectory();
   while(SdMedia::Stream entry = file.openNextFile()){
-    String child = path + "/" + entry.name();
+    String child = childPath(path, entry.name());
+    if(!child.length()) return false;
     bool directory = entry.isDirectory();
     entry.close();
     if(!(directory ? remaining > 1 && deleteRecursive(child, remaining - 1) : sdRemove(child))) return false;
@@ -1868,9 +1889,9 @@ static void handleRemove(){
 }
 
 static void removePath(const String& path){
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
-    if( ! spiffsRemove(path.substring(11).c_str())) return returnFail(F("BAD PATH"), 400);   // as for the SD card
+    if( ! spiffsRemove(path.c_str()+11)) return returnFail(F("BAD PATH"), 400);   // as for the SD card
     returnOK();
     return;
   } 
@@ -1880,6 +1901,7 @@ static void removePath(const String& path){
   }
 
   String lowerPath = path;              // the SD card (FAT) ignores case, so must this check
+  if(!lowerPath.length()) return unavailable();
   lowerPath.toLowerCase();
   if(lowerPath.startsWith(F(IOTA_CONFIG_PATH)) ||
      lowerPath == (F(IOTA_CURRENT_LOG_PATH)) ||
@@ -1900,7 +1922,7 @@ void handleCreate(){
   trace(T_WEB,10); 
   if(server.args() == 0) return returnFail(F("BAD ARGS"));
   String path = server.arg(0);
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
 
   if(path.startsWith(F("/esp_spiffs"))){
     if(editReserved(path.c_str()+11)) return returnFail(F("Reserved flash staging name"), 423);
@@ -1933,7 +1955,7 @@ void printDirectory() {
   if(!server.hasArg(F("dir"))) return returnFail(F("BAD ARGS"));
   String response;
   String path = server.arg(F("dir"));
-  if( ! sdPathSafe(path.c_str())) return returnFail(F("BAD PATH"), 400);     // S20
+  if( ! sdPathSafe(path)) return returnFail(F("BAD PATH"), 400);     // S20
   if(path.startsWith(F("/esp_spiffs"))){
     response = spiffsDirectory(path.substring(11));
   }
@@ -2044,6 +2066,8 @@ void handlePasswords(){
   }
   const char* newAdmin = request[F("newadmin")].as<const char*>();
   const bool enabled = passwords ? *newAdmin != 0 : adminH1 != nullptr;
+  if(enabled && !adminH1 && !usableRealm(deviceName, strlen(deviceName)))
+    return server.send(400, txtPlain_P, F("Change the device name first. A login needs one of at most 49 characters without \" and \\."));
   char issued[33]{};
   if(token){
     JsonString action = request[F("metricsToken")].as<JsonString>();
@@ -3333,7 +3357,7 @@ void handleUpdateMode(){
 void handleUpdateSD(){
   if(localUpdateAnswer(localUpdateCheck())) return;
   String path = server.arg(F("path"));
-  if(!sdPathSafe(path.c_str()) || path.length()!=strlen(path.c_str()) || path.length()<5 ||
+  if(!sdPathSafe(path) || path.length()<5 ||
      !path.substring(path.length()-4).equalsIgnoreCase(F(".bin")))
     return returnFail(F("Use an absolute .bin path"),400);
   installStaged(path,OTA::Intent::SDCard,0);

@@ -169,6 +169,31 @@ static void test_remove_folder(void){
   TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/dir.txt"), "a file sharing the prefix was removed");
 }
 
+// The Files page names the whole file system /esp_spiffs. That must not delete every file in it.
+static void test_whole_file_system_stays(void){
+  spiffsWrite("/config/device/burden.txt", String("[0,24]"));
+  TEST_ASSERT_FALSE(spiffsRemove(""));
+  TEST_ASSERT_FALSE(spiffsRemove("/"));
+  TEST_ASSERT_TRUE(spiffsFileExists("/config/device/burden.txt"));
+}
+
+// With too little memory for a copy of the name, less is deleted, never more. Try it at every copy.
+static void test_remove_without_memory(void){
+  for(int n = 0; n < 12; ++n){
+    spiffsWrite("/config/device/burden.txt", String("[0,24]"));
+    spiffsWrite("/some/folder/a", String("1"));
+    spiffsWrite("/some/folder2", String("2"));
+    spiffsWrite(EDIT_PARKED "/other", String("3"));
+    String::failBuild = n;
+    spiffsRemove("/some/folder");
+    String::failBuild = -1;
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/config/device/burden.txt"), "everything was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists("/some/folder2"), "a neighbour was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(spiffsFileExists(EDIT_PARKED "/other"), "another parked file was deleted");
+  }
+  TEST_ASSERT_FALSE(spiffsFileExists("/some/folder/a"));
+}
+
 // The Files page lists the flat names as directories: "/a/x" and "/a/y" are one "a" dir entry.
 static void test_directory_listing(void){
   spiffsWrite("/a/x", String("1"));
@@ -270,6 +295,8 @@ int main(int, char**){
   RUN_TEST(test_edit_settles_every_file);
   RUN_TEST(test_remove_missing_file);
   RUN_TEST(test_remove_folder);
+  RUN_TEST(test_whole_file_system_stays);
+  RUN_TEST(test_remove_without_memory);
   RUN_TEST(test_directory_listing);
   return UNITY_END();
 }

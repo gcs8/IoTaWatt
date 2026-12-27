@@ -79,6 +79,26 @@ static void test_delete_protection(void){
   TEST_ASSERT_TRUE(SD.exists("/iotawatt/iotalog.log"));
 }
 
+// The card, too: a name that could not be copied is no reason to skip the protection or to take a neighbour.
+static void test_delete_without_memory(void){
+  bool all = false;
+  for(int n = 0; !all; ++n){                          // until nothing is left to refuse
+    all = true;
+    SD.mkdir("/backup/2026");
+    put("/iotawatt/histlog.log", "LOG"); put("/backup/2026/file.txt", "a"); put("/backup/2026file.txt", "b");
+    for(const char* p : {"/iotawatt/histlog.log", "/backup/2026"}){
+      server.reset(); server._method = HTTP_DELETE; server.argv["path"] = p;
+      String::failBuild = n;
+      handleDelete();
+      all = all && String::failBuild >= 0;
+      String::failBuild = -1;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(SD.exists("/iotawatt/histlog.log"), "a protected log was deleted");
+    TEST_ASSERT_TRUE_MESSAGE(SD.exists("/backup/2026file.txt"), "a neighbour was deleted");
+  }
+  TEST_ASSERT_FALSE(SD.exists("/backup/2026"));
+}
+
 // S20: an upload named like the config with a trailing dot doesn't overwrite it.
 static void test_upload_alias(void){
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
@@ -556,6 +576,21 @@ static void test_early_check(void){
 // S37: the level each request needs, from one table (routes) and one rule (files). Data plane = user;
 // everything else = admin; SD files: root, /user/ = user; /config*, other folders, the ESP's
 // files = admin, in any letter case (S3). Uploads are listed though their handlers are separate.
+// An answer made without memory can't be wrong for lack of it: the lower level was the fallback.
+static size_t levelMallocs = 0;
+static bool countMallocs = false;
+extern "C" void __sanitizer_malloc_hook(const volatile void*, size_t){ if(countMallocs) ++levelMallocs; }
+static void test_sd_level_needs_no_memory(void){
+  for(auto p : {"/backup/config-20261227000000-0123abcd.txt", "/IotaWatt/iotamsgs-long-name.txt", "/themes/board/long-file-name.js"}){
+    const String path(p);
+    countMallocs = true;
+    const authLevel level = sdLevel(path);
+    countMallocs = false;
+    TEST_ASSERT_EQUAL_MESSAGE(p[1] == 't' ? authUser : authAdmin, level, p);
+  }
+  TEST_ASSERT_EQUAL(0, levelMallocs);
+}
+
 static void test_route_levels(void){
   struct { const char* uri; HTTPMethod m; authLevel level; } cases[] = {
     {"/status", HTTP_GET, authUser}, {"/query", HTTP_GET, authUser}, {"/feed/data.json", HTTP_GET, authUser},
@@ -596,6 +631,7 @@ int main(int, char**){
   RUN_TEST(test_sd_path_safe);
   RUN_TEST(test_aliases_not_served);
   RUN_TEST(test_delete_protection);
+  RUN_TEST(test_delete_without_memory);
   RUN_TEST(test_upload_alias);
   RUN_TEST(test_spiffs_needs_login);
   RUN_TEST(test_spiffs_upload_authenticated);
@@ -614,6 +650,7 @@ int main(int, char**){
   RUN_TEST(test_peek_headers);
   RUN_TEST(test_refused_connection_drained);
   RUN_TEST(test_early_check);
+  RUN_TEST(test_sd_level_needs_no_memory);
   RUN_TEST(test_route_levels);
   RUN_TEST(test_router_login_first);
   return UNITY_END();

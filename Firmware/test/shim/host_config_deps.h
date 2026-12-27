@@ -25,6 +25,7 @@ inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     deviceName = nullptr;
 inline void authNameLoaded(char*, bool){}
+inline bool usableRealm(const char*, size_t){ return false; }   // asked only when authNeedsRealm() says so
 inline uint8_t*  adminH1 = nullptr;            // set: passwords are in use (B144)
 inline bool      webuiFromSD = false;
 inline char*     HTTPSproxy = nullptr;
