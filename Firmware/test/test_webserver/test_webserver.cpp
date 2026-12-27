@@ -756,12 +756,33 @@ static void test_delete_depth(){
     String path;
     for(int i=0; i<levels; ++i){ path += "/d"; TEST_ASSERT_TRUE(SD.mkdir(path)); }
     String leaf = path + "/file";
-    auto file = SD.open(leaf, FILE_WRITE); file.write("data"); file.close();
+    for(auto& name : {leaf, String("/d/a")}){ auto file = SD.open(name, FILE_WRITE); file.write("data"); file.close(); }
     request({{"path","/d"}}); handleDelete();
+    TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d/a"));             // refused before anything is gone
     TEST_ASSERT_EQUAL_INT(levels == 6 ? 200 : 409, server.responses.at(0).code);
     TEST_ASSERT_EQUAL(levels == 7, SD.exists(leaf));
     TEST_ASSERT_EQUAL(levels == 7, SD.exists("/d"));
   }
+}
+
+// Thousands of files kept the loop in one request past the datalog watchdog.
+static void test_delete_count(){
+  SD.reset(); SD.mkdir("/d"); SD.mkdir("/d/sub");
+  for(int i = 0; i < 100; ++i){                                  // 100 files and the folder they are in
+    auto file = SD.open(("/d/sub/" + std::to_string(i)).c_str(), FILE_WRITE); file.write("x"); file.close();
+  }
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.responses.at(0).body.find("100") != std::string::npos);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0") && SD.exists("/d/sub/99"));
+  File::failNext = 50;                                           // not read to its end: that isn't few
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0"));
+  SD.remove("/d/sub/99");
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(200, server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/d/sub/0"));
 }
 
 static void test_shared_chain_delete(){
@@ -3027,10 +3048,10 @@ static void test_edit_flash_without_writable_sd(){
 
 static void test_edit_flash_stage(){
   hostSpiffs = {{"/keep.txt","old"}}; webGuard = {};
-  request({{"path","/esp_spiffs/.edit-01ab89ef.old"}}); handleCreate();
+  request({{"path","/esp_spiffs/.edit-01ab89ef"}}); handleCreate();
   TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
   server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
-  upload("/esp_spiffs/.edit-00000000", "reserved");
+  upload("/esp_spiffs/~/keep.txt", "reserved");
   TEST_ASSERT_EQUAL(423,server.responses.at(0).code);
   std::string body = editHead + std::string(4096,'x') + "\r\n--b--\r\n";
   body.insert(body.find("/keep.txt"),"/esp_spiffs");
@@ -3093,6 +3114,32 @@ static void test_slow_file_streams(){
     TEST_ASSERT_EQUAL_UINT32(tail ? 10000 : 3000, millis()-start);
     TEST_ASSERT_TRUE(server.client().stopped && server.content.size() < 32768);
   }
+}
+
+// Faults around the exchange: none may put in stale or missing bytes, or leave neither file.
+static void test_upload_publish_faults(void){
+  hostAuthResult = hostAdminResult = true;
+  for(int fault = 0; fault < 3; ++fault){
+    SD.reset();
+    auto put = [](const char* path, const char* text){ auto f = SD.open(path, FILE_WRITE); f.write(text); f.close(); };
+    put("/keep.txt", "old");
+    if(fault == 0){ put("/keep.txt.part", "stale"); SD.missOnce = "/keep.txt.part"; }   // its lookup fails once
+    server.reset(); server._uri = "/edit"; server._method = HTTP_POST;
+    HTTPUpload& u = server.upload();
+    u.filename = "/keep.txt"; u.status = UPLOAD_FILE_START; handleFileUpload();
+    memcpy(u.buf, "new", 3); u.currentSize = 3; u.status = UPLOAD_FILE_WRITE; handleFileUpload();
+    if(fault == 1) SD.onOpen = []{ SD.data("/keep.txt.part")->size = 0; };              // the close didn't reach the card
+    if(fault == 2) SD.failRename = true;
+    u.status = UPLOAD_FILE_END; handleFileUpload(); handleUploadDone();
+    TEST_ASSERT_EQUAL(1, server.responses.size());
+    TEST_ASSERT_EQUAL(500, server.responses.at(0).code);
+    if(fault < 2) TEST_ASSERT_EQUAL_STRING("old", sdText("/keep.txt").c_str());
+    else {
+      TEST_ASSERT_EQUAL_STRING("new", sdText("/keep.txt.part").c_str());
+      TEST_ASSERT_TRUE(server.responses.at(0).body.find("/keep.txt.part") != std::string::npos);
+    }
+  }
+  SD.reset(); SD.onOpen = nullptr;
 }
 
 static void test_upload_answers(void){
@@ -4090,6 +4137,7 @@ int main(int, char**){
   RUN_TEST(test_edit_flash_stage);
   RUN_TEST(test_edit_request_budget);
   RUN_TEST(test_slow_file_streams);
+  RUN_TEST(test_upload_publish_faults);
   RUN_TEST(test_upload_answers);
   RUN_TEST(test_no_403_in_the_sources);
   RUN_TEST(test_protected_file_one_answer);
@@ -4159,6 +4207,7 @@ int main(int, char**){
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
   RUN_TEST(test_delete_depth);
+  RUN_TEST(test_delete_count);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_current_replacement_does_not_inherit_origin);
   RUN_TEST(test_delete_both_with_one_log);

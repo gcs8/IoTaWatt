@@ -16,6 +16,7 @@ class File {
   explicit operator bool() const { return _d != nullptr; }
   size_t write(const uint8_t* b, size_t n) { if(!_d) return 0; _d->append((const char*)b, n); return n; }
   size_t size() const { return _d->size(); }
+  void flush() {}
   String readString() { return _d ? String(_d->c_str()) : String(); }
   void close() { _d = nullptr; }
  private:
@@ -37,8 +38,13 @@ struct HostSpiffs {
   bool setConfig(SPIFFSConfig cfg) { autoFormat = cfg.autoFormat; return true; }
   std::map<std::string, std::string> files;
   bool begin() { return !damaged || (autoFormat && format()); }
+  int cutAfterRename = -1;                         // the power fails after this many more renames
+  bool full = false;                               // no room to rename while a staged edit takes it
   bool rename(const char* from, const char* to) {
-    if(!files.count(from)) return false;
+    if(!files.count(from) || files.count(to)) return false;      // SPIFFS doesn't replace a file
+    if(full) for(auto& f : files) if(f.first.rfind("/.edit-", 0) == 0 && f.second.size()) return false;
+    if(cutAfterRename == 0) throw 0;
+    if(cutAfterRename > 0) --cutAfterRename;
     files[to] = files[from]; files.erase(from); return true;
   }
   unsigned formats = 0;

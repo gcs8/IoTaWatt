@@ -11,7 +11,8 @@ struct Channel { bool active = false; bool isActive() { return active; } } inact
 static Channel* inputChannel[] = {&inactive, &inactive};
 static uint8_t maxInputs;
 static uint32_t lastCrossUs, bingoTime;
-static bool sampling, serverAvailable, getNewConfig;
+static bool sampling, serverAvailable;
+static uint8_t getNewConfig;
 static float frequency;
 static unsigned samples, calls;
 static void setLedState() {}
