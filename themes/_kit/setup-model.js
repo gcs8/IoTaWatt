@@ -58,10 +58,12 @@ export function burdensOf(flash, own) {
 }
 // A backup is restored with the list in the file. Correct one that says something else than flash.
 export const staleBurdens = ({tree}, flash) => Array.isArray(flash) && tree.device?.burden !== undefined && !equal(burdensOf(flash).burdens, burdensOf(undefined, tree.device.burden).burdens);
+// A save that failed can leave its list in flash. Until one succeeds, flash is not what fitted says.
+export const owes = (s, result) => Boolean(s.owed) || ['left', 'new'].includes(result.burden);
 // A checked list was written even if it matched every assumed value.
-export function storedBurdens({burdens = [], fitted, flash, known, damaged, checkedBurdens}) {
-  if (!checkedBurdens && equal(burdens, fitted)) return {fitted, flash, known, damaged};
-  return {fitted: [...burdens], flash: [...burdens], known: burdens.length, damaged: false, checkedBurdens: false};
+export function storedBurdens({burdens = [], fitted, flash, known, damaged, checkedBurdens, owed}) {
+  if (!checkedBurdens && !owed && equal(burdens, fitted)) return {fitted, flash, known, damaged};
+  return {fitted: [...burdens], flash: [...burdens], known: burdens.length, damaged: false, checkedBurdens: false, owed: false};
 }
 export function correctBurdens(doc, flash) { if (staleBurdens(doc, flash)) doc.tree.device.burden = [...flash]; }
 // Only CTs that fit the input: a current output needs a burden, a voltage output none.

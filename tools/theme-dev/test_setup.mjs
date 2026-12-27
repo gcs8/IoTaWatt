@@ -906,6 +906,38 @@ test('a refused save never puts assumed burdens in flash', async () => {
   }
 });
 
+test('a list left in flash by a failed save is replaced, also by the old values', async () => {
+  let sent = 0, dead = true;
+  const {m, s} = await bench(plain, (path, method) => dead && (isConfig(path) || path === BURDEN && method === 'POST' && sent++) ? new Response('Busy', {status: 503}) : undefined);
+  board.setBurden(s, 1, 24);
+  const failed = await quick(() => save(s.doc, board.plan(s)));
+  assert.deepEqual([failed.state, failed.burden, JSON.parse(m.files.get(BURDEN))[1]], ['unchanged', 'left', 24]);
+  s.owed = model.owes(s, failed);
+  dead = false;
+  board.setBurden(s, 1, 20);
+  s.doc.tree.inputs[1].name = 'Other';
+  assert.equal(board.burdenChanges(s).length, 1);
+  assert.equal((await save(s.doc, board.plan(s))).state, 'saved');
+  assert.deepEqual([JSON.parse(m.loaded)[1], JSON.parse(m.config).device.burden[1]], [20, 20]);
+  Object.assign(s, model.storedBurdens(s));
+  assert.equal(board.plan(s), undefined);
+});
+
+test('discarding after a failed save keeps a change that puts the old list back', async () => {
+  const {s} = await bench(), was = [...s.fitted], left = was.with ? was.with(1, 24) : [was[0], 24, ...was.slice(2)];
+  assert.equal(board.before(s), undefined);
+  s.owed = true;
+  assert.deepEqual(board.before(s), was);
+  // What a load finds then.
+  Object.assign(s, {touch() {}, owed: false, flash: left, fitted: [...left], burdens: [...left]});
+  board.putBack(s, was);
+  assert.deepEqual([board.plan(s).now, s.doc.tree.device.burden, board.burdenChanges(s).length], [was, was, 1]);
+  // Nothing to do if another page has put them back already.
+  Object.assign(s, {owed: false, flash: [...was]});
+  board.putBack(s, was);
+  assert.ok(!s.owed);
+});
+
 test('negative zero is not a burden change', async () => {
   const {s} = await bench();
   board.setBurden(s, 0, -0);

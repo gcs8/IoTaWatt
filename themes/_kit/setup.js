@@ -10,11 +10,11 @@ import {fmt, watts, duration} from './format.js';
 import {label, services} from './phases.js';
 import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
-import {burdensOf, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
+import {burdensOf, owes, staleBurdens, storedBurdens, correctBurdens, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
-import {plan, burdenChanges, burdenProblems, burdenWarnings} from './setup-burden.js';
+import {plan, burdenChanges, burdenProblems, burdenWarnings, before, putBack} from './setup-burden.js';
 import {calibrationWarnings, replaced} from './setup-calibrate.js';
 import {effects, effectTable} from './setup-effect.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
@@ -97,7 +97,7 @@ export function setup(root, ctx) {
     swap(bar, el('p', {}, el('b', {}, s.settling ? 'The last save is not confirmed' : `${n} change${n === 1 ? '' : 's'} not saved`),
       bad ? el('a', {class: 'su-fix', href: '#/setup/' + [s.problems[0].page, s.problems[0].at, s.problems[0].sub].filter(x => x !== undefined).join('/')}, s.problems[0].text)
         : bytes > LIMIT * 0.9 && el('span', {}, `Uses ${fmt(bytes / 1024, 'KiB', 1)} of 16 KiB`)),
-    button('Discard', () => { if (confirm('Discard all changes that are not saved?')) reload(); }, {disabled: busy() || Boolean(s.settling)}),
+    button('Discard', async () => { if (!confirm('Discard all changes that are not saved?')) return; const was = before(s); await reload(); putBack(s, was); }, {disabled: busy() || Boolean(s.settling)}),
     button(s.settling ? 'Check the last save' : 'Review and save', review, {class: 'su-primary', disabled: busy() || (bad > 0 && !s.settling)}));
   };
 
@@ -160,6 +160,7 @@ export function setup(root, ctx) {
     const {state, reason, step, kind, backup} = result;
     const copy = backup ? `The previous configuration is on the card as ${backup}.` : '';
     s.settling = state === 'unknown' ? result : undefined;
+    s.owed = owes(s, result);
     const say = (title, lines, ...actions) => {
       spoken.textContent = [title, ...lines.filter(Boolean)].join('. ').replaceAll('..', '.');
       sheet.replaceChildren(el('h2', {id: 'su-review'}, title), ...lines.filter(Boolean).map(line => el('p', {}, line)), el('div', {class: 'su-actions'}, ...actions));
@@ -210,7 +211,7 @@ export function setup(root, ctx) {
   // ---- Loading ----
 
   function keepDraft() {
-    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
+    keep({doc: s.doc, tables: s.tables, burdens: s.burdens, fitted: s.fitted, known: s.known, flash: s.flash, damaged: s.damaged, checkedBurdens: s.checkedBurdens, owed: s.owed, locked: s.locked, access: s.access, cfg, settling: s.settling, expert: s.expert});
   }
   // Missing is an answer. Busy or cut off is none: do not guess.
   const optional = path => get(path).catch(error => { if (error.status !== 404 && error.kind !== 'invalid') throw error; });
@@ -229,7 +230,7 @@ export function setup(root, ctx) {
   async function board(doc) {
     s.tables = catalogue(await optional('/tables.txt'));
     s.flash = await flashBurdens();
-    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, calibrate: undefined});
+    Object.assign(s, burdensOf(s.flash, doc.tree.device?.burden), {damaged: s.flash === undefined, checkedBurdens: false, owed: false, calibrate: undefined});
     s.fitted = [...s.burdens]; // what the meter has. burdens is the draft
     if (s.damaged) notice.replaceChildren(note('The burden values in the meter are damaged. Check them under Inputs, Burden resistors.', 'warn'));
     s.access = (await get('/status?passwords').catch(() => undefined))?.passwords;

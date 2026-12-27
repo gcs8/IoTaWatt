@@ -43,14 +43,24 @@ export function applyBurden(s, channel) {
 const incomplete = s => s.damaged || s.known < CHANNELS;
 // Only roll back to a list that was actually in flash, never to assumptions.
 export function plan(s) {
-  if (incomplete(s) ? !s.checkedBurdens : equal(s.burdens, s.fitted)) return;
+  if (incomplete(s) ? !s.checkedBurdens : !s.owed && equal(s.burdens, s.fitted)) return;
   return {was: s.damaged || s.flash === null ? undefined : s.flash ?? s.fitted, now: s.burdens};
+}
+// Discarding must not make the list of a failed save the stored one: keep a
+// change that puts back what the meter had. Loaded again, s.flash is that list.
+export const before = s => s.owed && !incomplete(s) ? [...s.fitted] : undefined;
+export function putBack(s, was) {
+  if (!was || !s.doc || equal(s.flash, was)) return;
+  Object.assign(s, {owed: true, flash: [...was], fitted: [...was], burdens: [...was]});
+  list(s);
+  s.touch();
 }
 const changed = s => s.burdens.map((value, i) => i).filter(i => s.burdens[i] !== s.fitted[i]);
 
 export function burdenChanges(s) {
   const changes = [], add = (what, from, to) => changes.push({page: 'inputs', at: 'burden', title: 'Burden resistors', what, from, to});
   if (s.checkedBurdens && s.damaged) add('List in flash', 'damaged', 'stored again');
+  else if (s.owed) add('List in flash', 'from the failed save', 'stored again');
   s.burdens.forEach((value, i) => {
     const assumed = i >= s.known;
     if (value !== s.fitted[i] || (s.checkedBurdens && assumed)) add(`Input ${i}`, ohms(s.fitted[i]) + (assumed ? ', assumed' : ''), ohms(value));
@@ -59,7 +69,7 @@ export function burdenChanges(s) {
 }
 export function burdenProblems(s) {
   const found = [], add = (at, text) => found.push({page: 'inputs', at, text});
-  if (incomplete(s) && !s.checkedBurdens && changed(s).length) add('burden', 'Check the burden of every input before saving the list.');
+  if (incomplete(s) && !s.checkedBurdens && (s.owed || changed(s).length)) add('burden', 'Check the burden of every input before saving the list.');
   for (const [i, now] of s.burdens.entries()) {
     const x = s.doc.tree.inputs?.[i];
     // The built-in UI can leave turns there. The meter ignores them, so what is stored may stay.
