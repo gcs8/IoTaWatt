@@ -20,8 +20,9 @@ import {outputsView, show} from './setup-outputs.js';
 import {uploadsView} from './setup-uploads.js';
 import {settle, tidy, uploadProblems, uploadChanges, uploadWarnings} from './setup-uploads-model.js';
 import {watch} from './uploads.js';
+import {accessView, accessViewer, openTab} from './setup-access.js';
 
-const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView], uploaders: ['Uploads', uploadsView]};
+const pages = {device: ['Device', deviceView], inputs: ['Inputs', inputsView], outputs: ['Outputs', outputsView], uploaders: ['Uploads', uploadsView], passwords: ['Passwords', accessView]};
 export {forget};
 
 export function setup(root, ctx) {
@@ -44,7 +45,7 @@ export function setup(root, ctx) {
   const spoken = el('p', {class: 'su-spoken', role: 'status'}), sheet = el('div', {class: 'su-sheet'});
   const dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-review'}, spoken, sheet);
   root.replaceChildren(el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Setup'), tabs,
-    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Integrators, burden values, voltage calibration and passwords'})), notice, stage, bar, dialog));
+    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Integrators, burden values and voltage calibration'})), notice, stage, bar, dialog));
 
   const where = () => {
     const [, , page, item, sub] = location.hash.split('/');
@@ -53,7 +54,7 @@ export function setup(root, ctx) {
   function drawTabs() {
     const [page] = where();
     tabs.replaceChildren(...Object.entries(pages).map(([id, [title]]) => el('li', {}, el('a', {href: '#/setup/' + id, 'aria-current': id === page ? 'page' : undefined},
-      title, s.changes.some(c => c.page === id) && el('i', {class: 'su-dot', title: 'Not saved yet'})))));
+      title, s.changes.some(c => c.page === id) && el('i', {class: 'su-dot', title: 'Not saved yet'}), id === 'passwords' && openTab(s)))));
   }
   // The editor belongs to the address, so Back and links work.
   let shown;
@@ -242,6 +243,7 @@ export function setup(root, ctx) {
       : page === 'uploaders' ? (s.sends() ?? []).map(u => el('li', {}, el('b', {}, u.name), el('span', {}, u.lag === null ? '' : `last sent: ${duration(u.lag)} ago`), el('output', {'data-level': u.level}, u.state)))
       : page === 'inputs' ? (s.inputs ?? []).map(i => el('li', {}, el('span', {class: 'su-ch'}, String(i.ch)), el('b', {}, i.name), i.phaseName ? phase(i.phase, i.phaseName) : el('span'), el('output', {}, i.vt ? fmt(i.value, 'V', 1) : watts(i.value))))
         : (s.outputs ?? []).map(o => el('li', {}, el('b', {}, o.name), el('span'), el('output', {}, show(o.value, o.unit))));
+    if (page === 'passwords') return swap(stage, accessViewer(loginButton()));
     swap(stage, el('div', {class: 'su-panel su-viewer'}, el('div', {class: 'su-title'}, el('h3', {}, pages[page][0]), el('span', {}, 'View only')),
       el('p', {class: 'su-help'}, page === 'uploaders' ? 'Servers, keys and what is sent are part of the configuration, which only an admin can read or change.' : 'Sensor models, calibration and calculations are part of the configuration, which only an admin can read or change.'), el('div', {class: 'su-actions'}, loginButton()),
       el('ul', {class: 'su-list'}, ...rows, rows.length ? null : el('li', {class: 'su-none'}, page === 'uploaders' && !s.sends() ? 'Not read yet.' : 'Nothing set up yet.'))));

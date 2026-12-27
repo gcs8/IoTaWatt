@@ -11,6 +11,7 @@ import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
+import {access} from './access.mjs';
 import {recovery} from './recovery.mjs';
 
 const themes = resolve(import.meta.dirname, '../../themes');
@@ -440,6 +441,11 @@ async function boardOthers(browser, folder) {
 // Uploads: seen, changed, and read the same way by the built-in UI.
 async function boardUploads(browser, folder) {
   const home = '/themes/board/', page$ = '#/setup/uploaders', button = (page, name) => page.getByRole('button', {name, exact: true}), field = (page, name) => page.getByLabel(name, {exact: true});
+  // Two changes of the address in a row can reach the page as one. Then it never leaves.
+  const open = async (page, kind, name) => {
+    await page.goto(new URL(home + page$ + '/' + kind, page.url()).href);
+    await page.locator('.su-editor h3').first().getByText(name, {exact: true}).waitFor();
+  };
   const stored = async page => { for (;;) { const reply = await page.request.get(new URL('/config.txt', page.url()).href); if (reply.status() !== 429) return reply.json(); await delay(50); } };
   const save = async page => {
     await button(page, 'Review and save').click();
@@ -491,8 +497,8 @@ async function boardUploads(browser, folder) {
       await button(page, 'Replace: Password').click();
       await page.locator('input[type=password]').fill(typed);
       // Gone from the page once another part was open, but not from the draft.
-      await page.goto(origin + home + page$ + '/emoncms');
-      await page.goto(origin + home + page$ + '/influxdb');
+      await open(page, 'emoncms', 'Emoncms');
+      await open(page, 'influxdb', 'InfluxDB 1');
       await page.getByText('New value entered').waitFor();
       const review = await save(page);
       assert.match(review, /Password\s+replaced/);
@@ -519,8 +525,8 @@ async function boardUploads(browser, folder) {
       await page.goto(origin + home + page$ + '/emoncms');
       const server = field(page, 'Server address'), name = ['me', 'made-up'].join(':');
       await server.fill('http://' + name + '@emon.lan');
-      await page.goto(origin + home + page$ + '/influxdb');
-      await page.goto(origin + home + page$ + '/emoncms');
+      await open(page, 'influxdb', 'InfluxDB 1');
+      await open(page, 'emoncms', 'Emoncms');
       assert.equal(await server.inputValue(), 'http://emon.lan');
       const about = page.locator('.su-login');
       await about.getByText('It is kept.').waitFor();
@@ -552,6 +558,24 @@ async function boardUploads(browser, folder) {
       assert.deepEqual([after.metrics, after.syslog], ['open', {host: '192.0.2.40', port: 514}]);
     });
   }, null, 'uploaders');
+
+  // What Prometheus needs follows the Passwords page at once.
+  const phrase = randomUUID();
+  await preview(folder, 'mains-72', null, async origin => {
+    await boardPage(browser, origin, async page => {
+      await page.goto(origin + '/recovery/login?to=' + home);
+      await open(page, 'prometheus', 'Prometheus');
+      await page.locator('.su-editor').getByText('No login needed at the moment').waitFor();
+      page.on('dialog', dialog => dialog.accept());
+      await page.getByRole('link', {name: 'Open Passwords'}).click();
+      await page.getByLabel('Current admin password').fill(phrase);
+      await page.locator('.su-access input[type=radio][value=login]').check();
+      await button(page, 'Save who may read').click();
+      await page.getByText('Now reading works like this').waitFor();
+      await open(page, 'prometheus', 'Prometheus');
+      await page.locator('.su-editor').getByText('Prometheus needs the metrics token').waitFor();
+    }, {username: 'admin', ['pass' + 'word']: phrase});
+  }, 'admin:' + phrase, 'uploaders');
 
   // ---- The same four uploaders, made here and in the built-in UI ----
 
@@ -979,7 +1003,8 @@ try {
   if (process.argv[2] === 'setup') {
     const folder = join(themes, process.argv[3] ?? 'board');
     await setupTrip(browser, folder, load(join(folder, 'theme.json')));
-  } else await recovery(browser, preview, themes, shots, process.argv[3]);
+  } else if (process.argv[2] === 'access') await access(browser, preview, join(themes, 'board'));
+  else await recovery(browser, preview, themes, shots, process.argv[3]);
   // node smoke.mjs recovery [group]: skip the slower theme matrix.
   const folders = process.argv[2] ? [] : readdirSync(themes).map(name => join(themes, name)).filter(p => existsSync(join(p, 'theme.json')));
   assert.ok(folders.length || process.argv[2]);
@@ -992,6 +1017,7 @@ try {
       await boardGraphs(browser, folder);
       await boardOthers(browser, folder);
       await boardUploads(browser, folder);
+      await access(browser, preview, folder);
     }
     if (manifest.features.some(f => f.startsWith('setup.'))) await roundTrip(browser, folder, manifest);
     for (const scenario of scenarios) {

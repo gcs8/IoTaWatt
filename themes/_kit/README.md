@@ -209,6 +209,12 @@ A theme with its own forms can use the parts:
   and `tidy(doc)` before a save. Its changes, warnings and errors never contain
   a secret. `loginOf`, `typeAddress` and `dropLogin` handle an address that
   may carry a login.
+- `setup-access.js` is the Passwords page: both logins, who may read and the
+  metrics token. None of it is configuration, so it has no part in the draft
+  and sends each change by itself. After a new admin password it keeps the
+  request queue closed until the page loads again, or the browser would ask for
+  a login in between. `setup-access-model.js` decides what is sent: an empty
+  `newadmin` removes both passwords. `tools/theme-dev/access.mjs` tests it.
 - `setup-model.js` has the sensor, name and reference rules, the list of
   changes, the affected Home Assistant sensors and the preview of a reading.
   The rules for Home Assistant name the release they were checked against.

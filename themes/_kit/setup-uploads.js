@@ -297,8 +297,8 @@ export function uploadsView(s, chosen, sub) {
       el('div', {class: 'su-group'}, mode === 'invalid' && note('The stored setting is not valid, so nothing can be read. Choose one.', 'warn'), el('div', {class: 'su-cards', role: 'radiogroup', 'aria-label': 'Who may read the metrics'},
         pick('off', 'Off', 'Nobody can read the metrics.'), pick('on', 'On', 'Who may see the readings may read the metrics too. A login in the browser doesn’t help Prometheus, a metrics token does.'),
         pick('open', 'Open for anyone', 'Everyone who reaches the meter can read channel names, consumption and device health, without a login.')), address),
-      mode === 'on' && s.access?.admin && el('div', {class: 'su-group'}, el('h3', {}, 'Login and token'), el('p', {class: 'su-help'}, 'Who may read is set with the passwords, in the built-in UI. The metrics token is made with POST /auth, see "Read mode and metrics token" in the documentation. The meter doesn’t say whether a token exists.'),
-        el('div', {class: 'su-actions'}, link('Open the built-in UI', '/?ui=classic'))));
+      mode === 'on' && s.access?.admin && el('div', {class: 'su-group'}, el('h3', {}, 'Login and token'), el('p', {class: 'su-help'}, 'Who may read, and the metrics token, are set under Passwords. The meter doesn’t say whether a token exists.'),
+        el('div', {class: 'su-actions'}, link('Open Passwords', '#/setup/passwords'))));
     parts = [address];
   }
   function syslog() {

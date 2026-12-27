@@ -14,14 +14,15 @@
     "setup.device",
     "setup.inputs",
     "setup.outputs",
-    "setup.uploaders"
+    "setup.uploaders",
+    "setup.passwords"
   ],
   "files": [
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "95bfae24dc2daa099b4a2ba8822cf4be0e44fa0a1af4735a474105c1ffd7c90d",
-      "size": 5311
+      "sha256": "81fecc517be7aa2777f3121d2944515530fd5f5995da810e9e69518803869ff8",
+      "size": 5325
     },
     {
       "gz": true,
@@ -55,15 +56,15 @@
     },
     {
       "gz": true,
-      "path": "setup-a4zgvy3e.js",
-      "sha256": "6da89937d7e785d00e98e6926a49b01e9a30ee8f2c7cc0db6132814362ff3346",
-      "size": 43355
+      "path": "setup-6lumks4f.js",
+      "sha256": "197292b5bd9802e4a2db580729ab0302c58299ee861a2a72bc645d1ed715454c",
+      "size": 49123
     },
     {
       "gz": true,
       "path": "setup.css",
-      "sha256": "6c112a18a4e14bd87f95599794b4eb8d8dcda7a7e6f29b6c19e6aaba1113c3c0",
-      "size": 3833
+      "sha256": "170a43296986f53a87539184611dd279f9af24669860da7082c20e200930fee7",
+      "size": 3962
     },
     {
       "gz": true,
@@ -93,13 +94,14 @@
     "#/setup/outputs/0",
     "#/setup/uploaders",
     "#/setup/uploaders/influxdb",
+    "#/setup/passwords",
     "#/tools"
   ],
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 88951,
-    "raw": 227648
+    "gz": 94862,
+    "raw": 245967
   },
   "version": "0.2.0"
 }

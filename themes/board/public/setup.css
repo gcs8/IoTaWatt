@@ -202,6 +202,20 @@
 .su code {font:.8125rem var(--mono);color:var(--b)}
 .su-scroll {max-height:min(58dvh,35rem);overflow:auto;padding-right:.375rem}
 
+.su-access,.su-access-body,.su-form {display:grid;gap:var(--gap)}
+.su-form {gap:.8125rem}
+.su-form h4 {margin:.375rem 0 0;font-size:.8125rem}
+.su-access-body>.su-panel {max-width:75rem}
+.su-access .su-columns {max-width:112.5rem}
+.su-access .su-columns>.su-panel {padding:0}
+.su-access .su-columns .su-group {padding:1rem 1.125rem;margin:0}
+.su-access .su-panel>.su-group:first-child {border:0}
+.su-access .su-cards {grid-template-columns:minmax(0,1fr)}
+.su-host {display:contents}
+.su-copied {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.su-copied input {flex:1 1 20rem}
+.su-open {font:normal .6875rem var(--mono);color:var(--warn)}
+
 @media (min-width:1650px) {
   .su {--gap:1.125rem}
   .su-inputs a {grid-template-columns:1.625rem minmax(0,1fr) 7.5rem 6.875rem 6.875rem;padding-block:.625rem}
@@ -231,9 +245,10 @@
 }
 @media (max-width:600px) {
   .su-top h2 {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .su-tabs {width:100%}
-  .su-tabs li {flex:1}
-  .su-tabs a {justify-content:center;padding:0 .25rem;font-size:.8125rem}
+  .su-tabs {width:100%;flex-wrap:wrap}
+  .su-access .su-toggle {align-items:center}
+  .su-tabs li {flex:1 0 auto}
+  .su-tabs a {justify-content:center;padding:0 .5rem}
   .su-state {margin:0;text-align:left;max-width:none}
   .su-else {margin:0}
   .su-group,.su-head,.su-end {padding-inline:.8125rem}
