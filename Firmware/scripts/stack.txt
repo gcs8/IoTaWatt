@@ -32,9 +32,10 @@
 # OTA needs hash, verification state and a 256-byte read buffer. Split
 # preflight from streaming before adding more verification state.
 912 static IotaWatt/updateImage.h: int OTA::install(SdMedia::Stream&, Boot::UpdateIntent::Source, bool, OTA::Intent&, String&)
-# SD serving includes a 512-byte read buffer. Isolate that loop or halve
-# the chunk after throughput checks rather than grow the HTTP stack.
-864 static IotaWatt/webServer.cpp: bool loadFromSdCard(String)
+# Keep the 512-byte config buffer out of loadFromSdCard: CSV downloads
+# call handleQuery with the SD handler's frame still on the stack.
+752 static IotaWatt/webServer.cpp: void serveConfig()
+272 static IotaWatt/webServer.cpp: bool loadFromSdCard(String)
 4160 static framework/cores/esp8266/core_esp8266_main.cpp: void app_entry_redefinable()
 560 static framework/libraries/ESP8266SdFat/src/FatLib/FatDbg.cpp: bool FatPartition::dmpDirSector(print_t*, uint32_t)
 544 static framework/libraries/ESP8266SdFat/src/FatLib/FatDbg.cpp: void FatPartition::dmpSector(print_t*, uint32_t, uint8_t)
