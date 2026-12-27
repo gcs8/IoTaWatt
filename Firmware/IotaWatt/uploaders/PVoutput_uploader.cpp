@@ -411,7 +411,11 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             }
             script = script->next();
         }
-        // Don't reread an absent midnight on every row. Catch-up invalidates this base.
+        // A transient integration read must not blank the whole day. Bound
+        // retries like History above; catch-up also invalidates a missing base.
+        if(!validBase && integrated && storedKey == midnight){
+            if(uint32_t wait = _readRetry.delaySeconds(dayStart)) return UTCtime() + wait;
+        }
         if(validBase || integrated) _baseTime = dayStart;
     }
 

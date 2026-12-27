@@ -390,7 +390,10 @@ static void test_directional_day_totals(){
   runSteps(sb, 500);
   TEST_ASSERT_EQUAL(integrator::resetStarted, grid.resetLog());
   advance(r.UNIXtime+300, 1200); runSteps(sb, 40); // still catching up
-  advance(r.UNIXtime+300, 1200); sync(); runSteps(sb, 40);
+  advance(r.UNIXtime+300, 1200); sync();
+  auto rebuilt = SD.data(IOTA_INTEGRATIONS_DIR "grid.log");
+  rebuilt->failRead = rebuilt->reads + 1; // transient failure reading the new midnight
+  runSteps(sb, 40);
   std::string sent;
   for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent += q.body;
 
