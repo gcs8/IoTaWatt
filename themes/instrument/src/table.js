@@ -127,7 +127,7 @@ export function channelTable(feed) {
       line.classList.toggle('idle', !row.vt && Math.abs(row.value) < 2);
       line.classList.toggle('export', !row.vt && row.value < 0);
       reading(cells.watts, row.fault ? 'Fault' : fmt(row.value, unit, digits));
-      text(why, row.fault ? fault(row.fault) : '');
+      text(why, row.fault ? fault(row.fault) : feed.turned().includes(row.ch) ? 'negative, shown as positive' : '');
       if (row.vt) reading(cells.amps, fmt(row.hz, 'Hz', 2));
       else {
         text(cells.amps, fmt(row.amps, '', row.amps < 100 ? 2 : 1));

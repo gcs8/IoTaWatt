@@ -106,9 +106,11 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
   a CT. A fault code may follow. Output values follow config order. Null
   means unavailable. Ignore unknown fields and extra trailing elements.
 * Otherwise use ``/query?show=series`` and ``/status?inputs&outputs``.
-  Request ``/status?stats`` once, never on a timer. Other status flags are
+  Request ``/status?stats`` at most every five minutes, and again after a
+  restart of the meter. Other status flags are
   ``wifi``, ``datalogs``, ``device``, ``passwords``, ``integrations`` and
-  ``uploaders``. Mask network identifiers. Refresh uploaders only while
+  ``uploaders``. Show the network name
+  and addresses to an admin only. Refresh uploaders only while
   visible and at most once every 30 seconds, a little faster for 10 seconds
   after a save. Use ``/tables.txt`` for models.
 * Keep history queries to 300 rows and eight columns. Rows cost the meter

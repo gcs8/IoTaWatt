@@ -33,3 +33,6 @@ IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
 # 1360). A seventh directory returns 409 without entering it; as on I/O
 # failure, earlier siblings may already be gone. Delete deeper paths first.
 IotaWatt/webServer.cpp: bool deleteRecursive(const String&, unsigned int)
+#
+# Before it, and with the same depth limit: countEntries, one handle per level.
+IotaWatt/webServer.cpp: bool countEntries(SdMedia::Fat&, unsigned int, unsigned int&)

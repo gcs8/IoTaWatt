@@ -18,7 +18,7 @@ const tag = (name, value) => ({...pair('key', name), value});
 const out = (name, units, script) => ({name, units, script});
 const start = (extra = {}) => ({format: 2, timezone: -5, device: {name: 'meter', channels: '15'},
   inputs: [{channel: 0, name: 'Volts', type: 'VT', cal: 10}, {channel: 1, name: 'Main_1', type: 'CT', cal: 100}, {channel: 2, name: 'Main_2', type: 'CT', cal: 100}],
-  outputs: [], influxdb: {type: 'influxdb', revision: 7, postInterval: 10, bulksend: 6, url: 'http://192.0.2.20:8086', database: 'energy', ...pair('pwd', hex(12)), ...pair('user', 'me'), heap: true, future: {a: 1.5},
+  outputs: [], influxdb: {type: 'influxdb', revision: 7, postInterval: 10, bulksend: 6, url: 'http://192.0.2.20:8086', database: 'energy', ...pair('pwd', hex(12)), ...pair('user', 'me'), heap: true, future: {a: 1.5}, ...pair('fieldkey', '$units'),
     tagset: [tag('device', '$device')], outputs: [out('Mains', 'Watts', '@1+@2'), out('Mains', 'Volts', '@0')]},
   emoncms: {type: 'emoncms', revision: 3, node: 'meter', postInterval: 10, bulksend: 1, url: 'http://emon.lan', ...pair('apikey', hex(32)), userid: '', outputs: [out(9, '', '@1'), out(10, '', '@2')]},
   pvoutput: {type: 'pvoutput', revision: 1, interval: 300, ...pair('apikey', hex(40)), ...pair('systemid', '12345'), outputs: [out('consumption', 'Watts', '@1')]}, ...extra});
@@ -501,6 +501,55 @@ test('today is not the future in PVOutput\'s local time, and the proxy is missed
   const doc = open(start({device: {name: 'meter', httpsproxy: 'http://192.0.2.9'}}));
   delete doc.tree.device.httpsproxy;
   assert.match(told(doc), /HTTPS proxy: .*unencrypted/);
+});
+
+for (const kind of ['influxdb', 'influxdb2']) test(`${kind}: two values may not overwrite each other at the server`, () => {
+  const value = (name, units) => ({name, units, script: '@1'}), twice = [value('Main', 'Watts'), value('Main', 'Volts')];
+  const from = (outputs, more = {}) => {
+    const {influxdb, ...config} = start(), rest = {...influxdb}, place = kind === 'influxdb' ? {} : {bucket: 'iotawatt', ...pair('orgid', hex(16)), ...pair('authtoken', sample)};
+    for (const name of kind === 'influxdb' ? ['fieldkey'] : ['fieldkey', 'database', 'user', 'pwd']) delete rest[name];
+    return open({...config, [kind]: {...rest, ...place, type: kind, outputs, tagset: [], ...more}});
+  };
+  const clash = /have the same measurement, tags and field/, refused = doc => { model.settle(doc); return wrong(doc).map(p => p.text).filter(text => clash.test(text)); }, warned = doc => { model.settle(doc); return clash.test(told(doc)); };
+  const added = (outputs, more) => { const doc = from(outputs.slice(0, 1), more); doc.tree[kind].outputs.push(...outputs.slice(1)); return doc; };
+  // New ones are refused, named with their units.
+  assert.match(refused(added(twice))[0], /"Main" \(Volts\) and "Main" \(Watts\)/);
+  assert.equal(refused(added([value('A'), value('B')], {measurement: 'power', ...pair('fieldkey', 'value')})).length, 1);
+  assert.equal(refused(added([value('A', 'Watts'), value('B', 'watts')], {measurement: '$units', ...pair('fieldkey', 'x')})).length, 1, 'the meter writes both as Watts');
+  assert.equal(refused(added([value('A'), value('B')], {measurement: 'm', ...pair('fieldkey', 'f'), tagset: [tag('where', '$device')]})).length, 1);
+  // Also if the names were fine and the places they go to were changed.
+  const moved = from([value('A'), value('B')]);
+  moved.tree[kind].measurement = 'power';
+  assert.equal(refused(moved).length, 1);
+  assert.equal(warned(moved), false);
+  // Equal names that end up apart are fine.
+  for (const more of [{...pair('fieldkey', '$units')}, {measurement: '$name_$units'}, {tagset: [tag('unit', '$units')]}]) assert.deepEqual(refused(added(twice, more)), [], JSON.stringify(more));
+  assert.deepEqual(refused(added([value('A'), value('B')])), []);
+  // A new device name can bring two together, or make a name too long.
+  const device = from([value('a', 'kWh'), value('ak', 'Wh')], {measurement: '$name$device$units'});
+  assert.deepEqual(refused(device), []);
+  device.tree.device.name = 'kkkk';
+  assert.equal(refused(device).length, 1);
+  const wide = from([value('A')], {measurement: '$name' + '$device'.repeat(30)});
+  wide.tree.device.name = 'fifteen_letters';
+  model.settle(wide);
+  assert.match(wrong(wide).map(p => p.text).join(), /320 characters/);
+  // Expanded once, as the meter does it.
+  assert.deepEqual(refused(added([value('$units', 'Watts'), value('Watts', 'Watts')])), []);
+  assert.deepEqual(refused(added([value('a$&', 'Watts'), value('a$name', 'Watts')])), []);
+  // One that is stored already stops no other edit. It is said each time.
+  const old = from(twice);
+  assert.deepEqual([refused(old), warned(old)], [[], true]);
+  old.tree[kind].postInterval = 60;
+  assert.deepEqual([refused(old), warned(old)], [[], true]);
+  model.tidy(old);
+  model.settle(old);
+  assert.deepEqual(wrong(old).map(p => p.text), []);
+  old.tree[kind].outputs.push(value('Main', 'Amps'));
+  assert.equal(refused(old).length, 1, 'a third one is new');
+  old.tree[kind].outputs.pop();
+  old.tree[kind].outputs[1].name = 'Main_V';
+  assert.deepEqual([refused(old), warned(old)], [[], false]);
 });
 
 test('no secret reaches a review, a warning or an error', () => {

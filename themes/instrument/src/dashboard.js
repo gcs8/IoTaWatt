@@ -1,6 +1,6 @@
 import {el, text, reading, panel, badge, mark, link, channel} from './dom.js';
 import {channelTable} from './table.js';
-import {blamed} from './health.js';
+import {blamed} from '../../_kit/health.js';
 import {fmt, fault} from '../../_kit/format.js';
 import {sum} from '../../_kit/power.js';
 

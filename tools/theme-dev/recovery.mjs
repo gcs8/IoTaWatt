@@ -5,6 +5,7 @@ import {readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync} from 'nod
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {deflateRawSync} from 'node:zlib';
+import {replay} from './replay.mjs';
 
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const note = (page, text) => page.locator('#note').filter({hasText: text}).waitFor().catch(async error => {
@@ -326,7 +327,7 @@ async function packages(browser, preview, theme, themes) {
         [build(m => m, {'../config.txt': Buffer.from('{}')}), 'Not a usable theme package'],
         [build(m => m, {'zeros.bin': Buffer.alloc(262145)}), 'Not a usable theme package'],
         [build(m => m, {'a.bin': Buffer.alloc(200000), 'b.bin': Buffer.alloc(200000), 'c.bin': Buffer.alloc(200000)}), 'Not a usable theme package'],
-        [build(m => m, {'a.bin': Buffer.alloc(200000), 'b.bin': Buffer.alloc(200000)}), 'does not match its file list'], // within limits
+        [build(m => m, {'a.bin': Buffer.alloc(180000), 'b.bin': Buffer.alloc(180000)}), 'does not match its file list'], // within limits, next to a theme of 150 KB
         [Buffer.alloc((1 << 20) + 1), 'The package is too large'],
         [build(m => m, {'extra.js': Buffer.from('x')}), 'does not match its file list'],
         [build(m => m, {'pad55.txt': Buffer.alloc(55)}), 'does not match its file list'],
@@ -858,7 +859,7 @@ async function refused(browser, preview, theme) {
       await page.waitForLoadState('networkidle');
       for (const path of ['/list?dir=%2Fthemes', '/status?passwords']) assert.equal(requests.filter(r => r === 'GET ' + path).length, 1, path);
     }, {settle: page => late && page.route('**/api/v1/info', async route => {
-      const reply = await route.fetch(), info = await reply.json();
+      const reply = await replay(route), info = await reply.json();
       return route.fulfill({response: reply, json: {...info, theme: {...info.theme, reason: 'no_sd'}}});
     })});
     // An action in the middle of Health's second read: it is read again after it.
@@ -875,7 +876,7 @@ async function refused(browser, preview, theme) {
       assert.ok(await page.isHidden('#repairs'));
       assert.deepEqual(requests, ['GET /recovery', 'GET /api/v1/info', 'GET /status?stats']);
     }, {settle: page => page.route('**/status?stats', async route => {
-      const reply = await route.fetch(), status = await reply.json();
+      const reply = await replay(route), status = await reply.json();
       return route.fulfill({response: reply, json: {...status, stats: {...status.stats, sd_ok: false}}});
     })});
   });
