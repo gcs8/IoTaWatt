@@ -8,11 +8,12 @@ import {get, poll} from './api.js';
 import {readings, wiring} from './power.js';
 import {fmt, watts} from './format.js';
 import {label, services} from './phases.js';
-import {openConfig, save, size, LIMIT} from './config.js';
+import {openConfig, startConfig, save, size, LIMIT} from './config.js';
 import {equal} from './config-json.js';
 import {CHANNELS, catalogue, support, problems, changes, entities, consequence, vtOf} from './setup-model.js';
 import {recall, remember as keep, forget, busy, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
+import {first, says, afterRename} from './setup-start.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
 import {deviceView, serviceNames} from './setup-device.js';
 import {inputsView} from './setup-inputs.js';
@@ -103,7 +104,7 @@ export function setup(root, ctx) {
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
         el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
-      el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
+      s.doc.text && el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
       el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
     if (!dialog.open) dialog.showModal();
     go.focus();
@@ -123,7 +124,11 @@ export function setup(root, ctx) {
     launch(work, ctx.changed);
     s.touch();
   }
-  dialog.addEventListener('cancel', e => { if (busy()) e.preventDefault(); });
+  // Neither a save nor a restart can be called off, and nothing else gets
+  // through meanwhile. Browsers let a second Escape close a dialog anyway.
+  const held = () => busy() || dialog.dataset.state === 'busy';
+  dialog.addEventListener('cancel', e => { if (held()) e.preventDefault(); });
+  dialog.addEventListener('close', () => { if (held() && !closed) dialog.showModal(); });
 
   function outcome(result) {
     const {state, reason, step, kind, backup} = result;
@@ -138,13 +143,14 @@ export function setup(root, ctx) {
     };
     const close = () => dialog.close(), fresh = button('Load what the meter has now', () => { close(); reload(); }), keep = button('Keep my changes open', close);
     if (state === 'saved') {
+      const live = ctx.device.info.api >= 1; // takes a new name without a restart
       Object.assign(s, {doc: result.doc, changes: [], problems: []});
       cfg = undefined;
       trust = Date.now() + 8000; // a reading can still be from before the save
       shown = undefined;
       route();
       s.touch();
-      say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && 'Restart the meter in Recovery so your network sees the new name.'], button('Done', close, {class: 'su-primary'}));
+      say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && says(result.doc.base.device.name, result.renamed, live)], button('Done', close, {class: 'su-primary'}), result.renamed && afterRename(sheet, result.doc.base.device.name, result.renamed, live, ctx.changed));
     } else if (state === 'conflict') {
       say('Someone else changed the configuration', ['Nothing was written. Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep);
     } else if (state === 'different') {
@@ -167,6 +173,29 @@ export function setup(root, ctx) {
   function keepDraft() {
     keep({doc: s.doc, tables: s.tables, burdens: s.burdens, locked: s.locked, cfg, settling: s.settling, expert: s.expert});
   }
+  // What else the meter knows: sensor models, burden resistors, passwords.
+  async function board(doc) {
+    s.tables = catalogue(await get('/tables.txt').catch(() => undefined));
+    // The board's burden values live in flash. The configuration's own list only seeds them.
+    const stored = await get('/esp_spiffs/config/device/burden.txt').catch(() => undefined);
+    const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
+    s.burdens = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
+    s.locked = (await get('/status?passwords').catch(() => undefined))?.passwords?.admin !== false;
+  }
+  async function begin() {
+    stage.replaceChildren(el('p', {class: 'su-help'}, 'Asking the meter…'));
+    try {
+      const doc = await startConfig(first(frame?.meta?.name ?? ctx.device.name));
+      await board(doc);
+      if (closed) return;
+      s.doc = doc;
+      keepDraft();
+      s.go('#/setup/inputs/0');
+      s.touch();
+    } catch (error) {
+      if (!closed) problem('The setup did not start', [`${error.message}.`], button('Try again', reload), link('Open the built-in UI', '/?ui=classic'));
+    }
+  }
   const problem = (title, lines, ...actions) => stage.replaceChildren(el('div', {class: 'su-panel su-blank'}, el('h3', {}, title), ...lines.map(l => el('p', {}, l)), el('div', {class: 'su-actions'}, ...actions)));
   async function reload() {
     if (busy()) return; // the running save still needs its document
@@ -182,14 +211,7 @@ export function setup(root, ctx) {
     let doc;
     try {
       doc = await openConfig();
-      if (doc) {
-        s.tables = catalogue(await get('/tables.txt').catch(() => undefined));
-        // The board's burden values live in flash. The configuration's own list only seeds them.
-        const stored = await get('/esp_spiffs/config/device/burden.txt').catch(() => undefined);
-        const burden = Array.isArray(stored) ? stored : doc.tree.device?.burden ?? [];
-        s.burdens = Array.from({length: CHANNELS}, (_, i) => Number(burden[i] ?? (i ? 24 : 0)));
-        s.locked = (await get('/status?passwords').catch(() => undefined))?.passwords?.admin !== false;
-      }
+      if (doc) await board(doc);
     } catch (error) {
       if (closed) return;
       const again = button('Try again', reload), recovery = link('Open Recovery', '/recovery');
@@ -201,7 +223,8 @@ export function setup(root, ctx) {
       return;
     }
     if (closed) return;
-    if (!doc) problem('No configuration yet', ['Set the meter up once in the built-in UI. After that you can change it here.'], link('Open the built-in UI', '/?ui=classic'), button('Try again', reload));
+    if (!doc) problem('No configuration yet', ['The meter has nothing to measure with. Start with one voltage input and choose its model. Nothing is written until you save.'],
+      button('Set up this meter', begin, {class: 'su-primary'}), button('Try again', reload));
     else {
       s.doc = doc;
       keepDraft();

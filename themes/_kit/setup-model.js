@@ -5,6 +5,7 @@ import {names} from './setup-phases.js';
 import {parse, check as checkScript, describe} from './script.js';
 import {equal} from './config-json.js';
 import {zoneName} from './setup-zones.js';
+import {extraProblems, extraChanges} from './setup-extras.js';
 
 export const CHANNELS = 15;
 export const roles = {grid: 'Grid (service main)', solar: 'Solar or other source', circuit: 'Circuit', subfeed: 'Subfeed (already counted elsewhere)', none: 'Not counted'};
@@ -165,6 +166,7 @@ export function problems(doc, can, burdens = []) {
   const zone = num(tree.timezone);
   // The meter counts whole minutes. Every zone in use is on a quarter hour.
   if (tree.timezone !== base.timezone && !(zone >= -12 && zone <= 14 && zone * 4 % 1 === 0)) add('device', 'The UTC offset must be between −12 and +14 hours, in steps of 0.25.' + typed(tree.timezone));
+  found.push(...extraProblems(doc));
   for (const message of priceProblems(doc)) add('device', message);
   const labels = names(tree.device), own = tree.device?.phase_labels;
   const phases = !equal([svc, own], [base.device?.service, base.device?.phase_labels]);
@@ -243,6 +245,7 @@ export function changes(doc) {
   const offset = value => Number.isFinite(num(value)) ? num(value) : value;
   device('UTC offset', offset(base.timezone), offset(tree.timezone));
   if (!equal(base.dstrule, tree.dstrule)) list.push({page: 'device', title: 'Device', what: 'Daylight time', from: base.dstrule ? 'on' : 'off', to: tree.dstrule ? 'on, new rule' : 'off'});
+  list.push(...extraChanges(doc));
   device('Service', base.device?.service, tree.device?.service);
   device('Phase labels', base.device?.phase_labels, tree.device?.phase_labels);
   if (flat(base)) for (const [prop, what] of [['rate', 'Price per kWh'], ['currency', 'Currency'], ['export', 'Export rate per kWh']]) device(what, base.ui?.tariff?.[prop], tree.ui?.tariff?.[prop]);

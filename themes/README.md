@@ -14,7 +14,8 @@ python3 tools/theme-dev/check.py
 ```
 
 Use Python 3.12. The preview listens only on loopback and uses local files
-unless you explicitly pass `--device`. The Python-only static check accepts
+unless you explicitly pass `--device`. `/?ui=classic` opens the built-in UI from
+`SD/` on the same simulated meter. The Python-only static check accepts
 licence URLs in leading JS comments. For mid-file comments and the full gate
 tests, install the locked tools below. CI uses Acorn to distinguish comments
 from strings, templates and regular expressions without executing the code.
