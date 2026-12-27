@@ -15,15 +15,15 @@ const start = {format: 2, timezone: 0, device: {name: 'Fixture', channels: 15, b
 
 async function open(browser, access, visit, burden = Promise.resolve()) {
   const page = await browser.newPage(), asked = [], sent = [], faults = [];
-  let config = structuredClone(start);
+  let config = structuredClone(start), answer = true, gate = Promise.resolve();
   const saves = [];
   page.setDefaultTimeout(5000);
   page.on('pageerror', error => faults.push(error.message));
-  page.on('dialog', dialog => { asked.push(dialog.message()); return dialog.accept(); });
+  page.on('dialog', dialog => { asked.push(dialog.message()); return answer ? dialog.accept() : dialog.dismiss(); });
   await page.route('**/*', route => {
     const request = route.request(), {pathname} = new URL(request.url());
     if (new URL(request.url()).origin !== origin) { faults.push('external request'); return route.abort(); }
-    if (pathname === '/config.txt') return route.fulfill({json: config, headers: {'X-configSHA256': 'x'}});
+    if (pathname === '/config.txt') return gate.then(() => route.fulfill({json: config, headers: {'X-configSHA256': 'x'}}));
     if (pathname === '/esp_spiffs/config/device/burden.txt') return burden.then(() => route.fulfill({json: [0, ...Array(14).fill(24)]}));
     if (pathname === '/status') return route.fulfill({json: {passwords: access, inputs: [], outputs: [], stats: {version: '26_12_00', runseconds: 9, stack: 20000, cyclerate: 600, chanrate: 30, frequency: 60}}});
     if (pathname === '/auth') { sent.push(JSON.parse(Buffer.from(request.postData(), 'base64'))); return route.fulfill({body: 'Passwords reset.'}); }
@@ -42,7 +42,9 @@ async function open(browser, access, visit, burden = Promise.resolve()) {
       await page.getByRole('button', {name: group, exact: true}).click();
       await page.getByRole('link', {name, exact: true}).click();
     };
-    await visit({page, menu, asked, sent, saves});
+    // say(false) answers questions with Cancel. slow() holds back the next answers to /config.txt.
+    const say = yes => { answer = yes; }, slow = () => { let go; gate = new Promise(done => { go = done; }); return go; };
+    await visit({page, menu, asked, sent, saves, say, slow});
     assert.deepEqual(faults, []);
   } finally { await page.close(); }
 }
@@ -95,7 +97,64 @@ try {
     await save(page);
     assert.deepEqual(fields(sent), [[['newadmin', 'first'], ['newuser', 'reader'], ['readMode', 'lan']]]);
   });
+  // A browser can fill in a login without a key stroke, also one the pattern refuses.
+  for (const [state, name] of [[locked, '#newAdminPwd'], [locked, '#newUserPwd'], [{admin: false}, '#newAdminPwd']]) {
+    await passwords(state, async ({page, sent, asked, say}) => {
+      for (const box of ['#newAdminPwd', '#newUserPwd']) assert.equal(await page.locator(box).getAttribute('autocomplete'), 'new-password');
+      const fill = text => page.locator(name).evaluate((box, value) => { box.value = value; }, text);
+      await page.locator('#localAccess').check();
+      await fill('filled');
+      say(false);
+      await save(page);
+      assert.match(asked.at(-1) ?? '', /^Set a new (admin|user) password\?.*your browser filled it in/);
+      await fill('not valid €');
+      const before = asked.length;
+      await page.evaluate(() => pwdSave());
+      assert.equal(asked.length, before);
+      assert.deepEqual(sent, [], 'a password nobody typed was sent');
+      await fill('');
+      await page.evaluate(() => pwdCheck());
+      await save(page);
+      assert.deepEqual(sent.map(request => request.readMode), ['lan']);
+    });
+  }
+  await open(browser, locked, async ({page, menu}) => {
+    await menu('Setup', 'Passwords');
+    assert.equal(await page.locator('#oldAdminPwd').getAttribute('autocomplete'), 'current-password');
+  });
   console.log('Classic passwords: only what was asked for is changed');
+
+  // Cancel, then a save before the config was read again.
+  const cancel = act => open(browser, {admin: false}, async t => {
+    const go = t.slow();
+    await act(t);
+    await t.page.evaluate(() => uploadConfig());
+    await t.page.waitForTimeout(100);
+    assert.deepEqual(t.saves.at(-1), {...start, device: {...start.device, burden: t.saves.at(-1).device.burden}}, 'a cancelled change was saved');
+    assert.equal(t.saves.at(-1).device.burden[1], 24);
+    go();
+  });
+  for (const kind of ['InfluxDB_v1', 'Emoncms', 'PVoutput']) {
+    await cancel(async ({page, menu}) => {
+      await menu('Setup', 'Data uploaders');
+      await page.locator('#serverType').selectOption(kind);
+      if (kind === 'InfluxDB_v1') await page.locator('#serverURL').fill('http://203.0.113.9:8086');
+      await page.locator('#serverCancel').click();
+    });
+  }
+  await cancel(async ({page, menu}) => {
+    await menu('Setup', 'Inputs');
+    await page.evaluate(() => inputEdit(1));
+    await page.locator('#inputName').fill('Other');
+    await page.locator('#inputName').blur();
+    await page.locator('#inputEditCancel').click();
+  });
+  await cancel(async ({page, menu}) => {
+    await menu('Setup', 'Burden resistors');
+    await page.locator('#burdenTable input').nth(1).fill('33');
+    await page.locator('#burdenCancel').click();
+  });
+  console.log('Classic forms: Cancel undoes at once');
 
   await open(browser, {admin: false}, async ({page, menu, saves}) => {
     // Change an uploader, leave by the menu, then save something else.

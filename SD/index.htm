@@ -855,6 +855,7 @@
                         var oldAdmin = addTableRow(pwdTable, "Current Admin password", "oldAdminPwd", "input", 16);
                         oldAdmin.setAttribute("onblur", "pwdValidate();");
                         oldAdmin.title = "Required to proceed";
+                        oldAdmin.autocomplete = "current-password";
                         show("pwdCheck");
                         //EbyId("pwdCheck").style.display = "inline";
                     } else {
@@ -893,10 +894,12 @@
             var newPwd = addTableRow(pwdTable, "new Admin password", "newAdminPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
             newPwd.title = "1-16 characters, blank for no change";
+            newPwd.autocomplete = "new-password";
             newPwd.setAttribute("oninput", "pwdCheck();");
             newPwd = addTableRow(pwdTable, "new User password", "newUserPwd", "input", 16);
             newPwd.pattern = "^[A-Za-z0-9_!%@#]{0,16}";
             newPwd.title = "1-16 characters, blank for no change";
+            newPwd.autocomplete = "new-password";
             newPwd.setAttribute("oninput", "pwdCheck();");
             localAccess = addTableRow(pwdTable, "Unrestricted LAN access", "localAccess", "input");
             localAccess.setAttribute("type", "checkbox");
@@ -915,6 +918,7 @@
             if (!validateInput("newAdminPwd", false, "not a valid password")) complete = false;
             if (!validateInput("newUserPwd", false, "not a valid password")) complete = false;
             EbyId("pwdSave").style.display = complete ? "inline" : "none";    // B122: hidden again when not valid
+            return complete;
         }
 
         function pwdCancel() {
@@ -932,12 +936,15 @@
                 if (!confirm("Remove both passwords? Anyone on your network can then change this IoTaWatt.")) return null;
                 request.newuser = request.newadmin = "";
             } else if (admin || user) {
+                if (!pwdCheck()) return null;               // a value filled in by the browser may not have been checked
                 if (!admin && !set) {
                     alert("Set an admin password too. A user password alone protects nothing.");
                     return null;
                 }
-                if (!user && pwdSettings.user &&
-                    !confirm("The user password will be removed. To keep a user login, cancel and enter a user password too.")) return null;
+                // The browser or a password manager can fill these in while only LAN access was changed.
+                if (!confirm("Set a new " + (admin && user ? "admin and user password" : admin ? "admin password" : "user password") + "?" +
+                    (!user && pwdSettings.user ? " The user password will be removed. To keep a user login, cancel and enter a user password too." : "") +
+                    " If you didn't type one, your browser filled it in: cancel and clear the field.")) return null;
                 request.newadmin = admin || authReq.oldadmin;
                 request.newuser = user;
             }
@@ -1794,6 +1801,7 @@
         }
 
         function inputEditCancel() {
+            discardEdits();
             currentBodyPop();
             getConfig(configInputs);
             editing = false;
@@ -2578,6 +2586,8 @@
         }
 
         function burdenCancel() {
+            discardEdits();
+            editing = false;
             getConfig();
             currentBodyPop();
         }
@@ -2678,6 +2688,7 @@
         }
 
         function serverCancel() {
+            discardEdits();
             editing = false;
             currentBodyPop();
             getConfig(resetDisplay);
@@ -3686,6 +3697,11 @@
             return newScript;
         }
 
+        // Forms edit config itself. Undo that at once: a save must not find them while the config is read again.
+        function discardEdits() {
+            if (keptConfig) config = JSON.parse(keptConfig);
+        }
+
         /********************************************************************************************
          *                       Main menu navigation.
          * *****************************************************************************************/
@@ -3696,7 +3712,7 @@
                 if (!confirm("The form that is open hasn't been saved. Leave it, and discard any changes?")) return false;
                 editing = false;
                 editingScript = false;
-                if (keptConfig) config = JSON.parse(keptConfig);
+                discardEdits();
             }
             currentBodyPop();
             resetDisplay();
