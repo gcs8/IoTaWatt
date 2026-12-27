@@ -109,8 +109,8 @@
              
   <section id="firmware-update">
 <h1>Firmware update<a class="headerlink" href="#firmware-update" title="Link to this heading"></a></h1>
-<p><strong>Tools -&gt; Firmware update</strong> requires a configured admin password and an admin
-login. Back up the SD card and keep a known-good USB flash backup before
+<p><strong>Tools -&gt; Firmware update</strong> in the built-in UI and <strong>Tools -&gt; Firmware</strong> in the
+Board theme require a configured admin password and an admin login. Back up the SD card and keep a known-good USB flash backup before
 updating. Sampling and logging pause during transfer and verification. Do not
 disconnect power during installation or restart.</p>
 <p>Official IoTaWatt (<code class="docutils literal notranslate"><span class="pre">02_08_xx</span></code>) and IoTaWatt Reimagined release files are
@@ -197,6 +197,30 @@ downgrade permission, and records a SHA-256 prefix as its build ID.</p>
 on <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a> or in <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a>. The message log and RTC planned
 restart receipt record source, policy, signer fingerprint (or <code class="docutils literal notranslate"><span class="pre">unsigned</span></code>),
 and build ID. An SD image file is kept after installation.</p>
+<p>The Board theme checks a chosen file before it sends anything: whether it is a
+complete image for this meter, its checksum, its build and whether it has a
+signature. It can’t check who signed it. Only the meter does that. A file that
+looks like a private key is never sent.</p>
+<p>After an install Board waits for the meter and compares the build that runs with
+the one that was sent:</p>
+<ul class="simple">
+<li><p><strong>Installed.</strong> The meter restarted and runs that build.</p></li>
+<li><p><strong>Not installed.</strong> The meter said no, or it answers without a restart, or it
+restarted with its old build.</p></li>
+<li><p><strong>Not known.</strong> The connection broke and the meter doesn’t answer. <strong>Look again</strong>
+asks once more and sends nothing. Or the meter is back, but its build doesn’t
+tell: it is one that nobody expected, or a file on the card may hold the build
+that ran before. Then read the message log.</p></li>
+</ul>
+<p>Setup and the other pages of Tools wait while an install runs, also in other
+tabs of the same browser. While the outcome is not known, only the messages
+open. The browser remembers that across a reload. What was typed in Setup and
+not saved stays in the tab where it was typed.</p>
+<p>Some firmware doesn’t report its build. Board then says that the meter restarted
+and that it can’t tell more. If the meter works again but Board still doesn’t
+know the outcome, for example after a repair with a USB cable, use <strong>The meter
+runs again, end this</strong> under Tools -&gt; Firmware. It asks first, sends nothing and
+opens the other pages again.</p>
 <p>For scripted automation, all three endpoints require admin Digest
 authentication and the header <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Update:</span> <span class="pre">1</span></code>:</p>
 <ul class="simple">
