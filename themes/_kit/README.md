@@ -187,6 +187,13 @@ A theme with its own forms can use the parts:
   `unchanged`, `different` and `unknown`. After `unknown` call its `again()`
   and nothing else, because the upload may have been stored.
   It uses the flash client's `saveConfig` and holds the request queue meanwhile.
+- `setup-inputs.js` shows the burden values and marks assumptions. Only the
+  built-in UI edits them until the meter can accept both files in one upload
+  ([#221](https://github.com/gcs8/IoTaWatt/issues/221)).
+- `setup-calibrate.js` finds the factor of a voltage input with a voltmeter. It
+  asks `/vcal` about once a second while the panel is open, for 10 minutes at
+  most, and changes only the draft. `setup-effect.js` lists the readings and
+  outputs that a draft would change.
 - `setup-extras.js` has the time servers, the sync interval, roaming and the
   switch for pages from the card, with the limits the firmware applies.
 - `restart.js` restarts the meter and waits until it answers again. It holds the

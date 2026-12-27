@@ -62,7 +62,20 @@ go out and get a Kill-a-Watt.
 They cost less than $20 (some libraries lend them out) and 
 I've found their voltage readings are usually accurate.
 
-click Calibrate
+.. warning::
+
+   Mains voltage can kill. Use a plug-in power meter, or a voltmeter made for
+   mains outlets if you know how to use one. Never open a panel for this.
+
+**In Board**, open Setup, Inputs and the voltage input, then click Calibrate.
+Plug the reference meter in next to the voltage transformer. When the reading is
+steady, type what the reference meter shows. The page works out the factor and
+shows it next to the old one, with the readings that change. Nothing changes
+until you choose **Review and save**. If the result is wrong, use **Go back to**
+after the save, or later **Go back to another factor** in the same panel. It
+finds earlier factors in the copies on the SD card.
+
+**In the built-in UI**, click Calibrate.
 
 Follow the instructions on the page. Increase or decrease the "cal" factor
 until the voltage shown settles down and is a pretty 

@@ -14,6 +14,8 @@ import {burdensOf, staleBurdens, correctBurdens, catalogue, support, problems, c
 import {recall, remember as keep, forget, busy, running, launch, attach} from './setup-session.js';
 import {wiring as phaseCheck, explain, names as labelsOf} from './setup-phases.js';
 import {first, says, afterRename} from './setup-start.js';
+import {calibrationWarnings, replaced} from './setup-calibrate.js';
+import {effects, effectTable} from './setup-effect.js';
 import {el, button, link, note, swap, phase} from './setup-ui.js';
 import {deviceView, serviceNames} from './setup-device.js';
 import {inputsView} from './setup-inputs.js';
@@ -48,7 +50,7 @@ export function setup(root, ctx) {
   const spoken = el('p', {class: 'su-spoken', role: 'status'}), sheet = el('div', {class: 'su-sheet'});
   const dialog = el('dialog', {class: 'su-dialog', 'aria-labelledby': 'su-review'}, spoken, sheet);
   root.replaceChildren(el('div', {class: 'su'}, el('div', {class: 'su-top'}, el('h2', {}, 'Setup'), tabs,
-    link('More settings in the built-in UI ↗', '/?ui=classic', {class: 'su-else', title: 'Burden values and voltage calibration'})), notice, stage, bar, dialog));
+    link('Open the built-in UI ↗', '/?ui=classic', {class: 'su-else'})), notice, stage, bar, dialog));
 
   const where = () => {
     const [, , page, item, sub] = location.hash.split('/');
@@ -69,6 +71,7 @@ export function setup(root, ctx) {
     const from = shown;
     shown = [page, item, sub].join('/');
     if (from === shown) return;
+    s.calibrate = undefined; // a voltmeter reading belongs to this visit only
     view = pages[page][1](s, item, sub);
     swap(stage, view);
     stage.inert = busy() || Boolean(s.settling);
@@ -108,19 +111,23 @@ export function setup(root, ctx) {
     // Allowed, but worth a second look: a phase that the settings contradict.
     const {tree, base} = s.doc, svc = tree.device?.service;
     const odd = (tree.inputs ?? []).filter((x, i) => x?.type === 'CT' && !(equal(x, base.inputs?.[i]) && svc === base.device?.service) && phaseCheck(svc, x, vtOf(tree, x)).settings), sending = uploadWarnings(s.doc), summing = integratorWarnings(s.doc);
+    const slips = calibrationWarnings(s), shift = effects(s);
     const go = button('Save to the meter', send, {class: 'su-primary'});
     spoken.textContent = '';
     sheet.replaceChildren(el('h2', {id: 'su-review'}, 'Review changes'),
       el('div', {class: 'su-scroll', tabIndex: 0}, ...[...groups].map(([title, list]) => el('section', {}, el('h3', {}, title), el('dl', {}, ...list.flatMap(c => [el('dt', {}, c.what),
         el('dd', {}, c.from !== undefined && el('del', {}, c.from), c.from !== undefined && ' → ', c.to !== undefined && el('ins', {}, c.to))])))),
       odd.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these first'), el('ul', {}, ...odd.map(x => el('li', {}, el('b', {}, x.name), ': ', explain(svc, x, vtOf(tree, x), labelsOf(tree.device)))))) : null,
+      slips.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Check these values'), el('ul', {}, ...slips.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text)))) : null,
+      shift.length ? el('section', {class: 'su-ha', 'data-level': 'info'}, el('h3', {}, 'What the readings become'), effectTable(shift, 12),
+        el('p', {class: 'su-help'}, 'From the readings of this moment. Energy counts this way from the save on. What is already stored stays as it was.')) : null,
       summing.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Integrators: what this means'), el('ul', {}, ...summing.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text)))) : null,
       sending.length ? el('section', {class: 'su-ha'}, el('h3', {}, 'Uploads: what this means'), el('ul', {}, ...sending.map(w => el('li', {}, el('b', {}, w.name), ': ', w.text, w.fix && ' ', w.fix && button(w.fix.label, () => { w.fix.run(); s.touch(); shown = undefined; route(); if (s.changes.length) review(); else dialog.close(); }))))) : null,
       names.length ? el('section', {class: 'su-ha', 'data-level': names.every(e => e.what === 'label') ? 'info' : 'warn'}, el('h3', {}, 'Home Assistant'),
         el('ul', {}, ...names.map(e => el('li', {}, consequence(e)))),
         names.some(e => e.what !== 'label') && el('p', {}, 'Dashboards, automations and the Energy page that use a sensor that stops need the new one.'),
         el('p', {class: 'su-help'}, 'These are the usual entity IDs. Yours differ if you changed a name before, here or in Home Assistant.')) : null),
-      staleBurdens(s.doc, s.flash) && el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.'),
+      staleBurdens(s.doc, s.flash) ? el('p', {class: 'su-help'}, 'The burden values in the file are not those of the meter. This save corrects them.') : '',
       s.doc.text && el('p', {class: 'su-help'}, 'The current configuration is copied to /backup on the SD card first.'),
       el('div', {class: 'su-actions'}, go, button('Keep editing', () => dialog.close())));
     if (!dialog.open) dialog.showModal();
@@ -161,13 +168,15 @@ export function setup(root, ctx) {
     const close = () => dialog.close(), fresh = button('Load what the meter has now', () => { close(); reload(); }), keep = button('Keep my changes open', close);
     if (state === 'saved') {
       const live = ctx.device.info.api >= 1; // takes a new name without a restart
-      Object.assign(s, {doc: result.doc, changes: [], problems: []});
+      const factors = replaced(result.before, result.doc.base);
+      Object.assign(s, {doc: result.doc, calibrate: undefined, changes: [], problems: []});
       cfg = undefined;
       trust = Date.now() + 8000; // a reading can still be from before the save
       shown = undefined;
       route();
       s.touch();
-      say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && says(result.doc.base.device.name, result.renamed, live)], button('Done', close, {class: 'su-primary'}), result.renamed && afterRename(sheet, result.doc.base.device.name, result.renamed, live, ctx.changed));
+      say('Saved and verified', ['The meter returned exactly what was sent.', copy, result.renamed && says(result.doc.base.device.name, result.renamed, live), ...factors.map(f => `The factor of ${f.name} was ${f.cal} and is ${f.now} now. If the readings are wrong, go back to ${f.cal} and save again.`)], button('Done', close, {class: 'su-primary'}),
+        ...factors.map(f => button(`Go back to ${f.cal}${factors.length > 1 ? ` for ${f.name}` : ''}`, () => { close(); s.doc.tree.inputs[f.channel].cal = f.cal; shown = undefined; s.go('#/setup/inputs/' + f.channel); s.touch(); })), result.renamed && afterRename(sheet, result.doc.base.device.name, result.renamed, live, ctx.changed));
     } else if (state === 'conflict') {
       say('Someone else changed the configuration', ['Nothing was written. Your changes were made on an older version, and saving them would undo the other change.', 'Note what you need, load the current version and change it there.'], fresh, keep);
     } else if (state === 'different') {
