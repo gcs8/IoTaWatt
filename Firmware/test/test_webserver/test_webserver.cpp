@@ -764,6 +764,22 @@ static void test_delete_depth(){
   }
 }
 
+// Thousands of files kept the loop in one request past the datalog watchdog.
+static void test_delete_count(){
+  SD.reset(); SD.mkdir("/d"); SD.mkdir("/d/sub");
+  for(int i = 0; i < 100; ++i){                                  // 100 files and the folder they are in
+    auto file = SD.open(("/d/sub/" + std::to_string(i)).c_str(), FILE_WRITE); file.write("x"); file.close();
+  }
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(409, server.responses.at(0).code);
+  TEST_ASSERT_TRUE(server.responses.at(0).body.find("100") != std::string::npos);
+  TEST_ASSERT_TRUE(SD.exists("/d/sub/0") && SD.exists("/d/sub/99"));
+  SD.remove("/d/sub/99");
+  request({{"path","/d"}}); handleDelete();
+  TEST_ASSERT_EQUAL(200, server.responses.at(0).code);
+  TEST_ASSERT_FALSE(SD.exists("/d/sub/0"));
+}
+
 static void test_shared_chain_delete(){
   Current_log.end(); History_log.end(); SD.reset();
   Boot::begin(Boot::PowerOn, "cut");
@@ -4186,6 +4202,7 @@ int main(int, char**){
   RUN_TEST(test_message_tail_after_transient_failure);
   RUN_TEST(test_nested_message);
   RUN_TEST(test_delete_depth);
+  RUN_TEST(test_delete_count);
   RUN_TEST(test_shared_chain_delete);
   RUN_TEST(test_current_replacement_does_not_inherit_origin);
   RUN_TEST(test_delete_both_with_one_log);

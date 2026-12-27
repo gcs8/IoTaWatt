@@ -55,4 +55,5 @@
 48 static IotaWatt/jsonSplit.cpp: bool {anonymous}::SectionReader::container(unsigned int)
 16 static IotaWatt/uploaders/influxBase.h: influxBase::influxTag::~influxTag()
 176 static IotaWatt/webServer.cpp: bool deleteRecursive(String, unsigned int)
+144 static IotaWatt/webServer.cpp: unsigned int countEntries(const String&, unsigned int)
 272 static IotaWatt/jsonSplit.cpp: bool {anonymous}::SectionReader::scalar()

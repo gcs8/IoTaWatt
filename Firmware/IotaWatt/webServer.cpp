@@ -1827,6 +1827,23 @@ static bool deleteRecursive(String path, unsigned remaining){
   return SdMedia::rmdir(path.c_str());
 }
 
+// Every removal looks through its whole folder again (sdUnique) while nothing is sampled or logged. 100 files
+// take about 10 seconds, 500 almost the 5 minutes of the datalog watchdog. Stops counting above the limit.
+static constexpr unsigned maxDelete = 100;
+static unsigned countEntries(const String& path, unsigned remaining){
+  unsigned n = 0;
+  SdMedia::Stream dir = SdMedia::open(path.c_str());
+  if(!dir.isDirectory()) return 0;
+  while(n <= maxDelete){
+    SdMedia::Stream entry = dir.openNextFile();
+    if(!entry) break;
+    ++n;
+    if(entry.isDirectory() && remaining > 1) n += countEntries(path + "/" + entry.name(), remaining - 1);
+    yield();
+  }
+  return n;
+}
+
 static void removePath(const String& path);
 
 void handleDelete(){
@@ -1865,6 +1882,8 @@ static void removePath(const String& path){
     returnFail(F("Restricted File"), 423);
     return;
   }
+  if(countEntries(path, 6) > maxDelete)
+    return returnFail(F("Nothing deleted: more than 100 files and folders in it. Delete parts of it first, or use a card reader."), 409);
   if(!deleteRecursive(path, 6)) return returnFail(F("Unsafe SD delete"), 409);
   returnOK();
 }
