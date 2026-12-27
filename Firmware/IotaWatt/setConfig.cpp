@@ -82,6 +82,7 @@ static bool activate(int source, bool migrate, bool mirror){
   if(mirror && !mirrorConfig(config)) log("Config: flash mirror not updated.");
   configSource() = source;
   memcpy(configSHA256, config.hash, sizeof config.hash);
+  getNewConfig = false;                 // from here on it's partly applied: never again
   return applyConfig(config);
 }
 

@@ -20,7 +20,10 @@ void operator delete[](void* p) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete(void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 void operator delete[](void* p, size_t) noexcept { if(p){ liveAllocs--; free(p); } }
 #include <sstream>
+#include "trace.h"
+#include "serviceBlock.h"
 #include "host_config_deps.h"
+#include "host_recovery.h"
 #include "jsonSplit.cpp"
 #include "IotaLog.cpp"
 #include "IotaScript.cpp"
@@ -711,6 +714,56 @@ static void test_legacy_limit_and_slot_read_fallback(){
   TEST_ASSERT_TRUE(noted);
 }
 
+// The real loop around the real updateConfig(). Nothing is sampled or served.
+static serviceBlock* serviceQueue;
+static uint32_t lastCrossUs, bingoTime;
+static bool sampling, serverAvailable;
+static void samplePower(int,int){}
+static void setLedState(){}
+static void authConsole(){}
+static void authRequestReset(){}
+static void wifiPortalPoll(){}
+static void wifiRefreshName(){}
+static struct { void handleClient(){} } server;
+uint32_t UTCtime(){ return 0; }
+uint64_t millisAtUTCTime(uint32_t){ return 0; }
+#define IotaWatt_h
+#include "Loop.cpp"
+
+// A saved configuration whose first read failed was never applied: the request was cleared before the try.
+// Fail each read in turn. Either nothing is applied yet and a later pass does it, or it's never repeated.
+static void test_saved_config_survives_a_read_error(){
+  const String next = R"({"device":{"name":"new"},"inputs":[{"channel":0,"type":"VT","cal":12}]})";
+  int retried = 0, dropped = 0;
+  for(unsigned n = 1; n < 400; ++n){
+    setUp();
+    putFile("/config.txt", FULL);
+    TEST_ASSERT_TRUE(loadConfig());
+    TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
+    auto slot = SD.data(configSource() ? "/iotawatt/config.a" : "/iotawatt/config.b");
+    slot->failRead = slot->reads + n;
+    getNewConfig = true;
+    loop();
+    slot->failRead = 0;
+    const bool pending = getNewConfig;
+    if(pending) TEST_ASSERT_EQUAL_STRING("house", deviceName);
+    hostMillis += 1999; loop();
+    TEST_ASSERT_EQUAL(pending, getNewConfig);                    // a pause between tries
+    hostMillis += 1; hostLog.clear(); loop();
+    TEST_ASSERT_FALSE(getNewConfig);
+    if(pending) TEST_ASSERT_EQUAL_STRING("new", deviceName);
+    else TEST_ASSERT_TRUE(hostLog.empty());
+    pending ? ++retried : ++dropped;
+  }
+  TEST_ASSERT_TRUE(retried && dropped);                          // the reads before and after the start
+  // One that stays unreadable is given up.
+  TEST_ASSERT_TRUE(Settings::Slots(Settings::Config).save(next));
+  for(auto name : {"/iotawatt/config.a", "/iotawatt/config.b"}) SD.data(name)->badSectors.insert(0);
+  getNewConfig = true;
+  for(int i = 0; i < 5; ++i){ TEST_ASSERT_TRUE(getNewConfig); loop(); hostMillis += 2000; }
+  TEST_ASSERT_FALSE(getNewConfig);
+}
+
 static void test_metrics_opt_in(){
   for(auto json : {R"({"metrics":true})", R"({"metrics":"open"})", R"({"metrics":"open\u0000no"})",
                    R"({"metrics":1})", R"({"metrics":false})", "{}"}){
@@ -916,6 +969,7 @@ int main(int, char**){
   RUN_TEST(test_current_upgrade_retries_short_read);
   RUN_TEST(test_config_commit_cuts);
   RUN_TEST(test_legacy_limit_and_slot_read_fallback);
+  RUN_TEST(test_saved_config_survives_a_read_error);
   RUN_TEST(test_metrics_opt_in);
   RUN_TEST(test_syslog_config);
   RUN_TEST(test_private_config);
