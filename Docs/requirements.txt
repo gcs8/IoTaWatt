@@ -1,4 +1,3 @@
 # Docs build (CI: .github/workflows/docs.yml). Exact versions, so a build is repeatable.
 sphinx==8.1.3
 sphinx-rtd-theme==3.0.2
-pillow==11.0.0
