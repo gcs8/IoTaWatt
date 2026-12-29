@@ -467,6 +467,26 @@ template<class P> Stream open(const P& path, uint8_t mode){
 }
 template<class P> bool exists(const P& path){ return ready() && SD.exists(path); }
 template<class P> bool mkdir(const P& path){ return canWrite() && SD.mkdir(path); }
+// A cut in SdFat mkdir can leave the initial empty file. Only reclaim
+// these two system names, never an allocated (possibly shared) chain.
+inline bool ensureLogDir(const String& path){
+  if(!canWrite() || !path.length()) return false;
+  Fat entry;
+  if(!entry.open(path.c_str(), O_RDONLY)) return mkdir(path);
+  if(entry.isDir()) return entry.close();
+  const bool empty = !entry.fileSize() && !entry.firstSector();
+  if(!entry.close() || !empty || (path != F("/iotawatt") && path != F("/iotawatt/integrations"))) return false;
+  if(!healthy()) return false;
+  const auto owner = generation;
+  FatFile file;
+  if(!file.open(path.c_str(), O_RDWR)) return false;
+  if(file.isDir() || file.isReadOnly() || file.isHidden() || file.isSystem() ||
+     file.fileSize() || file.firstSector() || !writable(owner)){
+    if(current(owner)) file.close();
+    return false;
+  }
+  return file.remove() && current(owner) && mkdir(path);
+}
 inline bool remove(const char* path){ return canWrite() && SD.remove(path); }
 // A healthy mount may have hundreds of entries from older firmware.
 inline void cleanupProbes(){

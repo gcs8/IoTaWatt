@@ -130,6 +130,13 @@ class Slots {
       else if(auth) state[i] = State::Missing;
       return false;
     }
+    // During a private remount writes are fenced. Report a retryable
+    // lookup error until the published mount can finish mkdir.
+    if(!dir.isDir() && !dir.fileSize() && !dir.firstSector()){
+      if(!dir.close() || !SdMedia::ensureLogDir(F("/iotawatt")) || !dir.open(&root, d, O_RDONLY)){
+        ioError = true; return false;
+      }
+    }
     char nm[10];
     strcpy_P(nm, nameP(i));
     if(dir.isDir() && !file.open(&dir, nm, flags)){
@@ -244,7 +251,7 @@ public:
     // Never overwrite credential evidence the policy locks on.
     if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){
-      if(!SdMedia::exists(F("/iotawatt")) && !SdMedia::mkdir(F("/iotawatt"))) return false;
+      if(!SdMedia::ensureLogDir(F("/iotawatt"))) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
     }
     int current = newest();

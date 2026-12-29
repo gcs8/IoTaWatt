@@ -107,7 +107,6 @@ uint32_t integrator::handle_initialize_s(){
     // the file is only necessary when we don't already have a handle.
     if(!_log || !_log->isOpen()){
         _baseline = -1;
-        if(!SdMedia::blocked && !SdMedia::exists(INT_DIRECTORY_F) && !SdMedia::mkdir(INT_DIRECTORY_F)) return ioFailed();
         String filepath;
         if(!integrationPath(filepath, _name)) return ioFailed();
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);

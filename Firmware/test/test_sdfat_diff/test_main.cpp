@@ -535,6 +535,7 @@ int main(int, char**){
   RUN_TEST(test_probe_ignored_write);
   RUN_TEST(test_blocked_baseline);
   RUN_TEST(test_wired_remounts);
+  RUN_TEST(test_interrupted_mkdir);
   RUN_TEST(test_runtime_images);
   RUN_TEST(test_private_expiry);
   RUN_TEST(test_reset_transport);
