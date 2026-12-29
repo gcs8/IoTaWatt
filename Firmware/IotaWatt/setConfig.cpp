@@ -354,6 +354,7 @@ bool configSimSolar(const char* JsonStr){
 static bool fullBurdens;
 
 void reportFlashFallback(bool configured){
+  if(!spiffsUnavailable()) return;
   if(configured && fullBurdens) log("Flash files unavailable. Using burden values from the configuration.");
   else log("Flash files unavailable. Missing burdens default to 24 ohms. Readings may be wrong. Set device.burden in the configuration.");
 }
