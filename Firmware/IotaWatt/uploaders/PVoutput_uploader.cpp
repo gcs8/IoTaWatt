@@ -2,6 +2,7 @@
 #include "IotaWatt.h"
 #endif
 #include "PVoutput_uploader.h"
+#include "civilTime.h"
 #include <new>
 
 /******************************************************************************************************
@@ -52,6 +53,8 @@ void PVoutput_uploader::stop(){
         // restart() - At the first opportunity, restart the state sequence from the beginning (getSystemService)
 
 void PVoutput_uploader::restart(){
+    _unconfirmed = false;
+    _dateRefused = false;
     if(_state == stopped){
         _restart = true;
     } else {
@@ -75,9 +78,8 @@ void PVoutput_uploader::getStatusJson(JsonObject& status){
     status[F("id")] = _id;
     status[F("status")] = (_started && _state != stopped) ? "running" : "stopped";
     status[F("lastpost")] = local2UTC(_lastPostTime);
-    if(_statusMessage){
-        status[F("message")] = _statusMessage;
-    }
+    if(_statusMessage) status[F("message")] = _statusMessage;
+    else if(_unconfirmed) status[F("message")] = F("Upload unconfirmed, retrying");
 }
 
 //********************************************************************************************************************
@@ -188,8 +190,8 @@ uint32_t PVoutput_uploader::tickCheckSystemService(){
             if(response->parsel(2,0)){
                 _donator = true;
             }
-            if(_donator) log("%s: System %s, interval %d, donator mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
-            else log("%s: System %s, interval %d, freeload mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
+            if(!_unconfirmed && _donator) log("%s: System %s, interval %d, donator mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
+            else if(!_unconfirmed) log("%s: System %s, interval %d, freeload mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
             delete response;
             response = nullptr;
             _state = getStatus;
@@ -210,6 +212,38 @@ uint32_t PVoutput_uploader::tickGetStatus(){
     trace(T_PVoutput,70);
     HTTPPost(FPSTR(P_getstatus), gotStatus);
     return 1;
+}
+
+// Match complete fields, not substrings. Batch rows may come back in any order.
+static bool matchesStatus(const char*& rows, uint32_t at, bool batch = false){
+    const auto date = Civil::fromDays(at / UNIX_DAY);
+    char label[16];
+    snprintf_P(label, sizeof label, PSTR("%04d%02d%02d,%02u:%02u,"), date.year, date.month, date.day,
+               unsigned(at / 3600 % 24), unsigned(at / 60 % 60));
+    auto trim = [](const char* p){ while(isspace((unsigned char)*p)) ++p; return p; };
+    const char* row = rows;
+    while(row){
+        const char* p = trim(row);
+        auto field = [&](const char* value, size_t n){
+            if(strncmp(p, value, n)) return false;
+            p = trim(p+n);
+            if(*p != ',') return false;
+            p = trim(p+1);
+            return true;
+        };
+        if(field(label, 8) && field(label+9, 5)){
+            if(!batch) return *p != 0;
+            if(*p != '1' && *p != '0') return false;
+            p = trim(p+1);
+            if(*p && *p != ';') return false;
+            if(row == rows) rows = *p ? p+1 : p; // ordered replies take one pass
+            return true;
+        }
+        if(!batch) break;
+        row = strchr(row, ';');
+        if(row) ++row;
+    }
+    return false;
 }
 
 uint32_t PVoutput_uploader::tickGotStatus(){
@@ -246,10 +280,13 @@ uint32_t PVoutput_uploader::tickGotStatus(){
             // posting point ahead of now: the up-to-date check then returns until the clock caught up, so
             // nothing was posted for hours or years.
 
+    const char* last = response->parsePointer(0, 0);
     if(_lastPostTime > localTime()){
         log("%s: status date %s is in the future, starting from now.", _id, datef(_lastPostTime).c_str());
         _lastPostTime = localTime();
         _lastPostTime -= _lastPostTime % _interval;
+    } else if(_unconfirmed && _lastPostTime && !_reload && matchesStatus(last, _lastPostTime)){
+        _lastPostTime += _interval;  // getstatus returns the start of the last interval already taken
     }
 
     trace(T_PVoutput,78);
@@ -265,11 +302,8 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     }
 
     trace(T_PVoutput,78);
-    if(_reload){
-        log("%s: Reload status beginning %s", _id, datef(_lastPostTime + _interval).c_str());
-    } else {
-        log("%s: Start status beginning %s", _id, datef(_lastPostTime + _interval).c_str());
-    }
+    if(!_unconfirmed && _reload) log("%s: Reload status beginning %s", _id, datef(_lastPostTime).c_str());
+    else if(!_unconfirmed) log("%s: Start status beginning %s", _id, datef(_lastPostTime).c_str());
     
     trace(T_PVoutput,79);
     delete response;
@@ -297,6 +331,7 @@ uint32_t PVoutput_uploader::postBatch(){
     delete newRecord;
     newRecord = nullptr;
     if(_reqEntries){
+        _sentEntries = _reqEntries;
         HTTPPost(FPSTR(P_addbatchstatus), checkUploadStatus);
         _reqEntries = 0;
     }
@@ -361,7 +396,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
        _reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
       (reqData.available() >= PV_REQDATA_LIMIT) ||
       waiting ||
-      (_lastReqTime % UNIX_DAY) == 0)){
+      _lastReqTime / UNIX_DAY != _lastPostTime / UNIX_DAY)){
         return postBatch();
     }
 
@@ -482,6 +517,8 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // prep reqData for new status.
 
     trace(T_PVoutput,87);
+    // send() consumes reqData. Keep the actual labels across gaps and clock changes.
+    _sentMinutes[_reqEntries] = (_lastReqTime - _lastPostTime) / 60;
     if(_reqEntries++ == 0){
         reqData.print(F("data="));
     } else {
@@ -589,12 +626,28 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
 
         case DATE_TOO_OLD:
         case DATE_IN_FUTURE:
-        case OK: 
-            trace(T_PVoutput,91);
-            _lastPostTime = _lastReqTime;   
-            _state = uploadStatus;
-            return 1;
-        
+            if(!_dateRefused) log("%s: upload date refused at %s", _id, datef(_lastPostTime).c_str());
+            _dateRefused = true;
+            break;
+        case OK: {
+            const char* rows = response->parsePointer(0, 0);
+            for(int i = 0; i < _sentEntries; ++i){
+                uint32_t at = _lastPostTime + _sentMinutes[i] * 60;
+                if(matchesStatus(rows, at, true)) continue;
+                // Retry once, then recheck the interval and server cursor without using up the shared quota.
+                const bool again = _unconfirmed && i == 0;
+                if(!_unconfirmed) log("%s: upload unconfirmed at %s, retrying", _id, datef(at).c_str());
+                _statusMessage = charstar(F("Upload unconfirmed, retrying"));
+                _unconfirmed = true;
+                _lastReqTime = _lastPostTime = at;
+                _state = again ? getSystemService : uploadStatus;
+                return UTCtime() + (again ? 1800 : 15);
+            }
+            if(_unconfirmed) log("%s: upload resumed", _id);
+            _unconfirmed = false;
+            _dateRefused = false;
+            break;
+        }
         case LOAD_IN_PROGRESS: 
             delete[] _statusMessage;
             _statusMessage = charstar(F("Load in progress?"));
@@ -625,6 +678,10 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
             return UTCtime() + 15;
 
     }
+    trace(T_PVoutput,91);
+    _lastPostTime = _lastReqTime;
+    _state = uploadStatus;
+    return 1;
 }
 
 //********************************************************************************************************************
@@ -937,7 +994,7 @@ PVresponse::PVresponse(asyncHTTPrequest* request){
     _response = new (std::nothrow) char[length + 1];   // P0-6: up to the transport's limit (4 KiB)
     if( ! _response) return;
     _response[length] = 0;
-    request->responseRead((uint8_t*)_response, length);
+    if(request->responseRead((uint8_t*)_response, length) != length || memchr(_response, 0, length)) _response[0] = 0;
 }
 
 PVresponse::~PVresponse(){

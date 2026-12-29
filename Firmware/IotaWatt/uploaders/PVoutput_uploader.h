@@ -231,6 +231,10 @@ private:
     int         _errorCode;                 // last HTTP error code
     int         _errorCount;                // Count of repeated HTTP errors
     int         _reqEntries;                // Output or status entries in reqData
+    uint16_t    _sentMinutes[PV_DONATOR_STATUS_LIMIT]; // offsets from _lastPostTime
+    uint8_t     _sentEntries = 0;
+    bool        _unconfirmed = false;
+    bool        _dateRefused = false;
     double      _baseConsumption;           // Energy consumption at start of current reporting day
     double      _baseGeneration;            // Energy generation at start of current reporting day
     uint32_t    _noEnergyUntil = 0;         // End (local) of the rows PVOutput refused: sent again without energy
