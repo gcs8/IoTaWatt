@@ -74,6 +74,7 @@ class integrator {
         bool _gap = false;
         bool _starting = false;
         bool _skipStart = false;
+        bool _firstBoundary = false; // _newRec was the verified start of Current
         bool _quarantined = false;       // backup made, replacement not synchronized yet
         bool _rebuilt = false;           // reject late duplicates until a new fault
         uint32_t _lastError = 0;         // monotonic seconds + 1, zero means never

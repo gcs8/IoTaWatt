@@ -206,13 +206,18 @@ uint32_t integrator::handle_integrate_s(){
 
         _readRetry.success(_id, _newRec->UNIXtime);
         uint32_t carryTo = 0;
-        // readNext can cross damaged slots. Only adjacent samples prove a gap.
-        const uint32_t gap = _newRec->UNIXtime > _oldRec->UNIXtime ? _newRec->UNIXtime - _oldRec->UNIXtime : 0;
-        if(gap >= 86400 && _oldRec->UNIXtime && _newRec->serial - _oldRec->serial == 1){
+        // A replacement or wrapped Current may start beyond the integration tail.
+        // Otherwise require adjacent samples: readNext can cross damaged slots.
+        const uint32_t from = _firstBoundary ? _intRec.UNIXtime : _oldRec->UNIXtime;
+        const uint32_t gap = _newRec->UNIXtime > from ? _newRec->UNIXtime - from : 0;
+        if(gap >= 86400 && from && (_firstBoundary || _newRec->serial - _oldRec->serial == 1)){
+            if(_firstBoundary && !Current_log.isOpen()) return UTCtime() + 5;
             if(gap >= longGapSeconds ? waitForLogClock(_newRec->serial) : _newRec->UNIXtime > UTCtime())
                 return UTCtime() + 5;
-            // Keep the first key of a new log. A day otherwise costs 17,280 writes.
-            if(_log->lastKey() && _newRec->UNIXtime > _intRec.UNIXtime + _interval)
+            // Without a predecessor the first sample is a baseline, not a delta.
+            // Otherwise carry up to (but not over) the first countable interval.
+            if(_firstBoundary) carryTo = _newRec->UNIXtime;
+            else if(_log->lastKey() && _newRec->UNIXtime > _intRec.UNIXtime + _interval)
                 carryTo = _newRec->UNIXtime - _interval;
         }
         if(!append(_oldRec, _newRec, carryTo)) return ioFailed();
@@ -246,11 +251,15 @@ bool integrator::readBoundary(uint32_t key){
             _newRec->UNIXtime = 0;
             return false;
         }
+        // Keep this evidence with the pending sample if the ring turns while waiting.
+        _firstBoundary = _log->lastKey() && _intRec.UNIXtime < _newRec->UNIXtime && Current_log.isOpen() &&
+                         _newRec->serial == Current_log.firstSerial() && _newRec->UNIXtime == Current_log.firstKey();
         _skipStart = false;
     }
     else {
         _oldRec->serial = _newRec->serial;
         if(Current_log.readNext(_oldRec)) return false;
+        _firstBoundary = false;
         IotaLogRecord *swapRec = _oldRec;
         _oldRec = _newRec;
         _newRec = swapRec;
