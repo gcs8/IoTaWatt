@@ -244,7 +244,7 @@ public:
     // Never overwrite credential evidence the policy locks on.
     if(auth && decide(slot(0), slot(1), false, false) == Choice::Locked) return false;
     if(!allocated[0] || !allocated[1]){
-      if(!SdMedia::exists(F("/iotawatt")) && !SdMedia::mkdir(F("/iotawatt"))) return false;
+      if(!SdMedia::ensureLogDir(F("/iotawatt"))) return false;
       for(int i=0; i<2; ++i) if(!allocated[i] && !allocate(i)) return false;
     }
     int current = newest();

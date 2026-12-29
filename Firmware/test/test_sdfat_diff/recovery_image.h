@@ -236,6 +236,35 @@ static void run(bool replacement, bool populated){
   }
 }
 }
+static void test_interrupted_mkdir(){
+  Warp::isolated([]{
+    using namespace Image;
+    static Disk disk;
+    static Reader r;
+    r.mount(disk);
+    for(auto dir : {"/iotawatt", "/iotawatt/integrations"}){
+      SdMedia::Fat f;
+      TEST_ASSERT_TRUE(f.open(dir,O_RDWR | O_CREAT | O_EXCL) && f.close());
+      static IotaLog writer;
+      r.readFailed = true;
+      const String path = String(dir) + "/test.log";
+      TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(0,r.removes);
+      r.readFailed = false;
+      // The long name needs a second unlink write. Cut just before mkdir.
+      r.fat.failWriteAfter = strchr(dir + 1, '/') ? 2 : 1;
+      TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(1,r.removes);
+      SdMedia::quiesce();
+      r.mount(disk);
+      TEST_ASSERT_FALSE(SdMedia::exists(dir));
+      TEST_ASSERT_EQUAL(0,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(0,writer.end());
+      r.removes = 0;
+      TEST_ASSERT_TRUE(f.open(dir,O_RDONLY) && f.isDir() && f.close());
+    }
+  });
+}
 static void test_runtime_images(){
   Warp::isolated([]{ Image::run(true,true); });
   Warp::isolated([]{ Image::run(true,false); });
@@ -2478,7 +2507,8 @@ static void waitEndsWithCard(){
   insert(other.fd);
   TEST_ASSERT_TRUE(hasSD = mountSD());
   SdMedia::Fat f;
-  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT) && f.close());
+  const uint8_t data = 42; // a nonempty file must still block the logger
+  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT) && f.write(&data,1) == 1 && f.close());
   insert(first);
   TEST_ASSERT_TRUE(hasSD = mountSD());
   r.fat.badFrom = historyAt; r.fat.badCount = 101;
@@ -2489,6 +2519,8 @@ static void waitEndsWithCard(){
   SdMedia::quiesce();
   r.fat.image = other.fd;
   m.run(700);
+  uint8_t saved;
+  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDONLY) && f.read(&saved,1) == 1 && saved == data);
   TEST_ASSERT_EQUAL(1,ESP.restarts);
   TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
 }

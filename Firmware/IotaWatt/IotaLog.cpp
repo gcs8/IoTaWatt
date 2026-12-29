@@ -417,7 +417,11 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		String logPath = _path;
 		if(logPath.lastIndexOf('/') > 0){
 			String dir = logPath.substring(0, logPath.lastIndexOf('/'));
-			if(!SdMedia::exists(dir) && !LogIO::check(LogIO::Open, SdMedia::mkdir(dir))) return IO_ERROR;
+			// Finding the directory does not break a streak of failed file opens.
+			if(!SdMedia::ensureLogDir(dir)){
+				LogIO::check(LogIO::Open, false);
+				return IO_ERROR;
+			}
 		}
 	}
 	const int mode = readOnly ? O_RDONLY : create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR;
