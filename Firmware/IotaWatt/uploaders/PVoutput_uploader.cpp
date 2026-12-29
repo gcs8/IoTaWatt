@@ -383,7 +383,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
     uint32_t start = local2UTC(_lastReqTime);
     uint32_t end = local2UTC(_lastReqTime + _interval);
     if(end <= start) end = start + _interval;
-    const bool waiting = end <= start || end > History_log.lastKey();
+    const bool waiting = end <= start || end > History_log.lastKey() || end > UTCtime();
 
             // Write buffer if not empty and any one of the following is true:
             // Maximum enries per write
@@ -518,6 +518,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
 
     trace(T_PVoutput,87);
     // send() consumes reqData. Keep the actual labels across gaps and clock changes.
+    _postEnd = end;
     _sentMinutes[_reqEntries] = (_lastReqTime - _lastPostTime) / 60;
     if(_reqEntries++ == 0){
         reqData.print(F("data="));
@@ -720,9 +721,9 @@ void PVoutput_uploader::HTTPPost(const __FlashStringHelper *URI, states completi
 
 uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     trace(T_PVoutput,110);
-    if( ! WiFi.isConnected()){
-        return UTCtime() + 1;
-    }
+    if(_POSTrequest->completionState == checkUploadStatus && _postEnd > UTCtime())
+        return _stop ? tickUploadStatus() : 1000;
+    if(!WiFi.isConnected()) return UTCtime() + 1;
 
     _HTTPtoken = HTTPreserve(T_influx);
     if( ! _HTTPtoken){

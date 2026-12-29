@@ -71,7 +71,8 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
     // A missing remote cursor can mean "start at the log's end", even on a late reply.
     const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
     if(!timeValid || !Boot::ledger.uploads() ||
-       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey())) ||
+       (_state == HTTPpost_s && _POSTrequest->completionState == checkWrite_s && _postEnd > UTCtime())){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
@@ -514,7 +515,7 @@ bool Uploader::dataForPost(){
     // Don't wrap the baseline itself, or the end of the bulk after it.
     if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
     uint32_t key = firstBoundary();
-    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= Current_log.lastKey();
+    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= postThrough();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){
@@ -562,6 +563,7 @@ bool Uploader::nextRecord(){
     IotaLogRecord *swap = oldRecord;
     oldRecord = newRecord;
     newRecord = swap;
+    _postEnd = newRecord->UNIXtime;
     return true;
 }
 
