@@ -259,21 +259,34 @@ export async function trend(name) {
   return result.data.slice(0, 300).map(row => row[1]);
 }
 
-export async function energy(names, period, again = true) {
+// The first part of a split total resolves both relative times on the meter.
+// Never combine it with a later logger tick, or mistake a short reply for zero.
+export async function totalRow(ask, columns, begin, end, split, signal) {
+  const reply = await ask(`/query?select=[time.utc.unix,${columns}]&begin=${begin}&end=${end}&group=all` +
+    (split ? '&header=yes&limit=1' : ''), signal);
+  const rows = split ? reply?.data : reply;
+  if (!Array.isArray(rows) || rows.length > 1 || rows.length && !Array.isArray(rows[0])) throw failure('invalid');
+  if (split) {
+    const range = reply.range;
+    if (!Array.isArray(range) || range.length !== 2 || !range.every(t => Number.isInteger(t) && t > 0 && t <= 0xffffffff) || reply.limit != null ||
+        (rows.length ? range[0] !== rows[0]?.[0] || range[1] <= range[0] : range[0] !== range[1])) throw failure('invalid');
+    end = range[1];
+  }
+  return {row: rows[0], end};
+}
+
+export async function energy(names, period) {
   if (!names.length || !names.every(n => /^[a-zA-Z0-9_-]{1,100}$/.test(n))) throw failure('invalid');
   const values = [];
-  let since;
+  let since, end = 's';
   for (let i = 0; i < names.length; i += 7) {
     const columns = names.slice(i, i + 7).map(n => n + '.wh');
-    const row = (await get(`/query?select=[time.iso,${columns.join(',')}]&begin=${period === 'month' ? 'M' : 'd'}&end=s&group=all`))[0];
-    // No row means that the period began less than five seconds ago.
-    if (!row) return names.map(() => 0);
-    // Midnight passed between two parts. Do not add one day to another.
-    if (row[0] !== (since ??= row[0])) {
-      if (again) return energy(names, period, false);
-      throw failure('invalid');
-    }
-    if (row.length !== columns.length + 1 || !row.slice(1).every(Number.isFinite)) throw failure('invalid');
+    const part = await totalRow(get, columns.join(','), since ?? (period === 'month' ? 'M' : 'd'), end, !i && names.length > 7);
+    const {row} = part;
+    if (!row && !i) return names.map(() => 0);
+    if (row?.length !== columns.length + 1 || !row.slice(1).every(Number.isFinite) || i && row[0] !== since) throw failure('invalid');
+    since = row[0];
+    end = part.end;
     values.push(...row.slice(1).map(wh => wh / 1000));
   }
   return values;
