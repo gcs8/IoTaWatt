@@ -631,7 +631,16 @@ static void confirmClock(){
 }
 
 static void test_saved_after_correction(){
-  confirmClock();
+  // One NTP address can confirm the clock without replacing its RTC label.
+  TimePolicy::Policy clock;
+  clock.status.source = TimePolicy::Rtc;
+  hostUTC = Current_log.lastKey();
+  int64_t offset = int64_t(hostUTC) * 1000 - 117000;
+  for(unsigned ms : {2000u, 62000u, 117000u}){
+    ntpSynced = clock.reply(ms, offset + ms, offset + ms, 1, offset).action != TimePolicy::Hold;
+  }
+  TEST_ASSERT_TRUE(ntpSynced);
+  hostTime = clock.status;
   for(uint32_t start : {0u, T0 + 86400}){
     struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
     auto cfg = emoncmsConfig("42");

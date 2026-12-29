@@ -479,8 +479,7 @@ bool Uploader::configCB(JsonObject &) { return true; };
  * **************************************************************************************/
 bool Uploader::resumeClockReady(){
     const auto& clock = timeStatus();
-    return ntpSynced && (clock.source == TimePolicy::Ntp1 || clock.source == TimePolicy::Ntp2) &&
-           !clock.conflict && !clock.ahead && Current_log.lastKey() <= UTCtime();
+    return ntpSynced && !clock.conflict && !clock.ahead && Current_log.lastKey() <= UTCtime();
 }
 
 bool Uploader::futurePoint(uint32_t cursor){
