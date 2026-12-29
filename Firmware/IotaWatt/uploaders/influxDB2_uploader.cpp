@@ -1,7 +1,6 @@
 #include "influxDB2_uploader.h"
 #include "unixSeconds.h"
 #include "influxEscape.h"
-#include "monotonic.h"
 
 Uploader *influxDB_v2 = nullptr;
 
@@ -16,11 +15,15 @@ uint32_t influxDB2_uploader::handle_query_s(){
 
     uint32_t rangeFloor = MAX(Current_log.firstKey(), _uploadStartDate);
     uint32_t timenow = UTCtime();
-    // A slow RTC can put the last accepted row beyond the Flux search window.
-    if(!_stop && timenow < Current_log.lastKey() && monotonicMillis() < 3 * TimePolicy::minute) return 1000;
-    timenow -= timenow % _interval;
+    if(_futurePoint && !futurePoint(_futurePoint)){
+        _futurePoint = _lastSent = _lookbackHours = 0;
+        _script = nullptr;
+    }
     if(!_script){
-        _rangeStop = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
+        // A slow RTC must not hide newer rows. Flux excludes stop itself.
+        // Only the first window looks ahead; older windows meet at their edges.
+        _rangeStop = _lookbackHours ? _rangeBegin : (_futurePoint ? timenow + 1 : UINT32_MAX);
+        timenow -= timenow % _interval;
         _lookbackHours = _lookbackHours ? (_lookbackHours * 10) : 1;
         _rangeBegin = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
     }
@@ -29,6 +32,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
     // Set to start at _uploadStartDate or now()
     
     if(_rangeBegin >= _rangeStop){
+        if(_futurePoint) return queryComplete(_futurePoint);
         _lookbackHours = 0;
         _lastSent = timenow;
         if(_uploadStartDate){
@@ -180,12 +184,30 @@ uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
     if(_script) return 1;
     _failures = 0;
     if(_lastSent){
-        replayPartial();
         _lookbackHours = 0;
+        // As for InfluxDB 1, look behind a distant point before skipping history.
+        if(!_futurePoint && futurePoint(_lastSent)){
+            _futurePoint = _lastSent;
+            _lastSent = 0;
+            return 1;
+        }
+        if(_futurePoint && !futurePoint(_futurePoint)) _lastSent = _futurePoint;
+        _futurePoint = 0;
+        if(clampFuture(_lastSent)){
+            _lastSent = MAX(_lastSent, _uploadStartDate);
+            _lastSent -= _lastSent % _interval;
+        }
+        else if(_lastSent <= UTCtime() && _lastSent <= Current_log.lastKey()) replayPartial();
         _state = write_s;
-        if(!_stop) log("%s: Resume posting %s", _id, localDateString(_lastSent + _interval).c_str());
+        if(!_stop) log("%s: Resume posting %s", _id, localDateString(firstBoundary()).c_str());
     }
     return 1;
+}
+
+uint32_t influxDB2_uploader::handle_write_s(){
+    // Wait on the server cursor, not on a local ACK from a backlog batch.
+    if(!_stop && !oldRecord && _rawResume > UTCtime()) return 1000;
+    return influxBase::handle_write_s();
 }
 
 uint32_t influxDB2_uploader::transportRetry(){
@@ -218,7 +240,7 @@ bool influxDB2_uploader::configCB(JsonObject& config){
     trace(T_influx2, 101);
     delete[] _bucket;
     _bucket = charstar(jStr(config[F("bucket")]));
-    _lookbackHours = 0;
+    _futurePoint = _lookbackHours = 0;
     if ( ! _bucket || strlen(_bucket) > 128 || strlen(_bucket) == 0)
     {
         log("%s: Bucket not specified", _id);

@@ -451,10 +451,8 @@ static void test_influxdb_v2_query_and_write(void){
     ++hostUTC;
   }
   timeValid = true; hostUTC = real;
-  hostMillis = 5000; // the clock is still behind the log after a power cut
-  runUntil(sb, 1, 10);
+  hostMillis = 5000; // a slow RTC must not hide the last acknowledged point
   TEST_ASSERT_TRUE(hostHttpLog.empty());
-  hostMillis = 180000; // bounded even if the clock never catches up
   TEST_ASSERT_TRUE(parked);
   uint32_t resume = T0 + 3600;
   char csv[200]; snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n", resume);
@@ -464,7 +462,7 @@ static void test_influxdb_v2_query_and_write(void){
   TEST_ASSERT_EQUAL_INT(2, hostHttpLog.size());
   const HostHttpRequest& q = hostHttpLog[0];
   TEST_ASSERT_EQUAL_STRING("http://influx2.lan:8086/api/v2/query?orgID=0123456789abcdef", q.url.c_str());
-  auto range = "range(start: " + std::to_string(real-3600) + ", stop: " + std::to_string(real) + ")";
+  auto range = "range(start: " + std::to_string(real-3600) + ", stop: 4294967295)";
   TEST_ASSERT_TRUE(q.body.find(range) != std::string::npos);
   TEST_ASSERT_TRUE(Current_log.firstKey() < resume);
   TEST_ASSERT_EQUAL_STRING(("Token " + token).c_str(), q.headers.at("Authorization").c_str());
@@ -631,6 +629,57 @@ static void confirmClock(){
   hostUTC = Current_log.lastKey();
   ntpSynced = true;
   hostTime.source = TimePolicy::Ntp2;
+}
+
+static std::string singleInflux2(){
+  return std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
+    std::string(88,'A') + "\",\"postInterval\":10,\"measurement\":\"$name\",\"fieldkey\":\"value\",\"outputs\":" + HOSTILE_OUT + "}";
+}
+
+static std::string fluxTime(uint32_t key){
+  return ",result,table,_time\r\n,_result,0," + std::to_string(key) + "\r\n\r\n";
+}
+
+static void test_influx2_slow_clock(){
+  const uint32_t latest = Current_log.lastKey() - 60;
+  for(uint32_t lag : {2u * 86400, 600u}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    hostMillis = 5000; ntpSynced = false; hostTime = {};
+    hostUTC = latest - lag;
+    influxDB2_uploader u;
+    TEST_ASSERT_TRUE(u.config(singleInflux2().c_str()));
+    auto sb = hostServices.back();
+    hostHttpReplies.push_back({200, fluxTime(latest)});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(sb, 2, 30);
+    TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_TRUE(hostHttpLog.front().body.find("stop: 4294967295)") != std::string::npos);
+    confirmClock();
+    runUntil(sb, 2, 30);
+    TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+    sb->service(sb);
+    auto sent = lines(hostHttpLog.back().body);
+    TEST_ASSERT_EQUAL(5, sent.size());
+    for(unsigned i = 0; i < sent.size(); ++i)
+      TEST_ASSERT_TRUE(sent[i].find(std::to_string(latest + 10 * (i+1))) != std::string::npos);
+  }
+}
+
+static void test_influx2_future_hides_backlog(){
+  confirmClock();
+  influxDB2_uploader u;
+  TEST_ASSERT_TRUE(u.config(singleInflux2().c_str()));
+  auto sb = hostServices.back();
+  hostHttpReplies.push_back({200, fluxTime(hostUTC + 365 * 86400)});
+  hostHttpReplies.push_back({200, fluxTime(hostUTC - 60)});
+  hostHttpReplies.push_back({204, ""});
+  runUntil(sb, 3, 50);
+  TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+  sb->service(sb);
+  TEST_ASSERT_TRUE(hostHttpLog[1].body.find("stop: " + std::to_string(hostUTC+1) + ")") != std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog[2].body.find(std::to_string(hostUTC-50)) != std::string::npos);
+  TEST_ASSERT_FALSE(logged("Skipping backlog"));
 }
 
 static void test_saved_after_correction(){
@@ -1863,6 +1912,8 @@ int main(int, char**){
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_influx2_slow_clock);
+  RUN_TEST(test_influx2_future_hides_backlog);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);
