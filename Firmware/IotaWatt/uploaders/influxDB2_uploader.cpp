@@ -26,6 +26,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
     // Set to start at _uploadStartDate or now()
     
     if(_rangeBegin >= _rangeStop){
+        _lookbackHours = 0;
         _lastSent = timenow;
         if(_uploadStartDate){
             _lastSent = _uploadStartDate;

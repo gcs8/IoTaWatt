@@ -152,6 +152,7 @@ class Uploader
         bool _serviceStarted;       // its service exists: config() starts it once (B100)
 
         uint32_t _lastSent;
+        uint32_t _rawResume = 0; // alignment can hide a point just beyond the skew allowance
         uint32_t _lastPost;
         uint32_t _HTTPtoken;
         uint32_t _HTTPstart = 0;    // millis() when the transaction began (httpDeadline.h)

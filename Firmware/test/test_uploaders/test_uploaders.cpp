@@ -698,6 +698,37 @@ static void test_resume_without_confirmed_time(){
   }
 }
 
+static void test_late_clock_confirmation(){
+  for(unsigned seconds : {600u, 21600u}) for(bool scheduled : {true, false}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+    confirmClock();
+    hostTime.conflict = seconds == 21600;
+    ntpSynced = hostTime.conflict;
+    hostMillis = 180000;
+    Emoncms_uploader u;
+    auto cfg = emoncmsConfig("");
+    if(scheduled) cfg.insert(1, "\"begdate\":" + std::to_string(T0 + 86400) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    auto sb = hostServices.back();
+    // Still 601 seconds ahead at confirmation, but only 600 after alignment.
+    uint32_t remote = scheduled ? T0 : hostUTC + seconds - 180 + 601;
+    for(int i = 0; i < 2; ++i) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(remote) + "}"});
+    runUntil(sb, 2, 30);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+    hostMillis = seconds * 1000;
+    hostUTC += seconds - 180;
+    ntpSynced = true;
+    hostTime.conflict = false;
+    runUntil(sb, 3, 100);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL(scheduled ? 1 : 2, hostHttpLog.size());
+    TEST_ASSERT_EQUAL(scheduled ? 0 : 1, std::count_if(hostLog.begin(), hostLog.end(), [](const std::string& l){
+      return l.find("Resume time") != std::string::npos;
+    }));
+  }
+}
+
 static void test_influx_future_hides_backlog(){
   confirmClock();
   for(bool tagged : {false, true}){
@@ -1835,6 +1866,7 @@ int main(int, char**){
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);
+  RUN_TEST(test_late_clock_confirmation);
   RUN_TEST(test_influx_future_hides_backlog);
   RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);

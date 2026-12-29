@@ -86,10 +86,18 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
         case initialize_s:
             return handle_initialize_s();
         case query_s:
+            _rawResume = 0;
             return handle_query_s();
         case checkQuery_s:
             return handle_checkQuery_s();
-        case write_s:              
+        case write_s:
+            // NTP may confirm the clock after the original resume scan.
+            if(!_stop && !oldRecord && _lastSent > _uploadStartDate &&
+               futurePoint(MAX(_lastSent, _rawResume))){
+                _lastSent = 0;
+                _state = query_s;
+                return 1; // recheck the open log before querying
+            }
             return handle_write_s();
         case checkWrite_s:
             return handle_checkWrite_s();
@@ -488,7 +496,10 @@ bool Uploader::futurePoint(uint32_t cursor){
 }
 
 bool Uploader::clampFuture(uint32_t& cursor){
-    if(!futurePoint(cursor)) return false;
+    if(!futurePoint(cursor)){
+        _rawResume = cursor;
+        return false;
+    }
     log("%s: Resume time %u in the future. Skipping backlog; gaps possible.", _id, unsigned(cursor));
     cursor = Current_log.lastKey() - 1; // first aligned start at or after the log tail
     return true;
