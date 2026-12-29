@@ -1227,6 +1227,79 @@ static void decodePath(String& path){
   path.remove(to);
 }
 
+#ifdef CORE_3_0
+class Download : public WebStream {
+  const uint32_t start = millis(), credentials = authRevision;
+  uint32_t progress = start;
+  uint8_t turn = 0;
+  bool expiredBody() const { return millis()-progress >= budget || millis()-start >= 120000; }
+public:
+  SdMedia::Fat file;
+  ~Download(){ file.close(); }
+  bool header(const char* type){
+    limitDuration(5);
+    return begin(type,true,file.fileSize(),true);
+  }
+  bool more(){
+    auto& client = server.client();
+    if(!file || !hasSD || credentials != authRevision || !client.connected() ||
+       WebConnection::index(client) != STATION_IF+1 || !WiFi.isConnected() ||
+       !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP() ||
+       IotaLog::ownsSector(file.firstSector(),nullptr) || expiredBody()) return abort();
+    // Leave a regular service slot even with a continuously writable peer.
+    const uint32_t began = micros(), slice = ++turn % 4 ? 17000 : 4000;
+    for(unsigned frames=0; frames<16; ++frames){
+      uint32_t tick = micros();
+      // Read ahead during the ACK. Keep this buffer across visits if necessary.
+      if(!used){
+        used = MIN(file.fileSize()-file.curPosition(),payloadCap());
+        if(file.read(payloadBuf(),used) != int(used) || !file) return abort();
+        if(micros()-tick >= 5000) return true;
+      }
+      for(int tries=0; client.availableForWrite() < int(used); ++tries){
+        if(tries == (frames ? 9 : 3) || micros()-began >= slice) return true;
+        yield();
+      }
+      if(expiredBody()) return abort();
+      limitDuration(5);
+      if(!flush()) return false;
+      progress = millis();
+      if(file.curPosition() == file.fileSize()){ server.endDownload(); return false; }
+      uint32_t now = micros();
+      if(!(turn % 4) || now-began + (now-tick) > slice) return true;
+    }
+    return true;
+  }
+};
+static std::unique_ptr<Download> downloadBody;
+
+// Test the chain we will read, not the spelling of a short name or a torn rename.
+static __attribute__((noinline)) bool startDownload(const String& path, const String& lower, const char* type){
+  if(lower.startsWith(F("/themes/")) || lower.endsWith(F(".gz")) ||
+     lower == F(IOTA_CURRENT_LOG_PATH) || lower == F(IOTA_HISTORY_LOG_PATH) ||
+     (lower.startsWith(F(IOTA_INTEGRATIONS_DIR)) && lower.endsWith(F(".log")))) return false;
+  std::unique_ptr<Download> body(new(std::nothrow) Download);
+  if(!body){ unavailable(); return true; }
+  if(!body->file.open(path.c_str(),O_RDONLY) || body->file.isDir()) return false;
+  uint32_t sector = body->file.firstSector();
+  if(!sector || sector == MessageFile::checkedSector || IotaLog::ownsSector(sector,nullptr)) return false;
+  for(auto name : {IOTA_MESSAGE_LOG_PATH,"/iotawatt/iotamsgs.alt","/iotawatt/iotamsgs.old"}){
+    SdMedia::Fat other;
+    if(!other.open(name,O_RDONLY)) continue;
+    bool same = other.firstSector() == sector;
+    if(!other.close() || same) return false;
+  }
+  if(body->header(type)) downloadBody = std::move(body);
+  return true;
+}
+
+bool webPollDownload(){
+  if(!downloadBody) return false;
+  if(!downloadBody->more()) downloadBody.reset();
+  return true;
+}
+#endif
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
   decodePath(path);                     // before every check below
@@ -1319,6 +1392,10 @@ bool loadFromSdCard(String path){
   if((server.method() == HTTP_GET || server.method() == HTTP_HEAD) && !source && !download && !tail)
     return serveStaticSd(path, lowerPath, dataFile, dataType, gzipOK, level == authUser);
   if(!dataFile) return false;
+#ifdef CORE_3_0
+  if(download && !tail && server.method() == HTTP_GET && dataFile.size() > 1460 &&
+     startDownload(path, lowerPath, dataType)) return true;
+#endif
   if(tail) sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
   else streamFile(dataFile, dataType);
   dataFile.close();

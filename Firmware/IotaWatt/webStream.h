@@ -93,14 +93,21 @@ public:
     return false;
   }
 
-  bool begin(const char* type, bool allowHeapFrame = true, size_t length = CONTENT_LENGTH_UNKNOWN){
+  bool begin(const char* type, bool allowHeapFrame = true, size_t length = CONTENT_LENGTH_UNKNOWN, bool window = false){
     String header;
     chunked = server.streamHeader(header, type, length);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    if(window){
+      char expected[36];
+      snprintf_P(expected,sizeof expected,PSTR("\r\nContent-Length: %u\r\n"),unsigned(length));
+      if(!strstr(header.c_str(),expected)) return abort();
+    }
     const size_t block = allowHeapFrame ? ESP.getMaxFreeBlockSize() : 0;
     constexpr size_t reserve = WEB_GUARD_MIN_HEAP + heapHeadroom;
     const bool largeFile = length != CONTENT_LENGTH_UNKNOWN && length > heapCap;
-    const size_t cap = largeFile && block >= reserve + fileCap ? fileCap : heapCap;
+    // A parked download can fill both MSS in one SD read and TCP write.
+    const size_t cap = window && block >= reserve + 2*fileCap ? 2*fileCap :
+                       largeFile && block >= reserve + fileCap ? fileCap : heapCap;
     if(block >= reserve + cap){
       heapBuf.reset(new (std::nothrow) uint8_t[cap]);
       if(heapBuf){

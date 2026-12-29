@@ -29,7 +29,7 @@ export function join(a, b) {
 // Read a text file as it arrives. The meter can only send from a position to
 // the end, so enough(bytes) closes the connection early, and the meter stops.
 // size is what the meter was going to send. cut is true if it broke off.
-export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusive(async () => {
+export const stream = (path, {enough, signal, file = false, timeout = file ? 130000 : 20000} = {}) => exclusive(async () => {
   const stop = new AbortController(), abort = () => stop.abort();
   if (signal?.aborted) throw failure('cancelled');
   signal?.addEventListener('abort', abort);
@@ -43,6 +43,17 @@ export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusiv
       const text = (await reply.text()).trim().slice(0, 200) || `HTTP ${status}`;
       throw failure(kinds[status] || 'http', text, status,
         Number(reply.headers.get('Retry-After')) || 0);
+    }
+    // Full downloads can take two minutes. Don't recopy the whole file for every packet.
+    if (file) {
+      const size = reply.headers.get('Content-Length');
+      try {
+        const data = new Uint8Array(await reply.arrayBuffer());
+        if (size !== null && data.length === Number(size)) return {data};
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+      throw failure('cut', 'Incomplete download. Try again or use a card reader');
     }
     const body = reply.body.getReader();
     try {
