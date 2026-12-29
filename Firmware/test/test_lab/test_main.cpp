@@ -571,6 +571,40 @@ static void test_query_separate_logs(){
   // Only the wholly empty groups can disappear. Keep the two partial rows at their own times.
   query("1767009000","1767269400","auto","skip", R"("data":[[1767009000,null],[1767268200,null]]})",
         "[time.utc.unix,Main.wh]");
+
+  // The integration log still has the morning's 900 W. Its delta must
+  // start with Current, not the requested midnight printed after it.
+  IotaLog saved(32,5,366,32);
+  TEST_ASSERT_EQUAL(0,saved.begin(LAB_DIR "/integrations/Grid.log"));
+  IotaLogRecord sum;
+  for(int t : {-43205,-25,0,5,55,3600}){
+    sum.UNIXtime = first + t;
+    sum.logHours = (43205 + t)/4.; // sumPositive in an integration record
+    TEST_ASSERT_EQUAL(0,saved.write(&sum));
+  }
+  TEST_ASSERT_EQUAL(0,saved.end());
+  JsonDocument cfg;
+  deserializeJson(cfg, R"([{"name":"Grid","units":"Wh","script":"@0"}])");
+  ScriptSet grid(cfg.as<JsonArray>());
+  auto* previous = integrations;
+  integrations = &grid;
+  integrator in;
+  grid.first()->setParm(&in);
+  TEST_ASSERT_TRUE(in.config(grid.first()));
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1,sb->service(sb));
+  TEST_ASSERT_EQUAL(0,sb->service(sb));
+  delete sb; hostServices.pop_back();
+  deserializeJson(cfg, R"([{"name":"Import","units":"Watts","script":"!+Grid"}])");
+  ScriptSet imports(cfg.as<JsonArray>());
+  auto* priorOutputs = outputs;
+  outputs = &imports;
+  const char* columns = "[Import.wh.d2,Import.watts,time.utc.unix]";
+  query("d","s","all","null", R"("data":[[900,900,1767225600]],"measuredSeconds":3600})", columns);
+  query("1767268780","1767268810","all","zero", R"("data":[[1.25,900,1767268780]],"measuredSeconds":5})", columns);
+  query("1767268740","1767268860","1m","skip", R"("data":[[null,null,1767268800]]})", columns);
+  outputs = priorOutputs;
+  integrations = previous;
   Current_log.end(); History_log.end();
   inputChannel = nullptr; maxInputs = 0; power.reset();
 }

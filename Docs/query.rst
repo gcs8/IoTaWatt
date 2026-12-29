@@ -118,10 +118,13 @@ advance. An empty range, time-only selection, rounded History boundary or
 invalid duration gives ``null``. Older firmware omits the field.
 
 If History ends before Current starts, a total beginning in that gap
-counts from Current's first record. For example, if Current starts at
-noon and the meter logs the next hour, a request from midnight to 1 pm
-reports 3,600 measured seconds. A total spanning both logs requires the
-same logged hours and running totals on both sides of the gap. If they
+counts from Current's first record, even if an integrator has earlier
+readings. The time column still shows the requested start. For example,
+if Current starts at noon and the meter logs the next hour, a request
+from midnight to 1 pm reports 3,600 measured seconds.
+
+A total spanning both logs requires the same logged hours and running
+totals on both sides of the gap. If they
 differ, both the values and coverage are ``null``, even with ``missing=zero``.
 A total starting before the last History record and ending inside the gap
 returns ``null`` for both the values and coverage.

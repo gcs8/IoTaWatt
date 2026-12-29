@@ -555,9 +555,12 @@ void CSVquery::buildField(){
 
     else {
         trace(T_CSVquery,64);
+        uint32_t start = _oldRec->UNIXtime; // Scripts need the counter's time, not the row label.
+        if(_gapAfter && start > _gapAfter && start < Current_log.firstKey()) _oldRec->UNIXtime = Current_log.firstKey();
         double value = col->source == 'I'
             ? Script::runInput(col->input, _oldRec, _newRec, col->unit)
             : col->script->run(_oldRec, _newRec, col->unit);
+        _oldRec->UNIXtime = start;
         trace(T_CSVquery,65);
         printValue(value, col->decimals);
     }
