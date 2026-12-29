@@ -2,57 +2,42 @@
 InfluxDB
 ========
 
-Steadfast uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
-the InfluxDB HTTP line protocol at intervals from 5 seconds to 1 hour. Local SD
-logging continues regardless of network or server outages, and the uploader
-catches up from the local log once the server returns.
+The meter keeps logging on the SD card during a network outage. See
+:doc:`uploaders` for what it can send when the connection returns.
 
-InfluxDB 1.x and 2.x differences
---------------------------------
+If uploads stop
+---------------
 
-* **Authentication.** InfluxDB 1.x uses optional HTTP Basic username and
-  password. InfluxDB 2.x uses an API token.
-* **Storage target.** InfluxDB 1.x writes to a ``database`` (and optional
-  retention policy). InfluxDB 2.x writes to a ``bucket`` under an
-  ``organization ID``.
-* **Resume query.** InfluxDB 1.x queries last posted time with InfluxQL.
-  InfluxDB 2.x uses Flux.
+Check :doc:`status` and :doc:`messageLog`. After a power cut, compare the
+meter's clock with the latest point on the server. Both 1.x and 2.x can
+wait for the clock to catch up. See :ref:`upload-clock`.
 
-Fork reliability and memory behavior
-------------------------------------
+If the point is more than ten minutes ahead of a confirmed clock, both
+versions search again for the last point up to now. Correct any wrong
+timestamp on the server. If the second search finds no usable point,
+1.x skips the backlog even if you requested history. A later start date
+still applies. Version 2.x follows the empty series rule below.
 
-This fork adds several protections to both InfluxDB v1 and v2 uploaders:
+Limits and retries
+------------------
 
-* **Valid-time gate.** Uploaders wait until device time is valid before
-  querying resume positions or posting points.
-* **Bounded streaming backlogs.** Backlogs stream as independently acknowledged
-  HTTP POSTs of at most 768 bytes (not HTTP chunked transfer encoding). Wide
-  timestamps split across field boundaries; InfluxDB merges fields sharing the
-  same series and timestamp.
-* **Bounded substitution and filters.** Expanded measurement, tag, and field
-  strings are capped at 320 bytes with up to 16 tags. Long Flux filters are
-  split. Empty expansions fail configuration validation with a diagnostic, and
-  rejected config revisions stop the service rather than running partially
-  applied settings.
-* **Failure backoff and HTTP 400/422 isolation.** Exponential failure delays
-  cap at 300 seconds. Generic HTTP 400 or 422 errors retain the backlog.
-  Point-specific errors shed optional heap telemetry first, isolate failing
-  outputs after repeated mixed rejects, remember up to 8 bad output keys by
-  stable config index, and re-probe each isolated output every 24 hours. A 204
-  response restores the output immediately.
-* **Log read errors and non-finite values.** Unreadable SD log boundaries are
-  retried with 1 to 32 second backoff and skipped only when the log tail is
-  proven healthy. Non-finite script results are omitted instead of sending
-  invalid line protocol.
-* **Multi-output restart replay.** Multi-output configurations replay the
-  newest discovered timestamp on startup so sibling fields are not dropped
-  after an interrupted split POST or isolated probe.
+* Use up to 16 tags. For each output, the measurement, field key and tags
+  together must fit in 320 bytes after substitution. Count the tag names,
+  commas and equals signs. An empty expansion or invalid revision stops
+  the uploader. Correct the settings and save again.
+* The meter sends up to 768 bytes per POST. It can split one timestamp
+  across requests and skips results that are not finite numbers. Retry
+  delays for failed requests grow to 300 seconds.
+* A general HTTP 400 or 422 keeps the backlog. If the server repeatedly
+  rejects specific points, the meter can set aside up to eight outputs
+  and keep sending the others. It checks those outputs again after 24 hours.
+  HTTP 204 restores the output.
 
 Configure the InfluxDB uploader
 -------------------------------
 
-Open **Setup -> Data uploaders** and choose **InfluxDB** (v1) or
-**InfluxDB2** (v2).
+In the built-in pages, open **Setup -> Data uploaders**. Choose
+``InfluxDB_v1`` or ``influxDB_v2`` to match your server.
 
 Common settings
 ^^^^^^^^^^^^^^^
@@ -62,50 +47,21 @@ Common settings
 * **Bulk send.** Number of intervals combined before sending. Larger values
   reduce HTTP overhead while increasing dashboard lag. Local SD logs are
   unaffected.
-* **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
-  ``https://`` URLs require configuring :doc:`HTTPSproxy`.
-* **Upload history from.** Starting date for a new measurement set. On startup,
-  Steadfast queries the server for the last timestamp matching the first
-  tag-set:
+* **Server URL.** Enter the host and port. For HTTP the meter defaults
+  to 8086 for 1.x and 80 for 2.x. For HTTPS configure :doc:`HTTPSproxy`.
+* **upload history from**. Choose the earliest date to send. For an
+  existing series, the meter normally resumes after the latest point
+  matching the configured outputs and tags, or from your date if later.
+  With several outputs it may resend one interval after an interruption.
+  The point must be later than both your start date and the start of Current.
 
-  .. list-table:: Resume behavior
-     :header-rows: 1
+  For an empty series, the meter starts from your date. Leave it blank
+  to skip the backlog. Then 1.x starts at the end of Current and 2.x
+  starts there or at the current time, whichever is later. Version 2.x
+  treats a series older than Current or your chosen date as empty. Its
+  first search includes future points before Unix second 4294967295 (2106).
 
-     * - Condition
-       - Begin date specified
-       - Begin date not specified
-     * - New measurement set
-       - Begin date 00:00
-       - Current date/time
-     * - Existing measurement set
-       - Greater of last entry or begin date
-       - Last entry date/time
-
-  Both versions can start on a valid hardware clock. If NTP confirms the
-  clock later, Steadfast rechecks a future resume time without a restart.
-  One accepted NTP source is enough if there is no time conflict and the
-  log is not ahead of the clock. Without confirmation, a bad future point
-  can delay uploads until the clock catches up.
-
-  If the last point is more than ten minutes ahead of a confirmed clock,
-  Steadfast asks again for the latest point up to now.
-  If no earlier point is found, InfluxDB 2.x uses the same start date
-  as for an empty search, preserving any requested history. For InfluxDB
-  1.x, if none is found or the server ignores the limit, Steadfast warns
-  and resumes at the log tail or a later configured date. This can leave
-  gaps. Correct the future point on the server.
-
-  InfluxDB 2.x includes newer points in its first search, up to but
-  excluding Unix second 4294967295 (in 2106). This takes no extra request
-  on a normal start. If the meter is slow after a power cut, it waits for
-  the server timestamp instead of overwriting data. Older searches still
-  stop at the start of the local log or the configured date, whichever
-  is later. With no point and no begin date, Steadfast skips the backlog
-  and starts from the later of the current time and the last log record.
-  A series older than the log looks the same as a new one.
-
-* **Measurement.** Static string or variable expression (defaults to
-  ``$name``).
+* **measurement**. Use a name or a variable. The default is ``$name``.
 
 InfluxDB 1.x settings
 ^^^^^^^^^^^^^^^^^^^^^
@@ -126,11 +82,10 @@ InfluxDB 2.x settings
 Tag-set and field-key
 ---------------------
 
-* **Tag-set.** Optional ``key=value`` pairs indexed by InfluxDB. The first tag
-  identifies this device's series during resume queries; include a unique
-  device tag if multiple IoTaWatt units write to the same database or bucket.
-* **Field-key.** Name of the numeric field in each line (defaults to
-  ``value``). Supports static text and variables.
+* **tag set**. Optional ``key=value`` pairs indexed by InfluxDB. Include a
+  unique device tag if several meters write to the same database or bucket.
+* **field-key**. Name of the numeric field. The default is ``value``.
+  You can use variables here too.
 
 Measurements
 ------------
@@ -140,8 +95,9 @@ protocol::
 
     <measurement>[,tag1=val1[,tag2=val2...]] <field-key>=<value> <unix-time>
 
-Supported units: ``watts`` (default), ``volts``, ``VA``, ``pf``, ``Hz``,
-``kW``, ``Wh``, ``kWh``.
+Board offers Watts, Volts, Amps, Hz, PF, VA, Wh, kWh, VAR and VARh.
+Scripts also accept VAh. Unknown units, including ``kW``, default to Watts.
+For formulas with offsets see :ref:`upload-offsets`.
 
 Variables
 ---------

@@ -82,7 +82,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#sectors-that-can-t-be-read">Sectors that can’t be read</a></li>
 </ul>
 </li>
-<li class="toctree-l2"><a class="reference internal" href="#clock-ahead-of-logs-log-ahead">Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#long-gaps-and-logs-ahead-of-the-clock">Long gaps and logs ahead of the clock</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#safe-mode-after-recurring-resets">Safe mode after recurring resets</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#locked-credentials-recovery">Locked credentials recovery</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#web-pages-and-http-errors">Web pages and HTTP errors</a><ul>
@@ -172,16 +172,18 @@ unit is running upstream firmware.</p>
 </section>
 <section id="data-log-damage-and-recovery">
 <h2>Data log damage and recovery<a class="headerlink" href="#data-log-damage-and-recovery" title="Link to this heading"></a></h2>
-<p>This fork never auto-deletes a damaged data log. If <code class="docutils literal notranslate"><span class="pre">Current</span></code> or <code class="docutils literal notranslate"><span class="pre">History</span></code>
-cannot establish valid bounds at boot or during recovery, the firmware
-normally renames the file aside and starts a fresh log. A failed rename
-stops writes to that log. You can inspect quarantined files on a computer.</p>
-<p>There is one exception. When Current is missing or empty, History may hold the
-only copy of the cumulative totals. <code class="docutils literal notranslate"><span class="pre">Current</span> <span class="pre">held:</span> <span class="pre">History</span> <span class="pre">baseline</span>
-<span class="pre">unreadable</span></code> means the meter left History in place rather than starting those
-totals at zero. It keeps scanning and logs as soon as it finds a readable tail.
-Until then it meters in RAM, and the first record after the wait includes that
-energy. A restart or power cut in the meantime loses it.</p>
+<p>If Current or History is too damaged to open, the meter normally sets the
+log aside and starts a fresh one. A failed rename stops writes to that log.</p>
+<p>A power cut while creating <code class="docutils literal notranslate"><span class="pre">/iotawatt</span></code> or <code class="docutils literal notranslate"><span class="pre">/iotawatt/integrations</span></code> can
+leave an empty file in place of the folder. The meter can replace it with
+the folder if it is a plain file with no space allocated.</p>
+<p>While the meter has power, it can keep unsaved energy as it tries to
+reconnect to the same card. Several minutes of energy can appear in one
+reading when writes resume. Do not use that spike to estimate peak demand.
+Power loss, a restart or a card swap can lose unsaved readings.</p>
+<p>If Current is missing or empty, History may hold the only copy of the
+totals. <code class="docutils literal notranslate"><span class="pre">Current</span> <span class="pre">held:</span> <span class="pre">History</span> <span class="pre">baseline</span> <span class="pre">unreadable</span></code> means the meter is
+trying to read them before it starts a new log.</p>
 <ul class="simple">
 <li><p><strong>Sectors can’t be read:</strong> the meter waits without a limit, see below. If this
 persists, preserve the card and restore the matching logs from backup.</p></li>
@@ -189,8 +191,7 @@ persists, preserve the card and restore the matching logs from backup.</p></li>
 History or insert another card with intact logs in that time, the totals go on.
 Otherwise it renames the file to <code class="docutils literal notranslate"><span class="pre">histlog.log.damaged-&lt;time&gt;</span></code>, logs <code class="docutils literal notranslate"><span class="pre">History</span>
 <span class="pre">was</span> <span class="pre">damaged</span> <span class="pre">for</span> <span class="pre">an</span> <span class="pre">hour.</span> <span class="pre">Energy</span> <span class="pre">totals</span> <span class="pre">start</span> <span class="pre">again</span> <span class="pre">from</span> <span class="pre">zero.</span></code> and starts new
-logs. The file is never deleted. <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> shows <code class="docutils literal notranslate"><span class="pre">history_damaged</span></code> as
-long as it is on the card. If you delete it, the field goes at the next restart.</p></li>
+logs.</p></li>
 </ul>
 <p>Only time on a working card counts toward the hour. A missing, unresponsive or
 read-only card pauses it. Another card or a restart starts it again. The meter
@@ -215,6 +216,12 @@ That usually makes the card repair it. The message log shows <code class="docuti
 the meter keeps the 5-second log as <code class="docutils literal notranslate"><span class="pre">.damaged-&lt;time&gt;</span></code>, starts a new one and
 continues the totals. A dead sector in the history log stops only that log, until
 the sector can be read again or the card is replaced.</p>
+<p>While catching up, History retries the first unreadable minute in Current
+for up to 35 minutes. It then repeats its last total across the gap. If it
+cannot read that total either, it waits and tries again.</p>
+<p>If History ends before Current starts, the meter normally fills a short
+gap with the last History total. If that record is corrupt, the meter
+leaves the gap and resumes from Current.</p>
 <p>At a restart, unreadable sectors are gaps in a log, as long as its newest record
 can be read. If they may hide newer records, the meter scans again for 11 minutes.
 Then it gives up at most 32 sectors at the end: up to 5 minutes 20 seconds of
@@ -233,12 +240,23 @@ energy.</p>
 <p>Some cards don’t answer for a moment after a sector they can’t read. The meter waits
 up to 1.2 seconds for them. A card that is silent for longer after each of these
 sectors can keep a log from opening. Replace it.</p>
-<p>Set-aside files are never deleted, and a full 5-second log takes 1.6 GB. Copy them
-to a computer and delete them. Logging stops when the card is full.</p>
+<p>A full five-second log takes 1.6 GB. The meter never deletes copies it
+sets aside. Logging stops when the card fills. See <a class="reference internal" href="fileManager.html#set-aside-logs"><span class="std std-ref">Logs set aside</span></a>
+for how to save and remove old copies.</p>
 </section>
 </section>
-<section id="clock-ahead-of-logs-log-ahead">
-<h2>Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)<a class="headerlink" href="#clock-ahead-of-logs-log-ahead" title="Link to this heading"></a></h2>
+<section id="long-gaps-and-logs-ahead-of-the-clock">
+<span id="log-clock"></span><h2>Long gaps and logs ahead of the clock<a class="headerlink" href="#long-gaps-and-logs-ahead-of-the-clock" title="Link to this heading"></a></h2>
+<p>If Messages reports <strong>year-long gap</strong>, check the meter’s date and network
+time. For gaps of about 360 days or more, History and integrators wait while
+Current is ahead of UTC. They also need either an accepted network time
+update without a conflict or 24 hours of new Current records after the gap.
+Almost filling a smaller Current log once is enough. Those records survive a
+restart. History resumes at the next available minute and leaves the gap empty.</p>
+<p>Meanwhile live watts are right, but import and export are missing. Integrators
+then catch up from Current and keep their earlier readings. If an uploader
+sent readings during the wait, their import and export stay missing on the
+server.</p>
 <p>If a log’s newest timestamp is more than 60 seconds ahead of device UTC time,
 <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> sets <code class="docutils literal notranslate"><span class="pre">log_ahead:</span> <span class="pre">true</span></code> and the logger pauses writes until
 time catches up. If <code class="docutils literal notranslate"><span class="pre">log_ahead</span></code> persists for seven days while corroborated

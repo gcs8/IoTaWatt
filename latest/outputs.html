@@ -105,70 +105,42 @@
              
   <section id="outputs">
 <h1>Outputs<a class="headerlink" href="#outputs" title="Link to this heading"></a></h1>
-<p>Outputs provide useful values that are computed from
-input channel values using a calculator like interface.
-For instance, in a typical US installation, there are two MAIN circuits,
-the sum of the two is the total power into a panel.
-Its nice to know at a glance what that total is,
-but the two mains are measured separately using two input channels.
-We need a way to add them together to display the total usage.</p>
-<p>Hover over Setup and click Outputs in the dropdown buttons.</p>
-<p>This screen will list any outputs that you have already configured,
-and allow you to click Add to create new ones.
-You can click Edit on existing outputs to change or delete them.
-There is no practical limit to the number of outputs that you may create.
-The only requirement is that they be uniquely named.</p>
+<p>An output combines input readings. For example, add the two mains of a
+split-phase supply to see total power. In the built-in pages, choose
+<strong>Setup -&gt; Outputs</strong>. Use <strong>add</strong> for a new formula or <strong>edit</strong> to change
+one. Give each output a unique name.</p>
+<p>For a Watts output with an offset, the meter calculates watt-hours from
+average power and the time logged in each group. Changing the group size
+can change the result of <code class="docutils literal notranslate"><span class="pre">abs</span></code>, <code class="docutils literal notranslate"><span class="pre">min</span></code> or <code class="docutils literal notranslate"><span class="pre">max</span></code>. Use <a class="reference internal" href="integrators.html"><span class="doc">Integrators</span></a>
+to keep import and export separate. For energy formulas sent to a server,
+see <a class="reference internal" href="uploaders.html#upload-offsets"><span class="std std-ref">Adding a fixed load</span></a>.</p>
+<p>A single input keeps its measured power factor. For combined outputs the
+meter divides signed watts by estimated VA. See <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for the limits
+of that estimate.</p>
 <section id="adding-a-new-output">
 <h2>Adding a new Output<a class="headerlink" href="#adding-a-new-output" title="Link to this heading"></a></h2>
-<p>So lets click Add:</p>
-<p>This is the <em>calculator</em> interface that Steadfast uses to specify
-how to calculate an output using input channel values.
-A script is created that Steadfast uses to compute the value when
-needed.
-It works just like the simple four function calculators we are all used to,
-and using the Input key, you can select
-input channel values to be used in the formula that you are creating.
-The resulting expression is evaluated left to right,
-<em>there is no operator hierarchy</em>, but
-expressions within parenthesis will be evaluated first:</p>
+<p>Select inputs with the <strong>input</strong> key. The calculator works from left to
+right and evaluates parentheses first:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="mi">1</span> <span class="o">+</span> <span class="mi">2</span> <span class="n">x</span> <span class="mi">3</span> <span class="n">will</span> <span class="k">yield</span> <span class="mi">9</span>
 <span class="mi">1</span> <span class="o">+</span> <span class="p">(</span> <span class="mi">2</span> <span class="n">x</span> <span class="mi">3</span> <span class="p">)</span> <span class="n">will</span> <span class="k">yield</span> <span class="mi">7</span>
 </pre></div>
 </div>
-<p>Two additional functions <cite>min</cite> and <cite>max</cite> can be selected using the function button.</p>
-<p>These are binary functions just like + and x that operate on the operands to their left and right.
-The <cite>min</cite> function will return the lesser of the two operands and <cite>max</cite> the greater.:</p>
+<p><code class="docutils literal notranslate"><span class="pre">min</span></code> selects the smaller value and <code class="docutils literal notranslate"><span class="pre">max</span></code> the larger:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="mi">3</span> <span class="nb">max</span> <span class="mi">25</span> <span class="n">will</span> <span class="k">yield</span> <span class="mi">25</span>
 <span class="o">-</span><span class="mi">4</span> <span class="nb">min</span> <span class="mi">0</span> <span class="n">will</span> <span class="k">yield</span> <span class="o">-</span><span class="mi">4</span>
 <span class="o">-</span><span class="mi">4</span> <span class="nb">max</span> <span class="mi">0</span> <span class="n">will</span> <span class="k">yield</span> <span class="mi">0</span>
 </pre></div>
 </div>
-<p>So lets make an output channel that combines two main inputs called <em>main_1</em>
-and <em>main_2</em>. We enter the name total_power in the <strong>Name:</strong> box and hover
-over the Input button of the calculator to see a list of the inputs.</p>
-<p>Select main_1 from the list and it will appear in the
-calculator formula display.
-Next click on the +, then repeat the input process selecting Main_2.</p>
-<p>Easy as that.  Now press Save to return to the outputs list.
-Your new output should appear within a second or two.</p>
-<p>Now go back to the Channels Status screen and see that the new output channel
-is listed and indeed has a value that is the sum of the
-two inputs <em>main_1</em> and <em>main_2</em>.</p>
-<p>Some other useful outputs would be:</p>
-<blockquote>
-<div><ul class="simple">
-<li><p>Power used in a solar PV system, calculated by adding the
-Solar inverter input to the (signed) Main input.
-If for instance the inverter were putting out 4500
-watts and your Main(s) indicated an outflow represented as -3100
-watts, local usage would be 1400 watts with 3100 watts exported.</p></li>
-<li><p>Where the Main(s) are monitored and selected circuits within the panel
-are also measured, you can create an output that shows the aggregate
-unmeasured usage by subtracting the measured inputs from the Mains as
-the <em>misc</em> output in the status display above.
-That output is defined:</p></li>
+<p>For example, name the output <code class="docutils literal notranslate"><span class="pre">total_power</span></code>. Select <code class="docutils literal notranslate"><span class="pre">main_1</span></code>, press
+<code class="docutils literal notranslate"><span class="pre">+</span></code>, select <code class="docutils literal notranslate"><span class="pre">main_2</span></code> and press <strong>save</strong>. Check the sum in <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a>.</p>
+<p>Other examples:</p>
+<ul class="simple">
+<li><p>For solar generation behind the mains CTs, add solar power to signed
+grid power. With 4,500 W of solar and 3,100 W exported, the house uses
+1,400 W.</p></li>
+<li><p>To estimate unmonitored loads, subtract the measured circuits from the
+mains total.</p></li>
 </ul>
-</div></blockquote>
 </section>
 </section>
 

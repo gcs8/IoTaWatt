@@ -111,12 +111,9 @@
 <h1>Device status display<a class="headerlink" href="#device-status-display" title="Link to this heading"></a></h1>
 <section id="overview">
 <h2>Overview<a class="headerlink" href="#overview" title="Link to this heading"></a></h2>
-<p>Select <strong>Status</strong> to inspect current readings and device diagnostics in
-expandable sections. The page polls every five seconds while the browser tab is
-visible, pauses polling when the tab is hidden, restarts immediately when you
-reopen Status, and honors server <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> delays.</p>
-<p>The <strong>Inputs/Outputs</strong> section expands by default. Click any section header to
-expand or collapse it.</p>
+<p>In the built-in pages, select <strong>Status</strong>. Click a section heading to expand
+or collapse it. <strong>Inputs/Outputs Status</strong> opens by default. The page checks
+every five seconds while visible and pauses in a hidden tab.</p>
 </section>
 <section id="inputs-and-outputs">
 <h2>Inputs and outputs<a class="headerlink" href="#inputs-and-outputs" title="Link to this heading"></a></h2>
@@ -124,73 +121,38 @@ expand or collapse it.</p>
 the right.</p>
 <ul class="simple">
 <li><p>Voltage inputs report <code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, and phase angle.</p></li>
-<li><p>Power inputs report damped <code class="docutils literal notranslate"><span class="pre">Watts</span></code> and power factor (<code class="docutils literal notranslate"><span class="pre">Pf</span></code>) when power is
-sufficient.</p></li>
-<li><p>Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
-Hz, PF). Tier 1 (Restricted) keeps reporting output values unless the reset
-trace indicates a script fault. In that case names and units remain present
-with <code class="docutils literal notranslate"><span class="pre">null</span></code> values until the query trial.</p></li>
+<li><p>Power inputs show watts and power factor. A small load can show zero
+here and still count in an output.</p></li>
+<li><p>Outputs use their configured units. A live energy reading shows what
+one hour at the present rate would give. For daily totals see
+<a class="reference internal" href="dataVisualization.html"><span class="doc">Data visualization</span></a>.</p></li>
 </ul>
-<p>If an input has an active sampling fault, <code class="docutils literal notranslate"><span class="pre">/status?inputs</span></code> includes
-<code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (omitted when healthy):</p>
-<ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">2</span></code> (No voltage). Displays zero without counting an ADC fault.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">3</span></code> (SPI busy or timeout). Latched on the third faulty visit without a good
-reading.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">4</span></code> (Implausible bias). Latched on the third faulty visit without a good
-reading.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">5</span></code> (Invalid voltage reference). Rail or inferred supply outside 2.8 to
-3.6 V.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">6</span></code> (No valid cycle). Latched after 128 missed visits without a good sample
-or known zero.</p></li>
-</ul>
+<p>A sampling fault can leave a zero in the log. Check for an input fault
+while the reading is zero. The fault code disappears when the input
+recovers. See <a class="reference internal" href="api.html#input-faults"><span class="std std-ref">Input fault codes</span></a>.</p>
 </section>
 <section id="statistics">
 <h2>Statistics<a class="headerlink" href="#statistics" title="Link to this heading"></a></h2>
-<p>The Statistics section and <code class="docutils literal notranslate"><span class="pre">/status?stats</span></code> report operating and recovery
-telemetry:</p>
-<ul class="simple">
-<li><p><strong>Firmware and build.</strong> <code class="docutils literal notranslate"><span class="pre">version</span></code> (for example, <code class="docutils literal notranslate"><span class="pre">26_12_00</span></code>), <code class="docutils literal notranslate"><span class="pre">build</span></code>
-(8-character git commit hash, plus <code class="docutils literal notranslate"><span class="pre">+</span></code> if built dirty), and <code class="docutils literal notranslate"><span class="pre">product</span></code>
-(<code class="docutils literal notranslate"><span class="pre">Steadfast</span></code>). The web interface shows <code class="docutils literal notranslate"><span class="pre">Steadfast</span> <span class="pre">26.12.00</span></code>.</p></li>
-<li><p><strong>Runtime and memory.</strong> <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap in bytes),
-<code class="docutils literal notranslate"><span class="pre">uptime_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">min_heap</span></code>, and <code class="docutils literal notranslate"><span class="pre">min_block</span></code>.</p></li>
-<li><p><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">cyclerate</span></code> (samples per AC cycle), <code class="docutils literal notranslate"><span class="pre">chanrate</span></code> (AC cycles
-sampled per second), <code class="docutils literal notranslate"><span class="pre">frequency</span></code> (Hz), <code class="docutils literal notranslate"><span class="pre">spi_skips</span></code> (SPI bus refusals and
-timeouts), and <code class="docutils literal notranslate"><span class="pre">sample_skips</span></code> (confirmed ADC faults).</p></li>
-<li><p><strong>Clock and RTC.</strong> <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>, <code class="docutils literal notranslate"><span class="pre">time_source</span></code> (<code class="docutils literal notranslate"><span class="pre">rtc</span></code>,
-<code class="docutils literal notranslate"><span class="pre">rtc_low</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp1</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp2</span></code>, or <code class="docutils literal notranslate"><span class="pre">none</span></code>), <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>,
-<code class="docutils literal notranslate"><span class="pre">time_step</span></code> (recorded for 7 days after any step over 15 minutes),
-<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, and <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code> (also <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>).</p></li>
-<li><p><strong>Storage and logging.</strong> <code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">log_failed</span></code>, <code class="docutils literal notranslate"><span class="pre">log_pending</span></code> (a write
-awaiting retry), <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code> (seconds since last successful log write), and
-<code class="docutils literal notranslate"><span class="pre">history_damaged</span></code> (only if the card has a History that was set aside as
-damaged: when that was, in local Unix time. Checked at each start of the
-history log. See <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>).</p></li>
-<li><p><strong>Network.</strong> <code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code> (radio restart attempts since boot).</p></li>
-<li><p><strong>Reset recovery.</strong> <code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code> (0 Normal, 1 Restricted, 2 Query
-trial, 3 Uploader trial), <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> (restart
-limit reached: 0 neither, 1 heap, 2 fragmentation, 3 both), <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>,
-<code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>, <code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>, and <code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> (present after a
-valid warm boot).</p></li>
-<li><p><strong>Update trust.</strong> <code class="docutils literal notranslate"><span class="pre">update_mode</span></code> (<code class="docutils literal notranslate"><span class="pre">signed</span></code>, <code class="docutils literal notranslate"><span class="pre">pinned</span></code>, <code class="docutils literal notranslate"><span class="pre">unsigned</span></code>, or
-<code class="docutils literal notranslate"><span class="pre">locked</span></code>) and warnings when signature checks are disabled or locked.</p></li>
-</ul>
+<p>After an update, check the version (for example, <code class="docutils literal notranslate"><span class="pre">Steadfast</span> <span class="pre">26.12.00</span></code>)
+and uptime. If readings stop, check the clock and card status. See
+<a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a> for log errors and <a class="reference internal" href="api.html#status-stats"><span class="std std-ref">/status?stats</span></a> for fields
+and units.</p>
 </section>
 <section id="uploaders">
 <h2>Uploaders<a class="headerlink" href="#uploaders" title="Link to this heading"></a></h2>
-<p>Configured data uploaders (PVOutput, Emoncms, InfluxDB v1/v2; see
-<a class="reference internal" href="uploaders.html"><span class="doc">Uploading to servers</span></a>) appear in this section with their state (<code class="docutils literal notranslate"><span class="pre">running</span></code> or
-<code class="docutils literal notranslate"><span class="pre">stopped</span></code>), last posted timestamp, status messages, and a <strong>Start/Stop</strong>
-button. Start/Stop runs asynchronously; wait for the state to update before
-clicking again.</p>
+<p>Check the state, last update and messages for each service. After clicking
+<strong>Start</strong> or <strong>Stop</strong>, wait for the state to change before clicking again.
+See <a class="reference internal" href="uploaders.html"><span class="doc">Uploading to servers</span></a> for the status labels and <a class="reference internal" href="PVoutput.html"><span class="doc">PVOutput</span></a> for uploads
+awaiting confirmation.</p>
 </section>
 <section id="data-logs">
 <h2>Data logs<a class="headerlink" href="#data-logs" title="Link to this heading"></a></h2>
 <p>Displays the first entry, last entry, file size, and interval for the Current
 Log (5-second resolution, wrapping ring up to roughly one year), the History
-Log (60-second resolution), and any configured integration logs. Damaged logs
-are quarantined by rename rather than deleted; see <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>.</p>
+Log (60-second resolution), and any configured integration logs.</p>
+<p>In Board, an admin can follow the folder links in <strong>Status</strong> to review
+<a class="reference internal" href="fileManager.html#set-aside-logs"><span class="std std-ref">Logs set aside</span></a>. Board shows <strong>size unknown</strong> if there are more than
+60 copies or a size check fails.</p>
 </section>
 </section>
 

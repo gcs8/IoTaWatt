@@ -123,18 +123,20 @@ firmware or replace the current UI.</p>
 <span class="n">python3</span> <span class="n">tools</span><span class="o">/</span><span class="n">theme</span><span class="o">-</span><span class="n">dev</span><span class="o">/</span><span class="n">serve</span><span class="o">.</span><span class="n">py</span> <span class="n">themes</span><span class="o">/</span><span class="n">workshop</span> <span class="o">--</span><span class="n">scenario</span> <span class="n">mains</span><span class="o">-</span><span class="mi">72</span>
 </pre></div>
 </div>
-<p>Open the address it prints. The preview binds to loopback. Edit a file and
-reload. Try <code class="docutils literal notranslate"><span class="pre">--scenario</span> <span class="pre">legacy-fw</span></code> for current routes or <code class="docutils literal notranslate"><span class="pre">--scenario</span>
-<span class="pre">three-wye</span></code> for derived references. <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> is the page the firmware
-embeds, joined from the <code class="docutils literal notranslate"><span class="pre">recovery</span></code> folder. The preview serves the chosen
-theme as the built-in example, not as a change to the planned device default.</p>
+<p>Open the loopback address it prints. Edit a file and reload. Use <code class="docutils literal notranslate"><span class="pre">--scenario</span>
+<span class="pre">single</span></code> for discovery with <code class="docutils literal notranslate"><span class="pre">/status</span></code> polling. <code class="docutils literal notranslate"><span class="pre">mains-72</span></code> also simulates
+future <code class="docutils literal notranslate"><span class="pre">live</span></code> and <code class="docutils literal notranslate"><span class="pre">meta</span></code> support. Use <code class="docutils literal notranslate"><span class="pre">--scenario</span> <span class="pre">legacy-fw</span></code> for a
+meter without the v1 API or <code class="docutils literal notranslate"><span class="pre">--scenario</span> <span class="pre">three-wye</span></code> for derived references.
+The preview serves <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> from the <code class="docutils literal notranslate"><span class="pre">recovery</span></code> folder. Its history
+replies omit <code class="docutils literal notranslate"><span class="pre">measuredSeconds</span></code>.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">--fault</span> <span class="pre">busy</span></code> returns 503 on every third poll. <code class="docutils literal notranslate"><span class="pre">offline</span></code> closes the
 connection and <code class="docutils literal notranslate"><span class="pre">restricted</span></code> models a script fault. Outputs are null,
 series discovery works and history queries return 503. Use the direct
 theme URL to inspect a restricted boot after the dispatcher falls back.
 <code class="docutils literal notranslate"><span class="pre">corrupt-theme</span></code> and <code class="docutils literal notranslate"><span class="pre">broken-sdwebui</span></code> add damaged files for Recovery.
-<code class="docutils literal notranslate"><span class="pre">low-memory</span></code> refuses the larger replies until a restart.</p></li>
+<code class="docutils literal notranslate"><span class="pre">low-memory</span></code> refuses the larger replies until a restart. <code class="docutils literal notranslate"><span class="pre">--fault</span> <span class="pre">files</span></code>
+adds logs set aside and a folder with 101 entries.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--digest</span> <span class="pre">USER:PASS</span></code> enables a browser Digest challenge for admin
 requests. Use throwaway values only. Command lines are visible to other
 processes. <code class="docutils literal notranslate"><span class="pre">--bucket</span></code> starts with ten requests and replenishes one
@@ -151,7 +153,8 @@ not use it with untrusted code. The proxy does not relay browser logins.</p></li
 <p>On firmware without a dispatcher a plain copy of the starter can run from an
 SD directory with its own <code class="docutils literal notranslate"><span class="pre">index.htm</span></code>, JavaScript and CSS. Use a direct
 directory URL with a trailing slash. Current folder permissions still apply.
-The built-in UI is at <code class="docutils literal notranslate"><span class="pre">/?ui=classic</span></code>. An older firmware release can require
+The built-in UI comes from <code class="docutils literal notranslate"><span class="pre">SD/</span></code> in the source tree. Open it at
+<code class="docutils literal notranslate"><span class="pre">/?ui=classic</span></code>. An older firmware release can require
 login even for reads. The preview is the safer place to try configuration changes.</p>
 </section>
 <section id="selection-installation-and-trust">
@@ -214,10 +217,15 @@ restart of the meter. Other status flags are
 and addresses to an admin only. Refresh uploaders only while
 visible and at most once every 30 seconds, a little faster for 10 seconds
 after a save. Use <code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> for models.</p></li>
-<li><p>Keep history queries to 300 rows and eight columns. Rows cost the meter
-time, not the length of the period: use a coarser <code class="docutils literal notranslate"><span class="pre">group</span></code> for a longer
-one, and <code class="docutils literal notranslate"><span class="pre">group=all</span></code> for a total. Serialize requests per origin. Stop polling hidden pages. Honor <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and
-back off on other failures. Never retry an uncertain write automatically.</p></li>
+<li><p>Keep history queries to 300 rows and eight columns. For a total split
+across requests, use JSON with <code class="docutils literal notranslate"><span class="pre">group=all</span></code>. On the first request add
+<code class="docutils literal notranslate"><span class="pre">header=yes&amp;coverage=yes</span></code>. Reuse both UTC endpoints from <code class="docutils literal notranslate"><span class="pre">range</span></code> as
+<code class="docutils literal notranslate"><span class="pre">begin</span></code> and <code class="docutils literal notranslate"><span class="pre">end</span></code> for every other part. A null <code class="docutils literal notranslate"><span class="pre">measuredSeconds</span></code>
+means unknown coverage. An absent field means no coverage report. See
+<a class="reference internal" href="query.html"><span class="doc">Query API</span></a>.</p></li>
+<li><p>Serialize requests per origin. Stop polling hidden pages. Honor
+<code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> on 503 and back off on other failures. Never retry an
+uncertain write automatically.</p></li>
 <li><p>Send <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Request:</span> <span class="pre">1</span></code> on same-origin requests. Theme HTML uses
 <code class="docutils literal notranslate"><span class="pre">connect-src</span> <span class="pre">'self'</span></code>. Planned cross-origin peer fetches (F6/F7) need
 their own policy. Only <code class="docutils literal notranslate"><span class="pre">/api/v1/summary</span></code> is planned for peer reads,
@@ -247,7 +255,8 @@ Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in <code class="docutils literal notranslate"><span class="pre">ui</span></code>. Limit
 <code class="docutils literal notranslate"><span class="pre">ui.t.&lt;id&gt;</span></code> to 256 bytes and <code class="docutils literal notranslate"><span class="pre">ui</span></code> to 2 KiB. <code class="docutils literal notranslate"><span class="pre">ui.tariff</span></code> holds a flat
 price: <code class="docutils literal notranslate"><span class="pre">rate</span></code> and optionally <code class="docutils literal notranslate"><span class="pre">export</span></code>, both numbers per kWh, and
-<code class="docutils literal notranslate"><span class="pre">currency</span></code>, a code such as <code class="docutils literal notranslate"><span class="pre">USD</span></code>. Show no cost without a rate. Store browser preferences
+<code class="docutils literal notranslate"><span class="pre">currency</span></code>, a code such as <code class="docutils literal notranslate"><span class="pre">USD</span></code>. Apply the rate to net kWh before display
+rounding. Show no cost without the applicable rate. Store browser preferences
 under <code class="docutils literal notranslate"><span class="pre">sf.&lt;id&gt;.</span></code>. Do not put credentials there.</p>
 <p>Download a backup first. Re-read before saving. Post one multipart file
 named <code class="docutils literal notranslate"><span class="pre">/config+1.txt</span></code> to <code class="docutils literal notranslate"><span class="pre">/edit</span></code> with the original hash header. A 409
@@ -324,9 +333,13 @@ shift beyond ±90 degrees with 0. The starter blocks new shifts outside
 that range unless the meter reports <code class="docutils literal notranslate"><span class="pre">phases</span></code>.</p>
 </div>
 <p>An explicit tag wins. Selecting <strong>None (infer)</strong> removes <code class="docutils literal notranslate"><span class="pre">phase_tag</span></code>.
-The Apply button appears only if the tag suggests a different reference.
-Review the old and new values before confirming. Without a tag, split
-<code class="docutils literal notranslate"><span class="pre">double</span></code> means AB. For other CTs, start at the selected VT’s tag P.
+The starter’s <strong>Apply</strong> suggestion can change scale alone. A tag cannot
+establish clamp direction. When correcting scale, preserve a shift within
+12 degrees of a half-turn from the suggested phase. The starter skips
+uncertain changes involving Reverse or a negative scale. Board checks wiring
+separately in <code class="docutils literal notranslate"><span class="pre">themes/_kit/setup-phases.js</span></code>.</p>
+<p>Without a tag, split <code class="docutils literal notranslate"><span class="pre">double</span></code> means AB. For other CTs, start at the
+selected VT’s tag P.
 Normalize the shift modulo 360 and snap to 30-degree steps within 12
 degrees. A missing VT tag, unsupported scale or unmatched shift means
 <code class="docutils literal notranslate"><span class="pre">unknown</span></code>. On delta every CT without a tag is <code class="docutils literal notranslate"><span class="pre">unknown</span></code>. The starter uses an absolute scale tolerance of 0.02 after

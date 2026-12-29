@@ -2,34 +2,49 @@
 Uploading to servers
 ====================
 
-Steadfast logs all measurements locally on its SD card and can also push data to
-one or more external services at the same time. Multiple uploaders can run
-concurrently without affecting local logging or :doc:`api` clients such as
-:doc:`homeAssistant`.
+Steadfast records measurements on its SD card and can send them to
+several services at once.
 
 Shared uploader behavior
 ------------------------
 
-In this fork, all uploaders share these safeguards:
-
-* **Wait for valid time.** Uploaders do not query resume positions or send
-  points until the device clock is valid (see :doc:`devConfig`).
-* **Backlog recovery.** When the network or destination server is unavailable,
-  each uploader remembers its last acknowledged timestamp and catches up from
-  the SD log when service returns.
-* **Safe mode.** In safe mode tier 1 (Restricted) and tier 2 (Query trial),
-  uploads pause while stop and remove configuration commands still complete.
-  Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
-  (Normal).
-* **Log read errors.** If an SD log boundary is unreadable, uploaders retry
-  with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
-  prefix, and skip a bad range only when the log tail is proven healthy.
-  Values are never fabricated from stale accumulators.
+* **Clock.** Uploads wait for a valid clock (see :doc:`devConfig`).
+* **After an outage.** Only readings still on the card can be sent. If the
+  last upload predates Current, InfluxDB and Emoncms can start at the first
+  complete interval on the posting schedule. Check dates on the server and
+  read :doc:`messageLog` for gaps.
+* **Safe mode.** Uploads pause in Restricted mode and the query trial.
+  They resume when the meter reaches the uploader trial.
+* **Unreadable records.** Retry delays double from 1 to 32 seconds on the
+  first bad reading. The meter can skip the damaged range once it verifies
+  the newest record.
 
 To add, edit, or delete an uploader in the built-in UI, open **Setup -> Data
 uploaders** and choose a service from the dropdown. In the Board theme it is
 **Setup -> Uploads**. Both write the same settings. For ``https://``
 destinations, configure :doc:`HTTPSproxy`.
+
+.. _upload-clock:
+
+When an upload date is in the future
+------------------------------------
+
+Emoncms and both versions of InfluxDB can pause until the meter's clock
+catches up. Check network time. The meter rechecks the upload date on its
+own if it is more than ten minutes ahead of a confirmed clock. No restart
+is needed.
+
+One accepted network time update is enough if there is no clock conflict
+and no log runs ahead of the meter.
+
+.. _upload-offsets:
+
+Adding a fixed load
+-------------------
+
+For InfluxDB or Emoncms, send Watts and let the server calculate energy.
+In a Wh formula, adding 600 adds 600 Wh every interval, however short.
+For PVOutput see :ref:`running-energy`.
 
 What the theme shows
 --------------------
@@ -57,8 +72,5 @@ Supported services
 
 * :doc:`PVoutput`. Uploads solar generation, energy consumption, voltage, and
   optional extended fields to ``pvoutput.org``.
-* :doc:`influxDB`. Pushes time-series measurements to self-hosted or cloud
-  InfluxDB 1.x and 2.x instances with bounded 768-byte streaming POSTs and
-  per-output error isolation.
-* :doc:`Emoncms`. Pushes input feeds to ``emoncms.org`` or a self-hosted
-  Emoncms server, with optional AES-128-CBC/HMAC encryption.
+* :doc:`influxDB`. Sends readings to InfluxDB 1.x or 2.x.
+* :doc:`Emoncms`. Sends readings to ``emoncms.org`` or your own server.

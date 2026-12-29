@@ -59,14 +59,9 @@
 <li class="toctree-l2"><a class="reference internal" href="#what-the-board-theme-shows">What the Board theme shows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#energy-for-pvoutput-and-feed">Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="#recovering-an-integration-log">Recovering an integration log</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#creating-an-integrator">Creating an Integrator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#creating-an-integrator">Creating an integrator</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#using-the-data">Using the data</a></li>
-<li class="toctree-l2"><a class="reference internal" href="#tracking-grid-import-export-with-solar">Tracking Grid import/export with solar</a><ul>
-<li class="toctree-l3"><a class="reference internal" href="#solar-inverter-connects-after-mains-most-common">Solar inverter connects after mains (most common)</a></li>
-<li class="toctree-l3"><a class="reference internal" href="#solar-inverter-connects-before-mains">Solar inverter connects before mains</a></li>
-</ul>
-</li>
-<li class="toctree-l2"><a class="reference internal" href="#home-assistant-energy">Home Assistant Energy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#tracking-grid-import-export-with-solar">Tracking Grid import/export with solar</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a></li>
@@ -119,43 +114,29 @@
 <h1>Integrators<a class="headerlink" href="#integrators" title="Link to this heading"></a></h1>
 <section id="what-are-integrators">
 <h2>What are integrators?<a class="headerlink" href="#what-are-integrators" title="Link to this heading"></a></h2>
-<p>The datalog provides high speed access to all monotonic data derived
-directly from the datalog or indirectly with output Scripts.  That is to say, if
-the total value only increases, or only decreases, everything works just fine.</p>
-<p>The exception is where a CT is configured with “allow negative values” as with
-a mains CT where solar or other alternative energy sources can send excess
-energy to the grid.  In those cases, the total energy represented is the net
-energy, and is not a monotonically increasing value. Additionally, Scripts that do
-not result in monotonically increasing values may not produce the intended result.</p>
-<p>The individual five-second data in the datalog is the signed net energy
-imported (+) or exported (-) during each interval. When that data is viewed in a broader context
-of hours, the net does not provide accurate individual import and export values.</p>
-<p>To develop the individual total imported and exported energy values,
-Steadfast needs to process the detail measurements
-to accumulate the sums of the individual positive and negative values,
-and to save each as a monotonic series that can
-be used in output Scripts.  That’s what integrators do.</p>
+<p>A mains CT can measure both power imported from the grid and surplus solar
+power exported to it. Over an hour those flows can cancel. To see each
+separately, an integrator keeps two running totals: one for positive
+intervals and one for negative intervals.</p>
 </section>
 <section id="how-they-work">
 <h2>How they work<a class="headerlink" href="#how-they-work" title="Link to this heading"></a></h2>
-<p>As previously mentioned, the detail data exists in the current datalog.
-When you create an integrator, an additional datalog is created to
-contain the integrated values. These are called integrations in the mathematical sense,
-not to be confused with combining as with integrations in Home Assistant terminology.</p>
-<p>A background Service is started to process the five-second datalog, by default
-beginning 24 hours prior. This takes about ten minutes. The Integrator accumulates
-the positive and negative five-second values in the new integration datalog.</p>
-<p>When the background process has processed the historical data, it is <em>synchronized</em>
-with the current log. At this point the Service terminates and the
-datalog Service, which maintains the current log, takes on the task of updating
-the integration log as an atomic operation when writing new datalog entries.</p>
-<p>When the log is synchronized,
-the integrated results are available for use in output Scripts (calculator)</p>
+<p>The meter evaluates your formula in watts for each five-second interval
+in Current, then multiplies by the hours actually measured. Adding 600 adds
+600 W. Multiplying by 2 doubles the reading. A repeated reading with no
+new measured time adds nothing. Check any adjustment you made for older
+firmware. Updating leaves existing totals unchanged.</p>
+<p>A new or rebuilt integrator reads up to the last 24 hours available in
+Current. Once it catches up, the meter writes each new reading to Current
+first, then to the integration log. If the second write fails, the
+integrator retries. With a valid clock you may still see live watts while
+the energy total is unavailable.</p>
 </section>
 <section id="what-the-board-theme-shows">
 <h2>What the Board theme shows<a class="headerlink" href="#what-the-board-theme-shows" title="Link to this heading"></a></h2>
 <ul class="simple">
-<li><p><strong>Up to date.</strong> The log is current.</p></li>
+<li><p><strong>Up to date.</strong> Check the last entry too. On a read-only card the log
+can stop at the last saved reading even with this label.</p></li>
 <li><p><strong>Catching up.</strong> It is reading the Current log.</p></li>
 <li><p><strong>Waiting.</strong> It could not read or write its log and tries again by itself.
 Give it a few minutes.</p></li>
@@ -164,147 +145,67 @@ Give it a few minutes.</p></li>
 the totals start again.</p></li>
 <li><p><strong>Set aside.</strong> The old log was saved as a copy, and a new one is being built.</p></li>
 </ul>
-<p>The meter knows an integrator by its name. <strong>A new name or a removal deletes its
-log with all totals.</strong> Only about the last 24 hours are read again. Board asks
-first, says it again in the review, and changes the name in the outputs and
-uploads that use it. It doesn’t save while something still uses a removed
-integrator, because the meter would count it as 0. A changed calculation keeps
-the log: the old totals stay, and the new calculation counts from then on.</p>
+<p><strong>Renaming or removing an integrator deletes its log and totals.</strong> Board
+asks first. It updates references on rename and blocks removal while an
+output or uploader still uses the integrator. Changing just the formula
+keeps the log and affects new readings only.</p>
 </section>
 <section id="energy-for-pvoutput-and-feed">
-<h2>Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code><a class="headerlink" href="#energy-for-pvoutput-and-feed" title="Link to this heading"></a></h2>
-<p>PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code> (type <code class="docutils literal notranslate"><span class="pre">E</span></code>) use separate totals for <code class="docutils literal notranslate"><span class="pre">.pos</span></code> and <code class="docutils literal notranslate"><span class="pre">.neg</span></code>.
-They apply <code class="docutils literal notranslate"><span class="pre">abs</span></code>, <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code> to running totals. For net or combined
-values, daily energy can be wrong. <code class="docutils literal notranslate"><span class="pre">abs</span></code> of a single import or export is fine.</p>
+<span id="running-energy"></span><h2>Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code><a class="headerlink" href="#energy-for-pvoutput-and-feed" title="Link to this heading"></a></h2>
+<p>PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code> use running energy totals for outputs.
+A constant added to power cancels when the two totals are subtracted.
+<code class="docutils literal notranslate"><span class="pre">abs</span></code>, <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code> applied to combined totals can also give the
+wrong energy. Use separate <code class="docutils literal notranslate"><span class="pre">.pos</span></code> and <code class="docutils literal notranslate"><span class="pre">.neg</span></code> totals. Taking the absolute
+value of one direction is fine.</p>
 </section>
 <section id="recovering-an-integration-log">
 <h2>Recovering an integration log<a class="headerlink" href="#recovering-an-integration-log" title="Link to this heading"></a></h2>
-<p>If an integrated output stays unavailable, check <code class="docutils literal notranslate"><span class="pre">/status?integrations=yes</span></code>.
-<code class="docutils literal notranslate"><span class="pre">ok</span></code> means the log is current. <code class="docutils literal notranslate"><span class="pre">recovering</span></code> means it is catching up or
-confirming good writes after a fault. In <code class="docutils literal notranslate"><span class="pre">backoff</span></code> the device is retrying
-an integration log error. Watch <code class="docutils literal notranslate"><span class="pre">failures</span></code> and <code class="docutils literal notranslate"><span class="pre">last_error_age_s</span></code> to
-see whether the error keeps recurring. A failed read of the Current log
-is separate and does not count toward these failures.</p>
-<p>Wait for a transient error to clear. After 40 consecutive failed recovery
-scans of an open file, the device automatically saves the old log and starts
-over. If one integration stays in backoff but Current is recording normally,
-you can start that recovery yourself, in Board or as below. <strong>This resets the active totals.</strong>
-Only the last 24 hours of available Current data are replayed, using the
-current script. Older totals remain in the backup, not in the new log.</p>
-<p>Set an admin password first. On a trusted network, replace <code class="docutils literal notranslate"><span class="pre">Net</span></code> with the
-exact integration name and run this command. Curl prompts for the password:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">curl</span> <span class="o">--</span><span class="n">digest</span> <span class="o">--</span><span class="n">user</span> <span class="n">admin</span> <span class="s1">'http://iotawatt.local/command?resetintegration=Net'</span>
-</pre></div>
-</div>
-<p>HTTP 200 means the device saved <code class="docutils literal notranslate"><span class="pre">/iotawatt/integrations/Net.log</span></code> as
-<code class="docutils literal notranslate"><span class="pre">Net.log.damaged-&lt;time&gt;</span></code> in the same directory and scheduled the rebuild.
-<code class="docutils literal notranslate"><span class="pre">quarantined</span></code> means the original is safe and the replacement has not yet
-caught up. An existing retry timer can delay the start by up to five minutes.
-Wait for <code class="docutils literal notranslate"><span class="pre">ok</span></code>. HTTP 409 means the device is not ready or the log is already
-rebuilding or rebuilt. Further requests in the same boot are refused until a
-new fault occurs. HTTP 500 means the backup failed. Check the SD card and
-message log rather than repeating the reset.</p>
+<p>Give the meter time to retry. After 40 failed checks in a row on an open
+log, it saves a copy and starts over with the current formula. Older totals
+stay in the copy. For a manual reset, see <strong>Stuck</strong> above or
+<a class="reference internal" href="api.html#reset-integration"><span class="std std-ref">Reset an integration log</span></a>.</p>
 </section>
 <section id="creating-an-integrator">
-<h2>Creating an Integrator<a class="headerlink" href="#creating-an-integrator" title="Link to this heading"></a></h2>
-<p>In the Board theme, open <strong>Setup -&gt; Integrators</strong> and choose <strong>Add an
-integrator</strong>. In the built-in UI, hover over Setup and click Integrations in the
-dropdown buttons.</p>
-<p>This will list any integrations that you have already configured,
-and allow you to click Add to create a new one.
-You can click Edit on existing integrations to change or delete them.</p>
-<p>From here, the process is identical to adding any other output.
-For a refresher, see <a class="reference external" href="outputs.html">Adding a new Output</a>
-Integrations must be uniquely named using alpha-numeric characters and the
-underscore (_) character.</p>
-<p>The Script that is specified will be integrated to sum the positive and negative components.</p>
+<h2>Creating an integrator<a class="headerlink" href="#creating-an-integrator" title="Link to this heading"></a></h2>
+<p>Open <strong>Setup -&gt; Integrators</strong> in the built-in pages or in Board.
+In Board, choose <strong>Add an integrator</strong>.</p>
+<p>Use the calculator as for <a class="reference internal" href="outputs.html"><span class="doc">Outputs</span></a>. Start the name with a letter.
+Use up to 16 letters, digits or underscores. Choose a unique name.</p>
 </section>
 <section id="using-the-data">
 <h2>Using the data<a class="headerlink" href="#using-the-data" title="Link to this heading"></a></h2>
-<p>Once the Integration is <em>synchronized</em>, it should remain so going forward.
-When creating a new output Script, there will be three new selections
-available in the inputs list.</p>
-<p>They will all begin with the name of the
-integration with these appendages:</p>
-<blockquote>
-<div><dl class="simple">
-<dt>.net</dt><dd><p>Returns the net value of the Integration script, just as it
-would if the script were used outside of an integration, except that
-the result will be based only on data within the time period defined
-by the Integration log.</p>
-</dd>
-<dt>.pos</dt><dd><p>Returns the sum of the positive five-second intervals within the requested period.</p>
-</dd>
-<dt>.neg</dt><dd><p>Returns the sum of the negative five-second intervals within the requested period.</p>
-</dd>
-</dl>
-</div></blockquote>
-<p>Note that for any period,  .net = .pos + .neg</p>
+<p>In an output, select the integrator name followed by:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">.pos</span></code> for the sum of positive intervals.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">.neg</span></code> for the sum of negative intervals, with the minus sign.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">.net</span></code> for their sum over the time they cover.</p></li>
+</ul>
+<p>Compare the log dates in <strong>Status</strong>. A total can cover only the time between
+two saved readings. If you ask for an earlier start, the meter uses the
+first saved total as its starting point. That leaves out the first five
+seconds. If either reading is unavailable, the total can be missing even
+when inputs show power. Do not count missing readings as zero.</p>
 </section>
 <section id="tracking-grid-import-export-with-solar">
 <h2>Tracking Grid import/export with solar<a class="headerlink" href="#tracking-grid-import-export-with-solar" title="Link to this heading"></a></h2>
-<p>To track energy import and export to the grid, use an integration
-of a Script that calculates the power flow from the grid (+) and
-to the grid (-).</p>
-<p>Set “allow negative values” in the config for all mains.
-Insure that they indicate positive when importing power (at night).
-If they indicate negative at night, reverse the CT or check the
-“reverse” box in the config.</p>
-<section id="solar-inverter-connects-after-mains-most-common">
-<h3>Solar inverter connects after mains (most common)<a class="headerlink" href="#solar-inverter-connects-after-mains-most-common" title="Link to this heading"></a></h3>
-<p>The most common service has the solar inverter connected to a breaker
-in the service panel, or to the mains cable(s) after the mains CT.
-With this configuration, the solar reduces the energy flow in the mains
-and will drive the mains negative when generation exceeds energy use.</p>
-<p>Create an output that is the sum of all of the mains.
-Typically a 230V single-phase service will have one main,
-a split-phase North-American servive will have two mains and
-a three-phase service will have three:</p>
-<blockquote>
-<div><dl class="simple">
-<dt>(single-phase)</dt><dd><p>grid = main_1</p>
-</dd>
-<dt>(split-phase)</dt><dd><p>grid = main_1 + main_2</p>
-</dd>
-<dt>(three-phase)</dt><dd><p>grid = main_1 + main_2 + main_3</p>
-</dd>
-</dl>
-</div></blockquote>
-</section>
-<section id="solar-inverter-connects-before-mains">
-<h3>Solar inverter connects before mains<a class="headerlink" href="#solar-inverter-connects-before-mains" title="Link to this heading"></a></h3>
-<p>In this configuration, the solar inverter is connected to the mains feeder
-before (on meter side) the mains CT. Solar generation does not effect the energy measured
-by the mains CTs.</p>
-<p>You must subtract the solar from the grid total:</p>
-<blockquote>
-<div><dl class="simple">
-<dt>(single-phase)</dt><dd><p>grid = main_1 - (solar max 0)</p>
-</dd>
-<dt>(split-phase)</dt><dd><p>grid = main_1 + main_2 - (solar max 0)</p>
-</dd>
-<dt>(three-phase)</dt><dd><p>grid = main_1 + main_2 + main_3 - (solar max 0)</p>
-</dd>
-</dl>
-</div></blockquote>
-<p>Plot yesterday’s grid and solar outputs in your external dashboard.
-Hopefully the sun was shining and your plot looks something like this
-where you can see the solar directly reduce the grid power.</p>
-<p>When you are satisfied the grid output correctly reflects your grid power flow,
-delete the grid output and add an integrator named grid with that same Script.</p>
-<p>You will see the integration “grid” listed under the Data Logs tab in the Status Display.
-Wait about 10-15 minutes for the integration to process the last 24 hours of data.
-When the end time is the same as the current log, the integration is “synchronized”
-and you can add import and export outputs. Choose <strong>Watts</strong> for both so that
-<code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> lists power and energy for each. Use <code class="docutils literal notranslate"><span class="pre">grid.pos</span></code> for
-import and the absolute value of <code class="docutils literal notranslate"><span class="pre">grid.neg</span></code> for positive export readings.</p>
-</section>
-</section>
-<section id="home-assistant-energy">
-<h2>Home Assistant Energy<a class="headerlink" href="#home-assistant-energy" title="Link to this heading"></a></h2>
-<p>If you followed the examples above, configuration of Home Assistant Energy is
-simple and easy.  Once you install a Home Assistant IoTaWatt Integration,
-configure Energy like this.</p>
+<p>Allow negative readings on each mains input. Check the sign at night when
+importing power. If a reading is negative, reverse the CT or change its
+reverse setting.</p>
+<p>Create a temporary output named <code class="docutils literal notranslate"><span class="pre">grid</span></code>. Add the mains inputs. If the
+inverter connects on the utility side of the mains CTs, subtract its
+production as well. For a split-phase supply:</p>
+<ul class="simple">
+<li><p>Inverter on the house side: <code class="docutils literal notranslate"><span class="pre">main_1</span> <span class="pre">+</span> <span class="pre">main_2</span></code>.</p></li>
+<li><p>Inverter on the utility side: <code class="docutils literal notranslate"><span class="pre">main_1</span> <span class="pre">+</span> <span class="pre">main_2</span> <span class="pre">-</span> <span class="pre">(solar</span> <span class="pre">max</span> <span class="pre">0)</span></code>.</p></li>
+</ul>
+<p>For single phase, use one mains input. For three phases, add all three.</p>
+<p>Plot yesterday’s grid and solar outputs in <a class="reference internal" href="dataVisualization.html"><span class="doc">Board</span></a>.
+Check that grid power falls as solar production rises. Then delete the
+grid output and add an integrator named grid with the same formula.</p>
+<p>Once its last entry matches Current in <strong>Status</strong>, add two <strong>Watts</strong>
+outputs. Use <code class="docutils literal notranslate"><span class="pre">grid.pos</span></code> for import and the absolute value of <code class="docutils literal notranslate"><span class="pre">grid.neg</span></code>
+for export. This gives you separate power and energy feeds. Use the two
+energy sensors in <a class="reference internal" href="homeAssistant.html"><span class="doc">Home Assistant</span></a>.</p>
 </section>
 </section>
 

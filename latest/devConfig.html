@@ -136,8 +136,8 @@ save. The default zone is UTC.</p>
 offset in hours (-12 to 13, half-hour steps allowed), and enable <strong>Allow
 Daylight Time</strong> if your region uses one of the built-in DST rules (most of
 North America, Europe, Australia, and New Zealand).</p>
-<p>All measurements are stored in UTC. The time zone affects only local-time
-display in <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a> and local-time queries.</p>
+<p>The meter stores measurements in UTC. It uses your time zone for local
+dates in <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a>, <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> and <a class="reference internal" href="PVoutput.html"><span class="doc">PVOutput</span></a>.</p>
 </section>
 <section id="time-servers-and-time-policy">
 <h2>Time servers and time policy<a class="headerlink" href="#time-servers-and-time-policy" title="Link to this heading"></a></h2>
@@ -156,10 +156,8 @@ never step the clock backward.</p></li>
 <li><p>Large steps require two distinct agreeing IP addresses. Disputes over 15
 minutes against a trusted RTC raise <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code> and require six
 corroborated confirmations spanning at least six hours before stepping.</p></li>
-<li><p>Missing or damaged data logs never affect time acceptance. If logs stay more
-than 60 seconds ahead of corroborated time and a trusted RTC for seven days,
-the firmware quarantine-rotates the logs automatically (or an admin can run
-<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/command?rotatelogs=yes</span></code>).</p></li>
+<li><p>Missing or damaged logs do not affect time acceptance. For a long gap in
+History or a log dated in the future, see <a class="reference internal" href="troubleshooting.html#log-clock"><span class="std std-ref">Long gaps and logs ahead of the clock</span></a>.</p></li>
 </ul>
 </section>
 <section id="wi-fi-access-points">
@@ -171,8 +169,8 @@ minutes. To switch to a different network, see <a class="reference internal" hre
 </section>
 <section id="web-interface-from-the-sd-card">
 <h2>Web interface from the SD card<a class="headerlink" href="#web-interface-from-the-sd-card" title="Link to this heading"></a></h2>
-<p>The web pages are embedded in firmware flash so they stay matched to the
-running build. <strong>Use web UI files from SD card</strong> is off by default. Enable it
+<p>The built-in pages stay matched to the running firmware. <strong>Use web UI
+files from SD card</strong> is off by default. Enable it
 only to test custom UI files on the card. If an SD UI file breaks the page,
 open <code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/recovery</span></code> and click <strong>Stop using web pages from the SD
 card</strong>.</p>

@@ -74,9 +74,14 @@
 <li class="toctree-l2"><a class="reference internal" href="#data-plane-endpoints">Data plane endpoints</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#api-v1-info"><code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#recovery-and-theme-files">Recovery and theme files</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#sd-file-downloads">SD file downloads</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#multipart-file-uploads">Multipart file uploads</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#deleting-files">Deleting files</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#metrics"><code class="docutils literal notranslate"><span class="pre">/metrics</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#status"><code class="docutils literal notranslate"><span class="pre">/status</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#status-stats"><code class="docutils literal notranslate"><span class="pre">/status?stats</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#input-fault-codes">Input fault codes</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#reset-an-integration-log">Reset an integration log</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#query"><code class="docutils literal notranslate"><span class="pre">/query</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#feed-list-json-and-feed-data-json"><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> and <code class="docutils literal notranslate"><span class="pre">/feed/data.json</span></code></a></li>
 </ul>
@@ -118,8 +123,8 @@
              
   <section id="http-api-for-integrations">
 <h1>HTTP API for integrations<a class="headerlink" href="#http-api-for-integrations" title="Link to this heading"></a></h1>
-<p>This page documents the read-only HTTP endpoints used by Home Assistant,
-Node-RED, Telegraf, and custom scripts.</p>
+<p>This page describes how to read measurements and status. It also covers
+the file operations used by the web pages.</p>
 <section id="data-plane-and-control-plane">
 <h2>Data plane and control plane<a class="headerlink" href="#data-plane-and-control-plane" title="Link to this heading"></a></h2>
 <p>The HTTP server separates two endpoint groups:</p>
@@ -190,7 +195,8 @@ the unit locks and retries instead of using the previous settings.</p>
 <p><code class="docutils literal notranslate"><span class="pre">api_min</span></code> and <code class="docutils literal notranslate"><span class="pre">api</span></code> are the lowest and highest supported API versions.
 Both are 1. Check <code class="docutils literal notranslate"><span class="pre">caps</span></code> before using an optional feature. This firmware
 supports theme selection (<code class="docutils literal notranslate"><span class="pre">themes</span></code>), gzip files (<code class="docutils literal notranslate"><span class="pre">gz</span></code>), cache
-validators (<code class="docutils literal notranslate"><span class="pre">etag</span></code>) and deleting files with POST (<code class="docutils literal notranslate"><span class="pre">remove</span></code>). It does not offer <code class="docutils literal notranslate"><span class="pre">live</span></code> or <code class="docutils literal notranslate"><span class="pre">meta</span></code>. Keep using
+validators (<code class="docutils literal notranslate"><span class="pre">etag</span></code>), POST deletion (<code class="docutils literal notranslate"><span class="pre">remove</span></code>) and paced SD downloads
+(<code class="docutils literal notranslate"><span class="pre">download-pieces</span></code>). It does not offer <code class="docutils literal notranslate"><span class="pre">live</span></code> or <code class="docutils literal notranslate"><span class="pre">meta</span></code>. Use
 <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code> and <code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> for readings and names.
 On older firmware a 404 means use the old routes. On 503 wait for
 <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code> and try again.</p>
@@ -230,7 +236,7 @@ the login on every route. <code class="docutils literal notranslate"><span class
 characters without <code class="docutils literal notranslate"><span class="pre">?</span></code>. Anything else leads to <code class="docutils literal notranslate"><span class="pre">/recovery</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/tables.txt</span></code> lists the CT and VT models. The copy on the card is used if
 there is one, because the firmware reads its phase corrections from that
-copy. The embedded list answers only when the card or the file is missing.</p></li>
+copy. The embedded list is a fallback for browsers only. See <a class="reference internal" href="CTconfig.html"><span class="doc">Configuring Power Channels (CTs)</span></a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/?ui=classic</span></code> opens the built-in UI. <code class="docutils literal notranslate"><span class="pre">/?ui=embedded</span></code> now goes to
 <code class="docutils literal notranslate"><span class="pre">/recovery</span></code>. Before Recovery existed it opened the built-in UI.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/</span></code> checks the entry page of the theme before it redirects there. A
@@ -241,7 +247,44 @@ to <code class="docutils literal notranslate"><span class="pre">/?ui=classic&amp
 <li><p><code class="docutils literal notranslate"><span class="pre">/themes/&lt;id&gt;/</span></code> returns 404 with links to <code class="docutils literal notranslate"><span class="pre">/</span></code> and <code class="docutils literal notranslate"><span class="pre">/recovery</span></code> when that
 theme is missing or its entry page is damaged. Other missing files keep the
 plain 404.</p></li>
+<li><p>After login, the old <code class="docutils literal notranslate"><span class="pre">/graph</span></code>, <code class="docutils literal notranslate"><span class="pre">/graph2</span></code> and <code class="docutils literal notranslate"><span class="pre">/graphs</span></code> routes
+return 404 even if the files still exist on the card.</p></li>
+<li><p>The meter protects the settings files under <code class="docutils literal notranslate"><span class="pre">/iotawatt/</span></code>. The payload
+limit is 16 KiB for <code class="docutils literal notranslate"><span class="pre">config.a</span></code> and 1 KiB each for <code class="docutils literal notranslate"><span class="pre">auth.a</span></code> and
+<code class="docutils literal notranslate"><span class="pre">trust.a</span></code>. The same limits apply to their <code class="docutils literal notranslate"><span class="pre">.b</span></code> copies.</p></li>
 </ul>
+</section>
+<section id="sd-file-downloads">
+<h3>SD file downloads<a class="headerlink" href="#sd-file-downloads" title="Link to this heading"></a></h3>
+<p>With <code class="docutils literal notranslate"><span class="pre">download-pieces</span></code>, use GET with <code class="docutils literal notranslate"><span class="pre">?download=true</span></code> and no <code class="docutils literal notranslate"><span class="pre">textpos</span></code>
+for static SD files over 1,460 bytes. This permits sampling between bursts.
+It provides no byte ranges or resume support. The meter can refuse the
+request under memory pressure or stop after three seconds without progress
+or two minutes total. Check the received length against <code class="docutils literal notranslate"><span class="pre">Content-Length</span></code>.</p>
+<p>Ordinary reads, tails, live logs, message logs, theme assets and gzip files
+keep the ten-second limit and can pause sampling. Board can use the download
+URL even for a text preview or a size check. On older firmware it can
+resume a text download at a line boundary. For the size limit see
+<a class="reference internal" href="fileManager.html"><span class="doc">File manager and editor</span></a>.</p>
+</section>
+<section id="multipart-file-uploads">
+<span id="edit-deadline"></span><h3>Multipart file uploads<a class="headerlink" href="#multipart-file-uploads" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/edit</span></code> accepts one named file with a multipart boundary of at most
+70 characters. For file sizes see <a class="reference internal" href="fileManager.html"><span class="doc">File manager and editor</span></a>. The meter allows ten
+seconds from the first request byte to store the first block (1,536 bytes
+or the rest of the file). Each stored block restarts that timer. The total
+limit is 20 seconds. Both limits reserve 300 ms for the reply and close.
+Omit <code class="docutils literal notranslate"><span class="pre">Expect:</span> <span class="pre">100-continue</span></code>. The meter sends no <code class="docutils literal notranslate"><span class="pre">100</span> <span class="pre">Continue</span></code> reply.</p>
+<p>Oversized uploads return 413. A timeout after the headers returns 503 if
+the connection still works. A disconnect before publication cancels the
+upload. If the completed file cannot take its name, the meter returns 500
+and leaves <code class="docutils literal notranslate"><span class="pre">&lt;name&gt;.part</span></code> on the card.</p>
+<p>Flash uploads need no writable card. The flash path excludes <code class="docutils literal notranslate"><span class="pre">/esp_spiffs</span></code>.
+A new name can use 31 bytes. Replacements need room for the rollback name
+<code class="docutils literal notranslate"><span class="pre">/~/&lt;its</span> <span class="pre">name&gt;</span></code>. Reserve that folder and <code class="docutils literal notranslate"><span class="pre">/.edit-xxxxxxxx</span></code> (eight
+lowercase hexadecimal digits). Startup checks up to 32 <code class="docutils literal notranslate"><span class="pre">/.edit-</span></code> names.</p>
+<p>Only the transfer build offers <code class="docutils literal notranslate"><span class="pre">/xfer/</span></code> for bulk log imports. During a
+transfer it returns 409 for authenticated <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/edit</span></code>.</p>
 </section>
 <section id="deleting-files">
 <h3>Deleting files<a class="headerlink" href="#deleting-files" title="Link to this heading"></a></h3>
@@ -260,12 +303,13 @@ Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.<
 <li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>: no such file, no <code class="docutils literal notranslate"><span class="pre">path</span></code>, a path the meter doesn’t accept, or a body.
 This is also the usual answer for <code class="docutils literal notranslate"><span class="pre">config.txt</span></code>. The meter keeps its
 settings elsewhere, so there is normally no such file on the card.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">423</span></code>: a protected file, such as the logs.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">423</span></code>: a protected path such as Current or History. Board imposes
+additional restrictions (see <a class="reference internal" href="fileManager.html"><span class="doc">File manager and editor</span></a>).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">428</span></code>: the header is missing.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">409</span></code>: <code class="docutils literal notranslate"><span class="pre">Nothing</span> <span class="pre">deleted</span></code> means the meter stopped before deleting anything.
-The folder has more than 100 entries including subfolders, goes deeper than six
-levels, or the meter couldn’t read the path. <code class="docutils literal notranslate"><span class="pre">Unsafe</span> <span class="pre">SD</span> <span class="pre">delete</span></code> means deletion
-failed. Some files in a folder may already be gone.</p></li>
+The tree contains more than 100 descendants including subfolders, exceeds
+six folder levels counting the target as level one, or cannot be read.
+<code class="docutils literal notranslate"><span class="pre">Unsafe</span> <span class="pre">SD</span> <span class="pre">delete</span></code> means deletion failed. Some entries may already be gone.</p></li>
 </ul>
 </section>
 <section id="metrics">
@@ -340,14 +384,12 @@ one at a time, with a 16 ms wait budget each. If one check cannot get past a
 single entry, harmless empty files can stay until a later mount. Reserve this
 name and the old <code class="docutils literal notranslate"><span class="pre">IWxxxxxx.TMP</span></code> names (six uppercase hexadecimal digits) in
 that directory for the meter.</p>
-<p>After recovery on the same card and log pair, Current retries the pending
-record and carries measured energy forward once. It fills up to 70 minutes
-of overdue keys, one per dispatch. Intermediate fills do not reconstruct the load profile.
-Longer gaps skip ahead to the latest boundary.</p>
-<p>After a read-only episode, the energy for the outage appears in the first
-minute after recovery. This can look like a spike in History. The energy
-total is correct, but the graph cannot show when you used it during the outage.</p>
-<p><code class="docutils literal notranslate"><span class="pre">stats.sd_mhz</span></code> and <code class="docutils literal notranslate"><span class="pre">steadfast_sd_mhz</span></code> report the requested SPI setting
+<p>On the same card and log pair, Current can carry pending energy across
+repeated remounts and recheck an uncertain History baseline when writes
+resume. It fills up to 70 minutes of overdue keys, one per dispatch. Longer
+gaps skip to the latest boundary. Do not infer the load profile from these
+records. See <a class="reference internal" href="troubleshooting.html"><span class="doc">Troubleshooting</span></a>.</p>
+<p id="card-phases"><code class="docutils literal notranslate"><span class="pre">stats.sd_mhz</span></code> and <code class="docutils literal notranslate"><span class="pre">steadfast_sd_mhz</span></code> report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
 remembers the reduced rate. A failed mount at the data clock can lower
 that rate. An initialization timeout (including ACMD41) cannot. The meter
@@ -365,8 +407,7 @@ credentials. Only the same CID and selected log pair may resume a pending
 snapshot. A new card uses the normal startup configuration and log baselines.</p>
 <p>The meter aborts an unfinished metrics stream after 15 seconds.</p>
 <p>All families start with <code class="docutils literal notranslate"><span class="pre">steadfast_</span></code>. HELP and TYPE describe each reading.
-<code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> matches <code class="docutils literal notranslate"><span class="pre">stats.pressure_degraded</span></code>: 0 means neither
-restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
+<code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> uses the same codes as <a class="reference internal" href="#status-stats"><span class="std std-ref">/status?stats</span></a>.
 <code class="docutils literal notranslate"><span class="pre">build_info</span></code> reports version, build and clock, and <code class="docutils literal notranslate"><span class="pre">time_source</span></code> labels the
 current source. <code class="docutils literal notranslate"><span class="pre">min_heap_bytes</span></code> is the boot low watermark. The legacy
 <code class="docutils literal notranslate"><span class="pre">stats.stack</span></code> means free heap, not the stack: <code class="docutils literal notranslate"><span class="pre">stack_free_bytes</span></code> measures
@@ -375,7 +416,7 @@ unused continuation stack. Check <code class="docutils literal notranslate"><spa
 mount. Age is NaN before the first write. The JSON key on <code class="docutils literal notranslate"><span class="pre">/status</span></code> remains
 <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">steadfast_sd_io_errors_total{operation=&quot;sync&quot;}</span></code> counts failed log syncs.
-The meter exports a counter for each operation listed under <code class="docutils literal notranslate"><span class="pre">stats</span></code> below,
+The meter exports a counter for each operation in <a class="reference internal" href="#status-stats"><span class="std std-ref">/status?stats</span></a>,
 including zeroes. <code class="docutils literal notranslate"><span class="pre">steadfast_sd_last_failed_op</span></code> is a gauge with one sample
 of value 1. Its <code class="docutils literal notranslate"><span class="pre">operation</span></code> label names the last failure or <code class="docutils literal notranslate"><span class="pre">none</span></code>.
 Neither a successful operation nor a scrape clears these diagnostics.</p>
@@ -403,53 +444,24 @@ over the last five minutes, use:</p>
 <p>Streamed in 256-byte chunks. Include one or more query parameters to request
 sections (for example <code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code> or
 <code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code>):</p>
-<ul>
-<li><p><code class="docutils literal notranslate"><span class="pre">stats</span></code>. Firmware <code class="docutils literal notranslate"><span class="pre">version</span></code> (<code class="docutils literal notranslate"><span class="pre">26_12_00</span></code> for the first release), <code class="docutils literal notranslate"><span class="pre">build</span></code> (git
-commit hash), <code class="docutils literal notranslate"><span class="pre">product</span></code> (<code class="docutils literal notranslate"><span class="pre">Steadfast</span></code>),
-<code class="docutils literal notranslate"><span class="pre">starttime</span></code>, <code class="docutils literal notranslate"><span class="pre">currenttime</span></code>, <code class="docutils literal notranslate"><span class="pre">runseconds</span></code>, <code class="docutils literal notranslate"><span class="pre">stack</span></code> (free heap bytes),
-<code class="docutils literal notranslate"><span class="pre">frequency</span></code>, <code class="docutils literal notranslate"><span class="pre">cyclerate</span></code>, <code class="docutils literal notranslate"><span class="pre">chanrate</span></code>, <code class="docutils literal notranslate"><span class="pre">spi_skips</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_skips</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_attempts</span></code>,
-<code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>, <code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code>, <code class="docutils literal notranslate"><span class="pre">lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>, <code class="docutils literal notranslate"><span class="pre">time_valid</span></code>,
-<code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>, <code class="docutils literal notranslate"><span class="pre">time_source</span></code>, <code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>, <code class="docutils literal notranslate"><span class="pre">time_step</span></code>,
-<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>, <code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>, <code class="docutils literal notranslate"><span class="pre">log_failed</span></code>, <code class="docutils literal notranslate"><span class="pre">log_pending</span></code>, <code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>,
-<code class="docutils literal notranslate"><span class="pre">history_damaged</span></code> (only when a damaged History was set aside),
-<code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">tier</span></code>, <code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>, <code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code>,
-<code class="docutils literal notranslate"><span class="pre">uptime_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">min_heap</span></code>,
-<code class="docutils literal notranslate"><span class="pre">min_block</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>, <code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>, <code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">previous_boot</span></code> (when a valid warm-boot snapshot exists). Requesting
-<code class="docutils literal notranslate"><span class="pre">stats</span></code>, <code class="docutils literal notranslate"><span class="pre">update</span></code>, or bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> also includes top-level update
-trust fields (<code class="docutils literal notranslate"><span class="pre">update_mode</span></code>, <code class="docutils literal notranslate"><span class="pre">update_release_key</span></code>,
-<code class="docutils literal notranslate"><span class="pre">update_persistent_unsigned</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">update_warning</span></code>,
-<code class="docutils literal notranslate"><span class="pre">update_window</span></code>, <code class="docutils literal notranslate"><span class="pre">update_pin</span></code>, <code class="docutils literal notranslate"><span class="pre">update_also_release</span></code>).
-<code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code> is the longest interval between loop entries in
-milliseconds since boot. <code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>
-is the fraction of uptime spent sampling, including unsuccessful attempts.
-Scraping <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> does not reset either status value.</p>
-<p><code class="docutils literal notranslate"><span class="pre">sd_io_errors</span></code> is an object of integer counters for <code class="docutils literal notranslate"><span class="pre">open</span></code> (including
-directory creation and cluster size checks), <code class="docutils literal notranslate"><span class="pre">seek</span></code>, <code class="docutils literal notranslate"><span class="pre">read</span></code>, <code class="docutils literal notranslate"><span class="pre">write</span></code>,
-<code class="docutils literal notranslate"><span class="pre">sync</span></code>, <code class="docutils literal notranslate"><span class="pre">close</span></code> and <code class="docutils literal notranslate"><span class="pre">rename</span></code>. <code class="docutils literal notranslate"><span class="pre">sd_last_failed_op</span></code> is the most recent
-of these names, or the string <code class="docutils literal notranslate"><span class="pre">none</span></code> before the first failure. Both cover
-Current, History, integration logs and the Current format receipt, not
-every file on the card. Counters start at zero on boot and stop at
-4,294,967,295. Each failed attempt counts, including retries, short reads
-and short writes. A file shorter than its published extent counts as a
-read failure. A stale cursor after a write during preformat counts as a
-write failure, not a seek. A missing optional receipt, a rejected key or
-an invalid record alone does not count. <code class="docutils literal notranslate"><span class="pre">log_write_errors</span></code> still counts failed
-Current write requests, which can fail during a seek, read or sync too.</p>
-</li>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">stats</span></code>. See <a class="reference internal" href="#status-stats"><span class="std std-ref">/status?stats</span></a> for field names, units and clock states.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Array of active inputs in channel order. Includes <code class="docutils literal notranslate"><span class="pre">channel</span></code>
 plus voltage fields (<code class="docutils literal notranslate"><span class="pre">Vrms</span></code>, <code class="docutils literal notranslate"><span class="pre">Hz</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>) or power fields (<code class="docutils literal notranslate"><span class="pre">Watts</span></code>
 string, <code class="docutils literal notranslate"><span class="pre">Pf</span></code>, <code class="docutils literal notranslate"><span class="pre">phase</span></code>, <code class="docutils literal notranslate"><span class="pre">lastphase</span></code>, optional <code class="docutils literal notranslate"><span class="pre">reversed</span></code>). Includes
-<code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> (<code class="docutils literal notranslate"><span class="pre">2</span></code> to <code class="docutils literal notranslate"><span class="pre">6</span></code>) only while a fault is active; omitted on
-healthy channels. For power inputs, <code class="docutils literal notranslate"><span class="pre">sample_gap_seconds</span></code> sums the
+<code class="docutils literal notranslate"><span class="pre">inputs[].sample_fault</span></code> only during a fault (see <a class="reference internal" href="#input-faults"><span class="std std-ref">Input fault codes</span></a>).
+For power inputs, <code class="docutils literal notranslate"><span class="pre">sample_gap_seconds</span></code> sums the
 excess over one second between power updates, including the wait from
 activation to the first update. Slow sweeps, ADC faults, interrupted
 cycles and no-voltage probing all count if they delay updates. In transfer
 builds six or more 200 ms probes can add time even at zero load. This
 measures timing, not lost energy. It resets on input reset or reboot.
-Zero is omitted, so absence can also mean older firmware.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">outputs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">units</span></code>, and <code class="docutils literal notranslate"><span class="pre">value</span></code>. Restricted mode
-suppresses evaluation (<code class="docutils literal notranslate"><span class="pre">null</span></code>) only after a script fault.</p></li>
+Zero is omitted, so absence can also mean older firmware.
+The <code class="docutils literal notranslate"><span class="pre">Watts</span></code> field shows zero for readings strictly between -2 and +2.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">outputs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">units</span></code>, and <code class="docutils literal notranslate"><span class="pre">value</span></code>. Scripts use the
+underlying watts whether or not the request includes <code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Live energy
+units assume one hour at the present rate. Restricted mode suppresses
+evaluation (<code class="docutils literal notranslate"><span class="pre">null</span></code>) only after a script fault.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">wifi</span></code>. <code class="docutils literal notranslate"><span class="pre">connecttime</span></code>, <code class="docutils literal notranslate"><span class="pre">SSID</span></code>, <code class="docutils literal notranslate"><span class="pre">IP</span></code>, <code class="docutils literal notranslate"><span class="pre">setupIP</span></code> (chosen non-LAN
 hotspot gateway IP), <code class="docutils literal notranslate"><span class="pre">channel</span></code>, <code class="docutils literal notranslate"><span class="pre">RSSI</span></code>, and <code class="docutils literal notranslate"><span class="pre">mac</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">datalogs</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">id</span></code> (<code class="docutils literal notranslate"><span class="pre">Current</span></code>, <code class="docutils literal notranslate"><span class="pre">History</span></code>, integrators),
@@ -458,12 +470,13 @@ hotspot gateway IP), <code class="docutils literal notranslate"><span class="pre
 <code class="docutils literal notranslate"><span class="pre">state</span></code> (<code class="docutils literal notranslate"><span class="pre">ok</span></code>, <code class="docutils literal notranslate"><span class="pre">backoff</span></code>, <code class="docutils literal notranslate"><span class="pre">recovering</span></code>, or <code class="docutils literal notranslate"><span class="pre">quarantined</span></code>),
 consecutive integration log <code class="docutils literal notranslate"><span class="pre">failures</span></code>, and <code class="docutils literal notranslate"><span class="pre">last_error_age_s</span></code> for each
 integrator. The age is in seconds, or <code class="docutils literal notranslate"><span class="pre">null</span></code> before the first failure
-since startup. See <a class="reference internal" href="integrators.html"><span class="doc">Integrators</span></a> for recovery instructions.</p></li>
+since startup. See <a class="reference internal" href="#reset-integration"><span class="std std-ref">Reset an integration log</span></a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">uploaders</span></code>. Array of <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">status</span></code> (<code class="docutils literal notranslate"><span class="pre">running</span></code> or <code class="docutils literal notranslate"><span class="pre">stopped</span></code>),
 <code class="docutils literal notranslate"><span class="pre">lastpost</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">message</span></code>. <code class="docutils literal notranslate"><span class="pre">running</span></code> includes an uploader that
 retries, fails or waits for safe mode to end. One with settings the meter
-refused is missing. <code class="docutils literal notranslate"><span class="pre">lastpost</span></code> is the time of the newest value sent, in UTC
-seconds. Before the first answer of PVOutput it can be in 1970 or 2106.</p></li>
+refused is missing. <code class="docutils literal notranslate"><span class="pre">lastpost</span></code> gives the upload position in UTC seconds.
+For PVOutput this can be the first unconfirmed interval, or a date in
+1970 or 2106 before the first reply. See <a class="reference internal" href="PVoutput.html"><span class="doc">PVOutput</span></a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">device</span></code>. <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">timediff</span></code>, <code class="docutils literal notranslate"><span class="pre">allowdst</span></code>, and legacy <code class="docutils literal notranslate"><span class="pre">update</span></code>
 (always <code class="docutils literal notranslate"><span class="pre">NONE</span></code>).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">passwords</span></code>. Boolean flags <code class="docutils literal notranslate"><span class="pre">admin</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code> and <code class="docutils literal notranslate"><span class="pre">localAccess</span></code>
@@ -480,17 +493,148 @@ where the active settings came from, not whether the card is still present.
 No credentials are returned.</p></li>
 </ul>
 </section>
+<section id="status-stats">
+<span id="id1"></span><h3><code class="docutils literal notranslate"><span class="pre">/status?stats</span></code><a class="headerlink" href="#status-stats" title="Link to this heading"></a></h3>
+<p>Read these fields from the <code class="docutils literal notranslate"><span class="pre">stats</span></code> object. Times are Unix seconds unless
+marked otherwise. Counters start at boot. Reading status leaves them intact.
+After the restart limit, low memory can reduce a reply to just
+<code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code> and, if applicable, <code class="docutils literal notranslate"><span class="pre">flash_unusable</span></code>. Treat missing
+fields as unknown.</p>
+<p><strong>Firmware and runtime</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">product</span></code>: <code class="docutils literal notranslate"><span class="pre">Steadfast</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">version</span></code>: firmware version, for example <code class="docutils literal notranslate"><span class="pre">26_12_00</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">build</span></code>: first eight hex digits of the commit, plus <code class="docutils literal notranslate"><span class="pre">+</span></code> for local changes, or <code class="docutils literal notranslate"><span class="pre">unknown</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">cpu_mhz</span></code>: CPU clock in MHz.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">starttime</span></code>: estimated boot time, adjusted when the clock changes.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">currenttime</span></code>: current UTC time, or 0 before the clock is valid.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">runseconds</span></code>: elapsed seconds since startup.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">uptime_ms</span></code>: last recorded uptime in milliseconds.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">stack</span></code>: free heap in bytes. See <code class="docutils literal notranslate"><span class="pre">stack_free_bytes</span></code> in metrics for stack space.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">min_heap</span></code>: lowest free heap in bytes.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">min_block</span></code>: smallest recorded value of the largest free heap block, in bytes.</p></li>
+</ul>
+<p><strong>Sampling and network</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">frequency</span></code>: line frequency in Hz.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">cyclerate</span></code>: samples per AC cycle.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">chanrate</span></code>: AC cycles sampled per second.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sample_attempts</span></code>: channel visits, including those without voltage.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">spi_skips</span></code>: SPI bus refusals and timeouts.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sample_skips</span></code>: confirmed sampling faults, excluding no voltage.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">max_loop_gap_ms</span></code>: longest time between loop entries in milliseconds.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sampling_duty</span></code>: fraction of uptime spent sampling, including failed attempts.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">wifi_restarts</span></code>: radio restart attempts.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">syslog_sent</span></code>: syslog packets sent, without delivery confirmation.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">syslog_dropped</span></code>: syslog messages dropped locally.</p></li>
+</ul>
+<p><strong>Clock</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">rtc_ok</span></code>: the hardware clock is running.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>: the clock reports a low battery.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">lowbat</span></code>: alias for <code class="docutils literal notranslate"><span class="pre">rtc_lowbat</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">time_valid</span></code>: the meter has usable time.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">ntp_synced</span></code>: the meter has accepted network time since boot.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">time_source</span></code>: <code class="docutils literal notranslate"><span class="pre">rtc</span></code>, <code class="docutils literal notranslate"><span class="pre">rtc_low</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp1</span></code>, <code class="docutils literal notranslate"><span class="pre">ntp2</span></code> or <code class="docutils literal notranslate"><span class="pre">none</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">time_conflict</span></code>: clock sources disagree and the dispute is unresolved.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">time_step</span></code>: <code class="docutils literal notranslate"><span class="pre">{when,</span> <span class="pre">delta,</span> <span class="pre">source}</span></code> for 7 days after a step over 15 minutes, else <code class="docutils literal notranslate"><span class="pre">null</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>: Current or History ends more than 60 seconds ahead of UTC.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">rtc_low</span></code> means the hardware clock was set from a single source. <code class="docutils literal notranslate"><span class="pre">ntp1</span></code>
+means one server and <code class="docutils literal notranslate"><span class="pre">ntp2</span></code> means corroborated network time. For a step,
+<code class="docutils literal notranslate"><span class="pre">when</span></code> is the new UTC time and <code class="docutils literal notranslate"><span class="pre">delta</span></code> is the signed change in seconds.</p>
+<p><strong>Card and logs</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">flash_unusable</span></code>: true if the meter cannot open SPIFFS. Otherwise omitted.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_ok</span></code>: the card is mounted. This alone does not establish writability.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_readonly</span></code>: the meter can serve verified reads while writes are paused.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_mhz</span></code>: requested SPI speed in MHz, or 0 offline.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_recovery</span></code>: card recovery phase, 0 to 9 (see <a class="reference internal" href="#card-phases"><span class="std std-ref">phase codes</span></a>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_cid_failures_total</span></code>: failed card identity checks.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_remounts_total</span></code>: runtime remounts completed and put into service.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_quiesced</span></code>: true while card users are stopped for recovery. Otherwise omitted.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_io_errors</span></code>: failed attempts by operation, including retries.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">sd_last_failed_op</span></code>: most recent failed operation, or <code class="docutils literal notranslate"><span class="pre">none</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">storage_state</span></code>: 0 waiting, 1 recording, 2 stalled, 3 degraded, 4 offline.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">last_durable_key</span></code>: last synced Current timestamp, or 0 if unknown.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_stalled</span></code>: Current has stopped making expected progress.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_write_errors</span></code>: failed Current write requests, including seek, read or sync failures.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_failed</span></code>: the Current logging service has failed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_pending</span></code>: a write awaits retry.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>: seconds since the last successful Current write, or <code class="docutils literal notranslate"><span class="pre">null</span></code> before the first.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">history_damaged</span></code>: local timestamp of a damaged History copy found at log startup, if any.</p></li>
+</ul>
+<p>The operation counters cover Current, History, integrators and the Current
+format receipt. They stop at 4,294,967,295. Keys are <code class="docutils literal notranslate"><span class="pre">open</span></code> (including
+folder creation and cluster checks), <code class="docutils literal notranslate"><span class="pre">seek</span></code>, <code class="docutils literal notranslate"><span class="pre">read</span></code>, <code class="docutils literal notranslate"><span class="pre">write</span></code>, <code class="docutils literal notranslate"><span class="pre">sync</span></code>,
+<code class="docutils literal notranslate"><span class="pre">close</span></code> and <code class="docutils literal notranslate"><span class="pre">rename</span></code>. Short transfers count. A file shorter than its
+published size counts as a read failure. A stale cursor after a preformat
+write counts as a write failure. Missing optional receipts, rejected keys
+and invalid records alone do not count.</p>
+<p><strong>Recovery</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">safe_mode</span></code>: the recovery tier is above zero.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">tier</span></code>: 0 normal, 1 restricted, 2 query trial, 3 uploader trial.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">crash_streak</span></code>: consecutive crashes without recovery.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">pressure_degraded</span></code>: restart limits reached (0 neither, 1 heap, 2 fragmentation, 3 both).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">reset_reason</span></code>: numeric reset cause.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">restart_tag</span></code>: requested restart reason, or 0 for none.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">prior_trace</span></code>: start index in the saved trace.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">previous_boot</span></code>: prior uptime, heap minima, reset and trace fields, if saved.</p></li>
+</ul>
+<p><strong>Update policy</strong></p>
+<p><code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/status?update</span></code> and bare <code class="docutils literal notranslate"><span class="pre">/status</span></code> return these at the
+<strong>top level</strong>. A locked policy returns only the mode from this list.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">update_mode</span></code>: <code class="docutils literal notranslate"><span class="pre">signed</span></code>, <code class="docutils literal notranslate"><span class="pre">pinned</span></code>, <code class="docutils literal notranslate"><span class="pre">unsigned</span></code> or <code class="docutils literal notranslate"><span class="pre">locked</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_release_key</span></code>: the firmware includes a release key.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_persistent_unsigned</span></code>: unsigned updates remain enabled after a restart.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_warning</span></code>: warning text in unsigned mode only.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_window</span></code>: true during a temporary override. Otherwise omitted.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_pin</span></code>: fingerprint of the saved pinned key, if configured.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update_also_release</span></code>: whether a saved pinned policy also accepts release signatures.</p></li>
+</ul>
+</section>
+<section id="input-fault-codes">
+<span id="input-faults"></span><h3>Input fault codes<a class="headerlink" href="#input-fault-codes" title="Link to this heading"></a></h3>
+<p>Read <code class="docutils literal notranslate"><span class="pre">sample_fault</span></code> in <code class="docutils literal notranslate"><span class="pre">/status?inputs</span></code> while the fault is active:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">2</span></code>: no voltage. The meter displays zero without counting an ADC fault.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">3</span></code>: SPI busy or timeout.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">4</span></code>: implausible bias.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">5</span></code>: invalid voltage reference or inferred supply outside 2.8 to 3.6 V.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">6</span></code>: no valid cycle in 128 visits without a good sample or known zero.</p></li>
+</ul>
+<p>Codes 3 and 4 appear on the third faulty visit without a good reading.</p>
+</section>
+<section id="reset-an-integration-log">
+<span id="reset-integration"></span><h3>Reset an integration log<a class="headerlink" href="#reset-an-integration-log" title="Link to this heading"></a></h3>
+<p>Use <code class="docutils literal notranslate"><span class="pre">/status?integrations=yes</span></code> to check the state. <code class="docutils literal notranslate"><span class="pre">recovering</span></code> means
+catching up or confirming good writes. <code class="docutils literal notranslate"><span class="pre">backoff</span></code> means retrying a log
+error. Failed reads of Current do not count toward <code class="docutils literal notranslate"><span class="pre">failures</span></code>. If one log
+stays in backoff while Current records normally, an admin can reset it.
+<strong>This resets the active totals.</strong> See <a class="reference internal" href="integrators.html"><span class="doc">Integrators</span></a>.</p>
+<p>Set an admin password first. On a trusted network, replace <code class="docutils literal notranslate"><span class="pre">Net</span></code> with the
+exact integration name and run this command. Curl prompts for the password:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">curl</span> <span class="o">--</span><span class="n">digest</span> <span class="o">--</span><span class="n">user</span> <span class="n">admin</span> <span class="s1">'http://iotawatt.local/command?resetintegration=Net'</span>
+</pre></div>
+</div>
+<p>HTTP 200 means the device saved <code class="docutils literal notranslate"><span class="pre">/iotawatt/integrations/Net.log</span></code> as
+<code class="docutils literal notranslate"><span class="pre">Net.log.damaged-&lt;time&gt;</span></code> in the same directory and scheduled the rebuild.
+<code class="docutils literal notranslate"><span class="pre">quarantined</span></code> means the original is safe and the replacement has not yet
+caught up. An existing retry timer can delay the start by up to five minutes.
+Wait for <code class="docutils literal notranslate"><span class="pre">ok</span></code>. HTTP 409 means the device is not ready or the log is already
+rebuilding or rebuilt. Further requests in the same boot are refused until a
+new fault occurs. HTTP 500 means the backup failed. Check the SD card and
+message log rather than repeating the reset.</p>
+</section>
 <section id="query">
 <h3><code class="docutils literal notranslate"><span class="pre">/query</span></code><a class="headerlink" href="#query" title="Link to this heading"></a></h3>
-<p>Returns historical data in JSON or CSV. See <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for all parameters.
-Key limits and protections:</p>
+<p>Returns historical data in JSON or CSV. See <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for parameters,
+<code class="docutils literal notranslate"><span class="pre">measuredSeconds</span></code> and gaps between History and Current.</p>
 <ul class="simple">
-<li><p>With JSON, <code class="docutils literal notranslate"><span class="pre">group=all&amp;header=yes&amp;coverage=yes</span></code> adds <code class="docutils literal notranslate"><span class="pre">measuredSeconds</span></code>
-(logged seconds or <code class="docutils literal notranslate"><span class="pre">null</span></code>) to the response object, not the data row.
-Compare it with the UTC range. It does not measure individual input uptime.
-Older firmware omits it.</p></li>
 <li><p>Maximum 64 columns, 4,096-byte <code class="docutils literal notranslate"><span class="pre">select</span></code> argument, 128 bytes per selector.</p></li>
-<li><p>Minimum <code class="docutils literal notranslate"><span class="pre">group</span></code> is 5 seconds (<code class="docutils literal notranslate"><span class="pre">group=1s</span></code> to <code class="docutils literal notranslate"><span class="pre">4s</span></code> return <code class="docutils literal notranslate"><span class="pre">400</span></code>).</p></li>
+<li><p>Explicit groups in seconds must be multiples of five.</p></li>
 <li><p>An integrator range returns <code class="docutils literal notranslate"><span class="pre">null</span></code> if the source sample is newer than
 the integration log. On a read-only card, direct inputs can still report
 from RAM. An unavailable import or export is not zero.</p></li>
@@ -506,9 +650,11 @@ chunk after three consecutive bad groups.</p></li>
 <p>Emoncms-compatible feed endpoints kept for external clients (Graph+ was removed
 from the web UI, not these APIs):</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> streams the feed catalog (<code class="docutils literal notranslate"><span class="pre">id</span></code> with <code class="docutils literal notranslate"><span class="pre">IV</span></code>, <code class="docutils literal notranslate"><span class="pre">IP</span></code>, or
-<code class="docutils literal notranslate"><span class="pre">IE</span></code> prefix, <code class="docutils literal notranslate"><span class="pre">tag</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code>) and aborts the connection without a final
-chunk if JSON allocation fails.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/feed/list.json</span></code> streams <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">tag</span></code> and <code class="docutils literal notranslate"><span class="pre">name</span></code>. Input IDs begin
+with <code class="docutils literal notranslate"><span class="pre">IV</span></code> (voltage), <code class="docutils literal notranslate"><span class="pre">IP</span></code> (power) or <code class="docutils literal notranslate"><span class="pre">IE</span></code> (energy). Outputs use
+<code class="docutils literal notranslate"><span class="pre">OV</span></code>, <code class="docutils literal notranslate"><span class="pre">OP</span></code>, <code class="docutils literal notranslate"><span class="pre">OE</span></code> or <code class="docutils literal notranslate"><span class="pre">OO</span></code> (other units). Discovery skips output
+names containing spaces. Allocation failure closes the stream without a
+final chunk.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/feed/data.json?id=&lt;id&gt;[,&lt;id&gt;...]&amp;start=&lt;ms&gt;&amp;end=&lt;ms&gt;&amp;interval=&lt;s&gt;</span></code> (or
 <code class="docutils literal notranslate"><span class="pre">mode=daily|weekly|monthly|yearly</span></code>) validates bare and bracketed ID lists
 before allocating (empty entries, malformed brackets, and invalid prefixes
@@ -518,6 +664,11 @@ values (rows times IDs). Larger requests return <code class="docutils literal no
 (past 2038 safe), out-of-range points return <code class="docutils literal notranslate"><span class="pre">null</span></code>, and missing
 <code class="docutils literal notranslate"><span class="pre">interval</span></code>/<code class="docutils literal notranslate"><span class="pre">mode</span></code> returns <code class="docutils literal notranslate"><span class="pre">400</span></code>.</p></li>
 </ul>
+<p>Energy feeds (type <code class="docutils literal notranslate"><span class="pre">E</span></code> in <code class="docutils literal notranslate"><span class="pre">IE</span></code> and <code class="docutils literal notranslate"><span class="pre">OE</span></code>) return cumulative kWh.
+Subtract two readings for an interval. See <a class="reference internal" href="integrators.html#running-energy"><span class="std std-ref">Energy for PVOutput and /feed</span></a> for limits
+on <code class="docutils literal notranslate"><span class="pre">OE</span></code>. <code class="docutils literal notranslate"><span class="pre">/query</span></code> returns interval energy for <code class="docutils literal notranslate"><span class="pre">.wh</span></code>. It treats rows
+under a minute with rounded History boundaries as empty. Feed data can
+show different gaps.</p>
 <p>Both feed routes enforce heavy-request memory and per-IP rate admission.</p>
 </section>
 </section>
@@ -528,10 +679,11 @@ meter keeps sampling while it waits and closes incomplete requests on timeout.
 The limit is 16 KiB on the wire, with 9,216 bytes for the request line and
 headers. Of a <code class="docutils literal notranslate"><span class="pre">Cookie</span></code> header only the theme choice counts toward the 9,216
 bytes. The request line may have 4,608 bytes, counted as sent, with percent
-encoding. A body gets 10 seconds plus the time it needs
-at about 1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds.
-Multipart bodies require one positive decimal <code class="docutils literal notranslate"><span class="pre">Content-Length</span></code>. Query
-arguments and form fields together may total 32.
+encoding. A body normally gets 10 seconds plus the time it needs at about
+1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds. Multipart
+<code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/edit</span></code> has <a class="reference internal" href="#edit-deadline"><span class="std std-ref">shorter deadlines</span></a>. Multipart
+bodies require one positive decimal <code class="docutils literal notranslate"><span class="pre">Content-Length</span></code>. Query arguments
+and form fields together may total 32.
 A comma-separated list of selectors or feed IDs counts as one argument.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">400</span></code>. Bad request or exceeded query/feed parameter limits.</p></li>
@@ -549,8 +701,8 @@ firmware updates) or comes from another web site. Nothing was changed.</p></li>
 Requires free heap above the 6,000 B floor and a largest free block of at
 least 2,048 B.</p></li>
 <li><p><strong>Heavy admission</strong> (<code class="docutils literal notranslate"><span class="pre">/status?stats</span></code>, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>, <code class="docutils literal notranslate"><span class="pre">/feed/*</span></code>, directories,
-multipart uploads). Requires at least 10,000 B free heap and a 4,096 B
-largest block.</p></li>
+multipart uploads and paced downloads). Requires at least 10,000 B free
+heap and a 4,096 B largest block.</p></li>
 <li><p><strong>Recovery hold.</strong> Admission reopens after 3 seconds continuously above the
 active thresholds.</p></li>
 <li><p><strong>Per-IP rate limit.</strong> Each caller IP may send 10 heavy requests back to
@@ -564,10 +716,17 @@ Older firmware sent <code class="docutils literal notranslate"><span class="pre"
 </section>
 <section id="compatibility">
 <h2>Compatibility<a class="headerlink" href="#compatibility" title="Link to this heading"></a></h2>
-<p>The data plane preserves existing field names and shapes. Native host tests pin
-Home Assistant’s exact requests (<code class="docutils literal notranslate"><span class="pre">/status?wifi</span></code>, <code class="docutils literal notranslate"><span class="pre">/status?inputs&amp;outputs</span></code>,
-<code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code>, and its <code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code> shapes) and verify
-byte-identical response bodies.</p>
+<p>Home Assistant (<code class="docutils literal notranslate"><span class="pre">ha-iotawattpy</span> <span class="pre">0.3.0</span></code>) reads <code class="docutils literal notranslate"><span class="pre">/status?wifi=yes</span></code> and
+<code class="docutils literal notranslate"><span class="pre">/status?datalogs=yes</span></code> on connection. Every 30 seconds it requests:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">/status?inputs=yes&amp;outputs=yes</span></code> for channels and outputs.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/query?show=series</span></code> for input names and units in <code class="docutils literal notranslate"><span class="pre">series</span></code> array order.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/query?select=...</span></code> for readings and Wh totals. Daily totals use
+<code class="docutils literal notranslate"><span class="pre">begin=d</span></code> and <code class="docutils literal notranslate"><span class="pre">group=all</span></code>. Lifetime queries use a log start time.</p></li>
+</ul>
+<p>Keep input order, <code class="docutils literal notranslate"><span class="pre">wifi.mac</span></code>, <code class="docutils literal notranslate"><span class="pre">inputs[].channel</span></code>, <code class="docutils literal notranslate"><span class="pre">outputs[].name</span></code>
+and <code class="docutils literal notranslate"><span class="pre">outputs[].units</span></code> stable. The client does not poll <code class="docutils literal notranslate"><span class="pre">stats</span></code> or use
+<code class="docutils literal notranslate"><span class="pre">stats.product</span></code> or <code class="docutils literal notranslate"><span class="pre">stats.version</span></code> for identification. See <a class="reference internal" href="homeAssistant.html"><span class="doc">Home Assistant</span></a>.</p>
 </section>
 </section>
 

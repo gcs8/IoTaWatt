@@ -109,20 +109,19 @@
 <h1>Message log<a class="headerlink" href="#message-log" title="Link to this heading"></a></h1>
 <p>The message log records startup details, Wi-Fi and NTP state changes,
 uploader status, fault summaries, update receipts, and recovery events.</p>
-<p>Open <strong>Tools -&gt; Message Log</strong> to view the last 10,000 bytes of the log in the
-browser. To read the full file, download <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt</span></code> through
+<p>In the built-in pages, <strong>Tools -&gt; Message log</strong> shows the last 10,000 bytes.
+To read the full file, download <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt</span></code> through
 <a class="reference internal" href="fileManager.html"><span class="doc">File manager and editor</span></a>.</p>
 <p>In Board, <strong>Tools -&gt; Messages</strong> shows the newest messages first, loads older ones
 on request, searches what is loaded and downloads the file.</p>
+<p><strong>Flash files unavailable</strong> means the meter could not use the settings in
+flash. The rest of the message says whether the configuration supplies the
+burden values or readings may be wrong. See <a class="reference internal" href="CTconfig.html#check-burdens"><span class="std std-ref">Check modified inputs</span></a>.</p>
 <section id="log-rotation-and-fallback">
 <h2>Log rotation and fallback<a class="headerlink" href="#log-rotation-and-fallback" title="Link to this heading"></a></h2>
-<p>The firmware rotates <code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.txt</span></code> automatically at 256 KiB,
-keeping one previous generation. Nested log calls generated while flushing go
-only to Serial to prevent re-entrant corruption. If a power cut during rotation
-leaves both names sharing a FAT chain, the firmware leaves both untouched and
-continues logging to a bounded alternate file (<code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.alt</span></code>). The
-tail viewer prefers the live file and falls back to <code class="docutils literal notranslate"><span class="pre">iotamsgs.alt</span></code> if the
-live file is missing or fails the chain check.</p>
+<p>The meter keeps one previous log when <code class="docutils literal notranslate"><span class="pre">iotamsgs.txt</span></code> reaches 256 KiB.
+If power failed during the switch, look for the newest messages in
+<code class="docutils literal notranslate"><span class="pre">/iotawatt/iotamsgs.alt</span></code>.</p>
 </section>
 <section id="example-startup-log">
 <h2>Example startup log<a class="headerlink" href="#example-startup-log" title="Link to this heading"></a></h2>

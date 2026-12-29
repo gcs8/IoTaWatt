@@ -117,11 +117,12 @@ live configuration.</p>
 <section id="what-is-included">
 <h2>What is included<a class="headerlink" href="#what-is-included" title="Link to this heading"></a></h2>
 <ul class="simple">
-<li><p><strong>Included.</strong> All settings configured under Setup, including uploader API
-keys, tokens, and passwords. Keep the backup file private.</p></li>
-<li><p><strong>Not included.</strong> Measurement data logs and Steadfast login passwords. Back up
-the <code class="docutils literal notranslate"><span class="pre">iotawatt/</span></code> folder from the SD card (with the unit powered off) to
-preserve logs.</p></li>
+<li><p><strong>Included.</strong> The saved configuration, including uploader keys, tokens
+and passwords. Keep the backup private.</p></li>
+<li><p><strong>Not included.</strong> Login passwords, measurement logs and separate burden
+values in flash. Power off before copying the <code class="docutils literal notranslate"><span class="pre">iotawatt/</span></code> folder from
+the card to save the logs. After restoring,
+<a class="reference internal" href="CTconfig.html#check-burdens"><span class="std std-ref">check modified inputs</span></a>.</p></li>
 </ul>
 </section>
 <section id="saving-a-backup">

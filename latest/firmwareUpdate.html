@@ -66,6 +66,8 @@
 <li class="toctree-l2"><a class="reference internal" href="#security-boundaries">Security boundaries</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#build-and-sign">Build and sign</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#install">Install</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#update-board-and-instrument">Update Board and Instrument</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#scripted-updates">Scripted updates</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#recovering-from-locked-trust-state">Recovering from locked trust state</a></li>
 </ul>
 </li>
@@ -221,6 +223,17 @@ and that it can’t tell more. If the meter works again but Board still doesn’
 know the outcome, for example after a repair with a USB cable, use <strong>The meter
 runs again, end this</strong> under Tools -&gt; Firmware. It asks first, sends nothing and
 opens the other pages again.</p>
+</section>
+<section id="update-board-and-instrument">
+<span id="update-themes"></span><h2>Update Board and Instrument<a class="headerlink" href="#update-board-and-instrument" title="Link to this heading"></a></h2>
+<p>Firmware and themes are separate downloads. After the restart, open
+<code class="docutils literal notranslate"><span class="pre">/recovery</span></code> on the meter. Under <strong>Themes</strong>, install the matching <code class="docutils literal notranslate"><span class="pre">.zip</span></code>
+from the same release for each theme you use. Leave it zipped. Reload open
+pages. An older Board can show an empty graph for a short period in History
+while the readings are still on the card. Widen the period until you update.</p>
+</section>
+<section id="scripted-updates">
+<h2>Scripted updates<a class="headerlink" href="#scripted-updates" title="Link to this heading"></a></h2>
 <p>For scripted automation, all three endpoints require admin Digest
 authentication and the header <code class="docutils literal notranslate"><span class="pre">X-IotaWatt-Update:</span> <span class="pre">1</span></code>:</p>
 <ul class="simple">

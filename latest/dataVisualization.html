@@ -66,6 +66,7 @@
 <li class="toctree-l1"><a class="reference internal" href="CTbasics.html">CT Basics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="split-phase.html">Split-phase power</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Data Visualization</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#board-totals">Board totals</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#upgrading-from-graph">Upgrading from Graph+</a></li>
 </ul>
 </li>
@@ -105,24 +106,35 @@
              
   <section id="data-visualization">
 <h1>Data visualization<a class="headerlink" href="#data-visualization" title="Link to this heading"></a></h1>
-<p>Use <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a> for live readings. For historical charts, connect an external
-dashboard (such as Home Assistant or Grafana with InfluxDB) through <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a>
-or push measurements with <a class="reference internal" href="uploaders.html"><span class="doc">Uploading to servers</span></a>. To export raw tables directly, use
-<a class="reference internal" href="query.html"><span class="doc">Query API</span></a> in JSON or CSV format.</p>
+<p>In Board, open <strong>Graphs</strong> and choose a period and series. Copy the page
+address to reopen that view. A period that reaches back into History uses
+rows of at least one minute. If Board cannot tell when Current starts and
+a finer plot is empty, it tries again at one minute.</p>
+<p>Open <strong>Readings as a table</strong> or choose <strong>CSV</strong> to save the displayed rows.
+Each row starts with local time and Unix time. Missing values are blank in
+the file. Board asks the meter for <strong>Net energy</strong> separately. Adding rounded
+rows can give a different result.</p>
+<p>Instrument shows trends. Its <strong>Graphs</strong> page links to the built-in pages.
+Use Board for the graph controls above or <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for custom exports.</p>
+<section id="board-totals">
+<h2>Board totals<a class="headerlink" href="#board-totals" title="Link to this heading"></a></h2>
+<p>Board uses the same period for all circuits in a total. Under <strong>Today</strong> and
+<strong>This month</strong>, it flags differences of five minutes or more between elapsed
+and logged time. For example, <strong>2 h not measured</strong> means the total covers
+two hours less than the period. Board shows short gaps in minutes and
+switches to days at 48 hours. A clock setback can cause <strong>extra logged</strong>.</p>
+<p><strong>Coverage unknown</strong> means the meter returned energy without a usable
+duration. Older firmware gives no warning. For individual input faults,
+check <a class="reference internal" href="status.html"><span class="doc">Device status display</span></a>.</p>
+<p>Board prices net energy before rounding the display. If your supplier bills
+import and export separately, use <a class="reference internal" href="integrators.html"><span class="doc">Integrators</span></a> to track both.</p>
+</section>
 <section id="upgrading-from-graph">
 <h2>Upgrading from Graph+<a class="headerlink" href="#upgrading-from-graph" title="Link to this heading"></a></h2>
-<p>This fork removed Graph, Graph+, uPlot, and the saved-graph API to save roughly
-50 KB of flash. Old bookmarks, <code class="docutils literal notranslate"><span class="pre">/graph*</span></code> routes, and saved-graph asset URLs
-return HTTP 404 after authentication, even if stale files remain on the SD
-card.</p>
-<p>Upgrading does not delete files on the SD card. To retrieve earlier saved graph
-definitions, read the <code class="docutils literal notranslate"><span class="pre">/graphs</span></code> directory from the card on a computer. Saved
-graph files are separate from measurement logs.</p>
-<p>If <strong>Use web UI files from SD card</strong> is enabled, an old SD menu can still show
-a Graph+ link. Switch back to the embedded UI (or open
-<code class="docutils literal notranslate"><span class="pre">http://&lt;device&gt;/?ui=classic</span></code>) or replace the SD UI assets with the matching
-<code class="docutils literal notranslate"><span class="pre">SD/</span></code> files from this repository while keeping your configuration, tables,
-and logs.</p>
+<p>Old Graph and Graph+ bookmarks no longer work. To recover saved graph
+definitions, read <code class="docutils literal notranslate"><span class="pre">/graphs</span></code> from the SD card on a computer. Your
+measurement logs are separate. If the menu still offers Graph+, switch
+back to the built-in pages (see <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>).</p>
 </section>
 </section>
 

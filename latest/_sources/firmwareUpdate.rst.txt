@@ -120,6 +120,20 @@ know the outcome, for example after a repair with a USB cable, use **The meter
 runs again, end this** under Tools -> Firmware. It asks first, sends nothing and
 opens the other pages again.
 
+.. _update-themes:
+
+Update Board and Instrument
+---------------------------
+
+Firmware and themes are separate downloads. After the restart, open
+``/recovery`` on the meter. Under **Themes**, install the matching ``.zip``
+from the same release for each theme you use. Leave it zipped. Reload open
+pages. An older Board can show an empty graph for a short period in History
+while the readings are still on the card. Widen the period until you update.
+
+Scripted updates
+----------------
+
 For scripted automation, all three endpoints require admin Digest
 authentication and the header ``X-IotaWatt-Update: 1``:
 

@@ -115,7 +115,8 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="forkChanges.html">Changes in this fork</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="forkChanges.html#goal-and-verification-status">Goal and verification status</a></li>
-<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#per-pr-summary">Per-PR summary</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#early-pull-requests">Early pull requests</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forkChanges.html#current-behavior">Current behavior</a></li>
 <li class="toctree-l2"><a class="reference internal" href="forkChanges.html#measured-results">Measured results</a></li>
 <li class="toctree-l2"><a class="reference internal" href="forkChanges.html#accepted-residuals">Accepted residuals</a></li>
 </ul>
@@ -177,34 +178,33 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 <li class="toctree-l2"><a class="reference internal" href="integrators.html#what-the-board-theme-shows">What the Board theme shows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="integrators.html#energy-for-pvoutput-and-feed">Energy for PVOutput and <code class="docutils literal notranslate"><span class="pre">/feed</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="integrators.html#recovering-an-integration-log">Recovering an integration log</a></li>
-<li class="toctree-l2"><a class="reference internal" href="integrators.html#creating-an-integrator">Creating an Integrator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integrators.html#creating-an-integrator">Creating an integrator</a></li>
 <li class="toctree-l2"><a class="reference internal" href="integrators.html#using-the-data">Using the data</a></li>
 <li class="toctree-l2"><a class="reference internal" href="integrators.html#tracking-grid-import-export-with-solar">Tracking Grid import/export with solar</a></li>
-<li class="toctree-l2"><a class="reference internal" href="integrators.html#home-assistant-energy">Home Assistant Energy</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="uploaders.html">Uploaders</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="uploaders.html#shared-uploader-behavior">Shared uploader behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="uploaders.html#when-an-upload-date-is-in-the-future">When an upload date is in the future</a></li>
+<li class="toctree-l2"><a class="reference internal" href="uploaders.html#adding-a-fixed-load">Adding a fixed load</a></li>
 <li class="toctree-l2"><a class="reference internal" href="uploaders.html#what-the-theme-shows">What the theme shows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="uploaders.html#supported-services">Supported services</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="PVoutput.html">Configure PVoutput</a><ul>
-<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#create-a-pvoutput-account">Create a PVoutput Account</a></li>
-<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#add-your-system">Add Your System</a></li>
-<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#configure-steadfast">Configure Steadfast</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#set-up-pvoutput">Set up PVOutput</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PVoutput.html#check-uploads">Check uploads</a></li>
 <li class="toctree-l2"><a class="reference internal" href="PVoutput.html#reload-history">Reload History</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="Emoncms.html">Configure Emoncms</a><ul>
-<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#setup-emoncms">Setup Emoncms</a></li>
 <li class="toctree-l2"><a class="reference internal" href="Emoncms.html#configure-steadfast">Configure Steadfast</a></li>
-<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#customizing-input-data">Customizing Input data</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Emoncms.html#customizing-input-data">Customizing input data</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="influxDB.html">Configure influxDB</a><ul>
-<li class="toctree-l2"><a class="reference internal" href="influxDB.html#influxdb-1-x-and-2-x-differences">InfluxDB 1.x and 2.x differences</a></li>
-<li class="toctree-l2"><a class="reference internal" href="influxDB.html#fork-reliability-and-memory-behavior">Fork reliability and memory behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#if-uploads-stop">If uploads stop</a></li>
+<li class="toctree-l2"><a class="reference internal" href="influxDB.html#limits-and-retries">Limits and retries</a></li>
 <li class="toctree-l2"><a class="reference internal" href="influxDB.html#configure-the-influxdb-uploader">Configure the InfluxDB uploader</a></li>
 <li class="toctree-l2"><a class="reference internal" href="influxDB.html#tag-set-and-field-key">Tag-set and field-key</a></li>
 <li class="toctree-l2"><a class="reference internal" href="influxDB.html#measurements">Measurements</a></li>
@@ -213,7 +213,7 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 </li>
 <li class="toctree-l1"><a class="reference internal" href="homeAssistant.html">Home Assistant</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#setting-it-up">Setting it up</a></li>
-<li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#verified-compatibility">Verified compatibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#after-a-firmware-update">After a firmware update</a></li>
 <li class="toctree-l2"><a class="reference internal" href="homeAssistant.html#if-sensors-become-unavailable">If sensors become unavailable</a></li>
 </ul>
 </li>
@@ -237,6 +237,8 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 <li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#security-boundaries">Security boundaries</a></li>
 <li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#build-and-sign">Build and sign</a></li>
 <li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#install">Install</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#update-board-and-instrument">Update Board and Instrument</a></li>
+<li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#scripted-updates">Scripted updates</a></li>
 <li class="toctree-l2"><a class="reference internal" href="firmwareUpdate.html#recovering-from-locked-trust-state">Recovering from locked trust state</a></li>
 </ul>
 </li>
@@ -267,6 +269,7 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="dataVisualization.html">Data Visualization</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="dataVisualization.html#board-totals">Board totals</a></li>
 <li class="toctree-l2"><a class="reference internal" href="dataVisualization.html#upgrading-from-graph">Upgrading from Graph+</a></li>
 </ul>
 </li>
@@ -274,8 +277,9 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 <li class="toctree-l2"><a class="reference internal" href="fileManager.html#file-systems">File systems</a></li>
 <li class="toctree-l2"><a class="reference internal" href="fileManager.html#file-manager">File manager</a></li>
 <li class="toctree-l2"><a class="reference internal" href="fileManager.html#files-in-the-board-theme">Files in the Board theme</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#logs-set-aside">Logs set aside</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fileManager.html#downloads">Downloads</a></li>
 <li class="toctree-l2"><a class="reference internal" href="fileManager.html#uploading-and-creating-files">Uploading and creating files</a></li>
-<li class="toctree-l2"><a class="reference internal" href="fileManager.html#protected-files">Protected files</a></li>
 <li class="toctree-l2"><a class="reference internal" href="fileManager.html#built-in-editor">Built-in editor</a></li>
 </ul>
 </li>
@@ -322,7 +326,7 @@ and IoTaWatt Reimagined, updated where this fork behaves differently. See
 <li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#led-indicator">LED indicator</a></li>
 <li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#data-log-damage-and-recovery">Data log damage and recovery</a></li>
-<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#clock-ahead-of-logs-log-ahead">Clock ahead of logs (<code class="docutils literal notranslate"><span class="pre">log_ahead</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#long-gaps-and-logs-ahead-of-the-clock">Long gaps and logs ahead of the clock</a></li>
 <li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#safe-mode-after-recurring-resets">Safe mode after recurring resets</a></li>
 <li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#locked-credentials-recovery">Locked credentials recovery</a></li>
 <li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#web-pages-and-http-errors">Web pages and HTTP errors</a></li>

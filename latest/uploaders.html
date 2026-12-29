@@ -19,7 +19,7 @@
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
-    <link rel="next" title="PVoutput" href="PVoutput.html" />
+    <link rel="next" title="PVOutput" href="PVoutput.html" />
     <link rel="prev" title="Integrators" href="integrators.html" /> 
 </head>
 
@@ -56,6 +56,8 @@
 <li class="toctree-l1"><a class="reference internal" href="integrators.html">Integrators</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Uploaders</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#shared-uploader-behavior">Shared uploader behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#when-an-upload-date-is-in-the-future">When an upload date is in the future</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#adding-a-fixed-load">Adding a fixed load</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#what-the-theme-shows">What the theme shows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#supported-services">Supported services</a></li>
 </ul>
@@ -107,32 +109,41 @@
              
   <section id="uploading-to-servers">
 <h1>Uploading to servers<a class="headerlink" href="#uploading-to-servers" title="Link to this heading"></a></h1>
-<p>Steadfast logs all measurements locally on its SD card and can also push data to
-one or more external services at the same time. Multiple uploaders can run
-concurrently without affecting local logging or <a class="reference internal" href="api.html"><span class="doc">HTTP API for integrations</span></a> clients such as
-<a class="reference internal" href="homeAssistant.html"><span class="doc">Home Assistant</span></a>.</p>
+<p>Steadfast records measurements on its SD card and can send them to
+several services at once.</p>
 <section id="shared-uploader-behavior">
 <h2>Shared uploader behavior<a class="headerlink" href="#shared-uploader-behavior" title="Link to this heading"></a></h2>
-<p>In this fork, all uploaders share these safeguards:</p>
 <ul class="simple">
-<li><p><strong>Wait for valid time.</strong> Uploaders do not query resume positions or send
-points until the device clock is valid (see <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>).</p></li>
-<li><p><strong>Backlog recovery.</strong> When the network or destination server is unavailable,
-each uploader remembers its last acknowledged timestamp and catches up from
-the SD log when service returns.</p></li>
-<li><p><strong>Safe mode.</strong> In safe mode tier 1 (Restricted) and tier 2 (Query trial),
-uploads pause while stop and remove configuration commands still complete.
-Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
-(Normal).</p></li>
-<li><p><strong>Log read errors.</strong> If an SD log boundary is unreadable, uploaders retry
-with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
-prefix, and skip a bad range only when the log tail is proven healthy.
-Values are never fabricated from stale accumulators.</p></li>
+<li><p><strong>Clock.</strong> Uploads wait for a valid clock (see <a class="reference internal" href="devConfig.html"><span class="doc">Device configuration</span></a>).</p></li>
+<li><p><strong>After an outage.</strong> Only readings still on the card can be sent. If the
+last upload predates Current, InfluxDB and Emoncms can start at the first
+complete interval on the posting schedule. Check dates on the server and
+read <a class="reference internal" href="messageLog.html"><span class="doc">Message log</span></a> for gaps.</p></li>
+<li><p><strong>Safe mode.</strong> Uploads pause in Restricted mode and the query trial.
+They resume when the meter reaches the uploader trial.</p></li>
+<li><p><strong>Unreadable records.</strong> Retry delays double from 1 to 32 seconds on the
+first bad reading. The meter can skip the damaged range once it verifies
+the newest record.</p></li>
 </ul>
 <p>To add, edit, or delete an uploader in the built-in UI, open <strong>Setup -&gt; Data
 uploaders</strong> and choose a service from the dropdown. In the Board theme it is
 <strong>Setup -&gt; Uploads</strong>. Both write the same settings. For <code class="docutils literal notranslate"><span class="pre">https://</span></code>
 destinations, configure <a class="reference internal" href="HTTPSproxy.html"><span class="doc">HTTPS Proxy Server</span></a>.</p>
+</section>
+<section id="when-an-upload-date-is-in-the-future">
+<span id="upload-clock"></span><h2>When an upload date is in the future<a class="headerlink" href="#when-an-upload-date-is-in-the-future" title="Link to this heading"></a></h2>
+<p>Emoncms and both versions of InfluxDB can pause until the meter’s clock
+catches up. Check network time. The meter rechecks the upload date on its
+own if it is more than ten minutes ahead of a confirmed clock. No restart
+is needed.</p>
+<p>One accepted network time update is enough if there is no clock conflict
+and no log runs ahead of the meter.</p>
+</section>
+<section id="adding-a-fixed-load">
+<span id="upload-offsets"></span><h2>Adding a fixed load<a class="headerlink" href="#adding-a-fixed-load" title="Link to this heading"></a></h2>
+<p>For InfluxDB or Emoncms, send Watts and let the server calculate energy.
+In a Wh formula, adding 600 adds 600 Wh every interval, however short.
+For PVOutput see <a class="reference internal" href="integrators.html#running-energy"><span class="std std-ref">Energy for PVOutput and /feed</span></a>.</p>
 </section>
 <section id="what-the-theme-shows">
 <h2>What the theme shows<a class="headerlink" href="#what-the-theme-shows" title="Link to this heading"></a></h2>
@@ -158,13 +169,10 @@ unchanged, replace it or clear it.</p>
 <section id="supported-services">
 <h2>Supported services<a class="headerlink" href="#supported-services" title="Link to this heading"></a></h2>
 <ul class="simple">
-<li><p><a class="reference internal" href="PVoutput.html"><span class="doc">PVoutput</span></a>. Uploads solar generation, energy consumption, voltage, and
+<li><p><a class="reference internal" href="PVoutput.html"><span class="doc">PVOutput</span></a>. Uploads solar generation, energy consumption, voltage, and
 optional extended fields to <code class="docutils literal notranslate"><span class="pre">pvoutput.org</span></code>.</p></li>
-<li><p><a class="reference internal" href="influxDB.html"><span class="doc">InfluxDB</span></a>. Pushes time-series measurements to self-hosted or cloud
-InfluxDB 1.x and 2.x instances with bounded 768-byte streaming POSTs and
-per-output error isolation.</p></li>
-<li><p><a class="reference internal" href="Emoncms.html"><span class="doc">Emoncms</span></a>. Pushes input feeds to <code class="docutils literal notranslate"><span class="pre">emoncms.org</span></code> or a self-hosted
-Emoncms server, with optional AES-128-CBC/HMAC encryption.</p></li>
+<li><p><a class="reference internal" href="influxDB.html"><span class="doc">InfluxDB</span></a>. Sends readings to InfluxDB 1.x or 2.x.</p></li>
+<li><p><a class="reference internal" href="Emoncms.html"><span class="doc">Emoncms</span></a>. Sends readings to <code class="docutils literal notranslate"><span class="pre">emoncms.org</span></code> or your own server.</p></li>
 </ul>
 </section>
 </section>
@@ -174,7 +182,7 @@ Emoncms server, with optional AES-128-CBC/HMAC encryption.</p></li>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
         <a href="integrators.html" class="btn btn-neutral float-left" title="Integrators" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="PVoutput.html" class="btn btn-neutral float-right" title="PVoutput" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="PVoutput.html" class="btn btn-neutral float-right" title="PVOutput" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>
