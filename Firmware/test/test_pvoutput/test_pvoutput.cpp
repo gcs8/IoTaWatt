@@ -101,7 +101,7 @@ static void test_blank_credentials(void){
     std::string s(cfg); s.replace(s.find(from), from.size(), to); s.replace(s.find("\"revision\":1"), 12, "\"revision\":2"); return s;
   };
   auto start = [&]{
-    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 2 * 3600;
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = History_log.lastKey();
     hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
     hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
     for(int i = 0; i < 40; i++) hostHttpReplies.push_back(accepted);
@@ -314,6 +314,52 @@ static void failedBatchIsResent(int code, const char* reply){
   for(int i = 0; i < 400 && PVoutput; i++) runSteps(sb, 1);
   delete sb;
 }
+static void test_no_future_status(){
+  hostLocalTime = hostUTC = T0 + 7499;
+  PVoutput = new PVoutput_uploader();
+  TEST_ASSERT_TRUE(PVoutput->config(CFG));
+  auto sb = hostServices.back();
+  hostHttpReplies = {{200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}, {200, "20261123,02:00,100,100"}, accepted};
+  for(int i = 0; i < 30; ++i) sb->service(sb);
+  TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+  hostLocalTime = hostUTC = T0 + 8700;
+  for(int i = 0; i < 6; ++i) sb->service(sb); // five rows queued, none sent
+  hostLocalTime = hostUTC = T0 + 7500; // step back 20 minutes, first row still due
+  runSteps(sb, 10);
+  TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING("20261123,02:00,1", accepted.respond(hostHttpLog.back()).c_str());
+  PVoutput->end(); runSteps(sb, 1); delete sb;
+}
+
+static void test_clock_step_before_pv_restart(){
+  for(bool reload : {false, true}){
+    hostHttpLog.clear();
+    hostLocalTime = hostUTC = T0 + 7499;
+    PVoutput = new PVoutput_uploader();
+    TEST_ASSERT_TRUE(PVoutput->config(CFG));
+    auto sb = hostServices.back();
+    hostHttpReplies = {{200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}, {200, "20261123,02:00,100,100"}};
+    for(int i = 0; i < 30; ++i) sb->service(sb);
+    hostLocalTime = hostUTC = T0 + 8700;
+    for(int i = 0; i < 6; ++i) sb->service(sb);
+    hostLocalTime = hostUTC = T0 + 7500;
+    if(reload){
+      std::string cfg = CFG;
+      cfg.replace(cfg.find("\"revision\":1"), 12, "\"revision\":2");
+      cfg.replace(cfg.find("false"), 5, "true");
+      TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+    } else {
+      PVoutput->stop();
+      runSteps(sb, 3);
+      PVoutput->restart();
+    }
+    for(int i = 0; i < 10 && hostHttpLog.size() == 2; ++i) sb->service(sb);
+    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_STRING("donations=1", hostHttpLog.back().body.c_str());
+    PVoutput->end(); runSteps(sb, 1); delete sb;
+  }
+}
+
 static void test_failed_batch_is_resent(void){
   failedBatchIsResent(-4, "connection lost");                                     // HTTP_FAILURE
   failedBatchIsResent(400, "Bad request 400: Load in progress");                  // LOAD_IN_PROGRESS
@@ -362,6 +408,7 @@ static void test_batch_acknowledgement(){
 // B134: a status reply dated in the future must not stall posting until the clock catches up (the
 // up-to-date check compared the log against a point years ahead and returned, second after second).
 static void test_future_status_date_is_clamped(void){
+  hostLocalTime = hostUTC;
   PVoutput = new PVoutput_uploader();
   TEST_ASSERT_TRUE(PVoutput->config(CFG));
   serviceBlock* sb = hostServices.back();
@@ -784,6 +831,8 @@ int main(int, char**){
   RUN_TEST(test_garbled_replies);
   RUN_TEST(test_garbled_getsystem_then_restart);
   RUN_TEST(test_lookback_limit);
+  RUN_TEST(test_no_future_status);
+  RUN_TEST(test_clock_step_before_pv_restart);
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
   RUN_TEST(test_batch_acknowledgement);

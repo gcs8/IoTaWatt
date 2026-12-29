@@ -191,7 +191,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
     // Build post transaction from datalog records.
 
     while(reqData.available() < size_t(uploaderBufferLimit) &&
-          uint64_t(newRecord->UNIXtime) + _interval <= Current_log.lastKey()){
+          uint64_t(newRecord->UNIXtime) + _interval <= postThrough()){
 
         if(int32_t(micros() - bingoTime) >= 0){
             return 15;
@@ -212,7 +212,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
         double elapsedHours = newRecord->logHours - oldRecord->logHours;
         if(elapsedHours <= 0 || !isfinite(elapsedHours)){
             trace(T_Emoncms,63);
-            if(uint64_t(newRecord->UNIXtime) + _interval <= Current_log.lastKey()){
+            if(uint64_t(newRecord->UNIXtime) + _interval <= postThrough()){
                 return 1;
             }
             return UTCtime() + 1;
