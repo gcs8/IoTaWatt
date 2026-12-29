@@ -1,5 +1,6 @@
 import {fmt, duration} from '../../_kit/format.js';
 import {since, span} from '../../_kit/status.js';
+import {bytes} from '../../_kit/tools-files-model.js';
 import {$, el, link, list} from './board.js';
 
 // Where to put something right.
@@ -30,7 +31,9 @@ export function showFlags(flags) {
 const item = (level, label, detail, [place, at] = []) => {
   const row = el('li', el('b', label), el('p', detail));
   row.dataset.level = level;
-  if (place) row.append(link(...places[place](at)));
+  if (place === 'files') {
+    for (const folder of at) row.append(' ', link(folder, '#/tools/files' + folder));
+  } else if (place) row.append(link(...places[place](at)));
   return row;
 };
 const group = (title, pairs, ...more) => el('section', el('h3', title), el('dl', ...list(pairs)), ...more);
@@ -38,11 +41,16 @@ const group = (title, pairs, ...more) => el('section', el('h3', title), el('dl',
 // The page is built again only if a line comes or goes. Otherwise only the texts
 // that differ change, so a selection and the focus survive.
 let built, texts;
-export function showStatus(page, data) {
+export function showStatus(page, data, saved) {
   const {flags, notes, meter, network, signal, admin, logs, sums, card, age, clock, offset} = data;
   const size = log => fmt(log.size / 1e6, 'MB', 1);
   const links = f => admin || f.to[0] === 'recovery' ? f.to : [];
   const wrong = [...flags.map(f => [f.level, f.label, f.detail, links(f)]), ...notes.map(note => ['info', ...note])];
+  if (admin && saved?.count) {
+    const {count, total, folders, listed} = saved;
+    wrong.push(['warn', `${listed ? '' : 'At least '}${count} set-aside log${count === 1 ? '' : 's'} · ${bytes(total) || 'size unknown'}`,
+      'The meter never removes these logs. They can fill the card. In Tools, Files, download any you need, then delete them. For large logs, use a card reader.', ['files', folders]]);
+  } else if (admin && saved && !saved.listed) wrong.push(['info', 'Set-aside logs not checked', 'Check the SD card under Tools, Files.', ['files', ['/iotawatt']]]);
   const parts = [['Meter', meter],
     ['Network', [['Signal', signal], ...network ? [['Network', network.SSID ?? '—'], ['IP address', network.IP ?? '—'], ['MAC address', network.mac ?? '—'],
       ['Channel', fmt(network.channel)], ['Connected since', since(network.connecttime, offset)]] : []]],
