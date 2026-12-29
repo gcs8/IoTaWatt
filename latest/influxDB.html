@@ -197,6 +197,24 @@ tag-set:</p>
 </tr>
 </tbody>
 </table>
+<p>InfluxDB 1.x can start on a valid hardware clock. If NTP confirms the
+clock later, Steadfast rechecks a future resume time without a restart.
+One accepted NTP source is enough if there is no time conflict and the
+log is not ahead of the clock. Without confirmation, a bad future point
+can delay uploads until the clock catches up.</p>
+<p>If the last point is more than ten minutes ahead of a confirmed clock,
+Steadfast asks InfluxDB 1.x again for the latest point up to now.
+If none is found or the server ignores the limit, Steadfast warns and
+resumes at the first aligned start at or after the end of the log.
+A later configured date still applies. This fallback skips the backlog
+and can leave gaps. Correct the future point on the server.</p>
+<p>InfluxDB 2.x searches only within the available log and configured
+date range. If the clock is behind the latest log record at boot,
+Steadfast waits for it to catch up, up to three minutes from boot, so
+the search does not miss a recent upload after a power cut.
+With no point and no begin date, it starts from the current
+time and logs when it skips the backlog. A series older than the log
+looks the same as a new one.</p>
 </li>
 <li><p><strong>Measurement.</strong> Static string or variable expression (defaults to
 <code class="docutils literal notranslate"><span class="pre">$name</span></code>).</p></li>

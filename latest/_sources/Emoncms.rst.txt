@@ -77,6 +77,19 @@ what data to upload.
     Regardless, the historical upload is done in the background 
     and will not significantly affect normal operation.
 
+    Plaintext uploads ask the node where to resume. Encrypted uploads read
+    the saved position on the card and never send a plaintext query.
+    If the resume time is more than ten minutes ahead of a confirmed clock,
+    Steadfast warns and resumes at the first aligned start at or after the
+    end of the log. A later configured start still applies. Skipping this
+    backlog can leave gaps. Correct any future point on the server.
+
+    Uploads can start on a valid hardware clock. If NTP confirms the clock
+    later, Steadfast rechecks a future resume time without a restart. One
+    accepted NTP source is enough if there is no time conflict and the log
+    is not ahead of the clock. Without confirmation, a bad future position
+    can delay uploads until the clock catches up.
+
 **server URL** 
     URL of the Emoncms server. This field defaults to the Emoncms.org
     server. The software is open, 
