@@ -232,8 +232,8 @@ private:
     int         _errorCount;                // Count of repeated HTTP errors
     int         _reqEntries;                // Output or status entries in reqData
     uint16_t    _sentMinutes[PV_DONATOR_STATUS_LIMIT]; // offsets from _lastPostTime
-    uint32_t    _unconfirmed = 0;           // first unconfirmed local timestamp, or 0
     uint8_t     _sentEntries = 0;
+    bool        _unconfirmed = false;
     bool        _dateRefused = false;
     double      _baseConsumption;           // Energy consumption at start of current reporting day
     double      _baseGeneration;            // Energy generation at start of current reporting day

@@ -53,7 +53,7 @@ void PVoutput_uploader::stop(){
         // restart() - At the first opportunity, restart the state sequence from the beginning (getSystemService)
 
 void PVoutput_uploader::restart(){
-    _unconfirmed = 0;
+    _unconfirmed = false;
     _dateRefused = false;
     if(_state == stopped){
         _restart = true;
@@ -302,7 +302,8 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     }
 
     trace(T_PVoutput,78);
-    if(!_unconfirmed) log("%s: %s status beginning %s", _id, _reload ? "Reload" : "Start", datef(_lastPostTime).c_str());
+    if(!_unconfirmed && _reload) log("%s: Reload status beginning %s", _id, datef(_lastPostTime).c_str());
+    else if(!_unconfirmed) log("%s: Start status beginning %s", _id, datef(_lastPostTime).c_str());
     
     trace(T_PVoutput,79);
     delete response;
@@ -634,15 +635,16 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
                 uint32_t at = _lastPostTime + _sentMinutes[i] * 60;
                 if(matchesStatus(rows, at, true)) continue;
                 // Retry once, then recheck the interval and server cursor without using up the shared quota.
-                const bool again = _unconfirmed == at;
+                const bool again = _unconfirmed && i == 0;
                 if(!_unconfirmed) log("%s: upload unconfirmed at %s, retrying", _id, datef(at).c_str());
                 _statusMessage = charstar(F("Upload unconfirmed, retrying"));
-                _unconfirmed = _lastReqTime = _lastPostTime = at;
+                _unconfirmed = true;
+                _lastReqTime = _lastPostTime = at;
                 _state = again ? getSystemService : uploadStatus;
                 return UTCtime() + (again ? 1800 : 15);
             }
             if(_unconfirmed) log("%s: upload resumed", _id);
-            _unconfirmed = 0;
+            _unconfirmed = false;
             _dateRefused = false;
             break;
         }
