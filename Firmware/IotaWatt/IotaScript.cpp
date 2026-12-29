@@ -155,7 +155,7 @@ bool    Script::encodeScript(const char* script){
   // Allocate storage and encode.
   
   _tokens = new uint8_t[tokenCount + 1];
-  _constants = new float[constantCount];
+  _constants = constantCount ? new float[constantCount] : nullptr;
   if(constantCount > 31){                   // constant index is a 5-bit token field (1..31)
     _tokens[0] = opEq;
     return false;
@@ -417,6 +417,13 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
   if(oldRec){
     double hours = newRec->logHours - oldRec->logHours;
     if(!isfinite(hours) || hours <= 0) return NAN;
+    // Offsets are watts, not Wh per group. Leave literal-free scripts on
+    // the original Wh path, including their rounding and order of operations.
+    if(_units == Watts && _constants && (Units == Wh || Units == kWh)){
+      double wh = runRecursive(&tokens, oldRec, newRec, GroupWatts) * hours;
+      if(!isfinite(wh)) return NAN;
+      return Units == Wh ? wh : wh / 1000.0;
+    }
   }
   double result;
 
@@ -432,11 +439,20 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
     result = runRecursive(&tokens, oldRec, newRec, Units);
     break;
 
+  case PF:
   case VA:
   {
+    // A single input retains its measured PF, including noise near unity.
+    if(Units == PF && (*tokens & TOKEN_TYPE_MASK) == tokenInput && tokens[1] == opEq){
+      return runInput(*tokens & ~TOKEN_TYPE_MASK, oldRec, newRec, PF);
+    }
     double var = runRecursive(&tokens, oldRec, newRec, VAR);
     double watts = runRecursive(&tokens, oldRec, newRec, Watts);
     result = sqrt(var * var + watts * watts);
+    if(Units == PF){
+      if(!isfinite(result)) return NAN;
+      result = result == 0 ? 0 : watts / result;
+    }
     break;
           }
           
@@ -451,14 +467,6 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
           case kWh:
             result = runRecursive(&tokens, oldRec, newRec, Wh) / 1000.0; 
             break;
-
-          case PF:
-          {
-            double watts = runRecursive(&tokens, oldRec, newRec, Watts);
-            double va = runRecursive(&tokens, oldRec, newRec, VA);
-            result = va == 0 && isfinite(watts) ? 0 : watts / va;
-            break;
-          }
 
           default:
             result = 0.0;
@@ -536,6 +544,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         switch (Units)
         {
 
+          case GroupWatts:
           case Watts:
           case IntegratorWatts:
             operand = (newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0)) / elapsedHours;
@@ -622,6 +631,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
             operand = simsolar->power(localTime(newRec->UNIXtime));
           }
         }
+        if(Units == GroupWatts) operand /= elapsedHours;
         break;
       }
 
@@ -643,10 +653,13 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         integrator *_integrator = (integrator *)(integration->getParm());
         char method = *(++token);
 
-        // Get integrated value
-
+        // Integrator Watts may cover only part of the group. Divide actual
+        // Wh by the same hours we multiply by after evaluation.
         trace(T_Script, T_ScriptRun);
-        operand = _integrator->run(oldRec, newRec, Units, method);
+        operand = _integrator->run(oldRec, newRec, Units == GroupWatts ? Wh : Units, method);
+        if(Units == GroupWatts) operand /= elapsedHours;
+        // Integrators record real energy only. Keep unavailable readings missing.
+        if((Units == VAR || Units == VARh) && isfinite(operand)) operand = 0;
         trace(T_Script, T_ScriptRun);
         break;
       }
