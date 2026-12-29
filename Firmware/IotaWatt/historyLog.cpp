@@ -20,10 +20,11 @@
 #include "IotaWatt.h"
 
 // About one stock Current ring's worth of time. Not a whole year: that is what a
-// wrong year in the clock gives, and a minute copied first would hide the gap.
-static bool longGap(uint32_t key){
+// wrong year in the clock gives. copied: the service first writes the minute that
+// began before the gap. That must not make a long gap a short one.
+static bool longGap(uint32_t key, uint32_t copied = 0){
   uint32_t last = History_log.lastKey();
-  return last && key > last && key - last >= 360 * 86400u;
+  return last && key > last && key - last + copied >= 360 * 86400u;
 }
 
 bool synchronized = false;    // Set true when history log is synchronized with the current log
@@ -148,7 +149,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       }
 
       trace(T_history,3);
-      if(History_log.lastKey() < Current_log.firstKey() && !longGap(Current_log.firstKey())){
+      if(History_log.lastKey() < Current_log.firstKey() && !longGap(Current_log.firstKey(), History_log.interval())){
         fillTarget = Current_log.firstKey();
         state = logFill;
       } else {
@@ -199,15 +200,16 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         int32_t start = Current_log.firstSerial();
         // readKey relabels a predecessor. Find the next actual sample before
         // skipping a long gap, so we still copy real minutes in the backlog.
-        if(!filling && longGap(Current_log.lastKey()) && first <= last){
+        const uint32_t copied = History_log.interval();
+        if(!filling && longGap(Current_log.lastKey(), copied) && first <= last){
           logRecord->UNIXtime = last;
           // Leave failed lookups to historySource's normal damage timeout.
-          if(!Current_log.readKey(logRecord) && !Current_log.readNext(logRecord) && longGap(logRecord->UNIXtime)){
+          if(!Current_log.readKey(logRecord) && !Current_log.readNext(logRecord) && longGap(logRecord->UNIXtime, copied)){
             first = logRecord->UNIXtime;
             start = logRecord->serial;
           }
         }
-        if(longGap(first)){
+        if(longGap(first, copied)){
           // A conflict can last all boot. Allow 24 h of post-gap records across
           // restarts for late NTP disputes, or one full lap of a smaller ring.
           uint32_t rows = Current_log.lastSerial() - start + 1u;
