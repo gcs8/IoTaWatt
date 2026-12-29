@@ -484,7 +484,12 @@ void handleRequest(){
         R"({"stats":{"pressure_degraded":2}})",
         R"({"stats":{"pressure_degraded":3}})"
       };
-      const char* reply = body[degraded - 1];
+      static const char noFlash[][56] PROGMEM = {
+        R"({"stats":{"pressure_degraded":1,"flash_unusable":true}})",
+        R"({"stats":{"pressure_degraded":2,"flash_unusable":true}})",
+        R"({"stats":{"pressure_degraded":3,"flash_unusable":true}})"
+      };
+      const char* reply = spiffsUnavailable() ? noFlash[degraded - 1] : body[degraded - 1];
       return server.send_P(200, appJson_P, reply, strlen_P(reply));
     }
   }
@@ -695,6 +700,10 @@ static void drainReceived(WiFiClient& client){
 void webCloseRefused(WiFiClient& client){
   drainReceived(client);
   client.stop();
+}
+
+static void uploadEnded(){
+  log("Updater: firmware upload ended without installation; logging continues.");
 }
 
 static HTTPMethod webMethod(const char* name){
@@ -1391,9 +1400,14 @@ class EditRequest {
   bool haveLength = false, badBoundary = false, sdTarget = false;
   String text, marker;
 
-  // One clock from the first byte, not the last packet. Reserve
-  // the last 300 ms of the whole request for response and TCP close.
-  bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
+  // Keep the original budget until a file makes progress. A slow card or
+  // network can use up to 20 s, including 300 ms for the reply and close.
+  bool yieldService = false;
+  uint32_t progress = start;
+  bool expired() const {
+    uint32_t now = millis();
+    return uint32_t(now-start) >= 20000-300 || uint32_t(now-progress) >= 10000-300;
+  }
 
   // 0: continue. Positive: error to send. Negative: done
   // or already answered (including a Digest challenge or path refusal).
@@ -1501,6 +1515,7 @@ class EditRequest {
     handleFileUpload();
     if(!uploadAccepted) return -1;
     if(uploadFailed) return 500;
+    progress = millis(); // a stored block, not just a byte from a trickling client
     u.totalSize += bytes;
     if(left) memmove(u.buf, u.buf+bytes, keep);
     else phase = Publish; // recheck cancellation *after* the last write
@@ -1568,8 +1583,13 @@ public:
   }
   bool poll(){
     auto& client = server.client();
+    // If a card write took the whole service slice, leave the next one free.
+    if(yieldService){ yieldService = false; return false; }
     int code = step(client);
-    if(!code) return false;
+    if(!code){
+      yieldService = int32_t(bingoTime-micros()) <= 0;
+      return false;
+    }
     if(phase >= Data && uploadStarted){
       server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
@@ -2603,6 +2623,7 @@ void handleStatus(){
     } else out.field(F("time_step"), nullptr);
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
+    if(spiffsUnavailable()) out.field(F("flash_unusable"), true);
     out.field(F("sd_ok"), hasSD);
     out.field(F("sd_readonly"), SdMedia::servingReadOnly());
     out.field(F("sd_mhz"), unsigned(hasSD ? SdMedia::mhz : 0));
@@ -2678,8 +2699,8 @@ void handleStatus(){
         else if(inputChannel[i]->_type == channelTypePower){
           const double gap = inputChannel[i]->sampleGapSeconds();
           if(gap > 0) out.field(F("sample_gap_seconds"), gap);
-          if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
           double watts = off ? 0.0 : statRecord.accum1[i];
+          if(watts > -2 && watts < 2) watts = 0;  // Display only. Outputs use the measured watts.
           if(isfinite(watts)){
             char wbuf[48];
 #ifdef IOTAWATT_HOST_TEST
@@ -3248,7 +3269,7 @@ static void uploadRefuse(int code, PGM_P why){
   uploadAuthorized = false;
   uploadRequest = String();
   String reason(FPSTR(why));
-  log("Updater: upload not stored: %s.", reason.c_str());
+  log("Updater: upload not stored: %s; logging continues.", reason.c_str());
   server.send(code, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
   auto&& client = server.client();
   webCloseRefused(client);
@@ -3307,6 +3328,7 @@ void handleUpdateUpload(){
     if(uploadFile) uploadFile.close();
     sdRemove(F("download/upload.tmp"));
     uploadAuthorized = false;
+    uploadEnded();
   }
 }
 
@@ -3320,7 +3342,10 @@ static void installStaged(const String& path, OTA::Intent::Source source, uint32
     else code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result,error);
   }
   if(file) file.close();
-  if(source != OTA::Intent::SDCard) sdRemove(path);
+  if(source != OTA::Intent::SDCard){
+    sdRemove(path);
+    if(error.length() || code != 200) uploadEnded();
+  }
   if(error.length()) return returnFail(error,400);
   if(code == 409) return returnFail(F("Older build. Allow downgrade to install."),409);
   if(code != 200) return returnFail(F("Image rejected. Check format, signature and policy."),code);
@@ -3335,9 +3360,11 @@ void handleUpdateUploadDone(){
         // library skipped has a different Authorization. Never carried over.
   bool thisRequest = uploadRequest.length() && server.header(F("Authorization")) == uploadRequest;
   bool received = thisRequest && uploadAuthorized && uploadReceived;
+  bool refused = localUpdateAnswer(localUpdateCheck());
+  if(uploadAuthorized && (!received || refused)) uploadEnded();
   uploadAuthorized = uploadReceived = false;
   uploadRequest = "";
-  if(localUpdateAnswer(localUpdateCheck())) return;
+  if(refused) return;
   if( ! received){
     server.send(400, txtPlain_P, F("No release file received."));
     return;

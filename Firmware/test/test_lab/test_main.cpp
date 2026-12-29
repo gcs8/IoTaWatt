@@ -428,6 +428,7 @@ void authRetryAfterMount(bool){}
 void authPublishLegacy(){}
 static bool loadConfig(bool){ return true; }
 void publishConfigFallback(bool){}
+void reportFlashFallback(bool){}
 #include "sdRecovery.h"
 static void recoverStep(){ SdRecovery::dispatch(nullptr); }
 

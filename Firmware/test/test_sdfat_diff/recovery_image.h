@@ -6,6 +6,7 @@ static constexpr int pin_CS_ADC0 = 0, pin_CS_ADC1 = 2, pin_CS_SDcard = 15;
 static constexpr int LED_SD_INIT_FAILURE = 0, LED_BAD_CONFIG = 1;
 static struct { void detach(){} } Led_timer;
 static void startSDServices(bool){}
+static void reportFlashFallback(bool){}
 static int authLoads, configLoads;
 static int authCost, configCost;
 static void authRetryAfterMount(bool fresh){ if(fresh && hasSD) ++authLoads; Warp::advance(authCost); }
