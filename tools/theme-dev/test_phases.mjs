@@ -106,6 +106,17 @@ test('a reversed split main already measures B; correcting scale keeps its polar
   assert.equal(suggestion('split', {...main, phase_tag: 'A'}, vt), null);
 });
 
+test('the starter never suggests a half turn, even when correcting the scale', () => {
+  for (const [phase_tag, vphase] of [['A', 180], ['A', -180], ['A', 175], ['B', 0], ['B', 360]]) {
+    const ct = {phase_tag, vphase};
+    assert.equal(suggestion('split', ct, vt), null);
+    assert.deepEqual(suggestion('split', {...ct, double: true}, vt), {vphase, vmult: 1, double: false});
+  }
+  assert.equal(suggestion('three', {phase_tag: 'B', reverse: true}, vt), null);
+  assert.equal(suggestion('three', {phase_tag: 'C', reverse: true}, vt), null);
+  assert.equal(suggestion('split', {phase_tag: 'B', vmult: -1}, vt), null);
+});
+
 test('equivalent rotations and voltage scales need no Apply', () => {
   assert.equal(suggestion('three', {phase_tag: 'B', vphase: -240}, vt), null);
   assert.equal(suggestion('three', {phase_tag: 'CA', vphase: 210, vmult: 1.73}, vt), null);
