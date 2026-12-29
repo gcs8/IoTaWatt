@@ -157,6 +157,9 @@ private:
     uint32_t    tickCheckSystemService();
     uint32_t    tickGetStatus();
     uint32_t    tickGotStatus();
+    uint32_t    firstAllowedDate() const {
+        return (localTime() / UNIX_DAY - (_donator ? PV_DONATOR_STATUS_DAYS : PV_DEFAULT_STATUS_DAYS)) * UNIX_DAY;
+    }
     LogReadRetry _readRetry;
     uint32_t    readFailed();
     uint32_t    postBatch();
@@ -231,6 +234,10 @@ private:
     int         _errorCode;                 // last HTTP error code
     int         _errorCount;                // Count of repeated HTTP errors
     int         _reqEntries;                // Output or status entries in reqData
+    uint16_t    _sentMinutes[PV_DONATOR_STATUS_LIMIT]; // offsets from _lastPostTime
+    uint8_t     _sentEntries = 0;
+    bool        _single = false;
+    bool        _unconfirmed = false;
     double      _baseConsumption;           // Energy consumption at start of current reporting day
     double      _baseGeneration;            // Energy generation at start of current reporting day
     uint32_t    _noEnergyUntil = 0;         // End (local) of the rows PVOutput refused: sent again without energy
