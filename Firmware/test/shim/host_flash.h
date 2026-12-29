@@ -1,4 +1,6 @@
 #pragma once
+inline bool hostFlashUnavailable;
+inline bool spiffsUnavailable(){ return hostFlashUnavailable; }
 // Stream a flash file without copying it into an SD fixture or a String.
 inline File spiffsOpenRead(const char* path){
   auto it = hostSpiffs.find(path);
