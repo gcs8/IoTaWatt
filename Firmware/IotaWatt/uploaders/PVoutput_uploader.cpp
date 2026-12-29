@@ -159,8 +159,6 @@ uint32_t PVoutput_uploader::handle_initialize_s(){
 
 uint32_t PVoutput_uploader::tickGetSystemService(){
     trace(T_PVoutput,20);
-    reqData.flush();                        // starting over: forget a batch still being built
-    _reqEntries = 0;
     reqData.print(F("donations=1"));
     HTTPPost(FPSTR(P_getsystem), checkSystemService);
     return 1;
@@ -959,13 +957,8 @@ bool PVoutput_uploader::config(const char* configObj){
     _noEnergyUntil = 0;                     // and so does a refused energy
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
-    if(_started){                           // forget the batch or query of the old settings, ask this system again
-        releaseHTTP();
-        delete request; request = nullptr;
-        delete response; response = nullptr;
-        delete _POSTrequest; _POSTrequest = nullptr;
-        _donator = _unconfirmed = _dateRefused = false;
-        if(_state != initialize) _state = getSystemService;
+    if(_reload && _started){
+        _restart = true;
     }
     _stop = jBool(config[F("stop")]);
     trace(T_PVoutput,202);

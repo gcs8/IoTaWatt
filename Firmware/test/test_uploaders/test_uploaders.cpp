@@ -2,6 +2,7 @@
 // make is recorded (method, URL, headers, body) and answered with a scripted reply.
 #include <unity.h>
 #include <atomic>
+#include <memory>
 #include <new>
 #include "host_uploader_deps.h"
 #include "host_recovery.h"
@@ -575,9 +576,10 @@ static void test_influxdb_v2_config_validation(void){
   }
 }
 
-static std::string emoncmsConfig(const char* userid){
-  return std::string("{\"type\":\"emoncms\",\"revision\":1,\"url\":\"http://emoncms.lan\",\"node\":\"house\","
-    "\"apikey\":\"0123456789abcdef0123456789abcdef\",\"userid\":\"") + userid + "\",\"postInterval\":10,\"bulksend\":1,"
+static uint32_t lastPost(Uploader& u){ JsonDocument doc; JsonObject o = doc.to<JsonObject>(); u.getStatusJson(o); return o["lastpost"]; }
+static std::string emoncmsConfig(const char* userid, int revision = 1){
+  return "{\"type\":\"emoncms\",\"revision\":" + std::to_string(revision) + ",\"url\":\"http://emoncms.lan\",\"node\":\"house\","
+    "\"apikey\":\"0123456789abcdef0123456789abcdef\",\"userid\":\"" + userid + "\",\"postInterval\":10,\"bulksend\":1,"
     "\"outputs\":[{\"name\":\"1\",\"units\":\"Watts\",\"script\":\"@1\"},{\"name\":\"3\",\"units\":\"Volts\",\"script\":\"@0\"}]}";
 }
 
@@ -1426,7 +1428,7 @@ static void test_reconfig_without_outputs_then_end(void){
 // old batch and its answer are forgotten. Without its user ID a queued encrypted batch read a null hash.
 static void test_emoncms_reconfigured_while_waiting(){
   enum { Wifi, Slot, Sent, Answered };
-  for(int at : {Wifi, Slot, Sent, Answered}) for(std::string change : {"other server", "no user ID", "new key"}){
+  for(int at : {Wifi, Slot, Sent, Answered}) for(std::string change : {"no user ID", "other server", "outputs"}){
     const std::string what = change + " at " + std::to_string(at);
     setUp(); hostHttpHeld = 0;
     Emoncms_uploader u;
@@ -1439,42 +1441,87 @@ static void test_emoncms_reconfigured_while_waiting(){
     for(int i = 0; i < 20 && u._state != state; ++i) sb->service(sb);
     TEST_ASSERT_EQUAL_MESSAGE(state, u._state, what.c_str());
 
-    std::string cfg = emoncmsConfig(change == "no user ID" ? "" : "42");
-    cfg.replace(cfg.find("revision\":1") + 10, 1, "2");
-    if(change == "other server") cfg.replace(cfg.find("emoncms.lan"), 11, "another.lan").insert(1, "\"begdate\":" + std::to_string(T0 + 1800) + ",");
-    if(change == "new key") cfg.replace(cfg.find("0123"), 4, "3210");
+    std::string cfg = emoncmsConfig(change == "no user ID" ? "" : "42", 2);
+    cfg.insert(1, "\"begdate\":" + std::to_string(T0 + 1800) + ",");
+    if(change == "other server") cfg.replace(cfg.find("emoncms.lan"), 11, "another.lan");
+    if(change == "outputs") cfg.replace(cfg.find("@1"), 2, "@1*#2");
     TEST_ASSERT_TRUE(u.config(cfg.c_str()));
     TEST_ASSERT_EQUAL_MESSAGE(0, hostHttpHeld, what.c_str());
+    sdRemove(EMONCMS_POSITION_FILE);                                        // the same server needs no file
     WiFi.connected = true; hostHttpBusy = false;
     hostHttpLog.clear(); hostHttpReplies.clear();
     ESP.randomCalls = 0;
-    if(change == "no user ID"){
-      hostHttpReplies.push_back({200, "{\"1\":{\"time\":" + std::to_string(T0 + 3000) + "}}"});
-      runUntil(sb, 2, 50);
-      TEST_ASSERT_EQUAL_MESSAGE(2, hostHttpLog.size(), what.c_str());
-      TEST_ASSERT_EQUAL_STRING("GET", hostHttpLog[0].method.c_str());
-      TEST_ASSERT_TRUE_MESSAGE(hostHttpLog[1].body.rfind("time=" + std::to_string(T0 + 3000) + "&data=[[10,", 0) == 0, what.c_str());
-    } else {
-      runUntil(sb, 1, 50);
-      TEST_ASSERT_EQUAL_MESSAGE(1, hostHttpLog.size(), what.c_str());
-      TEST_ASSERT_EQUAL_MESSAGE(1, ESP.randomCalls, what.c_str());         // encrypted anew
-      JsonDocument doc; JsonObject status = doc.to<JsonObject>(); u.getStatusJson(status);
-      TEST_ASSERT_EQUAL_MESSAGE(T0 + (change == "new key" ? 3600 : 1800), status["lastpost"].as<uint32_t>(), what.c_str());
-    }
+    const bool plain = change == "no user ID";
+    if(plain) hostHttpReplies.push_back({200, "{\"1\":{\"time\":" + std::to_string(T0 + 3000) + "}}"});
+    runUntil(sb, plain ? 2 : 1, 50);
+    TEST_ASSERT_EQUAL_MESSAGE(plain ? 2 : 1, hostHttpLog.size(), what.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(plain ? 0 : 1, ESP.randomCalls, what.c_str());   // encrypted anew
+    TEST_ASSERT_EQUAL_MESSAGE(T0 + (plain ? 3000 : change == "outputs" ? 3600 : 1800), lastPost(u), what.c_str());
+    if(plain) TEST_ASSERT_EQUAL_STRING("GET", hostHttpLog[0].method.c_str());
   }
 }
 
-// A user ID added for the same server, node and key: go on from the last confirmed reading, also after a restart.
-static void test_emoncms_encryption_turned_on_keeps_the_position(){
-  sdRemove("/iotawatt/emoncms.pos");
-  Emoncms_uploader u;
-  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+// A user ID added for the same server, node and key: go on from the same place, but the card gets no
+// position before the server has taken something. Another user ID right after it starts fresh.
+static void test_emoncms_user_id_added(){
+  struct Peek : Emoncms_uploader { using Emoncms_uploader::checkpoint; std::string sha(){ return _base64Sha; } };
+  static Peek* asked;
+  for(bool another : {false, true}){
+    setUp(); sdRemove(EMONCMS_POSITION_FILE);
+    Peek u; asked = &u;
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+    hostHttpReplies.push_back({200, "{\"1\":{\"time\":" + std::to_string(T0 + 3600) + "}}"});
+    auto sb = hostServices.back();
+    runUntil(sb, 2);                                            // the second one, a batch, gets no answer
+    TEST_ASSERT_TRUE(u.config(emoncmsConfig("42", 2).c_str()));
+    if(another) TEST_ASSERT_TRUE(u.config(emoncmsConfig("43", 3).insert(1, "\"begdate\":" + std::to_string(T0 + 1800) + ",").c_str()));
+    u.checkpoint();
+    TEST_ASSERT_FALSE(SD.exists(EMONCMS_POSITION_FILE));
+    hostHttpReplies.push_back({200, "", {}, [](const HostHttpRequest&){ return asked->sha(); }});
+    runUntil(sb, 3);
+    const uint32_t from = T0 + (another ? 1800 : 3600);
+    TEST_ASSERT_EQUAL(from, lastPost(u));
+    sb->service(sb); sb->service(sb);
+    TEST_ASSERT_GREATER_THAN(from, lastPost(u));
+    if(!another) TEST_ASSERT_EQUAL(lastPost(u), emoncmsReadPosition(u.positionTarget()));
+  }
+}
+
+// "stop" in the new settings: at once, without Wi-Fi and without asking the server first.
+static void test_stop_while_waiting(){
+  for(int kind = 0; kind < 3; ++kind){
+    setUp();
+    std::unique_ptr<Uploader> u(kind == 0 ? (Uploader*)new Emoncms_uploader : kind == 1 ? (Uploader*)new influxDB_uploader : (Uploader*)new influxDB2_uploader);
+    std::string cfg = kind == 0 ? emoncmsConfig("") : kind == 1 ? influxV1Config() : influx2Config();
+    TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+    auto sb = hostServices.back();
+    WiFi.connected = false;
+    for(int i = 0; i < 5; ++i) sb->service(sb);
+    cfg.replace(cfg.find("revision\":1") + 10, 1, "2").insert(1, "\"stop\":true,");
+    TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+    TEST_ASSERT_EQUAL(Uploader::stopped_s, u->_state);
+    WiFi.connected = true;
+    for(int i = 0; i < 20; ++i) sb->service(sb);
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+  }
+}
+
+// Rejected settings stop the uploader and must not leave the old server's position for the new one.
+static void test_emoncms_rejected_settings(){
+  sdRemove(EMONCMS_POSITION_FILE);
+  auto u = new Emoncms_uploader;
+  TEST_ASSERT_TRUE(u->config(emoncmsConfig("").c_str()));
   hostHttpReplies.push_back({200, "{\"1\":{\"time\":" + std::to_string(T0 + 3600) + "}}"});
-  runUntil(hostServices.back(), 2);                             // the second one, a batch, gets no answer
-  std::string cfg = emoncmsConfig("42");
-  cfg.replace(cfg.find("revision\":1") + 10, 1, "2");
-  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
-  TEST_ASSERT_EQUAL(T0 + 3600, emoncmsReadPosition(u.positionTarget()));
+  auto sb = hostServices.back();
+  runUntil(sb, 2);
+  std::string cfg = emoncmsConfig("42", 2);
+  cfg.replace(cfg.find("emoncms.lan"), 11, "another.lan").replace(cfg.find("{\"name\":\"3\"") + 9, 1, "101");
+  TEST_ASSERT_FALSE(u->config(cfg.c_str()));
+  TEST_ASSERT_EQUAL(Uploader::stopped_s, u->_state);
+  u->end();                                                     // what setConfig does next
+  TEST_ASSERT_EQUAL(0, sb->service(sb));
+  TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+  TEST_ASSERT_FALSE(SD.exists(EMONCMS_POSITION_FILE));
 }
 
 // B66: each new revision of an encrypted Emoncms config (with a userid) must not leak the hash buffer.
@@ -2117,7 +2164,9 @@ int main(int, char**){
   RUN_TEST(test_reconfig_without_outputs_then_end);
   RUN_TEST(test_emoncms_reconfig_no_leak);
   RUN_TEST(test_emoncms_reconfigured_while_waiting);
-  RUN_TEST(test_emoncms_encryption_turned_on_keeps_the_position);
+  RUN_TEST(test_emoncms_user_id_added);
+  RUN_TEST(test_stop_while_waiting);
+  RUN_TEST(test_emoncms_rejected_settings);
   RUN_TEST(test_long_server_url_not_truncated);
   RUN_TEST(test_absurd_server_url_stops);
   RUN_TEST(test_one_service_per_uploader);

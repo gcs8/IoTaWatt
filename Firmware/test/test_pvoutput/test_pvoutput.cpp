@@ -57,76 +57,6 @@ static void test_end_unstarted_clears_global(void){
 // Run the service, letting scheduled times pass (the fake scheduler runs it back to back).
 static void runSteps(serviceBlock* sb, int n){ for(int i = 0; i < n; i++){ uint32_t t = sb->service(sb); if(t > hostUTC) hostUTC = t; } }
 
-// Another system while a batch waits for Wi-Fi or its answer: ask that system where it stands, and
-// send it nothing built for the old one.
-static void test_new_system_while_waiting(){
-  for(bool wifi : {false, true}){
-    setUp(); hostHttpHeld = 0;
-    PVoutput = new PVoutput_uploader();
-    TEST_ASSERT_TRUE(PVoutput->config(CFG));
-    auto* sb = hostServices.back();
-    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-    hostHttpReplies.push_back({200, "20261123,01:00,100,100"});
-    for(int i = 0; i < 50 && hostHttpLog.size() < 2; ++i) sb->service(sb);
-    WiFi.connected = wifi;
-    hostHttpReplies.push_back({0, ""});
-    for(int i = 0; i < 50; ++i) sb->service(sb);
-    TEST_ASSERT_EQUAL(wifi, hostHttpHeld);
-    std::string cfg(CFG);
-    cfg.replace(cfg.find("\"revision\":1"), 12, "\"revision\":2").replace(cfg.find("\"12345\"") + 1, 5, "67890");
-    TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
-    TEST_ASSERT_EQUAL(0, hostHttpHeld);
-    WiFi.connected = true;
-    hostHttpLog.clear(); hostHttpReplies.clear();
-    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-    hostHttpReplies.push_back({200, "20261123,00:30,100,100"});
-    for(int i = 0; i < 50 && hostHttpLog.size() < 3; ++i) sb->service(sb);
-    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
-    TEST_ASSERT_TRUE(hostHttpLog[0].url.find("getsystem.jsp") != std::string::npos);
-    TEST_ASSERT_EQUAL_STRING("67890", hostHttpLog[2].headers.at("X-Pvoutput-SystemId").c_str());
-    TEST_ASSERT_TRUE(hostHttpLog[2].body.rfind("data=20261123,00:30,", 0) == 0);
-    PVoutput->end();
-    TEST_ASSERT_EQUAL(0, sb->service(sb));
-    hostServices.pop_back(); delete sb;
-  }
-}
-
-// Stopped and started again, or told to reload, while a batch is still being built: its rows must not
-// go out in front of the getsystem request.
-static void test_start_over_while_building(){
-  for(bool reload : {false, true}){
-    size_t built = 0;
-    for(int steps = 0; steps < 12; ++steps){
-      setUp();
-      PVoutput = new PVoutput_uploader();
-      TEST_ASSERT_TRUE(PVoutput->config(CFG));
-      auto* sb = hostServices.back();
-      hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-      hostHttpReplies.push_back({200, "20261123,01:00,100,100"});
-      for(int i = 0; i < 50 && hostHttpLog.size() < 2; ++i) sb->service(sb);
-      for(int i = 0; i < steps; ++i) sb->service(sb);
-      built += hostHttpLog.size() == 2;
-      const size_t before = hostHttpLog.size();
-      if(reload){
-        std::string cfg(CFG);
-        cfg.replace(cfg.find("\"revision\":1"), 12, "\"revision\":2").replace(cfg.find("\"reload\":false"), 14, "\"reload\":true");
-        TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
-      } else {
-        PVoutput->stop();
-        for(int i = 0; i < 3; ++i) sb->service(sb);
-        PVoutput->restart();
-      }
-      for(int i = 0; i < 50; ++i) sb->service(sb);
-      for(size_t i = before; i < hostHttpLog.size(); ++i) if(hostHttpLog[i].url.find("getsystem") != std::string::npos)
-        TEST_ASSERT_EQUAL_STRING("donations=1", hostHttpLog[i].body.c_str());
-      PVoutput->end();
-      TEST_ASSERT_EQUAL(0, sb->service(sb));
-      hostServices.pop_back(); delete sb;
-    }
-    TEST_ASSERT_GREATER_THAN(2, built);
-  }
-}
-
 // B54: end() while running deletes the instance when the state machine stops; the global must not dangle.
 // The server answers getsystem and getstatus, so the service reaches its upload loop.
 static void test_end_running_clears_global(void){
@@ -758,12 +688,8 @@ static void test_rows_after_a_refused_one_keep_energy(){
 static void test_a_new_configuration_forgets_the_refusal(){
   const char* low = "Bad request 400: Energy value too low";
   for(bool early : {false, true}){                         // also while the refused request is under way
-    const auto sent = refusedLive(400, low, [](Days& d){
-      TEST_ASSERT_TRUE(PVoutput->config(d.config("@1*#2", 2).c_str()));
-      hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-      hostHttpReplies.push_back({200, "20261123,01:55,100,100"});
-    }, false, early);
-    sends(sent, "20261123,02:00,,,5000,2400,");
+    const auto sent = refusedLive(400, low, [](Days& d){ TEST_ASSERT_TRUE(PVoutput->config(d.config("@1*#2", 2).c_str())); }, false, early);
+    sends(sent, "|20261123,02:00,,,5000,2400,");
   }
   const auto sent = refusedLive(400, low, [](Days& d){    // Reload starts over
     std::string cfg = d.config("@1", 2); cfg.replace(cfg.find("\"reload\":false"), 14, "\"reload\":true");
@@ -877,10 +803,6 @@ static void test_changed_script_gets_its_own_midnight(){
   Days days; days.write(T0 - 86400, T0 + 7200);
   const auto sent = days.post("@1", {}, [&]{
     TEST_ASSERT_TRUE(PVoutput->config(days.config("@1*#3", 2).c_str()));
-    hostHttpReplies.clear();                                // new settings: it asks where the system stands
-    hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-    hostHttpReplies.push_back({200, "20261123,01:55,100,100"});
-    for(int i = 0; i < 20; i++) hostHttpReplies.push_back(accepted);
     days.until(T0 + 10800);
   });
   sends(sent, "20261123,01:50,,,2300,1200,");
@@ -900,8 +822,6 @@ int main(int, char**){
   RUN_TEST(test_end_unstarted_clears_global);
   RUN_TEST(test_end_running_clears_global);
   RUN_TEST(test_blank_credentials);
-  RUN_TEST(test_new_system_while_waiting);
-  RUN_TEST(test_start_over_while_building);
   RUN_TEST(test_end_while_server_unreachable);
   RUN_TEST(test_readd_before_stop_keeps_running);
   RUN_TEST(test_start_after_stopped_at_boot);

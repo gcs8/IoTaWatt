@@ -26,7 +26,6 @@ class influxBase : public Uploader
             ,_traceModule(traceModule)
             {}
 
-        bool config(const char*) override;
         virtual ~influxBase(){
             delete[] _measurement;
             delete[] _fieldKey;

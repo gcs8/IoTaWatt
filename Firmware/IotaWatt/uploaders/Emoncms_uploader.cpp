@@ -74,7 +74,6 @@ bool Emoncms_uploader::resumeAt(uint32_t cursor){
     cursor -= cursor % _interval;
     if(UINT32_MAX - cursor < uint32_t(_interval) * (1 + _bulkSend)) return false;
     _lastSent = cursor;
-    _cursorTarget = positionTarget();
     _cursorFailures = 0;
     delete[] _statusMessage;
     _statusMessage = nullptr;
@@ -94,7 +93,7 @@ uint32_t Emoncms_uploader::invalidCursor(){
 uint32_t Emoncms_uploader::handle_query_s(){
     trace(T_Emoncms,20);
     if(_encrypt){
-        uint32_t saved = _lastSent ? _lastSent : emoncmsReadPosition(positionTarget());
+        uint32_t saved = emoncmsReadPosition(positionTarget());
         if(clampFuture(saved)) saved = MAX(saved, _uploadStartDate);
         // Treat an unusable checkpoint like a missing one. Never send a
         // plaintext query or save the rejected cursor on stop/remount.
@@ -144,7 +143,7 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
     if (_resumeScan.nodeMissing()){
         trace(T_Emoncms,31);
         log("%s: No existing inputs found for node %s.", _id, _node);
-        if(!resume) resume = _lastSent ? _lastSent : Current_log.lastKey();
+        if(!resume) resume = Current_log.lastKey();
     }
     else {
         trace(T_Emoncms,32);
@@ -486,7 +485,6 @@ bool Emoncms_uploader::configCB(JsonObject& config){
         log("%s, apikey must be 32 hexadecimal characters.", _id);   // the string, and a non-hex one decoded to garbage
         return false;
     }
-    const bool sameKey = apikey.equalsIgnoreCase(bin2hex(_cryptoKey, 16));
     hex2bin(_cryptoKey, apikey.c_str(), 16);
     delete[] _node;
     _node = charstar(jStr(config[F("node")]));
@@ -496,18 +494,18 @@ bool Emoncms_uploader::configCB(JsonObject& config){
     }
     delete[] _userID;
     _userID = nullptr;
-    // Keep the position only for its own destination. Without a user ID the key tells the account;
-    // adding a user ID to the same server, node and key must not send everything again.
-    bool keep = sameKey && positionTarget() == _cursorTarget;
+    const uint32_t key = emoncmsTargetHash(bin2hex(_cryptoKey, 16));
+    bool same = _target == (positionTarget() ^ key);    // had no user ID: adding one keeps the position
     _userID = charstar(jStr(config[F("userid")]));
-    if(_userID && positionTarget() == _cursorTarget) keep = true;
+    const uint32_t target = positionTarget() ^ key;
+    same |= _target == target;
     if(!_userID || strlen(_userID) == 0){
         _encrypt = false;
-        _lastSaved = 0;
         delete[] _sha256;
         _sha256 = nullptr;
     }
     else {
+        if( ! _encrypt) _lastSaved = UINT32_MAX;      // no checkpoint before the first answer, which saves it
         _encrypt = true;
         if( ! _sha256) _sha256 = new uint8_t[32];     // kept across new revisions (B66)
     }
@@ -531,10 +529,11 @@ bool Emoncms_uploader::configCB(JsonObject& config){
     }
     trace(T_Emoncms,102);
     discardRequest();
-    _state = initialize_s;
-    _readRetry.reset();
-    _resume = _cursorFailures = 0;
-    if(!keep) _lastSent = 0;
-    checkpoint();                               // a user ID was added: the card has no position for it yet
+    if( ! same){                            // begin like a new uploader
+        _lastSent = 0;
+        if(_state != initialize_s) _state = stopped_s;
+    }
+    else if(_state > query_s && _state < delay_s) _state = _lastSent ? write_s : query_s;
+    _target = target;
     return true; 
 }

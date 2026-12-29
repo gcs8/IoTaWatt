@@ -392,7 +392,19 @@ uint32_t Uploader::handle_delay_s(){
 //
 //********************************************************************************************************************
 
-bool Uploader::config(const char *jsonConfig)
+bool Uploader::config(const char* json){
+    if(applyConfig(json)) return true;
+    // The common parser has already replaced the URL and scripts. Never
+    // dispatch a rejected revision, even when reconfiguring a live service.
+    if(_serviceStarted){
+        discardRequest();
+        stop();
+        _revision = -1;
+    }
+    return false;
+}
+
+bool Uploader::applyConfig(const char *jsonConfig)
 {
     trace(T_uploader, 100);
 
@@ -486,6 +498,7 @@ bool Uploader::config(const char *jsonConfig)
         _revision = jInt<int32_t>(config[F("revision")]);
         _integrationsGeneration = integrationsGeneration;
         trace(T_uploader,106);
+        if(_stop) stop();                   // at once, without asking the server first
         return true;
     }
 
