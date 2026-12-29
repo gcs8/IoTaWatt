@@ -32,8 +32,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
     // Set to start at _uploadStartDate or now()
     
     if(_rangeBegin >= _rangeStop){
-        if(_futurePoint) return queryComplete(_futurePoint);
-        _lookbackHours = 0;
+        _futurePoint = _lookbackHours = 0;  // no usable point, even on the second pass
         _lastSent = timenow;
         if(_uploadStartDate){
             _lastSent = _uploadStartDate;
@@ -193,11 +192,8 @@ uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
         }
         if(_futurePoint && !futurePoint(_futurePoint)) _lastSent = _futurePoint;
         _futurePoint = 0;
-        if(clampFuture(_lastSent)){
-            _lastSent = MAX(_lastSent, _uploadStartDate);
-            _lastSent -= _lastSent % _interval;
-        }
-        else if(_lastSent <= UTCtime() && _lastSent <= Current_log.lastKey()) replayPartial();
+        _rawResume = _lastSent;
+        if(_lastSent <= UTCtime() && _lastSent <= Current_log.lastKey()) replayPartial();
         _state = write_s;
         if(!_stop) log("%s: Resume posting %s", _id, localDateString(firstBoundary()).c_str());
     }

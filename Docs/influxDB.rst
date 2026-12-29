@@ -89,10 +89,11 @@ Common settings
 
   If the last point is more than ten minutes ahead of a confirmed clock,
   Steadfast asks again for the latest point up to now.
-  If none is found, or a 1.x server ignores the limit, Steadfast warns
-  and resumes at the first aligned start at or after the end of the log.
-  A later configured date still applies. This fallback skips the backlog
-  and can leave gaps. Correct the future point on the server.
+  If no earlier point is found, InfluxDB 2.x uses the same start date
+  as for an empty search, preserving any requested history. For InfluxDB
+  1.x, if none is found or the server ignores the limit, Steadfast warns
+  and resumes at the log tail or a later configured date. This can leave
+  gaps. Correct the future point on the server.
 
   InfluxDB 2.x includes newer points in its first search, up to but
   excluding Unix second 4294967295 (in 2106). This takes no extra request

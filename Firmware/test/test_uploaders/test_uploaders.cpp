@@ -631,9 +631,9 @@ static void confirmClock(){
   hostTime.source = TimePolicy::Ntp2;
 }
 
-static std::string singleInflux2(){
+static std::string influx2Config(const char* outputs = HOSTILE_OUT){
   return std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
-    std::string(88,'A') + "\",\"postInterval\":10,\"measurement\":\"$name\",\"fieldkey\":\"value\",\"outputs\":" + HOSTILE_OUT + "}";
+    std::string(88,'A') + "\",\"postInterval\":10,\"measurement\":\"$name\",\"fieldkey\":\"value\",\"outputs\":" + outputs + "}";
 }
 
 static std::string fluxTime(uint32_t key){
@@ -647,7 +647,7 @@ static void test_influx2_slow_clock(){
     hostMillis = 5000; ntpSynced = false; hostTime = {};
     hostUTC = latest - lag;
     influxDB2_uploader u;
-    TEST_ASSERT_TRUE(u.config(singleInflux2().c_str()));
+    TEST_ASSERT_TRUE(u.config(influx2Config().c_str()));
     auto sb = hostServices.back();
     hostHttpReplies.push_back({200, fluxTime(latest)});
     hostHttpReplies.push_back({204, ""});
@@ -669,7 +669,7 @@ static void test_influx2_slow_clock(){
 static void test_influx2_future_hides_backlog(){
   confirmClock();
   influxDB2_uploader u;
-  TEST_ASSERT_TRUE(u.config(singleInflux2().c_str()));
+  TEST_ASSERT_TRUE(u.config(influx2Config().c_str()));
   auto sb = hostServices.back();
   hostHttpReplies.push_back({200, fluxTime(hostUTC + 365 * 86400)});
   hostHttpReplies.push_back({200, fluxTime(hostUTC - 60)});
@@ -679,6 +679,22 @@ static void test_influx2_future_hides_backlog(){
   sb->service(sb);
   TEST_ASSERT_TRUE(hostHttpLog[1].body.find("stop: " + std::to_string(hostUTC+1) + ")") != std::string::npos);
   TEST_ASSERT_TRUE(hostHttpLog[2].body.find(std::to_string(hostUTC-50)) != std::string::npos);
+  TEST_ASSERT_FALSE(logged("Skipping backlog"));
+}
+
+static void test_influx2_lone_future_with_start(){
+  confirmClock();
+  influxDB2_uploader u;
+  auto cfg = influx2Config();
+  cfg.insert(1, "\"begdate\":" + std::to_string(T0 - 3600) + ",");
+  TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+  hostHttpReplies.push_back({200, fluxTime(hostUTC + 86400)});
+  for(int i = 0; i < 2; ++i) hostHttpReplies.push_back({200, "\r\n"});
+  hostHttpReplies.push_back({204, ""});
+  runUntil(hostServices.back(), 4, 40);
+  TEST_ASSERT_EQUAL(4, hostHttpLog.size());
+  hostServices.back()->service(hostServices.back());
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("Main value=100.00 " + std::to_string(T0) + "\n", 0) == 0);
   TEST_ASSERT_FALSE(logged("Skipping backlog"));
 }
 
@@ -1914,6 +1930,7 @@ int main(int, char**){
   RUN_TEST(test_resume_before_retention);
   RUN_TEST(test_influx2_slow_clock);
   RUN_TEST(test_influx2_future_hides_backlog);
+  RUN_TEST(test_influx2_lone_future_with_start);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);
