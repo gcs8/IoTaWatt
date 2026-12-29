@@ -30,7 +30,7 @@ uint32_t influxDB2_uploader::handle_query_s(){
         if(_uploadStartDate){
             _lastSent = _uploadStartDate;
         }
-        else {
+        else if(timenow >= Current_log.firstKey()){
             log("%s: No point in search range and no start date. Skipping backlog.", _id);
         }
         _lastSent -= _lastSent % _interval;
