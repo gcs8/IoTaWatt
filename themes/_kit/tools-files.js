@@ -183,7 +183,7 @@ export function filesView(s) {
       await exclusive(() => upload(path, data, {unsafe: true}));
     } catch (error) { problem = error; }
     if (problem?.kind === 'cancelled') return;
-    if (problem?.status) return news.say(`Not uploaded. ${/transfer limit/i.test(problem.message) ? 'It took longer than the ten seconds the meter allows. Copy the file to the card with a computer.' : explain(problem)}`, 'warn');
+    if (problem?.status) return news.say(`Not uploaded. ${/transfer limit/i.test(problem.message) ? 'The upload stalled or took too long. Copy the file to the card with a computer.' : explain(problem)}`, 'warn');
     let same; // undefined: not known
     try {
       if (small) same = equal((await stream(raw(path), {signal, timeout: 25000})).data, data);

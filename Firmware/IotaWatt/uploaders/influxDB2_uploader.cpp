@@ -1,6 +1,7 @@
 #include "influxDB2_uploader.h"
 #include "unixSeconds.h"
 #include "influxEscape.h"
+#include "monotonic.h"
 
 Uploader *influxDB_v2 = nullptr;
 
@@ -15,6 +16,8 @@ uint32_t influxDB2_uploader::handle_query_s(){
 
     uint32_t rangeFloor = MAX(Current_log.firstKey(), _uploadStartDate);
     uint32_t timenow = UTCtime();
+    // A slow RTC can put the last accepted row beyond the Flux search window.
+    if(!_stop && timenow < Current_log.lastKey() && monotonicMillis() < 3 * TimePolicy::minute) return 1000;
     timenow -= timenow % _interval;
     if(!_script){
         _rangeStop = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
@@ -26,12 +29,16 @@ uint32_t influxDB2_uploader::handle_query_s(){
     // Set to start at _uploadStartDate or now()
     
     if(_rangeBegin >= _rangeStop){
+        _lookbackHours = 0;
         _lastSent = timenow;
         if(_uploadStartDate){
-            _lastSent = rangeFloor;
+            _lastSent = _uploadStartDate;
+        }
+        else if(timenow >= Current_log.firstKey()){
+            log("%s: No point in search range and no start date. Skipping backlog.", _id);
         }
         _lastSent -= _lastSent % _interval;
-        log("%s: Start posting %s", _id, localDateString(_lastSent + _interval).c_str());
+        log("%s: Start posting %s", _id, localDateString(firstBoundary()).c_str());
         _state = write_s;
         return 1;
     }

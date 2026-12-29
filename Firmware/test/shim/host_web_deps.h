@@ -239,8 +239,6 @@ inline bool serverAvailable = true;
 inline bool webuiFromSD = false;
 
 // ---- status globals ----
-inline TimePolicy::Status hostTime;
-inline const TimePolicy::Status& timeStatus(){ return hostTime; }
 inline IotaLogRecord statRecord;
 inline uint64_t  spiSkips = 0, sampleSkips = 0;
 inline float     samplesPerCycle = 640, cycleSampleRate = 40;

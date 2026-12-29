@@ -191,6 +191,7 @@ class IotaLog
     uint32_t fileSize();
     // A failed scan clears logical bounds, not evidence of stored bytes.
     bool hasStoredBytes() const { return _physicalSize != 0; }
+    bool hadReadError() const { return _unread; }
     uint32_t interval();
     uint32_t setDays(uint32_t); 
 	 	      

@@ -129,15 +129,20 @@ function page(root, frame) {
     follow();
   }
   function follow() {
-    if (!state.range) return;
-    const span = RANGES.find(([id]) => id === state.range)[1], size = stepFor(span);
+    if (!state.range) {
+      state.step = stepFor(state.end - state.begin, state.begin, frame.currentFirst);
+      return;
+    }
+    const span = RANGES.find(([id]) => id === state.range)[1];
     state.end = Math.floor(clock());
+    const size = stepFor(span, state.end - span, frame.currentFirst);
+    state.step = size;
     // Whole cells only. The one in progress counts, so a day is 288, not 289.
     state.begin = size < DAY ? (Math.floor(state.end / size) + 1) * size - span : state.end - span;
   }
   const fits = series => ['L', 'R'].every(side => new Set(series.filter(s => s.side === side).map(s => s.unit)).size < 2);
   const id = s => column(s.name, s.unit);
-  const step = () => stepFor(state.end - state.begin);
+  const step = () => state.step;
   const points = s => history.view(id(s), step(), state.begin, state.end);
 
   // Layout, once.
@@ -279,12 +284,22 @@ function page(root, frame) {
     const {signal} = abort = new AbortController();
     timer = setTimeout(async () => {
       try {
-        const {begin, end, series} = state, size = step();
+        const {begin, end, series} = state;
         if (series.length) {
-          await history.load({ids: [...new Set(series.map(id))], step: size, begin, end, signal, progress(count) {
+          const ids = [...new Set(series.map(id))];
+          const load = () => history.load({ids, step: step(), begin, end, signal, progress(count) {
+            if (!count) return; // Decide whether to try minute rows before showing an empty graph.
             left = count;
             draw();
           }});
+          await load();
+          if (signal.aborted) return;
+          // Without log dates, try History once before reporting an empty graph.
+          if (!frame.currentFirst && step() < 60 && series.every(s => points(s).every(p => p.v === null))) {
+            state.step = 60;
+            await load();
+            if (signal.aborted) return;
+          }
           const wanted = [...new Set(series.map(totalOf).filter(Boolean))].filter(id => !total(id, state.range ? 60 : 0));
           if (wanted.length) {
             left = 1;
@@ -298,7 +313,7 @@ function page(root, frame) {
         left = delay = 0;
         status = '';
         draw();
-        if (state.range) timer = setTimeout(() => { follow(); fetch(); }, 1000 * Math.max(60, history.patience(size)));
+        if (state.range) timer = setTimeout(() => { follow(); fetch(); }, 1000 * Math.max(60, history.patience(step())));
       } catch (error) {
         if (signal.aborted) return;
         left = 0;

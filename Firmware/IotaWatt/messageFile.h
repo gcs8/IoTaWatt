@@ -28,7 +28,7 @@ inline bool append(const uint8_t* data, size_t length){
     if(!path.length()) return false;
     SdMedia::Stream file = SdMedia::open(path.c_str(), FILE_WRITE);
     if(!file){
-        SdMedia::mkdir(F("/iotawatt"));
+        SdMedia::ensureLogDir(F("/iotawatt"));
         file = SdMedia::open(path.c_str(), FILE_WRITE);
     }
     const bool rotate = file && file.size() > limit - length;

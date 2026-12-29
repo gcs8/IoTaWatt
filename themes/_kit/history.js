@@ -9,7 +9,10 @@ import {get, totalRow} from './api.js';
 export const LIMITS = {rows: 144, columns: 8, days: 370, points: 370, pause: 250, kept: 750, cells: 30000};
 const DAY = 86400;
 export const STEPS = [5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, DAY, 7 * DAY];
-export const stepFor = span => STEPS.find(step => span / step <= 366) || STEPS[STEPS.length - 1];
+export function stepFor(span, begin, currentFirst) {
+  const step = STEPS.find(step => span / step <= 366) || STEPS[STEPS.length - 1];
+  return begin < currentFirst ? Math.max(60, step) : step;
+}
 // Four quarter-hours, two minutes: the caller says what an average covers.
 export const every = step => step < 60 ? `${step} s` : step < 3600 ? `${step / 60} min`
   : step < DAY ? `${step / 3600} h` : step === DAY ? '1 day' : `${step / DAY} days`;
