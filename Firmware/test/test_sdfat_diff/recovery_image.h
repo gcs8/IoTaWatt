@@ -3071,12 +3071,12 @@ static void damage(Reader& r, bool repair = false){
   TEST_ASSERT_EQUAL(sizeof image,pwrite(r.fat.image,image,sizeof image,off_t(historyAt)*512));
   r.fat.discardCache();
 }
-static void stillHeld(unsigned restarts = 0){
+static void stillHeld(unsigned restarts = 0, unsigned starts = 1){
   TEST_ASSERT_EQUAL_UINT32(0,Current_log.fileSize());
   TEST_ASSERT_FALSE(History_log.isOpen());
   TEST_ASSERT_TRUE(called("histlog.log"));
   TEST_ASSERT_FALSE(called("histlog.log.damaged-"));
-  TEST_ASSERT_EQUAL(1,Meter::logged("Current held"));
+  TEST_ASSERT_EQUAL(starts,Meter::logged("Current held"));
   TEST_ASSERT_EQUAL(0,Meter::logged("again from zero"));
   TEST_ASSERT_EQUAL(restarts,ESP.restarts);
 }
@@ -3280,8 +3280,10 @@ static void inTheHour(){
       m.run(5400);
       TEST_ASSERT_TRUE(SdMedia::blocked);
       TEST_ASSERT_TRUE(called("histlog.log"));
+      TEST_ASSERT_FALSE(logHold.active());
       r.fat.readOnly = false;
-      m.run(1500); stillHeld();
+      m.run(1500); stillHeld(0,2); // A second wait after the read-only hour.
+      TEST_ASSERT_TRUE(logHold.active());
       m.run(700);
       return fromZero();
     case 4:                                        // gone for a while
@@ -3312,7 +3314,8 @@ static void inTheHour(){
       TEST_ASSERT_TRUE(hasSD);
       TEST_ASSERT_EQUAL_UINT32(0,IotaLog::damagedHistory);
       inputChannel[0]->active(true); inputChannel[0]->_type = channelTypePower;
-      m.run(3000); stillHeld();
+      m.run(3000); stillHeld(0,0); // No break of three minutes between the two waits.
+      TEST_ASSERT_TRUE(logHold.active());
       damage(r,true);                              // then its History is repaired
       m.run(130);
       IotaLogRecord row;

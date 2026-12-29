@@ -291,6 +291,15 @@ test('each warning says what to do and where, and only to someone who can', () =
   for (const more of [{signal: -80}, {missed: 2}, {frame: {in: [], trunc: true}}, {model: {inputs: [{ch: 3, name: 'Dryer', fault: 2}]}}]) assert.match(listed(more)[0].detail, act);
 });
 
+test('a bad meter clock must not prompt an admin to set good logs aside', () => {
+  const stats = {sd_ok: true, log_ahead: true, currenttime: T / 1000, time_valid: true, ntp_synced: true, time_conflict: false,
+    log_hold: {reason: 'clock', since: T / 1000, last: T / 1000 + 86400}};
+  const advice = change => listed({stats: {...stats, ...change}}).find(f => f.id === 'hold').detail;
+  assert.match(advice({}), /start new logs/);
+  for (const fault of [{ntp_synced: false}, {time_conflict: true}, {time_valid: false}, {sd_readonly: true}, {currenttime: stats.log_hold.last}])
+    assert.doesNotMatch(advice(fault), /start new logs/);
+});
+
 test('uptime goes on between two looks', () => {
   const real = Date.now;
   Date.now = () => T;

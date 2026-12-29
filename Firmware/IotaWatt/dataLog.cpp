@@ -27,6 +27,7 @@
 #endif
 #include <new>
 #include "statCursor.h"
+#include "logGap.h"
 #include "monotonic.h"
 
 static constexpr uint32_t GapFill = 600;
@@ -46,7 +47,7 @@ void dataLogWDTFeed(){
 }
 
 // Read the exact tail. A failed read is never evidence of an empty log.
-static int seedCurrent(IotaLogRecord* record){
+static int seedCurrent(IotaLogRecord* record, bool* waiting = nullptr){
   if(int rc = Current_log.begin(LIVE_CURRENT_F)) return rc;
   // Keep the hold across same-card recovery, not a new CID or selector.
   static uint32_t heldMedium;
@@ -64,9 +65,10 @@ static int seedCurrent(IotaLogRecord* record){
       rc = IotaLog::CORRUPT;
     }
     if(rc){
-      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())){
-        heldMedium = SdMedia::medium;
-        log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
+      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())) heldMedium = SdMedia::medium;
+      if(waiting && heldMedium == SdMedia::medium && !SdMedia::blocked){
+        *waiting = true;
+        logHold.renew(IotaLog::baselineRenameFailed ? LogHold::Rename : LogHold::History, rc);
       }
       return rc;
     }
@@ -276,8 +278,14 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       msThen = startBuckets();
       state = seed;
     }
-    if(int rc = seedCurrent(logRecord)){
-      if(!retry) log("dataLog: cannot load log baseline (%d)", rc);
+    static bool reported; // A failed write after a History wait is a new error.
+    if(!retry) reported = false;
+    bool waiting = false;
+    if(int rc = seedCurrent(logRecord, &waiting)){
+      if(!waiting && !reported){
+        log("dataLog: cannot load log baseline (%d)", rc);
+        reported = true;
+      }
       if(rc == IotaLog::CORRUPT && !Current_log.isOpen()) return 0;
       retry = retry ? min(60, 2 * retry) : 5;
       return UTCtime() + retry;
@@ -293,11 +301,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
     uint32_t now = UTCtime();
     uint32_t last = logRecord->UNIXtime;
-    if(last > now && last - now > 2 * Current_log.interval()){       // RTC behind the log: wait for it
-      log("dataLog: clock is %us behind the last log entry, logging resumes at %s", last - now,
-          datef(UTC2Local(last + Current_log.interval())).c_str());
-      clockBehind = true;
-    }
+    if(last > now && last - now > 2 * Current_log.interval()) clockBehind = true;
+    if(clockBehind) logHold.renew(LogHold::Clock, last);
     if(now > last && now - last > GapFill){                          // a clock behind isn't a gap
       logRecord->UNIXtime = now - now % Current_log.interval();
     }
@@ -314,11 +319,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     if(now < logRecord->UNIXtime){
       uint32_t behind = logRecord->UNIXtime - now;
       if(behind > 2 * Current_log.interval()){
-        if( ! clockBehind){
-          log("dataLog: clock is %us behind the last log entry, logging resumes at %s", behind,
-              datef(UTC2Local(logRecord->UNIXtime)).c_str());
-          clockBehind = true;
-        }
+        logHold.renew(LogHold::Clock, logRecord->UNIXtime - Current_log.interval());
+        clockBehind = true;
         Boot::progress.watch(monotonicMillis());
         return UTCtime() + Current_log.interval();
       }

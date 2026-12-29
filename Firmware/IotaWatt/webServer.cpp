@@ -15,6 +15,7 @@
 #include "monotonic.h"
 #include "health.h"
 #include "logRotation.h"
+#include "logHold.h"
 #include "wifiSwitch.h"
 #include "sdPath.h"
 #include "editStage.h"
@@ -2768,6 +2769,17 @@ void handleStatus(){
     out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
+    // Without a card, even legacy non-stats polls get this section. Keep it unchanged.
+    const auto hold = logHold.active();
+    if(hasSD && !logFailed && hold){
+      out.object(F("log_hold"));
+      out.field(F("reason"), hold == LogHold::Clock ? F("clock") : hold == LogHold::History ? F("history") :
+                             hold == LogHold::Rename ? F("rename") : F("gap"));
+      out.field(F("since"), logHold.since);
+      if(hold == LogHold::Clock) out.field(F("last"), logHold.detail);
+      if(hold == LogHold::History || hold == LogHold::Rename) out.field(F("code"), logHold.detail);
+      out.close('}');
+    } else if(hasSD) out.field(F("log_hold"), nullptr);
     if(IotaLog::damagedHistory) out.field(F("history_damaged"), IotaLog::damagedHistory);
     if(Boot::progress.haveRecord) out.field(F("log_age_s"), (monotonicMillis() - Boot::progress.written) / 1000);
     else out.field(F("log_age_s"), nullptr);

@@ -390,6 +390,7 @@ int IotaLog::importCurrent(int ordinary){
 }
 
 int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
+	if(policy != Repair) baselineRenameFailed = false;
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
@@ -475,6 +476,7 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		}
 		_upstream = false;
 		if(!saveDamaged(_path)){
+			if(keep) baselineRenameFailed = true;
 			// Try again at the next scan. Nothing holds off the watchdog now.
 			if(rc == IO_ERROR || keep) return rc;
 			_degraded = true;

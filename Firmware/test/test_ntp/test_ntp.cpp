@@ -26,7 +26,8 @@ static uint32_t programStartTime, wifiConnectTime, timeSynchInterval=3600;
 static const char* ntpServers = nullptr;
 struct serviceBlock;
 static struct { bool connected = true; bool isConnected(){ return connected; } } WiFi;
-static bool hasSD = true;
+static bool hasSD = true, sampling = true;
+namespace SdMedia { static bool blocked; }
 static struct Log {
   uint32_t key = 0;
   bool open = true;
