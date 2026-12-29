@@ -17,9 +17,6 @@ inline uint32_t HTTPlock = 0;
 #ifdef IOTAWATT_HOST_HISTORY
 #define IotaWatt_h                              // historyLog.cpp: the shim above replaces IotaWatt.h
 uint32_t historyLog(serviceBlock*);
-#if !defined(IOTAWATT_HOST_TIMEWARP) && !defined(IOTAWATT_HOST_WEB)
-inline const TimePolicy::Status& timeStatus(){ static const TimePolicy::Status status; return status; }
-#endif
 #else
 inline void logtoHistory(IotaLogRecord*) {}
 #endif
