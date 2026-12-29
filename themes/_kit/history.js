@@ -4,7 +4,7 @@
 // grows with the number of rows: each row is one log lookup, about 1.6 ms on
 // the bench, however long the period it covers. So limit rows, ask for one
 // short piece at a time and leave the meter at least as long to itself.
-import {get} from './api.js';
+import {get, totalRow} from './api.js';
 
 export const LIMITS = {rows: 144, columns: 8, days: 370, points: 370, pause: 250, kept: 750, cells: 30000};
 const DAY = 86400;
@@ -302,17 +302,16 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
     let since, local;
     for (let i = 0; i < ids.length; i += LIMITS.columns - 2) {
       const part = ids.slice(i, i + LIMITS.columns - 2);
-      // Later parts repeat the start of the first in UTC. Midnight may pass in
-      // between, and one day must not be added to another.
-      const reply = await ask(`/query?select=[time.utc.unix,time.local.unix,${part.map(id => encodeURIComponent(id)).join(',')}]` +
-        `&begin=${since ?? begin}&end=${end}&group=all`, signal);
+      const columns = 'time.local.unix,' + part.map(id => encodeURIComponent(id)).join(',');
+      const reply = await totalRow(ask, columns, since ?? begin, end, !i && part.length < ids.length, signal);
+      const {row} = reply;
+      end = reply.end;
       // No row means that the period began less than five seconds ago.
-      if (Array.isArray(reply) && !reply.length && since === undefined) {
+      if (!row && since === undefined) {
         const now = Math.floor(clock());
         return {since: now, local: now + offset(now), values: ids.map(() => 0)};
       }
-      const row = reply?.[0];
-      if (row?.length !== part.length + 2) throw invalid();
+      if (row?.length !== part.length + 2 || i && (row[0] !== since || row[1] !== local)) throw invalid();
       learn(row[0], row[1]);
       since ??= row[0];
       local ??= row[1];

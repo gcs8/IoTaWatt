@@ -423,7 +423,12 @@ static void test_status_inputs_and_outputs(void){
   TEST_ASSERT_EQUAL_STRING("0", in[2]["Watts"].as<const char*>());
   JsonArray out = d["outputs"];
   TEST_ASSERT_EQUAL_STRING("Total", out[0]["name"].as<const char*>());
-  TEST_ASSERT_FLOAT_WITHIN(0.01, 900.0 + 0.0, out[0]["value"].as<float>());   // @1+@2 with @2 = 0 (statRecord accum1[2] zeroed)
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 901.4, out[0]["value"].as<float>());   // @1+@2 uses measured watts
+  statRecord.accum1[2] = -1.5;
+  request({{"inputs", ""}}); handleStatus();
+  TEST_ASSERT_TRUE(lastJson()["inputs"][2]["Watts"] == "0");
+  request({{"outputs", ""}}); handleStatus();
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 898.5, lastJson()["outputs"][0]["value"].as<float>());
   chans[0]->_sampleFault = chans[1]->_sampleFault = NoVoltage;
   request({{"inputs", ""}}); handleStatus();
   d = lastJson();

@@ -59,10 +59,10 @@ export function suggestion(svc, ct, vt) {
     return Math.abs(mod(shift + 90, 180) - 90) <= 12 ? null : {vphase: 0, vmult: ct.vmult ?? 1, double: Boolean(ct.double)};
   }
   const delta = mod(next.vphase - shift, 360);
-  // Reverse supplies 180° itself, or compensates for a flipped clamp.
-  // In either case keep the stored shift. Don't guess at other wiring.
-  if (ct.reverse && delta !== 0 && delta !== 180) return null;
-  const keepShift = delta === 0 || ct.reverse;
+  // Either the shift or Reverse can encode clamp polarity. A phase tag
+  // alone can't tell which way the clamp faces. Keep a half turn either way.
+  const keepShift = delta === 0 || Math.abs(delta - 180) <= 12;
+  if (ct.reverse && !keepShift) return null;
   const scale = voltageScale(ct);
   if (!(scale > 0)) return null; // A negative multiplier can encode polarity too.
   const keepScale = sameScale(scale, voltageScale(next));
