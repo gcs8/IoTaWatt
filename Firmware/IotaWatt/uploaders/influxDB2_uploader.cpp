@@ -30,6 +30,9 @@ uint32_t influxDB2_uploader::handle_query_s(){
         if(_uploadStartDate){
             _lastSent = _uploadStartDate;
         }
+        else {
+            log("%s: No point in search range and no start date. Skipping backlog.", _id);
+        }
         _lastSent -= _lastSent % _interval;
         log("%s: Start posting %s", _id, localDateString(firstBoundary()).c_str());
         _state = write_s;

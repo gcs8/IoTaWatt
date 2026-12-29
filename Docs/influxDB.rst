@@ -87,6 +87,11 @@ Common settings
   backlog and can leave gaps. Correct the future point on the server
   before restarting.
 
+  InfluxDB 2.x searches only within the available log and configured
+  date range. If no point is found and no begin date is set, Steadfast
+  logs that it is skipping the backlog. A series older than the log
+  looks the same as a new one.
+
 * **Measurement.** Static string or variable expression (defaults to
   ``$name``).
 
