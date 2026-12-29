@@ -3065,6 +3065,26 @@ static void zeroRowFails(){
   TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&sum,net->get_log()->lastSerial()));
   TEST_ASSERT_DOUBLE_WITHIN(0.01,row.accum1[0],sum.Export);
 }
+// A read-only scan can see an older tail. Wait for the missing hour
+// after writes resume, then add the whole wait to the recovered totals once.
+static void readOnlyTail(){
+  static Reader r;
+  static Meter m(r,false);
+  r.fat.badFrom = historyAt + 101 - count; r.fat.badCount = count;
+  m.boot();
+  m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected();
+  m.run(400);
+  TEST_ASSERT_TRUE(History_log.isOpen() && Boot::progress.logSeeded);
+  TEST_ASSERT_EQUAL(epoch - 120 * count,History_log.lastKey());
+  r.fat.readOnly = false;
+  m.run(4000);
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+  r.fat.badCount = 0;
+  m.run(800);
+  TEST_ASSERT_EQUAL(epoch - 60,Current_log.firstKey());
+  m.good(30);
+}
 // 32 sectors of History can't be read, which opens read-only but not for writing. The card
 // is read-only for a while, and the logger can't seed until the real recovery is through:
 // no input is active, or (staged) the clock isn't valid. It still waits then. clears: the
@@ -3338,6 +3358,8 @@ static void test_damaged_history(){
   for(uint32_t c : {0,2,3,4,5,8}){ clears = c; EACH(inTheHour) }
   for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
   for(uint32_t c : {0,1,2}) for(int n = 0; n < 6; ++n){ clears = c; cut = n; EACH(zeroRowFails) }
+  for(unsigned n : {1,32}){ count = n; EACH(readOnlyTail) }
+  count = 40;
   for(bool c : {false,true}) for(int t : {200,320,340,400}) for(uint32_t o : {0,1}){ staged = c; badSlot = t; clears = o; EACH(readOnlyWait) }
   staged = false;
   for(int c = 0; c < 14; ++c){ clears = 7; cut = c; EACH(inTheHour) }

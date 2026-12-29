@@ -74,7 +74,7 @@ static int seedCurrent(IotaLogRecord* record){
     // can hold half an hour of energy, and integrations only count from row to row.
     if(History_log.fileSize() && !SdMedia::blocked) if(int rc = Current_log.write(record)) return rc;
   }
-  heldMedium = 0;
+  heldMedium = fresh && SdMedia::blocked && History_log.fileSize() ? SdMedia::medium : 0;
   if(record->UNIXtime) log("dataLog: Last log entry %s", datef(UTC2Local(record->UNIXtime)).c_str());
   if(fresh && !SdMedia::blocked) log("dataLog: New current log created.");
   Boot::progress.logSeeded = true;
@@ -138,7 +138,7 @@ static uint64_t startBuckets(){
 }
 
 static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
-  enum states {initialize, seed, logData};
+  enum states {initialize, seed, preview, logData};
   static states state = initialize;
   static IotaLogRecord* logRecord = new IotaLogRecord;
   static IotaLogRecord oldRecord;
@@ -150,6 +150,13 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   static uint32_t owner, seedMedium;
   static bool carry; // oldRecord holds what was metered for a record that wasn't written
   static bool catchUp;
+  auto addCarry = []{
+    for(int i = 0; i < maxInputs; ++i){
+      logRecord->accum1[i] += oldRecord.accum1[i];
+      logRecord->accum2[i] += oldRecord.accum2[i];
+    }
+    logRecord->logHours += oldRecord.logHours;
+  };
   if(!SdMedia::ready()) return 1000;
   // The log that has the totals can't be read, but the card works: begin() is
   // counting its scans. Metering continues in RAM. A restart would only lose it.
@@ -158,17 +165,25 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   if(SdMedia::blocked){
     if(!SdMedia::servingReadOnly() || !timeValid || !sampling) return 1000;
     catchUp = true;
-    if(!Current_log.isOpen()) return 1000;
-    // A boot message can be the first rejected write, before the logger
-    // has even selected its baseline. Don't seed from an unreadable tail.
-    if(state != logData || seedMedium != SdMedia::medium){
-      *logRecord = IotaLogRecord();
-      if(seedCurrent(logRecord)) return 1000;
-      logRecord->UNIXtime += Current_log.interval();
-      if(state != seed || seedMedium != SdMedia::medium) msThen = startBuckets();
+    if(state == initialize || seedMedium != SdMedia::medium){
+      msThen = startBuckets();
       seedMedium = SdMedia::medium;
-      state = logData;
-      pending = false;
+      state = seed;
+      carry = false;
+    }
+    if(!Current_log.isOpen()) return 1000;
+    if(state != preview){
+      if(state == seed){
+        *logRecord = IotaLogRecord();
+        if(seedCurrent(logRecord)) return 1000;
+        logRecord->UNIXtime += Current_log.interval();
+        // A read-only scan can stop before History's real end.
+        state = Current_log.fileSize() ? logData : preview;
+      }
+      if(carry){
+        addCarry(); // show it once, but keep the delta for the writable seed
+        state = preview;
+      }
     }
     RecentLog::observe(*logRecord,msThen);
     return 1000;
@@ -178,8 +193,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       pending = false; // raw reopen without recovery authorization
       return 0;
     }
-    // Seeded read-only without any totals: seed again, the first row is still missing.
-    if(state == logData && !carry && seedMedium == SdMedia::medium && logRecord->UNIXtime > Current_log.interval()){
+    if(state == logData && !carry && seedMedium == SdMedia::medium){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
@@ -323,11 +337,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       // Keep the delta separate through further remounts, until this
       // snapshot takes ownership. Its prior must not include the delta.
       const auto prior = *logRecord;
-      for(int i = 0; carry && i < maxInputs; ++i){
-        logRecord->accum1[i] += oldRecord.accum1[i];
-        logRecord->accum2[i] += oldRecord.accum2[i];
-      }
-      if(carry) logRecord->logHours += oldRecord.logHours;
+      if(carry) addCarry();
       carry = false;
       oldRecord = prior;
       oldRecord.UNIXtime -= Current_log.interval();
