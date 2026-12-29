@@ -646,6 +646,8 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         trace(T_Script, T_ScriptRun);
         operand = _integrator->run(oldRec, newRec, Units == GroupWatts ? Wh : Units, method);
         if(Units == GroupWatts) operand /= elapsedHours;
+        // Integrators record real energy only. Keep unavailable readings missing.
+        if((Units == VAR || Units == VARh) && isfinite(operand)) operand = 0;
         trace(T_Script, T_ScriptRun);
         break;
       }

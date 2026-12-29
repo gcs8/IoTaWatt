@@ -110,6 +110,10 @@ static void test_integrations(void){
   delete integrations; integrations = new ScriptSet(a);
   integrations->first()->setParm(&solar);
   NEAR(42.0, runAs("!solar", "Wh"));
+  solar.value = -42;
+  NEAR(-1.0, runAs("!solar", "PF"));
+  NEAR(42.0, runAs("!solar", "VA"));
+  NEAR(0.0, runAs("!solar", "VARh"));
   Script plus("t", "Wh", "!+solar");
   plus.run(&oldRec, &newRec);
   TEST_ASSERT_EQUAL_CHAR('+', solar.lastMethod);
