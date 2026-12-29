@@ -99,7 +99,7 @@ Large static SD downloads (``?download=true``), including logs set aside as
 ``.damaged-…``, let the meter sample between bursts. They close after 3 seconds
 without progress or 2 minutes total. Other web requests wait in the meantime.
 Board checks for ``download-pieces`` in the ``caps`` of ``/api/v1/info``.
-It allows up to 16 MiB on this path and 8 MiB otherwise. On older firmware
+It allows up to 8 MiB. On older firmware
 it can resume text downloads at a line boundary. For larger files use a card
 reader. Leaving Files stops a download.
 
