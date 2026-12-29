@@ -154,6 +154,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
   // The log that has the totals can't be read, but the card works: begin() is
   // counting its scans. Metering continues in RAM. A restart would only lose it.
   if((Current_log.waiting() || (state == seed && Current_log.isOpen() && History_log.waiting())) && SdMedia::healthy()) Boot::progress.watch(monotonicMillis());
+  if(!SdMedia::ready()) return 1000; // healthy() can stop the mount. Keep the pending write.
   if(SdMedia::blocked){
     if(!SdMedia::servingReadOnly() || !timeValid || !sampling) return 1000;
     catchUp = true;
@@ -178,7 +179,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       return 0;
     }
     // Seeded read-only without any totals: seed again, the first row is still missing.
-    if(state == logData && seedMedium == SdMedia::medium && logRecord->UNIXtime > Current_log.interval()){
+    if(state == logData && !carry && seedMedium == SdMedia::medium && logRecord->UNIXtime > Current_log.interval()){
       // A rejected sync can still have reached disk. Re-open before
       // replaying and never append a duplicate or roll the tail back.
       if(Current_log.begin(LIVE_CURRENT_F)) return UTCtime() + 5;
@@ -216,17 +217,22 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
         // msThen. History and integrations catch up from this same tail.
         IotaLogRecord landed;
         if(Current_log.readSerial(&landed, Current_log.lastSerial())) return UTCtime() + 5;
-        *logRecord = landed;
-        logRecord->UNIXtime += Current_log.interval();
-        pending = false;
-        owner = SdMedia::generation;
+        // A record hidden by a bad sector can have the same time. Check
+        // the totals too, excluding the serial assigned by write().
+        constexpr size_t payload = offsetof(IotaLogRecord, logHours);
+        if(!memcmp((const uint8_t*)&landed + payload, (const uint8_t*)logRecord + payload, sizeof landed - payload)){
+          *logRecord = landed;
+          logRecord->UNIXtime += Current_log.interval();
+          pending = false;
+          owner = SdMedia::generation;
+        }
       }
     }
     if(owner != SdMedia::generation){
       // Keep what was metered since the last totals this card gave us: the
       // buckets, and the record that newer ones kept out.
       const bool same = seedMedium == SdMedia::medium && state != initialize;
-      if(state == logData){
+      if(state == logData && !carry){
         carry = same && pending;
         for(int i = 0; i < maxInputs; ++i){
           oldRecord.accum1[i] = logRecord->accum1[i] - oldRecord.accum1[i];
@@ -266,12 +272,6 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       logRecord->UNIXtime = (UTCtime() - held) / Current_log.interval() * Current_log.interval();
       if(Current_log.write(logRecord)){ logRecord->UNIXtime = 0; return UTCtime() + 5; }
     }
-    for(int i = 0; carry && i < maxInputs; ++i){
-      logRecord->accum1[i] += oldRecord.accum1[i];
-      logRecord->accum2[i] += oldRecord.accum2[i];
-    }
-    if(carry) logRecord->logHours += oldRecord.logHours;
-    carry = false;
     log("dataLog: service started.");
     // Unsigned both ways: UNIX times pass INT32_MAX in 2038, and a new log's last entry is 0 (B67).
 
@@ -320,7 +320,16 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
     // Preserve both records across retries, including integration deltas.
     if(!pending){
-      oldRecord = *logRecord;
+      // Keep the delta separate through further remounts, until this
+      // snapshot takes ownership. Its prior must not include the delta.
+      const auto prior = *logRecord;
+      for(int i = 0; carry && i < maxInputs; ++i){
+        logRecord->accum1[i] += oldRecord.accum1[i];
+        logRecord->accum2[i] += oldRecord.accum2[i];
+      }
+      if(carry) logRecord->logHours += oldRecord.logHours;
+      carry = false;
+      oldRecord = prior;
       oldRecord.UNIXtime -= Current_log.interval();
     }
 

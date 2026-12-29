@@ -2323,6 +2323,31 @@ static void historyReplaced(){
   m.good();
   TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
 }
+// A second outage ends the health check itself. The failed first write
+// after a long scan must survive, even when newer rows turn up on remount.
+static void pendingThroughDropouts(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 4; r.fat.badCount = 4;
+  m.boot();
+  for(int i=0; i<1200 && !Current_log.isOpen(); ++i) m.run(1);
+  TEST_ASSERT_TRUE(Current_log.isOpen());
+  r.absent = true;
+  m.run(6);
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
+  SdMedia::quiesce();
+  r.absent = false;
+  m.run(15);
+  TEST_ASSERT_TRUE(Current_log.waiting());
+  r.absent = true;
+  m.run(45);
+  TEST_ASSERT_FALSE(SdMedia::ready());
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
+  r.absent = false;
+  r.fat.badCount = 0;
+  m.run(300);
+  m.good();
+}
 // A refused write, a pulled or read-only card in the middle of the wait.
 static void sickWhileWaiting(){
   static Reader r;
@@ -3355,6 +3380,7 @@ static void test_bad_sector_unreadable_current(){
   for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
   for(bool s : {false,true}){ staged = s; EACH(asideFails) }
   for(auto a : {Never,Clears}){ away = a; EACH(sickWhileWaiting) }
+  EACH(pendingThroughDropouts)
   EACH(oddRing)
   EACH(receipt)
   for(uint32_t c : {4,600}){ clears = c; EACH(justWrapped) }
