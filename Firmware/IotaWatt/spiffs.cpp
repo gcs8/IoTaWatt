@@ -45,13 +45,34 @@ static Region inspectSpiffs(){
     }
     if(marked == blocks) return Region::Existing;
     if(marked){
-        // Let SPIFFS finish an interrupted GC erase only when the entire
-        // missing block is blank. Bad magic alone can hide live pages.
         if(marked != blocks - 1) return Region::Preserve;
+
+        // spiffs_erase_block erases the lookup sector first, then the other
+        // sector, then writes the count and finally the magic. Only the second
+        // sector can still hold pages, and GC must have deleted them all.
+        bool blankTail = false;
         uint32_t page[64];
         for(uint32_t off = 0; off < FS_PHYS_BLOCK; off += sizeof page){
             if(!ESP.flashRead(FS_PHYS_ADDR + unmarked + off, page, sizeof page)) return Region::Preserve;
-            for(auto word : page) if(word != 0xffffffffu) return Region::Preserve;
+            if(!off){
+                // A torn magic write can only clear bits after the count was written.
+                if(uint16_t(page[63]) != 0xffff && ((page[63] >> 16) == 0xffff || (page[63] & 0x0429) != 0x0429)) return Region::Preserve;
+                blankTail = page[63] != 0xffffffffu; // count already programmed: both sectors erased
+                page[63] = 0xffffffffu;
+            }
+            bool blank = true;
+            for(auto word : page) if(word != 0xffffffffu) blank = false;
+            if(!blank){
+                if(off < 4096 || blankTail) return Region::Preserve;
+                // Finalized, deleted data or index page (IXDELE may also
+                // be clear on a removed file header). 31 usable pages/block.
+                const unsigned id = page[0] & 0x7fff, span = page[0] >> 16;
+                const uint8_t flags = uint8_t(page[1]);
+                if(!id || id > blocks * 31 / 2) return Region::Preserve;
+                if(page[0] & 0x8000){
+                    if(span > 31 || (flags != 0x78 && (span || flags != 0x38))) return Region::Preserve;
+                } else if(span >= blocks * 31 || flags != 0x7c) return Region::Preserve;
+            } else if(off >= 4096) blankTail = true;
             yield();
         }
         return Region::Existing;
@@ -143,6 +164,8 @@ static void settleEdit(){
         else log("Flash: can't restore %s", parked.c_str());
     }
 }
+
+bool spiffsUnavailable(){ return mountState < 0; }
 
 bool spiffsBegin(){
     if(mountState) return mountState > 0;
