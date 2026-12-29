@@ -479,9 +479,12 @@ double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units
         newInt = swap;
     }
 
-    // CSVquery preserves the requested timestamp even when its end sample was clamped.
+    // /query keeps the requested time between writes. A shared clamp is
+    // valid, but the web sample can be newer than the log on a read-only card.
+    const uint32_t last = _log->lastKey();
+    if(newRecord->UNIXtime > last && logLastKey() > last) return NAN;
     if(!load(oldInt, MAX(oldRecord->UNIXtime, _log->firstKey())) ||
-       !load(newInt, MIN(newRecord->UNIXtime, _log->lastKey()))) return NAN;
+       !load(newInt, MIN(newRecord->UNIXtime, last))) return NAN;
 
     trace(T_integrator, 11);
 
