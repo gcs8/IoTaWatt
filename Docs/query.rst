@@ -90,6 +90,8 @@ Log) are grouped into rows:
 * ``<n>{s|m|h|d|w|M|y}``. Explicit interval such as ``10s``, ``5m``, ``1h``,
   or ``1M`` (``m`` is minutes, ``M`` is months). The smallest valid group is
   5 seconds; ``group=1s`` through ``group=4s`` return HTTP 400.
+  Day, week, month and year boundaries use local midnight. If a clock
+  change skips midnight, the boundary is the first valid time that day.
 
 ``format={json|csv}``
 ^^^^^^^^^^^^^^^^^^^^^

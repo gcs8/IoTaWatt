@@ -742,9 +742,11 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
     }
 }
 
+enum class CalendarUse { Relative, Exact, Group };
+
 // Zero is already the invalid-range sentinel in parseRange. Check before
 // narrowing, including for Z dates, and reject wrap in the local offset.
-static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = false){
+static uint32_t calendarSeconds(struct tm* calendar, bool local, CalendarUse use = CalendarUse::Relative){
     // Limit the incoming day/week count: newlib walks months to normalize
     // tm_mday. Other fields (e.g. hours) can still carry days into it.
     if(calendar->tm_mday < -50000 || calendar->tm_mday > 50000) return 0;
@@ -753,8 +755,23 @@ static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = fa
     uint32_t epoch = uint32_t(seconds);
     if(!local) return epoch;
     uint32_t utc = UTCtime(epoch);
-    // A skipped local ISO time must not silently select an earlier hour.
-    if(exact && timezoneRule && UTC2Local(utc) != epoch) return 0;
+    if(timezoneRule && use != CalendarUse::Relative){
+        uint32_t wall = UTC2Local(utc);
+        if(wall != epoch){
+            if(use == CalendarUse::Exact) return 0; // nonexistent ISO time
+            // The two possible offsets bracket a skipped midnight. Find the
+            // transition itself, even if the jump began on the previous day.
+            int64_t other = int64_t(utc) + epoch - wall;
+            if(other < 0 || other > UINT32_MAX) return 0;
+            uint32_t lo = MIN(utc, uint32_t(other)), hi = MAX(utc, uint32_t(other));
+            while(hi - lo > 1){
+                uint32_t mid = lo + (hi - lo) / 2;
+                if(UTC2Local(mid) < epoch) lo = mid;
+                else hi = mid;
+            }
+            utc = hi;
+        }
+    }
     uint32_t delta = utc > epoch ? utc - epoch : epoch - utc;
     return delta > 86400 ? 0 : utc;
 }
@@ -790,7 +807,7 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
             _tm->tm_mon = 0;
             _tm->tm_mday = 1; 
         }
-        result = calendarSeconds(_tm, true);
+        result = calendarSeconds(_tm, true, CalendarUse::Group);
     }
     // A final partial group can end before the next representable boundary.
     // Never send a wrapped or stationary key to readEndpoint.
@@ -891,7 +908,7 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
                 }
             }
         }
-        if(!*ptr) return calendarSeconds(&date, true, true);
+        if(!*ptr) return calendarSeconds(&date, true, CalendarUse::Exact);
         if(*ptr == 'Z' && !ptr[1]) return calendarSeconds(&date, false);
         return 0;
     }
