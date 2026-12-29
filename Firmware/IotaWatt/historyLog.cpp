@@ -18,6 +18,7 @@
  * 
  **********************************************************************************************/
 #include "IotaWatt.h"
+#include "logGap.h"
 
 // About one stock Current ring's worth of time. Not a whole year: that is what a
 // wrong year in the clock gives. The service allows for two minutes: it first writes
@@ -25,7 +26,7 @@
 // whole one. A gap handed over as long must not turn out short and be filled.
 static bool longGap(uint32_t key, uint32_t allow = 0){
   uint32_t last = History_log.lastKey();
-  return last && key > last && key - last + allow >= 360 * 86400u;
+  return last && key > last && key - last + allow >= longGapSeconds;
 }
 
 bool synchronized = false;    // Set true when history log is synchronized with the current log
@@ -210,16 +211,10 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
             start = logRecord->serial;
           }
         }
-        if(longGap(first, allow)){
-          // A conflict can last all boot. Allow 24 h of post-gap records across
-          // restarts for late NTP disputes, or one full lap of a smaller ring.
-          uint32_t rows = Current_log.lastSerial() - start + 1u;
-          bool waiting = rows < 24 * 3600 / Current_log.interval() && rows != Current_log.ringCapacity();
-          if(Current_log.lastKey() > UTCtime() || (waiting && (!ntpSynced || timeStatus().conflict))){
-            if(!warned) log("historyLog: year-long gap. Check UTC and NTP. Offline wait: 24 h of records or one short ring.");
-            warned = true;
-            return UTCtime() + 5;
-          }
+        if(longGap(first, allow) && waitForLogClock(start)){
+          if(!warned) log("historyLog: year-long gap. Check UTC and NTP. Offline wait: 24 h of records or one short ring.");
+          warned = true;
+          return UTCtime() + 5;
         }
         logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
