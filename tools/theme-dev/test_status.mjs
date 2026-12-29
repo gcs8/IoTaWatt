@@ -56,13 +56,15 @@ test('set-aside sizes are serial, only on Status, hourly and slower on failure',
   await read(false);
   t.mock.timers.tick(hour);
   await check();
+  await check();
   assert.equal(asked.length, 5);
+  assert.deepEqual([results.length, results[3].listed], [4, false], 'a new visit hears once that the check failed');
   fail = false;
   leave = true;
   t.mock.timers.tick(hour);
   await check();
   assert.equal(asked.length, 7, 'no second size request after leaving');
-  assert.equal(results.length, 3, 'no result after leaving');
+  assert.equal(results.length, 4, 'no result after leaving');
 });
 
 test('two requests every five minutes, none in between', () => meter(async ({asked, later}) => {

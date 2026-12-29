@@ -15,18 +15,27 @@ async function list(get, dir, signal, files, folders) {
 }
 
 // Board calls this on route changes and live readings, never on a timer.
-// One scan per visit, then hourly. A failed scan backs off even across visits.
+// One scan per visit, then hourly. A failed scan backs off even across visits,
+// and the next visit hears its result again.
 export function savedLogs(get, head) {
   const hour = 3600000;
-  let job, due = 0, delay = 0;
+  let job, due = 0, delay = 0, last;
   return async (open, report) => {
     if (!open) {
       job?.abort();
       job = undefined;
-      if (!delay) due = 0;
+      if (delay) last = last && {...last, again: true};
+      else due = 0, last = undefined;
       return;
     }
-    if (job || Date.now() < due) return;
+    if (job) return;
+    if (Date.now() < due) {
+      if (last?.again) {
+        delete last.again; // before report(), which draws the page and comes back here
+        report(last);
+      }
+      return;
+    }
     job = new AbortController();
     const {signal} = job, folders = [], files = [];
     let total = 0, listed = false;
@@ -50,6 +59,7 @@ export function savedLogs(get, head) {
     }
     job = undefined;
     due = Date.now() + (delay || hour);
-    report(delay === Infinity ? undefined : {count: files.length, total, folders, listed});
+    last = delay === Infinity ? undefined : {count: files.length, total, folders, listed};
+    report(last);
   };
 }

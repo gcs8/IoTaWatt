@@ -69,7 +69,7 @@ export function filesView(s) {
     form.hidden = true;
     const {edit} = rules(join(dir, 'x.txt'));
     for (const b of adding) b.disabled = !edit;
-    why.textContent = edit || dir === '/' ? '' : `Nothing can be added here. ${rules(dir).why ?? ''}`;
+    why.textContent = edit || dir === '/' ? '' : `Nothing can be added here. ${rules(dir, 'dir').why ?? ''}`;
   }
   function row(f) {
     const r = rules(f.path, f.folder ? 'dir' : 'file'), view = !f.folder && r.read && isText(f.name), size = el('output', {}, bytes(f.size)), name = f.folder || view ? button(f.name, () => f.folder ? enter(f.path) : act('Reading the file…', () => show(f)), {class: 'to-name'}) : el('span', {class: 'to-name'}, f.name);
