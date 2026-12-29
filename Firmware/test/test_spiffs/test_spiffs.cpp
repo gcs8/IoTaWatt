@@ -282,8 +282,16 @@ static void test_unmarked_block_with_data_is_preserved(){
 static void test_interrupted_gc(){
   auto block = ESP.bytes + FS_PHYS_BLOCK;
   memset(block, 0xff, FS_PHYS_BLOCK);
+  block[252] = 0x29; // partial magic without a count
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  block[252] = 0xff;
   block[254] = 7; block[255] = 0;
   TEST_ASSERT_TRUE(inspectSpiffs() == Region::Existing);
+  block[252] = 0x29; // cut during magic, after the count
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Existing);
+  block[252] = 0x28; // not a partial 0x0429
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  block[252] = 0xff;
   auto tail = block + 4096;
   const uint8_t deleted[] = {1,0,2,0,0x7c}; // deleted data page, object 1, span 2
   memcpy(tail, deleted, sizeof deleted);

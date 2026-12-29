@@ -64,7 +64,8 @@ static Region inspectSpiffs(){
     for(uint32_t off = 0; off < FS_PHYS_BLOCK; off += sizeof page){
         if(!ESP.flashRead(FS_PHYS_ADDR + unmarked + off, page, sizeof page)) return Region::Preserve;
         if(!off){
-            if(uint16_t(page[63]) != 0xffff) return Region::Preserve;
+            // A torn magic write can only clear bits after the count was written.
+            if(uint16_t(page[63]) != 0xffff && ((page[63] >> 16) == 0xffff || (page[63] & 0x0429) != 0x0429)) return Region::Preserve;
             blankTail = page[63] != 0xffffffffu; // count already programmed: both sectors erased
             page[63] = 0xffffffffu;
         }
