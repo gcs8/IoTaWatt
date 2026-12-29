@@ -51,11 +51,11 @@ static void test_integrator_waits_for_anchor(){
   SD.reset(); Current_log.begin("/current.log");
   IotaLogRecord r; r.UNIXtime = 1700000000;
   TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
-  Script s("Net", "Wh", "#2");
+  Script s("Net", "Wh", "#2000");
   integrator in; in.config(&s);
   auto sb = hostServices.back();
   auto* retiring = new integrator();
-  Script old("Old", "Wh", "#2");
+  Script old("Old", "Wh", "#2000");
   retiring->config(&old);
   auto cleanup = hostServices.back();
   retiring->end();
@@ -72,12 +72,37 @@ static void test_integrator_waits_for_anchor(){
   delete sb; hostServices.clear();
 }
 
+static void test_integrate_power_offset(){
+  SD.reset(); Current_log.begin("/current.log");
+  maxInputs = 2;
+  Script s("Net", "Wh", "@1*#2+#600");
+
+  IotaLogRecord r; r.UNIXtime = 1700000000;
+  Current_log.write(&r);
+  // Replay ten minutes at zero input, then a gap with no logged hours.
+  for(int i = 1; i <= 120; ++i){
+    r.UNIXtime += 5; r.logHours = i / 720.0; Current_log.write(&r);
+  }
+  r.UNIXtime += 5; Current_log.write(&r);
+  integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  TEST_ASSERT_EQUAL(0, sb->service(sb));
+  delete sb; hostServices.clear();
+  // Live: -1 Wh over 3 logged seconds, doubled, plus 0.5 Wh.
+  auto old = r; r.UNIXtime += 5; r.logHours += 3.0 / 3600; r.accum1[1] = -1;
+  Current_log.write(&r); in.newLogEntry(&old, &r);
+  maxInputs = 0;
+  TEST_ASSERT_DOUBLE_WITHIN(1e-8, 100, in.run(nullptr, &r, WhTotal, '+'));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-8, -1.5, in.run(nullptr, &r, WhTotal, '-'));
+}
+
 static void test_retry_integral_without_double_counting(){
   SD.reset(); Current_log.begin("/current.log");
   IotaLogRecord r; r.UNIXtime = 1700000000;
   auto append = [&](){ r.UNIXtime += 5; r.logHours += 0.001; Current_log.write(&r); };
   append(); append(); append();
-  Script s("Net", "Wh", "#2");
+  Script s("Net", "Wh", "#2000");
   integrator in; in.config(&s);
   auto sb = hostServices.back();
   SD.failCreate = true;
@@ -164,7 +189,7 @@ static void checkCatchup(integrator& in, serviceBlock* sb, int records){
 static void test_integration_rows_do_not_retry_oldest(){
   seedIntegration(100);
   SD.data(netPath)->badSectors = {0};
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   checkCatchup(in, hostServices.back(), 100);
   IotaLogRecord a, b;
   a.UNIXtime = Current_log.lastKey() - 5;
@@ -179,7 +204,7 @@ static void test_integration_persistent_tail_is_saved_then_rebuilt(){
   seedIntegration(17);
   auto file = SD.data(netPath);
   file->badSectors = {1};
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back();
   for(int i = 1; i < 40; ++i){
     uint32_t next = sb->service(sb);
@@ -191,7 +216,7 @@ static void test_integration_persistent_tail_is_saved_then_rebuilt(){
   // but substituting that power for energy would corrupt /feed and PVOutput.
   IotaLogRecord sample;
   sample.UNIXtime = Current_log.lastKey();
-  TEST_ASSERT_EQUAL_DOUBLE(2, in.run(nullptr, &sample, Watts, '+'));
+  TEST_ASSERT_EQUAL_DOUBLE(2000, in.run(nullptr, &sample, Watts, '+'));
   TEST_ASSERT_TRUE(isnan(in.run(nullptr, &sample, WhTotal, '+')));
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   TEST_ASSERT_TRUE(SD.data((std::string(netPath) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
@@ -204,7 +229,7 @@ static void test_integration_persistent_tail_is_saved_then_rebuilt(){
 
 static void test_transient_tail_fault_does_not_replay_over_newest(){
   seedIntegration(17);
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back(); auto file = SD.data(netPath);
   file->badSectors.insert(1); // only the newest record and preformat, not the previous sector
   unsigned writes = File::writes;
@@ -231,7 +256,7 @@ static void checkPersistentFault(serviceBlock* sb, unsigned started = 1){
 
 static void test_integration_open_fault_backs_off_until_remount(){
   seedIntegration(17);
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back(); auto file = SD.data(netPath);
   file->shortRead = true;
   checkPersistentFault(sb);
@@ -247,7 +272,7 @@ static void test_integration_no_baseline_reprobes_new_tail(){
   struct OpenIntegrator : integrator {
     OpenIntegrator(){ _log = new IotaLog(sizeof(intRecord), 5, 366, 32); }
   } in;
-  Script s("Net", "Wh", "#2"); in.config(&s);
+  Script s("Net", "Wh", "#2000"); in.config(&s);
   auto sb = hostServices.back(); auto file = SD.data(netPath);
   auto log = in.get_log();
   TEST_ASSERT_EQUAL_INT(0, log->begin(netPath));
@@ -268,7 +293,7 @@ static void test_integration_no_baseline_reprobes_new_tail(){
 
 static void test_integration_append_fault_preserves_pending_delta(){
   seedIntegration(17);
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back(); auto file = SD.data(netPath);
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   hostLog.clear();
@@ -311,7 +336,7 @@ static void test_wrapped_integration_distinguishes_tail_from_older_hole(){
 
 static void test_current_recovers_during_tail_health_check(){
   seedIntegration(1);
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back();
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   auto current = SD.data("/current.log");
@@ -336,7 +361,7 @@ static unsigned messages(const char* text){
 
 static void test_flapping_integration_requires_six_good_appends(){
   seedIntegration(17);
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back(); auto file = SD.data(netPath);
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   hostLog.clear();
@@ -366,7 +391,7 @@ static void test_flapping_integration_requires_six_good_appends(){
 
 static void test_readd_during_integration_backoff(){
   seedIntegration(17);
-  Script s("Net", "Wh", "#2"); auto old = new integrator(); old->config(&s);
+  Script s("Net", "Wh", "#2000"); auto old = new integrator(); old->config(&s);
   auto retiring = hostServices.back();
   TEST_ASSERT_EQUAL_UINT32(1, retiring->service(retiring));
   hostLog.clear(); auto file = SD.data(netPath);
@@ -394,7 +419,7 @@ static void test_nonfinite_integration_tail_reports_rebase(){
     TEST_ASSERT_EQUAL_INT(0, history.write(&r));
     TEST_ASSERT_EQUAL_INT(0, history.end());
   }
-  Script s("Net", "Wh", "#2"); integrator in; in.config(&s);
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   auto sb = hostServices.back(); uint32_t next = 1;
   for(int i = 0; i < 12 && next; ++i) next = sb->service(sb);
   delete sb; hostServices.clear();
@@ -408,7 +433,7 @@ static void test_recover_unreadable_integration_tail(){
   struct OpenIntegrator : integrator {
     OpenIntegrator(){ _log = new IotaLog(sizeof(intRecord), 5, 366, 32); }
   } in;
-  Script s("Net", "Wh", "#2"); in.config(&s);
+  Script s("Net", "Wh", "#2000"); in.config(&s);
   auto log = in.get_log();
   const char* path = IOTA_INTEGRATIONS_DIR "Net.log";
   TEST_ASSERT_EQUAL_INT(0, log->begin(path));
@@ -438,7 +463,7 @@ static void test_integration_selected_in_write_window(){
     Current_log.write(&r);
   }
   JsonDocument cfg;
-  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2000"}])");
   integrations = new ScriptSet(cfg.as<JsonArray>());
   integrator in; in.config(integrations->first()); integrations->first()->setParm(&in);
   auto sb = hostServices.back(); sb->service(sb); sb->service(sb); delete sb; hostServices.clear();
@@ -463,7 +488,7 @@ static void test_rotate_future_integration(){
   const char* path = IOTA_INTEGRATIONS_DIR "Net.log";
   const char* backup = IOTA_INTEGRATIONS_DIR "Net.log.ahead-1800000000";
   JsonDocument cfg;
-  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2000"}])");
   ScriptSet scripts(cfg.as<JsonArray>());
   integrations = &scripts;
   auto start = [](integrator& in, uint32_t epoch){
@@ -519,7 +544,7 @@ static void test_integrator_bingo_wrap(){
     r.UNIXtime = 1700000000 + i * 5; r.logHours = i * 0.001;
     TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
   }
-  Script s("Net", "Wh", "#2");
+  Script s("Net", "Wh", "#2000");
   integrator in; in.config(&s);
   auto sb = hostServices.back();
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb)); // initialize -> integrate_s
@@ -572,6 +597,7 @@ int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
   RUN_TEST(test_integrator_waits_for_anchor);
+  RUN_TEST(test_integrate_power_offset);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   RUN_TEST(test_integration_rows_do_not_retry_oldest);

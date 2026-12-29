@@ -83,10 +83,18 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
         case initialize_s:
             return handle_initialize_s();
         case query_s:
+            _rawResume = 0;
             return handle_query_s();
         case checkQuery_s:
             return handle_checkQuery_s();
-        case write_s:              
+        case write_s:
+            // NTP may confirm the clock after the original resume scan.
+            if(!_stop && !oldRecord && _lastSent > _uploadStartDate &&
+               futurePoint(MAX(_lastSent, _rawResume))){
+                _lastSent = 0;
+                _state = query_s;
+                return 1; // recheck the open log before querying
+            }
             return handle_write_s();
         case checkWrite_s:
             return handle_checkWrite_s();
@@ -474,6 +482,26 @@ bool Uploader::configCB(JsonObject &) { return true; };
 /*****************************************************************************************
  *          Log records for the write states
  * **************************************************************************************/
+bool Uploader::resumeClockReady(){
+    const auto& clock = timeStatus();
+    return ntpSynced && !clock.conflict && !clock.ahead && Current_log.lastKey() <= UTCtime();
+}
+
+bool Uploader::futurePoint(uint32_t cursor){
+    uint32_t now = UTCtime();
+    return cursor > now && cursor - now > 600 && resumeClockReady();
+}
+
+bool Uploader::clampFuture(uint32_t& cursor){
+    if(!futurePoint(cursor)){
+        _rawResume = cursor;
+        return false;
+    }
+    log("%s: Resume time %u in the future. Skipping backlog; gaps possible.", _id, unsigned(cursor));
+    cursor = Current_log.lastKey() - 1; // first aligned start at or after the log tail
+    return true;
+}
+
 uint32_t Uploader::firstBoundary(){
     uint32_t key = _resume && _lastSent == _resumeAfter ? _resume : _lastSent + _interval;
     uint32_t first = Current_log.firstKey();
@@ -485,7 +513,8 @@ bool Uploader::dataForPost(){
     // An ACK can leave less than one batch before the last Unix key.
     // Don't wrap the baseline itself, or the end of the bulk after it.
     if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
-    return uint64_t(firstBoundary()) + (_interval * _bulkSend) <= Current_log.lastKey();
+    uint32_t key = firstBoundary();
+    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= Current_log.lastKey();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){

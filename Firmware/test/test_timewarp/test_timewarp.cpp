@@ -1,5 +1,7 @@
 #include <unity.h>
+#define IOTAWATT_HOST_HISTORY
 #include "timewarp.h"
+#include "historyLog.cpp"
 #include "host_sdfat.h"
 using namespace Warp;
 
@@ -780,8 +782,154 @@ static void test_2036_era_and_march_restart(){
   });
 }
 
+// A reboot can leave the bad date either inside Current or at its start.
+static void historyJump(bool inside){
+  constexpr uint32_t future = base + 730 * 86400;
+  WiFi.connected = false;
+  snapshot(future - 1);
+  TEST_ASSERT_TRUE(checkRTC());
+  advance(1000);
+  snapshot(future);
+  TEST_ASSERT_TRUE(checkRTC() && timeValid && !ntpSynced);
+  TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLogRecord row;
+  row.UNIXtime = base;
+  row.accum1[0] = 100;
+  TEST_ASSERT_EQUAL(0, History_log.write(&row));
+  if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  row.UNIXtime = future - 60;
+  row.accum1[0] = 105;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  row.UNIXtime = future;
+  row.accum1[0] = 165;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  bingoTime = micros(); // limit catch-up to one write per dispatch
+  for(int i = 0; i < 3; ++i) historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  WiFi.connected = true;
+  NewService(timeSync);
+  at(1000);
+  reply(1, future);
+  at(6100);
+  reply(2, future + 5);
+  TEST_ASSERT_TRUE(ntpSynced && timeStatus().source == TP::Ntp2);
+  step(base + 60); // even a confirmed clock can't license future keys
+  historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  step(future);
+  for(int i = 0; !synchronized && i < 6; ++i) historyLog(nullptr);
+  TEST_ASSERT_TRUE(synchronized);
+  TEST_ASSERT_EQUAL(2, History_log.lastSerial());
+  TEST_ASSERT_EQUAL(0, History_log.readSerial(&row, 1));
+  TEST_ASSERT_EQUAL_DOUBLE(105, row.accum1[0]);
+  TEST_ASSERT_EQUAL(0, History_log.readSerial(&row, 2));
+  TEST_ASSERT_EQUAL_DOUBLE(165, row.accum1[0]);
+}
+static void test_history_clock_jump(){
+  isolated([]{ historyJump(false); });
+  isolated([]{ historyJump(true); });
+}
+
+// The post-gap Current rows survive a restart. Uptime and hours off do not count.
+static void offlineJump(bool inside){
+  const uint32_t first = base + 395 * 86400;
+  TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLogRecord row;
+  row.UNIXtime = base;
+  TEST_ASSERT_EQUAL(0, History_log.write(&row));
+  if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  constexpr unsigned hour = 3600 / 5;
+  for(unsigned i = 0; i < 24 * hour - 1; ++i){
+    row.UNIXtime = first + 5 * i + (i >= 3 * hour ? 3600 : 0);
+    TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  }
+  row.UNIXtime += 5;
+  step(row.UNIXtime);
+  // A single server 27 minutes off a trusted RTC, or two 5 seconds apart.
+  const int64_t utc = int64_t(row.UNIXtime) * 1000;
+  auto& policy = clocks.policy;
+  if(inside){
+    policy.reply(0, utc, utc, 1, utc + 27 * 60000);
+  } else {
+    // A previous sync must not release a disputed clock early.
+    for(int ms : {0, 60000, 120000})
+      ntpSynced = policy.reply(ms, utc + ms, utc + ms, 1, utc).action != TP::Hold;
+    TEST_ASSERT_TRUE(ntpSynced);
+    policy.reply(120001, utc + 120001, utc + 120001, 2, utc + 5000);
+  }
+  TEST_ASSERT_TRUE(timeStatus().conflict);
+  for(int j = 0; j < 3; ++j) historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  bingoTime = micros();
+  historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(first, History_log.lastKey());
+}
+static void test_offline_history(){
+  isolated([]{ offlineJump(true); });
+  isolated([]{ offlineJump(false); });
+}
+
+// A wrong year in the clock is a jump of exactly 365 days. History copies the
+// started minute first, which must not shorten the gap below the limit.
+static void test_history_wrong_year(){
+  // Also right at the limit of 360 days. The live path compares whole minutes,
+  // so it hands over gaps that are up to 55 seconds shorter.
+  static uint32_t gap;
+  for(uint32_t g : {365 * 86400u, 360 * 86400u, 360 * 86400u - 60}) gap = g, isolated([]{
+    const uint32_t wrong = base + gap;
+    TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    IotaLogRecord row;
+    row.UNIXtime = base;
+    TEST_ASSERT_EQUAL(0, History_log.write(&row));
+    for(uint32_t key : {base, base + 5, wrong + 5, wrong + 60, wrong + 120}){
+      row.UNIXtime = key;
+      TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    }
+    step(wrong + 120);
+    for(int i = 0; i < 6; ++i){ bingoTime = micros(); historyLog(nullptr); }
+    TEST_ASSERT_EQUAL_UINT32(base + 60, History_log.lastKey());
+  });
+}
+
+// Don't let an optional boundary lookup bypass the damaged-minute fallback.
+static void test_history_bad_boundary(){
+  isolated([]{
+    const uint32_t future = base + 395 * 86400;
+    step(future);
+    ntpSynced = true;
+    TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    IotaLogRecord row;
+    row.UNIXtime = base;
+    TEST_ASSERT_EQUAL(0, History_log.write(&row));
+    for(int i = -2; i <= 24; ++i){
+      row.UNIXtime = base + 5 * i;
+      TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    }
+    row.UNIXtime = future;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    SD.data(IOTA_CURRENT_LOG_PATH)->badSectors.insert(1); // last History key
+    for(int i = 0; i < 8 && !synchronized; ++i){
+      bingoTime = micros();
+      historyLog(nullptr);
+      advance(35 * TP::minute);
+    }
+    TEST_ASSERT_TRUE(synchronized);
+    TEST_ASSERT_EQUAL_UINT32(future, History_log.lastKey());
+    TEST_ASSERT_EQUAL(3, History_log.lastSerial());
+  });
+}
+
 int main(){
   UNITY_BEGIN();
+  RUN_TEST(test_history_clock_jump);
+  RUN_TEST(test_offline_history);
+  RUN_TEST(test_history_wrong_year);
+  RUN_TEST(test_history_bad_boundary);
   RUN_TEST(test_utc_wait_and_priority);
   RUN_TEST(test_wrap_and_2038);
   RUN_TEST(test_retry_identity);

@@ -49,6 +49,7 @@ static void buildLog(uint32_t hours){
 void setUp(void){
   Boot::ledger.tier = Boot::Normal;
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
+  hostMillis = 180000; ntpSynced = false; hostTime = {};
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
   ESP.randomCalls = 0; ESP.randomFill = hostFillRandom;
   failNothrowAlloc = -1;
@@ -450,8 +451,11 @@ static void test_influxdb_v2_query_and_write(void){
     ++hostUTC;
   }
   timeValid = true; hostUTC = real;
-  TEST_ASSERT_TRUE(parked);
+  hostMillis = 5000; // the clock is still behind the log after a power cut
+  runUntil(sb, 1, 10);
   TEST_ASSERT_TRUE(hostHttpLog.empty());
+  hostMillis = 180000; // bounded even if the clock never catches up
+  TEST_ASSERT_TRUE(parked);
   uint32_t resume = T0 + 3600;
   char csv[200]; snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n", resume);
   hostHttpReplies.push_back({200, csv});
@@ -598,6 +602,183 @@ static void test_emoncms_input_number_bounded(void){
     if(strcmp(n, "100") == 0) TEST_ASSERT_TRUE_MESSAGE(ok, n);
     else TEST_ASSERT_FALSE_MESSAGE(ok, n);
   }
+}
+
+static void test_resume_before_retention(){
+  uint32_t old = T0 - 3600;
+  {
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, old)});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(hostServices.back(), 3);
+    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("Main value=100.00 " + std::to_string(T0) + "\n", 0) == 0);
+    hostServices.back()->service(hostServices.back());
+  }
+  hostHttpLog.clear();
+  Emoncms_uploader u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+  hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(old) + "}"});
+  hostHttpReplies.push_back({200, "ok"});
+  runUntil(hostServices.back(), 2);
+  TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+  hostServices.back()->service(hostServices.back());
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0 - 10) + "&data=[[10,", 0) == 0);
+}
+
+static void confirmClock(){
+  hostUTC = Current_log.lastKey();
+  ntpSynced = true;
+  hostTime.source = TimePolicy::Ntp2;
+}
+
+static void test_saved_after_correction(){
+  // One NTP address can confirm the clock without replacing its RTC label.
+  TimePolicy::Policy clock;
+  clock.status.source = TimePolicy::Rtc;
+  hostUTC = Current_log.lastKey();
+  int64_t offset = int64_t(hostUTC) * 1000 - 117000;
+  for(unsigned ms : {2000u, 62000u, 117000u}){
+    ntpSynced = clock.reply(ms, offset + ms, offset + ms, 1, offset).action != TimePolicy::Hold;
+  }
+  TEST_ASSERT_TRUE(ntpSynced);
+  hostTime = clock.status;
+  for(uint32_t start : {0u, T0 + 86400}){
+    struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
+    auto cfg = emoncmsConfig("42");
+    cfg.insert(1, "\"begdate\":" + std::to_string(start) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    emoncmsSavePosition(hostUTC + 30 * 86400, u.positionTarget());
+    runUntil(hostServices.back(), 1, 20);
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+    TEST_ASSERT_EQUAL_UINT32(start ? start + 10 : hostUTC, u.firstBoundary());
+    TEST_ASSERT_TRUE(logged("Resume time"));
+    hostLog.clear();
+  }
+}
+
+static void test_resume_skew(){
+  confirmClock();
+  struct Probe : Emoncms_uploader { using Uploader::clampFuture; } u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+  for(uint32_t now : {hostUTC + 9, UINT32_MAX - 5}){
+    hostUTC = now;
+    uint32_t cursor = now + 1;
+    TEST_ASSERT_FALSE(u.clampFuture(cursor));
+  }
+  hostUTC = Current_log.lastKey();
+  uint32_t cursor = hostUTC + 600;
+  TEST_ASSERT_FALSE(u.clampFuture(cursor));
+  TEST_ASSERT_FALSE(logged("Skipping backlog"));
+}
+
+static void test_resume_without_confirmed_time(){
+  for(int scenario = 0; scenario < 4; ++scenario){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    confirmClock();
+    hostTime.conflict = scenario == 1;
+    hostTime.ahead = scenario == 2;
+    if(scenario == 0){ ntpSynced = false; hostTime.source = TimePolicy::Rtc; }
+    if(scenario == 3) --hostUTC;
+    hostMillis = 0;
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    uint32_t future = T0 + 2 * 86400;
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
+    auto sb = hostServices.back();
+    runUntil(sb, 3, 30);
+    TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog.front().body.find("time+") == std::string::npos);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(future, o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_FALSE(logged("Skipping backlog"));
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  }
+}
+
+static void test_late_clock_confirmation(){
+  for(unsigned seconds : {600u, 21600u}) for(bool scheduled : {true, false}){
+    hostHttpLog.clear(); hostHttpReplies.clear(); hostLog.clear();
+    confirmClock();
+    hostTime.conflict = seconds == 21600;
+    ntpSynced = hostTime.conflict;
+    hostMillis = 0;
+    Emoncms_uploader u;
+    auto cfg = emoncmsConfig("");
+    if(scheduled) cfg.insert(1, "\"begdate\":" + std::to_string(T0 + 86400) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    auto sb = hostServices.back();
+    // Still 601 seconds ahead at confirmation, but only 600 after alignment.
+    uint32_t remote = scheduled ? T0 : hostUTC + seconds + 601;
+    for(int i = 0; i < 2; ++i) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(remote) + "}"});
+    runUntil(sb, 2, 30);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+    hostMillis = seconds * 1000;
+    hostUTC += seconds;
+    ntpSynced = true;
+    hostTime.conflict = false;
+    runUntil(sb, 3, 100);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+    TEST_ASSERT_EQUAL(scheduled ? 1 : 2, hostHttpLog.size());
+    TEST_ASSERT_EQUAL(scheduled ? 0 : 1, std::count_if(hostLog.begin(), hostLog.end(), [](const std::string& l){
+      return l.find("Resume time") != std::string::npos;
+    }));
+  }
+}
+
+static void test_influx_future_hides_backlog(){
+  confirmClock();
+  for(bool tagged : {false, true}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config(1, tagged ? R"(,"tagset":[{"key":"site","value":"east"}])" : "").c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, hostUTC + 86400)});
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0 + 3600)});
+    hostHttpReplies.push_back({204, ""});
+    auto sb = hostServices.back();
+    runUntil(sb, 5, 50);
+    TEST_ASSERT_EQUAL(5, hostHttpLog.size());
+    sb->service(sb);
+    std::string bound = std::string(tagged ? "+AND" : "+WHERE") + "+time+%3C%3D+" + std::to_string(hostUTC) + "s";
+    for(int i : {2,3}) TEST_ASSERT_TRUE(hostHttpLog[i].body.find(bound) != std::string::npos);
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
+    TEST_ASSERT_FALSE(logged("Skipping backlog"));
+  }
+}
+
+static void test_future_resume(){
+  confirmClock();
+  const uint32_t future = T0 + 365 * 86400;
+  for(bool emon : {false, true}) for(uint32_t start : {0u, T0 + 86400}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader e;
+    influxDB_uploader i;
+    auto cfg = emon ? emoncmsConfig("") : influxV1Config();
+    cfg.insert(1, "\"begdate\":" + std::to_string(start) + ",");
+    Uploader* u = emon ? static_cast<Uploader*>(&e) : &i;
+    TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+    if(emon) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(future) + "}"});
+    else for(auto m : {"Main", "Volts", "Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
+    runUntil(hostServices.back(), 5, 40);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u->getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(start ? start : Current_log.lastKey() - 10, o["lastpost"].as<uint32_t>());
+  }
+}
+
+static void test_saved_before_retention(){
+  struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("42").c_str()));
+  emoncmsSavePosition(T0 - 3600, u.positionTarget());
+  runUntil(hostServices.back(), 1, 30);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING("aes128cbc", hostHttpLog.back().headers.at("content-type").c_str());
+  hostServices.back()->service(hostServices.back());
+  TEST_ASSERT_EQUAL_UINT32(T0, u.firstBoundary());
 }
 
 static void test_emoncms_replacement_log(){
@@ -1681,6 +1862,14 @@ int main(int, char**){
   RUN_TEST(test_emoncms_cursor_recovers);
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
+  RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_saved_after_correction);
+  RUN_TEST(test_resume_skew);
+  RUN_TEST(test_resume_without_confirmed_time);
+  RUN_TEST(test_late_clock_confirmation);
+  RUN_TEST(test_influx_future_hides_backlog);
+  RUN_TEST(test_future_resume);
+  RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);
   RUN_TEST(test_emoncms_checkpoint);
   RUN_TEST(test_emoncms_position_per_target);

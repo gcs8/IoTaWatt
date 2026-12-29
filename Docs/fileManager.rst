@@ -66,9 +66,11 @@ file** and **New folder** create entries in the current folder.
 boundary of at most 70 characters. The file limit is 1 MiB (16 KiB for
 configuration). The request line and headers must arrive within 2 seconds of
 the first byte, as for any request (see :doc:`api`), or the connection closes
-without a reply. That time counts toward the 10-second upload budget, which
-includes a 300 ms reserve for the reply and close. Oversized uploads return
-413. A timeout after the headers returns 503 if the connection still works.
+without a reply. From the first byte the meter allows 10 seconds to store a
+block (1,536 bytes or the rest of the file). Each block starts that clock
+again, up to 20 seconds total. Both limits include 300 ms for the reply and
+close. Oversized uploads return 413. A timeout after the headers returns
+503 if the connection still works.
 
 The server does not send ``100 Continue``. With ``Expect: 100-continue``,
 curl normally waits a second before sending data, using part of the budget.
