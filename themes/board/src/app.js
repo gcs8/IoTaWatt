@@ -3,6 +3,7 @@ import {fingerprint, readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
 import {conditions, vitals} from '../../_kit/health.js';
 import {docs, statusReader} from '../../_kit/status.js';
+import {savedLogs} from '../../_kit/status-files.js';
 import {$, el, link, list, draw, showLogs, showTurned} from './board.js';
 import {follow} from './logs.js';
 import plotStyle from '../../_kit/plot.css';
@@ -58,6 +59,8 @@ let device, read, frame, model, config, last, ready = false;
 let journal, identity;
 let mounted, stop;
 const status = statusReader(get);
+let saved;
+const checkLogs = savedLogs(get, async (path, signal) => (await import('../../_kit/tools-io.js')).head(path, signal));
 // The integrators, read together with the uploads. One that is missing counts as
 // not running only if the meter was asked well after its settings were read.
 let summed, summedAt;
@@ -111,6 +114,9 @@ function health() {
   $('#health').replaceChildren(...list([['Heap', free], ['Wi-Fi', fmt(rssi, 'dBm')], ['Cycles/s', fmt(stats?.chanrate, '', 1)],
     ['Log age', duration(logAge)], ['Uptime', duration(up)]]));
   const flags = problems();
+  // StorageHeld is one cause of log_stalled. The meter does not say which.
+  const stopped = stats?.log_stalled && flags.find(f => f.id === 'log');
+  if (stopped) stopped.detail = 'The SD card may be full or failing. Free up space or replace the card. A restart loses readings the meter hasn’t saved.';
   showFlags(flags);
   const size = logs?.reduce((bytes, log) => bytes + log.size, 0);
   $('#logs').textContent = [size != null && `${fmt(size / 1e9, 'GB', 2)} logs`,
@@ -196,6 +202,9 @@ async function show(name) {
 function route() {
   const path = /^#\/([^/?]*)/.exec(location.hash)?.[1] || '';
   const board = path === '';
+  const check = path === 'status' && frame && device.admin && status.stats?.sd_ok !== false;
+  if (!check) saved = undefined;
+  checkLogs(check, result => { saved = result; route(); });
   const view = Object.prototype.hasOwnProperty.call(views, path);
   if (view && frame) show(path);
   else unmount();
@@ -212,7 +221,7 @@ function route() {
   page.hidden = board || view || path === 'outputs';
   if (page.hidden) return;
   if (path === 'status') {
-    if (frame) showStatus(page, health());
+    if (frame) showStatus(page, health(), saved);
     return;
   }
   page.replaceChildren(el('h2', 'Page not found'), link('Return to Board', '#/'));
@@ -326,6 +335,8 @@ function failed(error, delay, stopped) {
     uploads.forget();
     summed = undefined;
     status.forget();
+    checkLogs(false);
+    saved = undefined;
     page.replaceChildren();
     showFlags([]);
     showUploads();
