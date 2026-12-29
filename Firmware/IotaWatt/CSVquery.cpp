@@ -156,7 +156,9 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
     uint32_t last = logLastKey();
     if(last && key > last) record->UNIXtime = last;
+    uint32_t requested = record->UNIXtime;
     int rc = logReadKey(record);
+    if(rc == IotaLog::OK && record->UNIXtime != requested) _roundedKey = key;
     if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey() && !expired()){
         record->UNIXtime = logFirstKey();
         rc = logReadKey(record);
@@ -164,6 +166,14 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     bool valid = rc == IotaLog::OK && record->UNIXtime != 0;
     record->UNIXtime = key;
     return valid;
+}
+
+// A rounded endpoint is a successful read, not a bad sector. Both adjacent
+// subminute rows are empty, even the one that crosses the minute boundary.
+double CSVquery::rowHours() const {
+    uint32_t start = _oldRec->UNIXtime, end = _newRec->UNIXtime;
+    if(end - start < 60 && (_roundedKey == start || _roundedKey == end)) return 0;
+    return _newRec->logHours - _oldRec->logHours;
 }
 
         // S34: with missing=skip, groups before the first record (history or current log) write nothing. For groups
@@ -225,6 +235,8 @@ bool    CSVquery::parseGroup(){
                 break;
             }
         }
+        // History only has minute records, even if the range ends in Current.
+        if(_groupMult < 60 && _begin < Current_log.firstKey()) _groupMult = 60;
         _groupUnits = tUnitsSeconds;
     } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
         _groupMult = _end - _begin;
@@ -368,9 +380,8 @@ bool CSVquery::parseColumn(char* element, column* col){
         for(Script* script = outputs->first(); script; script = script->next()){
             if(!strcmp(name, script->name())){
                 col->source = 'O';
-                if(script->unit() == Volts) col->unit = Volts;
-                else if(script->unit() == Watts) col->unit = Watts;
-                else col->decimals = script->precision();
+                col->unit = script->unit();
+                if(col->unit != Volts && col->unit != Watts) col->decimals = script->precision();
                 col->script = script;
                 break;
             }
@@ -490,7 +501,7 @@ void CSVquery::buildField(){
         return;
     }
     bool valid = _rowValid;
-    double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+    double elapsedHours = valid ? rowHours() : 0;
     if(col->source == 'T'){
         uint32_t epoch = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
         if(col->timeFormat == unix){
@@ -702,7 +713,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         // If there is data or not skipping missing data, 
                         // Generate a line.             
 
-                    double hours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+                    double hours = valid ? rowHours() : 0;
                     if(_timeOnly || !valid || !_missingSkip || hours != 0){
                         _skipped = 0;
                         trace(T_CSVquery,53);    
@@ -733,9 +744,11 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
     }
 }
 
+enum class CalendarUse { Relative, Exact, Group };
+
 // Zero is already the invalid-range sentinel in parseRange. Check before
 // narrowing, including for Z dates, and reject wrap in the local offset.
-static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = false){
+static uint32_t calendarSeconds(struct tm* calendar, bool local, CalendarUse use = CalendarUse::Relative){
     // Limit the incoming day/week count: newlib walks months to normalize
     // tm_mday. Other fields (e.g. hours) can still carry days into it.
     if(calendar->tm_mday < -50000 || calendar->tm_mday > 50000) return 0;
@@ -744,8 +757,23 @@ static uint32_t calendarSeconds(struct tm* calendar, bool local, bool exact = fa
     uint32_t epoch = uint32_t(seconds);
     if(!local) return epoch;
     uint32_t utc = UTCtime(epoch);
-    // A skipped local ISO time must not silently select an earlier hour.
-    if(exact && timezoneRule && UTC2Local(utc) != epoch) return 0;
+    if(timezoneRule && use != CalendarUse::Relative){
+        uint32_t wall = UTC2Local(utc);
+        if(wall != epoch){
+            if(use == CalendarUse::Exact) return 0; // nonexistent ISO time
+            // The two possible offsets bracket a skipped midnight. Find the
+            // transition itself, even if the jump began on the previous day.
+            int64_t other = int64_t(utc) + epoch - wall;
+            if(other < 0 || other > UINT32_MAX) return 0;
+            uint32_t lo = MIN(utc, uint32_t(other)), hi = MAX(utc, uint32_t(other));
+            while(hi - lo > 1){
+                uint32_t mid = lo + (hi - lo) / 2;
+                if(UTC2Local(mid) < epoch) lo = mid;
+                else hi = mid;
+            }
+            utc = hi;
+        }
+    }
     uint32_t delta = utc > epoch ? utc - epoch : epoch - utc;
     return delta > 86400 ? 0 : utc;
 }
@@ -781,7 +809,7 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
             _tm->tm_mon = 0;
             _tm->tm_mday = 1; 
         }
-        result = calendarSeconds(_tm, true);
+        result = calendarSeconds(_tm, true, CalendarUse::Group);
     }
     // A final partial group can end before the next representable boundary.
     // Never send a wrapped or stationary key to readEndpoint.
@@ -882,7 +910,7 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
                 }
             }
         }
-        if(!*ptr) return calendarSeconds(&date, true, true);
+        if(!*ptr) return calendarSeconds(&date, true, CalendarUse::Exact);
         if(*ptr == 'Z' && !ptr[1]) return calendarSeconds(&date, false);
         return 0;
     }
@@ -937,7 +965,8 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
     // in UTC. Keep the offset at now, not the one at the target wall time:
     // a local round trip would lose the first pass through a repeated hour.
     if(elapsed) _tm->tm_min += (now - local) / 60;
-    return calendarSeconds(_tm, !elapsed);
+    const bool date = *arg == 'd' || *arg == 'w' || *arg == 'M' || *arg == 'y';
+    return calendarSeconds(_tm, !elapsed, date ? CalendarUse::Group : CalendarUse::Relative);
 }
 
 int    CSVquery::parseInt(char** ptr){
