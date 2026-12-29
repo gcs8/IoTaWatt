@@ -623,6 +623,22 @@ static void test_resume_before_retention(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0 - 10) + "&data=[[10,", 0) == 0);
 }
 
+static void test_saved_after_correction(){
+  hostUTC = Current_log.lastKey();
+  for(uint32_t start : {0u, T0 + 86400}){
+    struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
+    auto cfg = emoncmsConfig("42");
+    cfg.insert(1, "\"begdate\":" + std::to_string(start) + ",");
+    TEST_ASSERT_TRUE(u.config(cfg.c_str()));
+    emoncmsSavePosition(hostUTC + 30 * 86400, u.positionTarget());
+    runUntil(hostServices.back(), 1, 20);
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+    TEST_ASSERT_EQUAL_UINT32(start ? start + 10 : hostUTC, u.firstBoundary());
+    TEST_ASSERT_TRUE(logged("Resume time"));
+    hostLog.clear();
+  }
+}
+
 static void test_future_resume(){
   const uint32_t future = T0 + 365 * 86400;
   for(bool emon : {false, true}) for(uint32_t start : {0u, T0 + 86400}){
@@ -913,7 +929,7 @@ static void test_emoncms_position_per_target(void){
   std::string t = std::to_string(T0 + 3600);
   TEST_ASSERT_TRUE(run(t.c_str()));                                         // written before: accepted
   TEST_ASSERT_FALSE(run((t + " deadbeef").c_str()));                        // another target's
-  TEST_ASSERT_FALSE(run("4294967295"));   // no room for the first frame
+  TEST_ASSERT_TRUE(run("4294967295"));    // clamped after a clock correction
   TEST_ASSERT_FALSE(run("4294967296"));   // overflow is not a saved cursor
   TEST_ASSERT_FALSE(run((t + "x").c_str()));
   TEST_ASSERT_FALSE(run(nullptr));
@@ -1736,6 +1752,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);

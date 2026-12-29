@@ -94,6 +94,7 @@ uint32_t Emoncms_uploader::handle_query_s(){
     trace(T_Emoncms,20);
     if(_encrypt){
         uint32_t saved = emoncmsReadPosition(positionTarget());
+        if(clampFuture(saved)) saved = MAX(saved, _uploadStartDate);
         // Treat an unusable checkpoint like a missing one. Never send a
         // plaintext query or save the rejected cursor on stop/remount.
         if(saved && !resumeAt(saved)) saved = 0;
