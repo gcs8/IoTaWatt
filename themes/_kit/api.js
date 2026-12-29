@@ -261,18 +261,24 @@ export async function trend(name) {
 
 // The first part of a split total resolves both relative times on the meter.
 // Never combine it with a later logger tick, or mistake a short reply for zero.
-export async function totalRow(ask, columns, begin, end, split, signal) {
+export async function totalRow(ask, columns, begin, end, split, signal, coverage = false) {
+  const header = split || coverage;
   const reply = await ask(`/query?select=[time.utc.unix,${columns}]&begin=${begin}&end=${end}&group=all` +
-    (split ? '&header=yes&limit=1' : ''), signal);
-  const rows = split ? reply?.data : reply;
+    (header ? '&header=yes&limit=1' : '') + (coverage ? '&coverage=yes' : ''), signal);
+  const rows = header ? reply?.data : reply;
   if (!Array.isArray(rows) || rows.length > 1 || rows.length && !Array.isArray(rows[0])) throw failure('invalid');
-  if (split) {
+  let gap;
+  if (header) {
     const range = reply.range;
     if (!Array.isArray(range) || range.length !== 2 || !range.every(t => Number.isInteger(t) && t > 0 && t <= 0xffffffff) || reply.limit != null ||
         (rows.length ? range[0] !== rows[0]?.[0] || range[1] <= range[0] : range[0] !== range[1])) throw failure('invalid');
     end = range[1];
+    // Older firmware omits the field. A present null means unknown coverage.
+    const seconds = reply.measuredSeconds;
+    if (coverage && seconds !== undefined) gap = Number.isInteger(seconds) && seconds >= 0 && seconds <= 0xffffffff
+      ? end - range[0] - seconds : null;
   }
-  return {row: rows[0], end};
+  return {row: rows[0], end, gap};
 }
 
 export async function energy(names, period) {

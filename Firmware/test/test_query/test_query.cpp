@@ -70,6 +70,19 @@ static void test_hourly_json_with_header(void){
   }
 }
 
+static void test_total_coverage(void){
+  auto total = [](const char* columns, uint32_t end, const char* coverage){
+    return query({{"select", columns}, {"begin", U(T0 - 600)}, {"end", U(end)},
+                  {"group", "all"}, {"header", "yes"}, {"coverage", coverage}});
+  };
+  auto original = total("[Main.wh]", T0 + 3600, "no");
+  TEST_ASSERT_TRUE(original.find("measuredSeconds") == std::string::npos);
+  auto covered = total("[Main.wh]", T0 + 3600, "yes");
+  TEST_ASSERT_EQUAL_STRING((original.substr(0, original.size()-1) + ",\"measuredSeconds\":3600}").c_str(), covered.c_str());
+  TEST_ASSERT_TRUE(total("[Main.wh]", T0, "yes").find("\"measuredSeconds\":0}") != std::string::npos);
+  TEST_ASSERT_TRUE(total("[time]", T0, "yes").find("\"measuredSeconds\":null}") != std::string::npos);
+}
+
 static void test_units_and_decimals(void){
   std::string out = query({{"select", "[Main.wh,Main.va,Main.pf,Main.amps.d3,Volts.hz,Total]"}, {"begin", U(T0 + 7200)},
                            {"end", U(T0 + 10800)}, {"group", "1h"}, {"format", "json"}});
@@ -489,6 +502,7 @@ int main(int, char**){
   RUN_TEST(test_empty_methods);
   RUN_TEST(test_hole_and_bad_measurements);
   RUN_TEST(test_hourly_json_with_header);
+  RUN_TEST(test_total_coverage);
   RUN_TEST(test_units_and_decimals);
   RUN_TEST(test_csv_daily_and_raw);
   RUN_TEST(test_group_auto);

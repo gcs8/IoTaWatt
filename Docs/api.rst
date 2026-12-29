@@ -401,6 +401,10 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 Returns historical data in JSON or CSV. See :doc:`query` for all parameters.
 Key limits and protections:
 
+* With JSON, ``group=all&header=yes&coverage=yes`` adds ``measuredSeconds``
+  (logged seconds or ``null``) to the response object, not the data row.
+  Compare it with the UTC range. It does not measure individual input uptime.
+  Older firmware omits it.
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
 * Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.
