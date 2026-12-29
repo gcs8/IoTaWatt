@@ -125,7 +125,7 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 
 void Uploader::stop(){
     checkpoint();
-    log("%s: stopped, Last post %s", _id, localDateString(_lastSent).c_str());
+    log("%s: stopped, Last post %s", _id, _lastSent ? localDateString(_lastSent).c_str() : "unknown");
     freeRecords();
     // delete _request;
     // _request = nullptr;
@@ -135,6 +135,13 @@ void Uploader::stop(){
     trace(T_uploader, 7);
     _stop = true;
     _state = stopped_s;
+}
+
+void Uploader::discardRequest(){
+    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
+    delete _request; _request = nullptr;
+    delete _POSTrequest; _POSTrequest = nullptr;
+    reqData.flush(); freeRecords();
 }
 
 uint32_t Uploader::handle_stopped_s(){
@@ -385,7 +392,19 @@ uint32_t Uploader::handle_delay_s(){
 //
 //********************************************************************************************************************
 
-bool Uploader::config(const char *jsonConfig)
+bool Uploader::config(const char* json){
+    if(applyConfig(json)) return true;
+    // The common parser has already replaced the URL and scripts. Never
+    // dispatch a rejected revision, even when reconfiguring a live service.
+    if(_serviceStarted){
+        discardRequest();
+        stop();
+        _revision = -1;
+    }
+    return false;
+}
+
+bool Uploader::applyConfig(const char *jsonConfig)
 {
     trace(T_uploader, 100);
 
@@ -479,6 +498,7 @@ bool Uploader::config(const char *jsonConfig)
         _revision = jInt<int32_t>(config[F("revision")]);
         _integrationsGeneration = integrationsGeneration;
         trace(T_uploader,106);
+        if(_stop) stop();                   // at once, without asking the server first
         return true;
     }
 

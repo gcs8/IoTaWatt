@@ -493,13 +493,19 @@ bool Emoncms_uploader::configCB(JsonObject& config){
         return false; 
     }
     delete[] _userID;
+    _userID = nullptr;
+    const uint32_t key = emoncmsTargetHash(bin2hex(_cryptoKey, 16));
+    bool same = _target == (positionTarget() ^ key);    // had no user ID: adding one keeps the position
     _userID = charstar(jStr(config[F("userid")]));
+    const uint32_t target = positionTarget() ^ key;
+    same |= _target == target;
     if(!_userID || strlen(_userID) == 0){
         _encrypt = false;
         delete[] _sha256;
         _sha256 = nullptr;
     }
     else {
+        if( ! _encrypt) _lastSaved = UINT32_MAX;      // no checkpoint before the first answer, which saves it
         _encrypt = true;
         if( ! _sha256) _sha256 = new uint8_t[32];     // kept across new revisions (B66)
     }
@@ -522,5 +528,12 @@ bool Emoncms_uploader::configCB(JsonObject& config){
         script = script->next();
     }
     trace(T_Emoncms,102);
+    discardRequest();
+    if( ! same){                            // begin like a new uploader
+        _lastSent = 0;
+        if(_state != initialize_s) _state = stopped_s;
+    }
+    else if(_state > query_s && _state < delay_s) _state = _lastSent ? write_s : query_s;
+    _target = target;
     return true; 
 }

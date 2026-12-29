@@ -328,25 +328,6 @@ uint32_t influxBase::handle_checkWrite_s(){
     return 1;
 }
 
-void influxBase::discardRequest(){
-    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
-    delete _request; _request = nullptr;
-    delete _POSTrequest; _POSTrequest = nullptr;
-    reqData.flush(); freeRecords();
-}
-
-bool influxBase::config(const char* json){
-    if(Uploader::config(json)) return true;
-    // The common parser has already replaced the URL and scripts. Never
-    // dispatch a rejected revision, even when reconfiguring a live service.
-    if(_serviceStarted){
-        discardRequest();
-        stop();
-        _revision = -1;
-    }
-    return false;
-}
-
 bool influxBase::configLineProtocol(JsonObject& config){
     _heap = jBool(config[F("heap")]);
 
