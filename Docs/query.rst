@@ -117,6 +117,15 @@ log counts no time before its first record. Zero means the counter did not
 advance. An empty range, time-only selection, rounded History boundary or
 invalid duration gives ``null``. Older firmware omits the field.
 
+If History ends before Current starts, a total beginning in that gap
+counts from Current's first record. For example, if Current starts at
+noon and the meter logs the next hour, a request from midnight to 1 pm
+reports 3,600 measured seconds. A total spanning both logs requires the
+same logged hours and running totals on both sides of the gap. If they
+differ, both the values and coverage are ``null``, even with ``missing=zero``.
+A total starting before the last History record and ending inside the gap
+is missing with ``null`` coverage.
+
 Compare it with ``range[1] - range[0]`` in UTC, not a fixed day length.
 A restart or forward clock step can leave less logged time. A delayed write
 can catch up, and a clock setback can leave more. The counter is shared:
@@ -130,7 +139,9 @@ range.
 Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
 (omits the row). A group shorter than a minute is empty if either endpoint
-had to be rounded down to a minute in the History Log.
+had to be rounded down to a minute in the History Log. Except for totals
+as described above, a group is also empty if either endpoint falls strictly
+between the last History record and the first Current record.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and

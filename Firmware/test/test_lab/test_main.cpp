@@ -529,6 +529,43 @@ static void test_history_download_and_latest(){
   inputChannel = nullptr; maxInputs = 0; voltage.reset(); power.reset();
 }
 
+// Independently restored logs can have increasing hours but unrelated Wh.
+static void test_query_separate_logs(){
+  HostSdCard card;
+  SdMedia::phase = SdMedia::Offline;
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SDFS.onBegin = nullptr;
+  SdMedia::mounted(0,25);
+  IotaInputChannel power(0);
+  IotaInputChannel* channels[] = {&power};
+  inputChannel = channels; maxInputs = 1;
+  power.active(true); power._type = channelTypePower; power._name = charstar("Main");
+  TEST_ASSERT_EQUAL(0,History_log.begin("/old.log"));
+  TEST_ASSERT_EQUAL(0,Current_log.begin("/new.log"));
+  IotaLogRecord r;
+  r.UNIXtime = 1767009600; r.logHours = 1; r.accum1[0] = 100;
+  TEST_ASSERT_EQUAL(0,History_log.write(&r));
+  r.UNIXtime += 3*86400; r.accum1[0] = 5100; // noon
+  TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  r.UNIXtime += 3600; r.logHours++; r.accum1[0] += 900;
+  TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  hostLocalTime = hostUTC = r.UNIXtime;
+  auto total = [](const char* begin, const char* expected){
+    server.reset(); webGuard = {}; server._uri = "/query";
+    server.argv = {{"select","[Main.wh]"},{"begin",begin},{"end","s"},{"group","all"},
+                   {"header","yes"},{"coverage","yes"},{"missing","zero"}};
+    handleRequest();
+    TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+    TEST_ASSERT_TRUE(server.client().finalChunk);
+    TEST_ASSERT_TRUE_MESSAGE(server.content.find(expected) != std::string::npos,server.content.c_str());
+  };
+  total("d", R"("data":[[900]],"measuredSeconds":3600})");
+  total("1767009600", R"("data":[[null]],"measuredSeconds":null})");
+  Current_log.end(); History_log.end();
+  inputChannel = nullptr; maxInputs = 0; power.reset();
+}
+
 int main(){
   setenv("TZ","UTC",1); tzset(); // match device calendar arithmetic
   UNITY_BEGIN();
@@ -540,5 +577,6 @@ int main(){
   RUN_TEST(test_dns_override);
   RUN_TEST(test_lab_replacement);
   RUN_TEST(test_history_download_and_latest);
+  RUN_TEST(test_query_separate_logs);
   return UNITY_END();
 }
