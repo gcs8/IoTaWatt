@@ -120,8 +120,9 @@ invalid duration gives ``null``. Older firmware omits the field.
 Compare it with ``range[1] - range[0]`` in UTC, not a fixed day length.
 A restart or forward clock step can leave less logged time. A delayed write
 can catch up, and a clock setback can leave more. The counter is shared:
-it cannot identify an input fault or tell when a gap occurred. Do not scale
-the energy to fill the range.
+it cannot identify an input fault or tell when a gap occurred. An integrator
+has its own log, which can start later. Do not scale the energy to fill the
+range.
 
 ``missing={null|skip|zero}``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

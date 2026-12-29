@@ -232,7 +232,7 @@ function energy(name, kwh, digits, gap) {
   if (gap === null) box.append(el('span', 'Coverage unknown'));
   else if (Math.abs(gap) >= 300) {
     const seconds = Math.abs(gap);
-    const duration = seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.round(seconds / 360) / 10} h`;
+    const duration = seconds < 3570 ? `${Math.round(seconds / 60)} min` : seconds < 172800 ? `${Math.round(seconds / 360) / 10} h` : `${Math.round(seconds / 8640) / 10} days`;
     box.append(el('span', duration + (gap > 0 ? ' not measured' : ' extra logged')));
   }
   return box;
