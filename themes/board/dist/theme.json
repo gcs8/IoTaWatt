@@ -28,8 +28,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "67e331bfc171b433e41e73edef5dfcb69a0dfe66342e50d20b6ef08c25e3679f",
-      "size": 10844
+      "sha256": "9ec2bf905cf1215794fdd5c9d1f92e5c34a6d34eded6601f55f35022b51582d8",
+      "size": 10843
     },
     {
       "gz": true,
@@ -111,8 +111,8 @@
     },
     {
       "gz": true,
-      "path": "tools-w2dmj46v.js",
-      "sha256": "e2dfa6bbe0952a855258b798fd5a5864b99fe42313251d03628dfd63a8bad5de",
+      "path": "tools-ktnkslfs.js",
+      "sha256": "bc901cc1d04aeb5d0db8fca9a028a5bac0d85b27ed01193961da73cc422da9ad",
       "size": 18738
     }
   ],
@@ -150,8 +150,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 146366,
-    "raw": 375427
+    "gz": 146365,
+    "raw": 375410
   },
   "version": "0.2.0"
 }

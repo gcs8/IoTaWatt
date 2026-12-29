@@ -399,6 +399,15 @@ double Script::run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units Units){
   return result;
 }
 
+// Integrate the whole power expression once: offsets are watts, factors are scalars.
+double Script::integrateWh(IotaLogRecord* oldRec, IotaLogRecord* newRec){
+  double hours = newRec->logHours - oldRec->logHours;
+  if(hours == 0) return 0; // catch-up can repeat a boundary without more logged time
+  if(!isfinite(hours) || hours < 0) return NAN;
+  uint8_t* tokens = _tokens;
+  return runRecursive(&tokens, oldRec, newRec, IntegratorWatts) * hours;
+}
+
 double Script::totalWh(IotaLogRecord* record){
   uint8_t* tokens = _tokens;
   return runRecursive(&tokens, nullptr, record, WhTotal);
@@ -528,6 +537,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         {
 
           case Watts:
+          case IntegratorWatts:
             operand = (newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0)) / elapsedHours;
             break;
 
@@ -605,6 +615,8 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
             if(Units == Watts){
               operand /= double(newRec->UNIXtime - oldRec->UNIXtime) / 3600;
             }
+            // The simulated Wh above already exclude unlogged time.
+            if(Units == IntegratorWatts) operand /= elapsed;
           }
           else {
             operand = simsolar->power(localTime(newRec->UNIXtime));

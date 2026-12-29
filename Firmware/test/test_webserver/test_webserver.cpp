@@ -573,7 +573,7 @@ static void startNet(integrator& in){
     r.logHours = 100 + i; // distinguish historical totals from a replay
     if(i<17) TEST_ASSERT_EQUAL(0, prior.write(&r));
   }
-  JsonDocument cfg; deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2"}])");
+  JsonDocument cfg; deserializeJson(cfg, R"([{"name":"Net","units":"Wh","script":"#2000"}])");
   delete integrations; integrations = new ScriptSet(cfg.as<JsonArray>());
   integrations->first()->setParm(&in);
   in.config(integrations->first());
