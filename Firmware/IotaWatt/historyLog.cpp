@@ -18,7 +18,6 @@
  * 
  **********************************************************************************************/
 #include "IotaWatt.h"
-#include "monotonic.h"
 
 // One stock Current ring's worth of time, not necessarily of samples.
 static bool longGap(uint32_t key){
@@ -86,7 +85,7 @@ static uint32_t findDamaged(){
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
-  static bool openFailed = false;
+  static bool openFailed = false, warned = false;
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   static uint32_t mount;
@@ -97,6 +96,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     state = initialize;
     openFailed = synchronized = filling = false;
     stuck = 0;
+    if(mount != SdMedia::generation) warned = false;
     mount = SdMedia::generation;
   }
   trace(T_history,0);
@@ -195,20 +195,25 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         }
         uint32_t last = History_log.lastKey();
         uint32_t first = Current_log.firstKey();
+        int32_t start = Current_log.firstSerial();
         // readKey relabels a predecessor. Find the next actual sample before
         // skipping a long gap, so we still copy real minutes in the backlog.
-        if(longGap(Current_log.lastKey()) && first <= last){
+        if(!filling && longGap(Current_log.lastKey()) && first <= last){
           logRecord->UNIXtime = last;
-          if(Current_log.readKey(logRecord) || Current_log.readNext(logRecord)) return UTCtime() + 5;
-          if(longGap(logRecord->UNIXtime)) first = logRecord->UNIXtime;
+          // Leave failed lookups to historySource's normal damage timeout.
+          if(!Current_log.readKey(logRecord) && !Current_log.readNext(logRecord) && longGap(logRecord->UNIXtime)){
+            first = logRecord->UNIXtime;
+            start = logRecord->serial;
+          }
         }
         if(longGap(first)){
-          static bool warned;
-          if(!warned) log("historyLog: year-long gap. Check clock and NTP; skipping missing minutes after sync or 12h uptime.");
+          if(!warned) log("historyLog: year-long gap. Check clock and NTP; waiting for sync or 12h of records (less on a short ring).");
           warned = true;
-          // An accepted NTP trim can leave the source labelled RTC. Allow
-          // offline service after 12 hours, never a key ahead of corrected UTC.
-          if(Current_log.lastKey() > UTCtime() || (!ntpSynced && monotonicMillis() < 12 * TimePolicy::hour))
+          // Count post-gap slots across boots, not uptime or time powered off.
+          // A smaller ring (logdays=0) can only offer a full lap.
+          uint32_t rows = Current_log.lastSerial() - start + 1u;
+          bool waiting = rows < 12 * 3600 / Current_log.interval() && rows != Current_log.ringCapacity();
+          if(timeStatus().conflict || Current_log.lastKey() > UTCtime() || (!ntpSynced && waiting))
             return UTCtime() + 5;
         }
         logRecord->UNIXtime = last + History_log.interval();

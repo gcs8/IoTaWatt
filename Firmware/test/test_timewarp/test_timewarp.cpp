@@ -807,18 +807,14 @@ static void historyJump(bool inside){
   bingoTime = micros(); // limit catch-up to one write per dispatch
   for(int i = 0; i < 3; ++i) historyLog(nullptr);
   TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
-  if(inside){
-    advance(12 * TimePolicy::hour); // no network, even after the grace period
-  } else {
-    WiFi.connected = true;
-    NewService(timeSync);
-    at(1000);
-    reply(1, future);
-    at(6100);
-    reply(2, future + 5);
-    TEST_ASSERT_TRUE(ntpSynced && timeStatus().source == TP::Ntp2);
-  }
-  step(base + 60); // neither release condition licenses future keys
+  WiFi.connected = true;
+  NewService(timeSync);
+  at(1000);
+  reply(1, future);
+  at(6100);
+  reply(2, future + 5);
+  TEST_ASSERT_TRUE(ntpSynced && timeStatus().source == TP::Ntp2);
+  step(base + 60); // even a confirmed clock can't license future keys
   historyLog(nullptr);
   TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
   step(future);
@@ -835,9 +831,72 @@ static void test_history_clock_jump(){
   isolated([]{ historyJump(true); });
 }
 
+// The post-gap Current rows survive a restart. Uptime and hours off do not count.
+static void offlineJump(bool inside){
+  const uint32_t first = base + 395 * 86400;
+  TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLogRecord row;
+  row.UNIXtime = base;
+  TEST_ASSERT_EQUAL(0, History_log.write(&row));
+  if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  constexpr unsigned hour = 3600 / 5;
+  for(unsigned i = 0; i < 12 * hour - 1; ++i){
+    row.UNIXtime = first + 5 * i + (i >= 3 * hour ? 3600 : 0);
+    TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  }
+  row.UNIXtime += 5;
+  step(row.UNIXtime);
+  for(int j = 0; j < 3; ++j) historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  clocks.policy.status.conflict = true;
+  historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  clocks.policy.status.conflict = false;
+  bingoTime = micros();
+  historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(first, History_log.lastKey());
+}
+static void test_offline_history(){
+  isolated([]{ offlineJump(true); });
+  isolated([]{ offlineJump(false); });
+}
+
+// Don't let an optional boundary lookup bypass the damaged-minute fallback.
+static void test_history_bad_boundary(){
+  isolated([]{
+    const uint32_t future = base + 395 * 86400;
+    step(future);
+    ntpSynced = true;
+    TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    IotaLogRecord row;
+    row.UNIXtime = base;
+    TEST_ASSERT_EQUAL(0, History_log.write(&row));
+    for(int i = -2; i <= 24; ++i){
+      row.UNIXtime = base + 5 * i;
+      TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    }
+    row.UNIXtime = future;
+    TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    SD.data(IOTA_CURRENT_LOG_PATH)->badSectors.insert(1); // last History key
+    for(int i = 0; i < 8 && !synchronized; ++i){
+      bingoTime = micros();
+      historyLog(nullptr);
+      advance(35 * TP::minute);
+    }
+    TEST_ASSERT_TRUE(synchronized);
+    TEST_ASSERT_EQUAL_UINT32(future, History_log.lastKey());
+    TEST_ASSERT_EQUAL(3, History_log.lastSerial());
+  });
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_history_clock_jump);
+  RUN_TEST(test_offline_history);
+  RUN_TEST(test_history_bad_boundary);
   RUN_TEST(test_utc_wait_and_priority);
   RUN_TEST(test_wrap_and_2038);
   RUN_TEST(test_retry_identity);
