@@ -698,6 +698,27 @@ static void test_influx2_lone_future_with_start(){
   TEST_ASSERT_FALSE(logged("Skipping backlog"));
 }
 
+static void test_influx2_clock_step_between_windows(){
+  for(unsigned empty : {1u, 6u}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    // Six empty windows also exercise subtraction of a million hours.
+    hostUTC = Current_log.lastKey() + (empty == 1 ? 0 : 400000000);
+    influxDB2_uploader u;
+    TEST_ASSERT_TRUE(u.config(influx2Config().c_str()));
+    for(unsigned i = 0; i < empty; ++i) hostHttpReplies.push_back({200, "\r\n"});
+    hostHttpReplies.push_back({200, fluxTime(T0 + 600)});
+    hostHttpReplies.push_back({204, ""});
+    auto sb = hostServices.back();
+    runUntil(sb, 1);
+    hostUTC += 86400;
+    runUntil(sb, empty + 2, 100);
+    TEST_ASSERT_EQUAL(empty + 2, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog[empty].body.find("range(start: " + std::to_string(T0) + ",") != std::string::npos);
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("Main value=200.00 " + std::to_string(T0 + 610) + "\n", 0) == 0);
+    sb->service(sb);
+  }
+}
+
 static void test_saved_after_correction(){
   // One NTP address can confirm the clock without replacing its RTC label.
   TimePolicy::Policy clock;
@@ -1931,6 +1952,7 @@ int main(int, char**){
   RUN_TEST(test_influx2_slow_clock);
   RUN_TEST(test_influx2_future_hides_backlog);
   RUN_TEST(test_influx2_lone_future_with_start);
+  RUN_TEST(test_influx2_clock_step_between_windows);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);

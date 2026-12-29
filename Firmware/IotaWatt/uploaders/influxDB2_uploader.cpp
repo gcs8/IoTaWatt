@@ -23,9 +23,12 @@ uint32_t influxDB2_uploader::handle_query_s(){
         // A slow RTC must not hide newer rows. Flux excludes stop itself.
         // Only the first window looks ahead; older windows meet at their edges.
         _rangeStop = _lookbackHours ? _rangeBegin : (_futurePoint ? timenow + 1 : UINT32_MAX);
-        timenow -= timenow % _interval;
-        _lookbackHours = _lookbackHours ? (_lookbackHours * 10) : 1;
-        _rangeBegin = MAX(timenow - (_lookbackHours * 3600), rangeFloor);
+        // Stay anchored to the first window even if NTP steps the clock.
+        // Extend by 1, 9, 90, ... hours, checking before converting to seconds.
+        uint32_t from = _lookbackHours ? _rangeBegin : timenow - timenow % _interval;
+        uint32_t hours = _lookbackHours ? 9 * _lookbackHours : 1;
+        _lookbackHours += hours;
+        _rangeBegin = hours > from / 3600 ? rangeFloor : MAX(from - hours * 3600, rangeFloor);
     }
 
     // If entire range searched (with no success),
