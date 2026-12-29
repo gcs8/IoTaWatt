@@ -242,6 +242,24 @@ static void test_interrupted_mkdir(){
     static Disk disk;
     static Reader r;
     r.mount(disk);
+    SdMedia::Fat f;
+    TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT | O_EXCL) && f.close());
+    SdMedia::stage = SdMedia::Credentials;
+    Settings::Slots locked(Settings::Auth);
+    TEST_ASSERT_TRUE(locked.ioError && locked.slot(0).state == Settings::State::LookupError);
+    TEST_ASSERT_EQUAL(0,r.removes);
+    SdMedia::stage = SdMedia::Idle;
+    Settings::Slots config(Settings::Config);
+    TEST_ASSERT_FALSE(config.ioError);
+    TEST_ASSERT_EQUAL(1,r.removes);
+    Settings::Slots retry(Settings::Auth);
+    TEST_ASSERT_TRUE(!retry.ioError && retry.slot(0).state == Settings::State::Missing);
+  });
+  Warp::isolated([]{
+    using namespace Image;
+    static Disk disk;
+    static Reader r;
+    r.mount(disk);
     for(auto dir : {"/iotawatt", "/iotawatt/integrations"}){
       SdMedia::Fat f;
       TEST_ASSERT_TRUE(f.open(dir,O_RDWR | O_CREAT | O_EXCL) && f.close());

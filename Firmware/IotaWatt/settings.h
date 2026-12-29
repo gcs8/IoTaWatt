@@ -130,6 +130,13 @@ class Slots {
       else if(auth) state[i] = State::Missing;
       return false;
     }
+    // During a private remount writes are fenced. Report a retryable
+    // lookup error until the published mount can finish mkdir.
+    if(!dir.isDir() && !dir.fileSize() && !dir.firstSector()){
+      if(!dir.close() || !SdMedia::ensureLogDir(F("/iotawatt")) || !dir.open(&root, d, O_RDONLY)){
+        ioError = true; return false;
+      }
+    }
     char nm[10];
     strcpy_P(nm, nameP(i));
     if(dir.isDir() && !file.open(&dir, nm, flags)){
