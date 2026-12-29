@@ -1,13 +1,10 @@
 #include "liveLogs.h"
 /**********************************************************************************************
  * historyLog is a Service that maintains the 1 minute interval historical data log.
- * Primarily due to constraints in the fat32 file system, the 5 second interval log has a
- * capacity of about 485 days (1.3 years).  So it will wrap around at some point and
- * older data overwritten.
+ * The stock Current log holds 365 days of five-second records before wrapping.
  * 
- * The history log has 60 second resolution and therefore has a capacity of nearly
- * 16 years.  Moreover, because it is built by this process using the iotalog, it has
- * no "holes", so all keyed reads are direct without searching.
+ * The stock History log holds 3652 days of one-minute records. Across gaps
+ * readKey returns the last totals at or before the requested minute.
  * 
  * Queries from graph, and other well behaved users, will request data beginning at a 
  * minute boundary, with an interval that is a multiple of one minute.  So most requests
@@ -21,14 +18,21 @@
  * 
  **********************************************************************************************/
 #include "IotaWatt.h"
-#define GapFill 600           // Fill in gaps of less than this seconds
+
+// About one stock Current ring's worth of time. Not a whole year: that is what a
+// wrong year in the clock gives, and a minute copied first would hide the gap.
+static bool longGap(uint32_t key){
+  uint32_t last = History_log.lastKey();
+  return last && key > last && key - last >= 360 * 86400u;
+}
+
 bool synchronized = false;    // Set true when history log is synchronized with the current log
 
 void logtoHistory(IotaLogRecord* logRecord){
   if(synchronized && (logRecord->UNIXtime % History_log.interval() == 0)){
     const int32_t serial = logRecord->serial; // in Current
-    if(History_log.write(logRecord)){
-      // Retry from the last committed minute, including any missed while behind.
+    if(longGap(logRecord->UNIXtime) || History_log.write(logRecord)){
+      // Check large jumps and retry failed writes from the last committed minute.
       synchronized = false;
       NewService(historyLog, T_history);
     }
@@ -82,7 +86,7 @@ static uint32_t findDamaged(){
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
-  static bool openFailed = false;
+  static bool openFailed = false, warned = false;
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   static uint32_t mount;
@@ -93,6 +97,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     state = initialize;
     openFailed = synchronized = filling = false;
     stuck = 0;
+    if(mount != SdMedia::generation) warned = false;
     mount = SdMedia::generation;
   }
   trace(T_history,0);
@@ -143,7 +148,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       }
 
       trace(T_history,3);
-      if(History_log.lastKey() < Current_log.firstKey()){
+      if(History_log.lastKey() < Current_log.firstKey() && !longGap(Current_log.firstKey())){
         fillTarget = Current_log.firstKey();
         state = logFill;
       } else {
@@ -189,10 +194,33 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         if( ! logRecord){
           logRecord = new IotaLogRecord;
         }
-        logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
+        uint32_t last = History_log.lastKey();
+        uint32_t first = Current_log.firstKey();
+        int32_t start = Current_log.firstSerial();
+        // readKey relabels a predecessor. Find the next actual sample before
+        // skipping a long gap, so we still copy real minutes in the backlog.
+        if(!filling && longGap(Current_log.lastKey()) && first <= last){
+          logRecord->UNIXtime = last;
+          // Leave failed lookups to historySource's normal damage timeout.
+          if(!Current_log.readKey(logRecord) && !Current_log.readNext(logRecord) && longGap(logRecord->UNIXtime)){
+            first = logRecord->UNIXtime;
+            start = logRecord->serial;
+          }
+        }
+        if(longGap(first)){
+          // A conflict can last all boot. Allow 24 h of post-gap records across
+          // restarts for late NTP disputes, or one full lap of a smaller ring.
+          uint32_t rows = Current_log.lastSerial() - start + 1u;
+          bool waiting = rows < 24 * 3600 / Current_log.interval() && rows != Current_log.ringCapacity();
+          if(Current_log.lastKey() > UTCtime() || (waiting && (!ntpSynced || timeStatus().conflict))){
+            if(!warned) log("historyLog: year-long gap. Check UTC and NTP. Offline wait: 24 h of records or one short ring.");
+            warned = true;
+            return UTCtime() + 5;
+          }
+        }
+        logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
-        if(logRecord->UNIXtime < Current_log.firstKey()){
-          uint32_t first = Current_log.firstKey();
+        if(logRecord->UNIXtime < first){
           uint32_t step = History_log.interval();
           logRecord->UNIXtime = first + (step - first % step) % step;
           if(logRecord->UNIXtime > Current_log.lastKey()) return UTCtime() + 5;

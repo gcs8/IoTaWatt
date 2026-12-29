@@ -187,6 +187,7 @@ class IotaLog
     // Conservative watermark: never claim a cached append as durable.
     uint32_t durableKey() const { return IotaFile ? _syncedKey : 0; }
     int32_t  lastSerial();
+    uint32_t ringCapacity() const { return _capacity; } // zero until the first wrap
     uint32_t fileSize();
     // A failed scan clears logical bounds, not evidence of stored bytes.
     bool hasStoredBytes() const { return _physicalSize != 0; }
