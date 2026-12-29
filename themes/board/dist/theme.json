@@ -28,8 +28,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "4315c7432a3934a0b3410cf7ed4610eb8adb0d82310f135d6087b8f9239150eb",
-      "size": 10845
+      "sha256": "fe3121cc5c463f984b4cb0a453b90ac8dfce3da6d8a0d1e893659d73ab46efe0",
+      "size": 10858
     },
     {
       "gz": true,
@@ -39,27 +39,27 @@
     },
     {
       "gz": true,
-      "path": "chunk-bbyt2f5u.js",
-      "sha256": "fc015690e4b625a28cd7c9fc07f1eb8896b1345c9c0251a4af0e6a3d0117a1a1",
-      "size": 20505
-    },
-    {
-      "gz": true,
       "path": "chunk-iojgsoh5.js",
       "sha256": "9dfc7832709f9e05ff9ada0b0f012be3409de3814aa47538ce7c020e7f98772c",
       "size": 5480
     },
     {
       "gz": true,
-      "path": "chunk-jydnbq4d.js",
-      "sha256": "e688d55ee1c09b1dd5800ba67301667e10e48c2aa827dd23315fdd47e9ce685a",
-      "size": 13952
+      "path": "chunk-p4ur6dn3.js",
+      "sha256": "03b31efbad1d995dc8e5f4c4ac5fd71740e79d1557be4583407cdfe2e0f87a60",
+      "size": 13968
     },
     {
       "gz": true,
       "path": "chunk-rxxtjpw5.js",
       "sha256": "c125f668015ef50701f3d90760983b660980c67cc03d11201463fa0552d452fa",
       "size": 2652
+    },
+    {
+      "gz": true,
+      "path": "chunk-tt3g6vss.js",
+      "sha256": "139fb9d1efa35805cd58c5e14d523b4bb25b0ec958a87141e1f7cfc8435b4214",
+      "size": 20533
     },
     {
       "gz": true,
@@ -75,9 +75,9 @@
     },
     {
       "gz": true,
-      "path": "graphs-hqhujmzf.js",
-      "sha256": "5fedd03426414b8ef1fe9f68c2c8d374cc94c368a7f52f65f5b3a29a6ccb6aca",
-      "size": 7787
+      "path": "graphs-ijsogmyt.js",
+      "sha256": "fc5377fde9fa49018c43ed69837a3d3879ab8843ad4d5905fe20e6a4a08acd1f",
+      "size": 7872
     },
     {
       "gz": true,
@@ -87,8 +87,8 @@
     },
     {
       "gz": true,
-      "path": "setup-xmu3ywtz.js",
-      "sha256": "b6bd643b5f678ee9d9adcda0e0c9397025310c1be4e7c01f64985b6abc5a5364",
+      "path": "setup-v7u6ecbh.js",
+      "sha256": "1429c1403a64408077573a50acc803ed1cedeb38bbdb71a28ec126ef1792a6d4",
       "size": 46220
     },
     {
@@ -105,15 +105,15 @@
     },
     {
       "gz": true,
-      "path": "tools-6l525z4j.js",
-      "sha256": "be91801a651db17e847b4bbef22178b3944ef1452f91e3c2e2182e8da70795d6",
-      "size": 18698
-    },
-    {
-      "gz": true,
       "path": "tools-io-kivvpb52.js",
       "sha256": "a374acaaba0137a15518b03c772871a80f3cd91ac1ff4c45ae4e4f2c20323631",
       "size": 169
+    },
+    {
+      "gz": true,
+      "path": "tools-yo3jq4gl.js",
+      "sha256": "e0a0e3301abb7aa2e508ae3b6dc644d4e6ce076ee8e5e58914b83690a2f337e9",
+      "size": 18698
     }
   ],
   "id": "board",
@@ -150,8 +150,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 146213,
-    "raw": 375141
+    "gz": 146355,
+    "raw": 375532
   },
   "version": "0.2.0"
 }
