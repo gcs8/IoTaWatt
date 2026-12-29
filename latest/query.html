@@ -165,15 +165,26 @@ series types are supported:</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">time[.local|.utc][.iso|.unix]</span></code>. Start timestamp of each group. Defaults
 are <code class="docutils literal notranslate"><span class="pre">.local</span></code> and <code class="docutils literal notranslate"><span class="pre">.iso</span></code>.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">&lt;voltage</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.volts|.hz][.d&lt;n&gt;]</span></code>. Defaults to <code class="docutils literal notranslate"><span class="pre">.volts</span></code>.
-<code class="docutils literal notranslate"><span class="pre">.d&lt;n&gt;</span></code> overrides decimal places.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">&lt;power</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.watts|.amps|.wh|.va|.var|.varh|.pf][.d&lt;n&gt;]</span></code>.
-Defaults to <code class="docutils literal notranslate"><span class="pre">.watts</span></code>. <code class="docutils literal notranslate"><span class="pre">.d&lt;n&gt;</span></code> overrides decimal places.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&lt;voltage</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.volts|.hz][.d&lt;n&gt;]</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&lt;power</span> <span class="pre">input</span> <span class="pre">or</span> <span class="pre">output&gt;[.watts|.amps|.wh|.va|.var|.varh|.pf][.d&lt;n&gt;]</span></code>.</p></li>
 </ul>
+<p>Inputs default to volts or watts. Outputs default to their configured unit.
+An explicit unit overrides the default. <code class="docutils literal notranslate"><span class="pre">.d&lt;n&gt;</span></code> overrides decimal places.</p>
 <p>Example:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">select</span><span class="o">=</span><span class="p">[</span><span class="n">time</span><span class="o">.</span><span class="n">local</span><span class="o">.</span><span class="n">unix</span><span class="p">,</span><span class="n">mains</span><span class="o">.</span><span class="n">watts</span><span class="o">.</span><span class="n">d0</span><span class="p">,</span><span class="n">solar</span><span class="o">.</span><span class="n">wh</span><span class="o">.</span><span class="n">d1</span><span class="p">]</span>
 </pre></div>
 </div>
+<p>For a Watts output with constants, <code class="docutils literal notranslate"><span class="pre">.wh</span></code> evaluates the power expression
+on the group averages and multiplies by the logged hours. A 600 W offset
+adds 100 Wh in ten logged minutes. A multiplier stays a multiplier.
+For nonlinear operations such as absolute value, the result can still
+depend on grouping. This does not integrate each sample separately.</p>
+<p>Combined outputs use the same estimated VA for <code class="docutils literal notranslate"><span class="pre">.va</span></code> and the denominator
+of <code class="docutils literal notranslate"><span class="pre">.pf</span></code>. For each input, <code class="docutils literal notranslate"><span class="pre">.var</span></code> estimates reactive magnitude from the
+group’s average VA and signed watts. <code class="docutils literal notranslate"><span class="pre">.varh</span></code> uses the corresponding VAh
+and Wh totals. Neither records reactive direction. Import and export can
+cancel in watts but not VA, so even a unity power factor load that reverses
+direction can give a nonzero estimate over the group.</p>
 </section>
 <section id="begin-time-specifier-and-end-time-specifier">
 <h3><code class="docutils literal notranslate"><span class="pre">begin=&lt;time</span> <span class="pre">specifier&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">end=&lt;time</span> <span class="pre">specifier&gt;</span></code><a class="headerlink" href="#begin-time-specifier-and-end-time-specifier" title="Link to this heading"></a></h3>
@@ -185,12 +196,15 @@ Defaults to <code class="docutils literal notranslate"><span class="pre">.watts<
 Log) are grouped into rows:</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">auto</span></code> (default). Chooses a fixed interval yielding roughly 360 rows
-(<code class="docutils literal notranslate"><span class="pre">resolution=low</span></code>) or 720 rows (<code class="docutils literal notranslate"><span class="pre">resolution=high</span></code>).</p></li>
+(<code class="docutils literal notranslate"><span class="pre">resolution=low</span></code>) or 720 rows (<code class="docutils literal notranslate"><span class="pre">resolution=high</span></code>). If the range
+starts before the Current Log, the interval is at least one minute.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">all</span></code>. Treats the whole range as one group (average for instantaneous
 units, total for <code class="docutils literal notranslate"><span class="pre">wh</span></code> and <code class="docutils literal notranslate"><span class="pre">varh</span></code>).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&lt;n&gt;{s|m|h|d|w|M|y}</span></code>. Explicit interval such as <code class="docutils literal notranslate"><span class="pre">10s</span></code>, <code class="docutils literal notranslate"><span class="pre">5m</span></code>, <code class="docutils literal notranslate"><span class="pre">1h</span></code>,
 or <code class="docutils literal notranslate"><span class="pre">1M</span></code> (<code class="docutils literal notranslate"><span class="pre">m</span></code> is minutes, <code class="docutils literal notranslate"><span class="pre">M</span></code> is months). The smallest valid group is
-5 seconds; <code class="docutils literal notranslate"><span class="pre">group=1s</span></code> through <code class="docutils literal notranslate"><span class="pre">group=4s</span></code> return HTTP 400.</p></li>
+5 seconds; <code class="docutils literal notranslate"><span class="pre">group=1s</span></code> through <code class="docutils literal notranslate"><span class="pre">group=4s</span></code> return HTTP 400.
+Day, week, month and year boundaries use local midnight. If a clock
+change skips midnight, the boundary is the first valid time that day.</p></li>
 </ul>
 </section>
 <section id="format-json-csv">
@@ -208,7 +222,8 @@ and <code class="docutils literal notranslate"><span class="pre">range</span></c
 <h3><code class="docutils literal notranslate"><span class="pre">missing={null|skip|zero}</span></code><a class="headerlink" href="#missing-null-skip-zero" title="Link to this heading"></a></h3>
 <p>Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: <code class="docutils literal notranslate"><span class="pre">null</span></code> (default), <code class="docutils literal notranslate"><span class="pre">zero</span></code>, or <code class="docutils literal notranslate"><span class="pre">skip</span></code>
-(omits the row).</p>
+(omits the row). A group shorter than a minute is empty if either endpoint
+had to be rounded down to a minute in the History Log.</p>
 <p>Unreadable SD sectors never produce fabricated zeros, even with
 <code class="docutils literal notranslate"><span class="pre">missing=zero</span></code>. A failed log boundary invalidates both adjacent groups and
 emits <code class="docutils literal notranslate"><span class="pre">null</span></code>. Three consecutive bad groups abort the stream without a final
