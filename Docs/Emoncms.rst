@@ -84,10 +84,11 @@ what data to upload.
     end of the log. A later configured start still applies. Skipping this
     backlog can leave gaps. Correct any future point on the server.
 
-    Steadfast waits up to three minutes from boot for an NTP clock with no
-    time conflict and no log ahead of it. With only a valid hardware clock,
-    it then uses the reported or saved time without moving it back. A bad
-    future position can still delay uploads until the clock catches up.
+    Uploads can start on a valid hardware clock. If NTP confirms the clock
+    later, Steadfast rechecks a future resume time without a restart. One
+    accepted NTP source is enough if there is no time conflict and the log
+    is not ahead of the clock. Without confirmation, a bad future position
+    can delay uploads until the clock catches up.
 
 **server URL** 
     URL of the Emoncms server. This field defaults to the Emoncms.org

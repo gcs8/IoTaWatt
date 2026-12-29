@@ -242,7 +242,7 @@ static void test_http_deadline_releases_token(void){
   TEST_ASSERT_TRUE(u->config(influxV1Config().c_str()));
   serviceBlock* sb = hostServices.back();
   hostHttpHeld = hostHttpAborts = 0;
-  hostMillis = 185000;
+  hostMillis = 5000;
   hostHttpReplies.push_back({0, ""});
   runUntil(sb, 1);
   TEST_ASSERT_EQUAL(1, hostHttpHeld);
@@ -451,8 +451,11 @@ static void test_influxdb_v2_query_and_write(void){
     ++hostUTC;
   }
   timeValid = true; hostUTC = real;
-  TEST_ASSERT_TRUE(parked);
+  hostMillis = 5000; // the clock is still behind the log after a power cut
+  runUntil(sb, 1, 10);
   TEST_ASSERT_TRUE(hostHttpLog.empty());
+  hostMillis = 180000; // bounded even if the clock never catches up
+  TEST_ASSERT_TRUE(parked);
   uint32_t resume = T0 + 3600;
   char csv[200]; snprintf(csv, sizeof csv, ",result,table,_measurement,_time\r\n,_result,0,Main,%u\r\n", resume);
   hostHttpReplies.push_back({200, csv});
@@ -684,9 +687,6 @@ static void test_resume_without_confirmed_time(){
     uint32_t future = T0 + 2 * 86400;
     for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
     auto sb = hostServices.back();
-    runUntil(sb, 1, 10);
-    TEST_ASSERT_TRUE(hostHttpLog.empty());
-    hostMillis = 180000;
     runUntil(sb, 3, 30);
     TEST_ASSERT_EQUAL(2, hostHttpLog.size());
     TEST_ASSERT_TRUE(hostHttpLog.front().body.find("time+") == std::string::npos);
@@ -704,20 +704,20 @@ static void test_late_clock_confirmation(){
     confirmClock();
     hostTime.conflict = seconds == 21600;
     ntpSynced = hostTime.conflict;
-    hostMillis = 180000;
+    hostMillis = 0;
     Emoncms_uploader u;
     auto cfg = emoncmsConfig("");
     if(scheduled) cfg.insert(1, "\"begdate\":" + std::to_string(T0 + 86400) + ",");
     TEST_ASSERT_TRUE(u.config(cfg.c_str()));
     auto sb = hostServices.back();
     // Still 601 seconds ahead at confirmation, but only 600 after alignment.
-    uint32_t remote = scheduled ? T0 : hostUTC + seconds - 180 + 601;
+    uint32_t remote = scheduled ? T0 : hostUTC + seconds + 601;
     for(int i = 0; i < 2; ++i) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(remote) + "}"});
     runUntil(sb, 2, 30);
     TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
     TEST_ASSERT_EQUAL(1, hostHttpLog.size());
     hostMillis = seconds * 1000;
-    hostUTC += seconds - 180;
+    hostUTC += seconds;
     ntpSynced = true;
     hostTime.conflict = false;
     runUntil(sb, 3, 100);

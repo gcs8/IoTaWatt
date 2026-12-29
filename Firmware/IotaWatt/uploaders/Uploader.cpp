@@ -5,7 +5,6 @@
 #endif
 #include "Uploader.h"
 #include "splitstr.h"
-#include "monotonic.h"
 
 void Uploader::getStatusJson(JsonObject& status)
 {
@@ -71,10 +70,8 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
     // A missing remote cursor can mean "start at the log's end", even on a late reply.
     const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
-    // Give NTP a bounded window at boot, even if the RTC supplied a date.
     if(!timeValid || !Boot::ledger.uploads() ||
-       (starting && (!Current_log.isOpen() || !Current_log.lastKey())) ||
-       (_state == query_s && monotonicMillis() < 3 * TimePolicy::minute && !resumeClockReady())){
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }

@@ -81,10 +81,11 @@ Common settings
        - Greater of last entry or begin date
        - Last entry date/time
 
-  Steadfast waits up to three minutes from boot for an NTP clock with no
-  time conflict and no log ahead of it. With only a valid hardware clock,
-  InfluxDB 1.x uses the server's last point without a time filter. A bad
-  future point can still delay uploads until the clock catches up.
+  InfluxDB 1.x can start on a valid hardware clock. If NTP confirms the
+  clock later, Steadfast rechecks a future resume time without a restart.
+  One accepted NTP source is enough if there is no time conflict and the
+  log is not ahead of the clock. Without confirmation, a bad future point
+  can delay uploads until the clock catches up.
 
   If the last point is more than ten minutes ahead of a confirmed clock,
   Steadfast asks InfluxDB 1.x again for the latest point up to now.
@@ -94,7 +95,10 @@ Common settings
   and can leave gaps. Correct the future point on the server.
 
   InfluxDB 2.x searches only within the available log and configured
-  date range. With no point and no begin date, it starts from the current
+  date range. If the clock is behind the latest log record at boot,
+  Steadfast waits for it to catch up, up to three minutes from boot, so
+  the search does not miss a recent upload after a power cut.
+  With no point and no begin date, it starts from the current
   time and logs when it skips the backlog. A series older than the log
   looks the same as a new one.
 
