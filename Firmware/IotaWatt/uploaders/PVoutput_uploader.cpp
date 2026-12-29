@@ -827,7 +827,7 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
 
                 // Unrecognized response.
 
-    Serial.println(response->peek(response->length()));
+    Serial.printf_P(PSTR("%.40s\r\n"), response->parsePointer(0, 0));
     _HTTPresponse = UNRECOGNIZED;
     return 1;
 }
