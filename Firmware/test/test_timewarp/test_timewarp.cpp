@@ -841,7 +841,7 @@ static void offlineJump(bool inside){
   TEST_ASSERT_EQUAL(0, History_log.write(&row));
   if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
   constexpr unsigned hour = 3600 / 5;
-  for(unsigned i = 0; i < 24 * hour - 1; ++i){
+  for(unsigned i = 0; i < 24 * hour - 61; ++i){ // one row before the wait ends, five minutes early
     row.UNIXtime = first + 5 * i + (i >= 3 * hour ? 3600 : 0);
     TEST_ASSERT_EQUAL(0, Current_log.write(&row));
   }
