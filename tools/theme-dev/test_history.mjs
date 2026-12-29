@@ -193,6 +193,20 @@ test('a split total needs both endpoints, not a partial reply or an empty nonzer
   }
 });
 
+test('a split Board total reports one gap from the UTC range without another request', async () => {
+  const calls = [];
+  const start = NOW - 25 * 3600;
+  globalThis.fetch = async url => {
+    calls.push(url.searchParams.get('coverage'));
+    const row = [start, start + zone(start), ...url.searchParams.get('select').split(',').slice(2).map(() => 0)];
+    return new Response(JSON.stringify(calls.length === 1 ? {range: [start, NOW], data: [row], measuredSeconds: 22 * 3600} : [row]));
+  };
+  const result = await history('gap').totals(many.map(name => name + '.wh'), 'd', 's', undefined, true);
+  assert.deepEqual(calls, ['yes', null]);
+  assert.equal(result.gap, 3 * 3600);
+  assert.deepEqual(result.values, many.map(() => 0));
+});
+
 test('totals never add one day to another', () => at(midnight - 10, async () => {
   // Midnight passes while the first part is answered.
   const value = (id, t) => { NOW = midnight + 60; return t < midnight ? 5000 : 7; };

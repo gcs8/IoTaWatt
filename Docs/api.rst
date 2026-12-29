@@ -401,8 +401,15 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
 Returns historical data in JSON or CSV. See :doc:`query` for all parameters.
 Key limits and protections:
 
+* With JSON, ``group=all&header=yes&coverage=yes`` adds ``measuredSeconds``
+  (logged seconds or ``null``) to the response object, not the data row.
+  Compare it with the UTC range. It does not measure individual input uptime.
+  Older firmware omits it.
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
+* An integrator range returns ``null`` if the source sample is newer than
+  the integration log. On a read-only card, direct inputs can still report
+  from RAM. An unavailable import or export is not zero.
 * Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.
 * Setup taking 9.8 seconds or more, unreadable endpoints, a missing clock
   or log, and safe mode tier 1 return ``503`` with ``Retry-After``.

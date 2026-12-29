@@ -239,6 +239,7 @@ bool    CSVquery::parseGroup(){
         if(_groupMult < 60 && _begin < Current_log.firstKey()) _groupMult = 60;
         _groupUnits = tUnitsSeconds;
     } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
+        _coverage = server.hasArg(F("coverage")) && !strcmp_P(server.arg(F("coverage")).c_str(), PSTR("yes"));
         _groupMult = _end - _begin;
         _groupUnits = tUnitsSeconds;
     } else {
@@ -671,6 +672,17 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         }
                     }
                     if(_format == formatJson && _header){
+                        if(_coverage){
+                            // group=all prefetched both endpoints before sending the header.
+                            // A rounded History key does not describe the requested span.
+                            _buffer.print(F(",\"measuredSeconds\":"));
+                            column* data = _columns;
+                            while(data && data->source == 'T') data = data->next;
+                            double seconds = _rowValid ? rowHours() * 3600 : -1;
+                            if(data && !_roundedKey && seconds >= 0 && seconds <= UINT32_MAX){
+                                _buffer.print(uint32_t(seconds + 0.5));
+                            } else _buffer.print(F("null"));
+                        }
                         _buffer.print('}');
                     }
                     _lastLine = true;
@@ -696,6 +708,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     // A lost boundary invalidates both adjacent groups. Allow
                     // that pair to recover, but stop on a third bad group.
                     bool valid = oldValid && _newValid;
+                    _rowValid = valid;
                     if(valid) _badGroups = 0;
                     else if(++_badGroups >= 3){
                         _unavailable = true;
@@ -731,7 +744,6 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         }
                         trace(T_CSVquery,54);    
                         _field = _columns;
-                        _rowValid = valid;
                         if(_limit > 0) --_limit;
                         _firstLine = false;
                     }

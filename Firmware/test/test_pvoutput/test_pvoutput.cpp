@@ -15,6 +15,7 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "splitstr.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "uploaders/PVoutput_uploader.cpp"
+uint32_t logLastKey(){ return Current_log.lastKey(); }
 #include "integrator.cpp"
 static long hostArrayNews = 0;                 // live new[] allocations (B110: peek() leaked one per call)
 void* operator new[](size_t n){ hostArrayNews++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }

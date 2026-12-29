@@ -300,13 +300,14 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
   // period is "d" or "M" for the meter's current day or month, or UTC seconds.
   // `local` is the meter's wall clock at the start: compare its date with the
   // date now to tell whether the totals still belong to today.
-  async function totals(ids, begin, end, signal) {
+  async function totals(ids, begin, end, signal, coverage = false) {
     const values = [];
-    let since, local;
+    let since, local, gap;
     for (let i = 0; i < ids.length; i += LIMITS.columns - 2) {
       const part = ids.slice(i, i + LIMITS.columns - 2);
       const columns = 'time.local.unix,' + part.map(id => encodeURIComponent(id)).join(',');
-      const reply = await totalRow(ask, columns, since ?? begin, end, !i && part.length < ids.length, signal);
+      const reply = await totalRow(ask, columns, since ?? begin, end, !i && part.length < ids.length, signal, !i && coverage);
+      if (!i) gap = reply.gap;
       const {row} = reply;
       end = reply.end;
       // No row means that the period began less than five seconds ago.
@@ -320,7 +321,7 @@ export function createHistory({clock = () => Date.now() / 1000, version = ''} = 
       local ??= row[1];
       values.push(...row.slice(2).map(v => Number.isFinite(v) ? v : null));
     }
-    return {since, local, values};
+    return {since, local, values, gap};
   }
 
   // Keep finished cells for a reload in the same tab. No names or readings

@@ -20,6 +20,7 @@ export function follow({clock, version, inputs, selected, update}) {
   const read = {[WIDE]: 0, [FINE]: 0}; // when the log was last read, by the meter's clock
   const averages = {[WIDE]: new Map(), [FINE]: new Map()}; // step -> "ch cell" -> {sum, count, from, to} of live readings
   const today = new Map();
+  let dayGap, monthGap;
   let month = null, dayStart, monthStart, running = false, timer, abort, delay = 0, retry = 0, asked = false, refused = false, note = "Reading the meter's logs…", close = false;
 
   function window(step) {
@@ -60,12 +61,12 @@ export function follow({clock, version, inputs, selected, update}) {
     const soon = last => { moved = true; return Math.max(0, last + MINUTE); };
     if (dayStart !== undefined && date(dayStart).slice(0, 10) < present.slice(0, 10)) {
       today.clear();
-      dayStart = undefined;
+      dayStart = dayGap = undefined;
       next.day = soon(next.day - due.day);
     }
     if (monthStart !== undefined && date(monthStart).slice(0, 7) < present.slice(0, 7)) {
       month = null;
-      monthStart = undefined;
+      monthStart = monthGap = undefined;
       next.month = soon(next.month - due.month);
     }
     if (moved && abort && !running && !waiting() && !refused) {
@@ -78,7 +79,7 @@ export function follow({clock, version, inputs, selected, update}) {
     const step = close ? FINE : WIDE;
     const [begin, end] = window(step);
     const day = selected.map(i => today.get(i.ch));
-    update({note, step, begin, end, offset: history.offset, today, month, total: total(step),
+    update({note, step, begin, end, offset: history.offset, today, month, dayGap, monthGap, total: total(step),
       trends: new Map([...power.keys()].map(ch => [ch, cells(ch, WIDE)])),
       day: day.length && day.every(Number.isFinite) ? day.reduce((a, b) => a + b) : null});
   }
@@ -91,14 +92,16 @@ export function follow({clock, version, inputs, selected, update}) {
 
   const tasks = {
     async day(signal) {
-      const result = await history.totals(circuits.map(i => i.id), 'd', 's', signal);
+      const result = await history.totals(circuits.map(i => i.id), 'd', 's', signal, true);
+      dayGap = result.gap;
       if (circuits.length) { asked = true; dayStart = result.local; }
       result.values.forEach((wh, i) => today.set(circuits[i].ch, wh === null ? null : wh / 1000));
     },
     trend: signal => fill(WIDE, power.values(), signal),
     async month(signal) {
       if (!wanted.length || !wanted.every(Boolean)) return;
-      const {local, values} = await history.totals(wanted, 'M', 's', signal);
+      const {local, values, gap} = await history.totals(wanted, 'M', 's', signal, true);
+      monthGap = gap;
       asked = true;
       monthStart = local;
       month = values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) / 1000 : null;

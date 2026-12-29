@@ -25,6 +25,7 @@ inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     HTTPSproxy = nullptr;
 inline IotaLog   Current_log;
+uint32_t logLastKey();
 inline IotaLog   History_log(256, 60, 3650, 0);
 inline int32_t   uploaderBufferLimit = 3000;
 inline int32_t   uploaderBufferTotal = 6000;
