@@ -965,7 +965,8 @@ uint32_t CSVquery::parseTimeArg(const String& timeArg){
     // in UTC. Keep the offset at now, not the one at the target wall time:
     // a local round trip would lose the first pass through a repeated hour.
     if(elapsed) _tm->tm_min += (now - local) / 60;
-    return calendarSeconds(_tm, !elapsed);
+    const bool date = *arg == 'd' || *arg == 'w' || *arg == 'M' || *arg == 'y';
+    return calendarSeconds(_tm, !elapsed, date ? CalendarUse::Group : CalendarUse::Relative);
 }
 
 int    CSVquery::parseInt(char** ptr){
