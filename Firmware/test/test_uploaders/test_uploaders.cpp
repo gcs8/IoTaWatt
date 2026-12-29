@@ -719,6 +719,19 @@ static void test_influx2_clock_step_between_windows(){
   }
 }
 
+static void test_influx2_empty_slow_clock(){
+  hostUTC = T0 - 86400;
+  influxDB2_uploader u;
+  TEST_ASSERT_TRUE(u.config(influx2Config().c_str()));
+  hostHttpReplies.push_back({200, "\r\n"});
+  runUntil(hostServices.back(), 2, 30);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  JsonDocument status;
+  auto o = status.to<JsonObject>(); u.getStatusJson(o);
+  TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), o["lastpost"].as<uint32_t>());
+}
+
 static void test_saved_after_correction(){
   // One NTP address can confirm the clock without replacing its RTC label.
   TimePolicy::Policy clock;
@@ -1953,6 +1966,7 @@ int main(int, char**){
   RUN_TEST(test_influx2_future_hides_backlog);
   RUN_TEST(test_influx2_lone_future_with_start);
   RUN_TEST(test_influx2_clock_step_between_windows);
+  RUN_TEST(test_influx2_empty_slow_clock);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);

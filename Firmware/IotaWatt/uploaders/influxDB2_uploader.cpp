@@ -32,15 +32,13 @@ uint32_t influxDB2_uploader::handle_query_s(){
     }
 
     // If entire range searched (with no success),
-    // Set to start at _uploadStartDate or now()
+    // use the configured date or skip all retained history.
     
     if(_rangeBegin >= _rangeStop){
         _futurePoint = _lookbackHours = 0;  // no usable point, even on the second pass
-        _lastSent = timenow;
-        if(_uploadStartDate){
-            _lastSent = _uploadStartDate;
-        }
-        else if(timenow >= Current_log.firstKey()){
+        _lastSent = _uploadStartDate;
+        if(!_lastSent){
+            _lastSent = MAX(timenow, Current_log.lastKey());
             log("%s: No point in search range and no start date. Skipping backlog.", _id);
         }
         _lastSent -= _lastSent % _interval;

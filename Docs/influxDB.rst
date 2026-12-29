@@ -100,9 +100,9 @@ Common settings
   on a normal start. If the meter is slow after a power cut, it waits for
   the server timestamp instead of overwriting data. Older searches still
   stop at the start of the local log or the configured date, whichever
-  is later. With no point and no begin date, it starts from the current
-  time and logs when it skips the backlog. A series older than the log
-  looks the same as a new one.
+  is later. With no point and no begin date, Steadfast skips the backlog
+  and starts from the later of the current time and the last log record.
+  A series older than the log looks the same as a new one.
 
 * **Measurement.** Static string or variable expression (defaults to
   ``$name``).
