@@ -24,7 +24,7 @@ static int8_t mountState = 0;
 // Core 3.1.2 spiffs_nucleus.h: one lookup page per 8 KiB block,
 // 16-bit object IDs, MAGIC enabled without MAGIC_LENGTH. The penultimate
 // ID is (0x20140529 ^ page size); the last is the erase count.
-enum class Region { Existing, Preserve };
+enum class Region { Existing, Fresh, Preserve };
 
 static Region inspectSpiffs(){
     // Only qualify the pinned esp12e eagle.flash.4m1m.ld layout.
@@ -44,6 +44,16 @@ static Region inspectSpiffs(){
         else unmarked = off;
     }
     if(marked == blocks) return Region::Existing;
+    if(!marked){
+        // Only a completely erased region is safe to initialize.
+        uint32_t page[64];
+        for(uint32_t off = 0; off < FS_PHYS_SIZE; off += sizeof page){
+            if(!ESP.flashRead(FS_PHYS_ADDR + off, page, sizeof page)) return Region::Preserve;
+            for(auto word : page) if(word != 0xffffffffu) return Region::Preserve;
+            if(off % FS_PHYS_BLOCK == 0) yield();
+        }
+        return Region::Fresh;
+    }
     if(marked != blocks - 1) return Region::Preserve;
 
     // spiffs_erase_block erases the lookup sector first, then the other
@@ -136,7 +146,12 @@ bool spiffsBegin(){
     if(mountState) return mountState > 0;
     mountState = -1; // latch failures and prevent reentry while yielding
     if(!SPIFFS.setConfig(SPIFFSConfig{false})) return false;
-    if(inspectSpiffs() != Region::Existing) return false;
+    Region region = inspectSpiffs();
+    if(region == Region::Preserve) return false;
+    if(region == Region::Fresh){
+        if(!SPIFFS.format()) return false;
+        log("Formatted fresh SPIFFS region.");
+    }
     if(SPIFFS.begin()) mountState = 1;
     if(mountState > 0) settleEdit();
     return mountState > 0;

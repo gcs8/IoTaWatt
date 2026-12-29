@@ -215,12 +215,12 @@ static void test_mount_failure_preserves_calibration(){
   TEST_ASSERT_EQUAL_UINT(0, wrote);
 }
 
-static void test_blank_is_preserved(){
+static void test_blank_formats_once(){
   memset(ESP.bytes, 0xff, sizeof ESP.bytes);
   SPIFFS.damaged = true;
-  TEST_ASSERT_FALSE(spiffsBegin());
-  TEST_ASSERT_FALSE(spiffsBegin());
-  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(1, SPIFFS.formats);
 }
 
 static void test_factory_image_is_preserved(){
@@ -256,6 +256,9 @@ static void test_preserve_incomplete_evidence(){
   ESP.bytes[256] = 1; // no magic, residual page data
   TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
   ESP.bytes[256] = 0xff;
+  ESP.bytes[sizeof ESP.bytes - 1] = 0xfe;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  ESP.bytes[sizeof ESP.bytes - 1] = 0xff;
   ESP.failAt -= 4;
   TEST_ASSERT_FALSE(spiffsBegin());
   TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
@@ -305,7 +308,7 @@ static void test_two_erased_blocks_are_preserved(){
 
 int main(int, char**){
   UNITY_BEGIN();
-  RUN_TEST(test_blank_is_preserved);
+  RUN_TEST(test_blank_formats_once);
   RUN_TEST(test_factory_image_is_preserved);
   RUN_TEST(test_preserve_incomplete_evidence);
   RUN_TEST(test_single_erased_block_mounts_without_format);
