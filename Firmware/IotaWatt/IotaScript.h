@@ -9,6 +9,7 @@
 
 enum units     // Must match unitstr[] in .cpp
 {           
+  GroupWatts = -1,  // internal only: Wh normalized over the full group
   Watts = 0,
   Volts = 1,
   Amps = 2,
@@ -21,7 +22,8 @@ enum units     // Must match unitstr[] in .cpp
   VAR = 9,
   VARh = 10,
   unitsNone = 11,
-  WhTotal  // internal only: cumulative Wh at one log key, not a live reading
+  WhTotal,         // internal only: cumulative Wh at one log key, not a live reading
+  IntegratorWatts  // internal only: power over the logged interval
 };         
     
 enum opCodes // Must match opChars[] in .cpp
@@ -72,6 +74,7 @@ class Script {
     void*   getParm();           // Retrieve parm value
     Script* next();           // -> next Script in set
 
+    double  integrateWh(IotaLogRecord* oldRec, IotaLogRecord* newRec);
     double  totalWh(IotaLogRecord* record);
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec); // Run this Script
     double  run(IotaLogRecord* oldRec, IotaLogRecord* newRec, units); // Run w/overide units

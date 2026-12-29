@@ -237,6 +237,53 @@ static void run(bool replacement, bool populated){
   }
 }
 }
+static void test_interrupted_mkdir(){
+  Warp::isolated([]{
+    using namespace Image;
+    static Disk disk;
+    static Reader r;
+    r.mount(disk);
+    SdMedia::Fat f;
+    TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT | O_EXCL) && f.close());
+    SdMedia::stage = SdMedia::Credentials;
+    Settings::Slots locked(Settings::Auth);
+    TEST_ASSERT_TRUE(locked.ioError && locked.slot(0).state == Settings::State::LookupError);
+    TEST_ASSERT_EQUAL(0,r.removes);
+    SdMedia::stage = SdMedia::Idle;
+    Settings::Slots config(Settings::Config);
+    TEST_ASSERT_FALSE(config.ioError);
+    TEST_ASSERT_EQUAL(1,r.removes);
+    Settings::Slots retry(Settings::Auth);
+    TEST_ASSERT_TRUE(!retry.ioError && retry.slot(0).state == Settings::State::Missing);
+  });
+  Warp::isolated([]{
+    using namespace Image;
+    static Disk disk;
+    static Reader r;
+    r.mount(disk);
+    for(auto dir : {"/iotawatt", "/iotawatt/integrations"}){
+      SdMedia::Fat f;
+      TEST_ASSERT_TRUE(f.open(dir,O_RDWR | O_CREAT | O_EXCL) && f.close());
+      static IotaLog writer;
+      r.readFailed = true;
+      const String path = String(dir) + "/test.log";
+      TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(0,r.removes);
+      r.readFailed = false;
+      // The long name needs a second unlink write. Cut just before mkdir.
+      r.fat.failWriteAfter = strchr(dir + 1, '/') ? 2 : 1;
+      TEST_ASSERT_EQUAL(IotaLog::IO_ERROR,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(1,r.removes);
+      SdMedia::quiesce();
+      r.mount(disk);
+      TEST_ASSERT_FALSE(SdMedia::exists(dir));
+      TEST_ASSERT_EQUAL(0,writer.begin(path.c_str()));
+      TEST_ASSERT_EQUAL(0,writer.end());
+      r.removes = 0;
+      TEST_ASSERT_TRUE(f.open(dir,O_RDONLY) && f.isDir() && f.close());
+    }
+  });
+}
 static void test_runtime_images(){
   Warp::isolated([]{ Image::run(true,true); });
   Warp::isolated([]{ Image::run(true,false); });
@@ -2324,6 +2371,31 @@ static void historyReplaced(){
   m.good();
   TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
 }
+// A second outage ends the health check itself. The failed first write
+// after a long scan must survive, even when newer rows turn up on remount.
+static void pendingThroughDropouts(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 4; r.fat.badCount = 4;
+  m.boot();
+  for(int i=0; i<1200 && !Current_log.isOpen(); ++i) m.run(1);
+  TEST_ASSERT_TRUE(Current_log.isOpen());
+  r.absent = true;
+  m.run(6);
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
+  SdMedia::quiesce();
+  r.absent = false;
+  m.run(15);
+  TEST_ASSERT_TRUE(Current_log.waiting());
+  r.absent = true;
+  m.run(45);
+  TEST_ASSERT_FALSE(SdMedia::ready());
+  TEST_ASSERT_TRUE(Boot::progress.logPending);
+  r.absent = false;
+  r.fat.badCount = 0;
+  m.run(300);
+  m.good();
+}
 // A refused write, a pulled or read-only card in the middle of the wait.
 static void sickWhileWaiting(){
   static Reader r;
@@ -2384,6 +2456,22 @@ static void readOnlyFirst(){
   TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
   TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
   TEST_ASSERT_DOUBLE_WITHIN(75,total + monotonicMillis()/1000,row.accum1[0]);
+}
+// A wrapped Current opens before the dead block for reading only. After
+// quarantine, start from the newer History, not the stale preview.
+static void readOnlyCurrent(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 128; r.fat.badCount = 128;
+  m.boot(); m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected(); m.run(400);
+  TEST_ASSERT_TRUE(Current_log.isOpen() && Boot::progress.logSeeded);
+  TEST_ASSERT_TRUE(Current_log.lastKey() < History_log.lastKey());
+  r.fat.readOnly = false;
+  m.run(3200);
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+  TEST_ASSERT_EQUAL(epoch - 60,Current_log.firstKey());
+  m.good(60);
 }
 // Seed 315. A new Current needs the import receipt only to retire it. If that
 // can't be read, go on without it after 10 minutes.
@@ -2454,7 +2542,8 @@ static void waitEndsWithCard(){
   insert(other.fd);
   TEST_ASSERT_TRUE(hasSD = mountSD());
   SdMedia::Fat f;
-  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT) && f.close());
+  const uint8_t data = 42; // a nonempty file must still block the logger
+  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDWR | O_CREAT) && f.write(&data,1) == 1 && f.close());
   insert(first);
   TEST_ASSERT_TRUE(hasSD = mountSD());
   r.fat.badFrom = historyAt; r.fat.badCount = 101;
@@ -2465,6 +2554,8 @@ static void waitEndsWithCard(){
   SdMedia::quiesce();
   r.fat.image = other.fd;
   m.run(700);
+  uint8_t saved;
+  TEST_ASSERT_TRUE(f.open("/iotawatt",O_RDONLY) && f.read(&saved,1) == 1 && saved == data);
   TEST_ASSERT_EQUAL(1,ESP.restarts);
   TEST_ASSERT_EQUAL(Boot::DataStall,Boot::ledger.intent);
 }
@@ -3041,6 +3132,50 @@ static void zeroRowFails(){
   TEST_ASSERT_EQUAL(0,net->get_log()->readSerial(&sum,net->get_log()->lastSerial()));
   TEST_ASSERT_DOUBLE_WITHIN(0.01,row.accum1[0],sum.Export);
 }
+// A read-only scan can see an older tail. Wait for the missing hour
+// after writes resume, then add the whole wait to the recovered totals once.
+static void readOnlyTail(){
+  static Reader r;
+  static Meter m(r,false);
+  r.fat.badFrom = historyAt + 101 - count; r.fat.badCount = count;
+  m.boot();
+  m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected();
+  m.run(400);
+  TEST_ASSERT_TRUE(History_log.isOpen() && Boot::progress.logSeeded);
+  TEST_ASSERT_EQUAL(epoch - 120 * count,History_log.lastKey());
+  r.fat.readOnly = false;
+  m.run(600);
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+  r.fat.badCount = 0;
+  m.run(800);
+  TEST_ASSERT_EQUAL(epoch - 60,Current_log.firstKey());
+  m.good(30);
+}
+// A read-only preview must not disable the normal second scan. This
+// fixture's 32-sector tail exceeds the scan budget even without a preview.
+static void permanentHistoryTail(){
+  static Reader r;
+  static Meter m(r,false);
+  r.fat.badFrom = historyAt + 101 - count; r.fat.badCount = count;
+  m.boot(); m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected(); m.run(60);
+  TEST_ASSERT_TRUE(History_log.isOpen() && Boot::progress.logSeeded);
+  r.fat.readOnly = false;
+  m.run(500);
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+  m.run(3600);
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  if(count == 32){
+    TEST_ASSERT_TRUE(History_log.waiting());
+    TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+    return;
+  }
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(11,total + monotonicMillis()/1000 - (120 * count - 5),row.accum1[0]);
+}
 // 32 sectors of History can't be read, which opens read-only but not for writing. The card
 // is read-only for a while, and the logger can't seed until the real recovery is through:
 // no input is active, or (staged) the clock isn't valid. It still waits then. clears: the
@@ -3314,6 +3449,9 @@ static void test_damaged_history(){
   for(uint32_t c : {0,2,3,4,5,8}){ clears = c; EACH(inTheHour) }
   for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
   for(uint32_t c : {0,1,2}) for(int n = 0; n < 6; ++n){ clears = c; cut = n; EACH(zeroRowFails) }
+  for(unsigned n : {1,32}){ count = n; EACH(readOnlyTail) }
+  for(unsigned n : {1,8,31,32}){ count = n; EACH(permanentHistoryTail) }
+  count = 40;
   for(bool c : {false,true}) for(int t : {200,320,340,400}) for(uint32_t o : {0,1}){ staged = c; badSlot = t; clears = o; EACH(readOnlyWait) }
   staged = false;
   for(int c = 0; c < 14; ++c){ clears = 7; cut = c; EACH(inTheHour) }
@@ -3356,10 +3494,12 @@ static void test_bad_sector_unreadable_current(){
   for(bool s : {false,true}) for(Card c : {Dead,Refuses}){ staged = s; card = c; EACH(setAsideWhileRunning) }
   for(bool s : {false,true}){ staged = s; EACH(asideFails) }
   for(auto a : {Never,Clears}){ away = a; EACH(sickWhileWaiting) }
+  EACH(pendingThroughDropouts)
   EACH(oddRing)
   EACH(receipt)
   for(uint32_t c : {4,600}){ clears = c; EACH(justWrapped) }
   EACH(readOnlyFirst)
+  EACH(readOnlyCurrent)
   for(bool s : {false,true}){ staged = s; EACH(bothUnreadable) }
 }
 static void test_bad_sector_integration(){

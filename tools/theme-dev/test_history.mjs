@@ -82,6 +82,13 @@ test('a plan covers what is missing, once, within the limits', () => {
   assert.equal(seen.size, [...need.values()].flat().length);
 });
 
+test('a graph reaching back before Current needs minute rows', () => {
+  assert.equal(stepFor(3600, NOW - 7200, NOW), 60);
+  assert.equal(stepFor(3600, NOW - 1800, NOW), 60);
+  assert.equal(stepFor(3600, NOW, NOW), 10);
+  assert.equal(stepFor(DAY, NOW - DAY, NOW), 300);
+});
+
 test('no period, however long, makes a request larger', async () => {
   const asked = meter();
   const ids = ['Main.watts', 'Solar.watts'];

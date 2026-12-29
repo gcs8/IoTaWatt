@@ -107,7 +107,6 @@ uint32_t integrator::handle_initialize_s(){
     // the file is only necessary when we don't already have a handle.
     if(!_log || !_log->isOpen()){
         _baseline = -1;
-        if(!SdMedia::blocked && !SdMedia::exists(INT_DIRECTORY_F) && !SdMedia::mkdir(INT_DIRECTORY_F)) return ioFailed();
         String filepath;
         if(!integrationPath(filepath, _name)) return ioFailed();
         if(!_log) _log = new IotaLog(sizeof(intRecord), 5, 366, 32);
@@ -270,10 +269,7 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
     intRecord next = _intRec;
     next.UNIXtime += _interval;
     if(oldRecord && oldRecord->UNIXtime && newRecord->UNIXtime == next.UNIXtime){
-        double hours = newRecord->logHours - oldRecord->logHours;
-        // Equal hours are normal during datalog catch-up: carry the sums silently.
-        double value = 0;
-        if(hours != 0) value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
+        double value = _script->integrateWh(oldRecord, newRecord);
         if(value >= 0) next.sumPositive += value;
         else next.sumNegative += value;
         next.sumNet += value;

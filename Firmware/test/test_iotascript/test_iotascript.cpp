@@ -60,6 +60,14 @@ static void test_units_for_one_input(void){
   NEAR(240.0,  runAs("@2", "Volts"));                 // _vmult 2 doubles the reference voltage
 }
 
+static void test_watts_offset_uses_logged_hours(){
+  Script power("Adjusted", "Watts", "@1*#2+#600");
+  newRec.logHours = oldRec.logHours + 0.25;  // Only 15 minutes logged in the two-hour range.
+  newRec.accum1[1] = oldRec.accum1[1] + 300;
+  NEAR(750.0, power.run(&oldRec, &newRec, Wh));
+  NEAR(1200.0, runAs("@1*#2+#600", "Wh"));
+}
+
 static void test_without_old_record_uses_new_totals(void){
   Script s("t", "Watts", "@1");
   NEAR(newRec.accum1[1], s.run(nullptr, &newRec));    // elapsed hours = 1
@@ -102,6 +110,10 @@ static void test_integrations(void){
   delete integrations; integrations = new ScriptSet(a);
   integrations->first()->setParm(&solar);
   NEAR(42.0, runAs("!solar", "Wh"));
+  solar.value = -42;
+  NEAR(-1.0, runAs("!solar", "PF"));
+  NEAR(42.0, runAs("!solar", "VA"));
+  NEAR(0.0, runAs("!solar", "VARh"));
   Script plus("t", "Wh", "!+solar");
   plus.run(&oldRec, &newRec);
   TEST_ASSERT_EQUAL_CHAR('+', solar.lastMethod);
@@ -267,6 +279,7 @@ static void test_runInput_bit_identical(void){
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_units_for_one_input);
+  RUN_TEST(test_watts_offset_uses_logged_hours);
   RUN_TEST(test_without_old_record_uses_new_totals);
   RUN_TEST(test_left_to_right_no_precedence);
   RUN_TEST(test_divide_by_zero_is_zero);
