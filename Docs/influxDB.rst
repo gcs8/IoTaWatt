@@ -81,26 +81,28 @@ Common settings
        - Greater of last entry or begin date
        - Last entry date/time
 
-  InfluxDB 1.x can start on a valid hardware clock. If NTP confirms the
+  Both versions can start on a valid hardware clock. If NTP confirms the
   clock later, Steadfast rechecks a future resume time without a restart.
   One accepted NTP source is enough if there is no time conflict and the
   log is not ahead of the clock. Without confirmation, a bad future point
   can delay uploads until the clock catches up.
 
   If the last point is more than ten minutes ahead of a confirmed clock,
-  Steadfast asks InfluxDB 1.x again for the latest point up to now.
-  If none is found or the server ignores the limit, Steadfast warns and
-  resumes at the first aligned start at or after the end of the log.
-  A later configured date still applies. This fallback skips the backlog
-  and can leave gaps. Correct the future point on the server.
+  Steadfast asks again for the latest point up to now.
+  If no earlier point is found, InfluxDB 2.x uses the same start date
+  as for an empty search, preserving any requested history. For InfluxDB
+  1.x, if none is found or the server ignores the limit, Steadfast warns
+  and resumes at the log tail or a later configured date. This can leave
+  gaps. Correct the future point on the server.
 
-  InfluxDB 2.x searches only within the available log and configured
-  date range. If the clock is behind the latest log record at boot,
-  Steadfast waits for it to catch up, up to three minutes from boot, so
-  the search does not miss a recent upload after a power cut.
-  With no point and no begin date, it starts from the current
-  time and logs when it skips the backlog. A series older than the log
-  looks the same as a new one.
+  InfluxDB 2.x includes newer points in its first search, up to but
+  excluding Unix second 4294967295 (in 2106). This takes no extra request
+  on a normal start. If the meter is slow after a power cut, it waits for
+  the server timestamp instead of overwriting data. Older searches still
+  stop at the start of the local log or the configured date, whichever
+  is later. With no point and no begin date, Steadfast skips the backlog
+  and starts from the later of the current time and the last log record.
+  A series older than the log looks the same as a new one.
 
 * **Measurement.** Static string or variable expression (defaults to
   ``$name``).
