@@ -732,6 +732,25 @@ static void test_influx2_empty_slow_clock(){
   TEST_ASSERT_EQUAL_UINT32(Current_log.lastKey(), o["lastpost"].as<uint32_t>());
 }
 
+static void test_influx2_slow_partial_row(){
+  const auto latest = Current_log.lastKey() - 60;
+  hostUTC = latest - 5;
+  influxDB2_uploader u;
+  TEST_ASSERT_TRUE(u.config(influx2Config(OUTPUTS).c_str()));
+  hostHttpReplies.push_back({200, fluxTime(latest)});
+  hostHttpReplies.push_back({204, ""});
+  auto sb = hostServices.back();
+  runUntil(sb, 2, 30);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  confirmClock();
+  runUntil(sb, 2);
+  TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+  sb->service(sb);
+  auto sent = lines(hostHttpLog.back().body);
+  TEST_ASSERT_TRUE(sent.size() >= 2);
+  TEST_ASSERT_EQUAL_STRING(("Volts value=120.00 " + std::to_string(latest)).c_str(), sent[1].c_str());
+}
+
 static void test_saved_after_correction(){
   // One NTP address can confirm the clock without replacing its RTC label.
   TimePolicy::Policy clock;
@@ -1967,6 +1986,7 @@ int main(int, char**){
   RUN_TEST(test_influx2_lone_future_with_start);
   RUN_TEST(test_influx2_clock_step_between_windows);
   RUN_TEST(test_influx2_empty_slow_clock);
+  RUN_TEST(test_influx2_slow_partial_row);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);

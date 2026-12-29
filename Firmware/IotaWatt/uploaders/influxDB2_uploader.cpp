@@ -194,7 +194,7 @@ uint32_t influxDB2_uploader::queryComplete(uint32_t latest){
         if(_futurePoint && !futurePoint(_futurePoint)) _lastSent = _futurePoint;
         _futurePoint = 0;
         _rawResume = _lastSent;
-        if(_lastSent <= UTCtime() && _lastSent <= Current_log.lastKey()) replayPartial();
+        if(_lastSent <= Current_log.lastKey()) replayPartial();
         _state = write_s;
         if(!_stop) log("%s: Resume posting %s", _id, localDateString(firstBoundary()).c_str());
     }
