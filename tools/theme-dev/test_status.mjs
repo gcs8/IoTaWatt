@@ -58,7 +58,7 @@ test('set-aside sizes are serial, only on Status, hourly and slower on failure',
   await check();
   await check();
   assert.equal(asked.length, 5);
-  assert.deepEqual([results.length, results[3].listed], [4, false], 'a new visit hears once that the check failed');
+  assert.deepEqual([results.length, results[3]], [4, {count: 0, listed: false}], 'a new visit hears once that nothing is known');
   fail = false;
   leave = true;
   t.mock.timers.tick(hour);
