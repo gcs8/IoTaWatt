@@ -77,12 +77,17 @@ what data to upload.
     Regardless, the historical upload is done in the background 
     and will not significantly affect normal operation.
 
-    If the node reports a point in a future interval, Steadfast logs a
-    warning and resumes at the next aligned start at or after the end of
-    the local log. A later configured date still applies. This skips the
-    backlog and can leave gaps. Correct the future point on the server
-    before restarting. Encrypted uploads use a saved position on the card
-    instead of querying the node.
+    Plaintext uploads ask the node where to resume. Encrypted uploads read
+    the saved position on the card and never send a plaintext query.
+    If the resume time is more than ten minutes ahead of a confirmed clock,
+    Steadfast warns and resumes at the first aligned start at or after the
+    end of the log. A later configured start still applies. Skipping this
+    backlog can leave gaps. Correct any future point on the server.
+
+    Steadfast waits up to three minutes from boot for an NTP clock with no
+    time conflict and no log ahead of it. With only a valid hardware clock,
+    it then uses the reported or saved time without moving it back. A bad
+    future position can still delay uploads until the clock catches up.
 
 **server URL** 
     URL of the Emoncms server. This field defaults to the Emoncms.org

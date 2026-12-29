@@ -49,6 +49,7 @@ static void buildLog(uint32_t hours){
 void setUp(void){
   Boot::ledger.tier = Boot::Normal;
   hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear();
+  hostMillis = 180000; ntpSynced = false; hostTime = {};
   HTTPSproxy = nullptr; hostUTC = T0 + 2 * 3600; WiFi.connected = true; hostRandomSeed = 1;
   ESP.randomCalls = 0; ESP.randomFill = hostFillRandom;
   failNothrowAlloc = -1;
@@ -241,7 +242,7 @@ static void test_http_deadline_releases_token(void){
   TEST_ASSERT_TRUE(u->config(influxV1Config().c_str()));
   serviceBlock* sb = hostServices.back();
   hostHttpHeld = hostHttpAborts = 0;
-  hostMillis = 5000;
+  hostMillis = 185000;
   hostHttpReplies.push_back({0, ""});
   runUntil(sb, 1);
   TEST_ASSERT_EQUAL(1, hostHttpHeld);
@@ -623,8 +624,14 @@ static void test_resume_before_retention(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0 - 10) + "&data=[[10,", 0) == 0);
 }
 
-static void test_saved_after_correction(){
+static void confirmClock(){
   hostUTC = Current_log.lastKey();
+  ntpSynced = true;
+  hostTime.source = TimePolicy::Ntp2;
+}
+
+static void test_saved_after_correction(){
+  confirmClock();
   for(uint32_t start : {0u, T0 + 86400}){
     struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
     auto cfg = emoncmsConfig("42");
@@ -640,7 +647,7 @@ static void test_saved_after_correction(){
 }
 
 static void test_resume_skew(){
-  hostUTC = Current_log.lastKey();
+  confirmClock();
   struct Probe : Emoncms_uploader { using Uploader::clampFuture; } u;
   TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
   for(uint32_t now : {hostUTC + 9, UINT32_MAX - 5}){
@@ -654,7 +661,36 @@ static void test_resume_skew(){
   TEST_ASSERT_FALSE(logged("Skipping backlog"));
 }
 
+static void test_resume_without_confirmed_time(){
+  for(int scenario = 0; scenario < 4; ++scenario){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    confirmClock();
+    hostTime.conflict = scenario == 1;
+    hostTime.ahead = scenario == 2;
+    if(scenario == 0){ ntpSynced = false; hostTime.source = TimePolicy::Rtc; }
+    if(scenario == 3) --hostUTC;
+    hostMillis = 0;
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    uint32_t future = T0 + 2 * 86400;
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
+    auto sb = hostServices.back();
+    runUntil(sb, 1, 10);
+    TEST_ASSERT_TRUE(hostHttpLog.empty());
+    hostMillis = 180000;
+    runUntil(sb, 3, 30);
+    TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog.front().body.find("time+") == std::string::npos);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u.getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(future, o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_FALSE(logged("Skipping backlog"));
+    TEST_ASSERT_EQUAL(Uploader::write_s, u._state);
+  }
+}
+
 static void test_future_resume(){
+  confirmClock();
   const uint32_t future = T0 + 365 * 86400;
   for(bool emon : {false, true}) for(uint32_t start : {0u, T0 + 86400}){
     hostHttpLog.clear(); hostHttpReplies.clear();
@@ -944,7 +980,7 @@ static void test_emoncms_position_per_target(void){
   std::string t = std::to_string(T0 + 3600);
   TEST_ASSERT_TRUE(run(t.c_str()));                                         // written before: accepted
   TEST_ASSERT_FALSE(run((t + " deadbeef").c_str()));                        // another target's
-  TEST_ASSERT_TRUE(run("4294967295"));    // clamped after a clock correction
+  TEST_ASSERT_FALSE(run("4294967295"));   // no room for the first frame
   TEST_ASSERT_FALSE(run("4294967296"));   // overflow is not a saved cursor
   TEST_ASSERT_FALSE(run((t + "x").c_str()));
   TEST_ASSERT_FALSE(run(nullptr));
@@ -1769,6 +1805,7 @@ int main(int, char**){
   RUN_TEST(test_resume_before_retention);
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
+  RUN_TEST(test_resume_without_confirmed_time);
   RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);

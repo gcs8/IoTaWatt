@@ -5,6 +5,7 @@
 #endif
 #include "Uploader.h"
 #include "splitstr.h"
+#include "monotonic.h"
 
 void Uploader::getStatusJson(JsonObject& status)
 {
@@ -70,8 +71,10 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
     // Recovery starts before any upload. Allow cleanup, never a query or HTTP transition.
     // A missing remote cursor can mean "start at the log's end", even on a late reply.
     const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
+    // Give NTP a bounded window at boot, even if the RTC supplied a date.
     if(!timeValid || !Boot::ledger.uploads() ||
-       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey())) ||
+       (_state == query_s && monotonicMillis() < 3 * TimePolicy::minute && !resumeClockReady())){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
@@ -474,12 +477,21 @@ bool Uploader::configCB(JsonObject &) { return true; };
 /*****************************************************************************************
  *          Log records for the write states
  * **************************************************************************************/
-bool Uploader::clampFuture(uint32_t& cursor){
-    uint32_t last = Current_log.lastKey();
+bool Uploader::resumeClockReady(){
+    const auto& clock = timeStatus();
+    return ntpSynced && (clock.source == TimePolicy::Ntp1 || clock.source == TimePolicy::Ntp2) &&
+           !clock.conflict && !clock.ahead && Current_log.lastKey() <= UTCtime();
+}
+
+bool Uploader::futurePoint(uint32_t cursor){
     uint32_t now = UTCtime();
-    if(cursor <= last || cursor <= now || cursor - now <= 600) return false;
+    return cursor > now && cursor - now > 600 && resumeClockReady();
+}
+
+bool Uploader::clampFuture(uint32_t& cursor){
+    if(!futurePoint(cursor)) return false;
     log("%s: Resume time %u in the future. Skipping backlog; gaps possible.", _id, unsigned(cursor));
-    cursor = last - 1; // firstBoundary advances to the first aligned start at or after last
+    cursor = Current_log.lastKey() - 1; // first aligned start at or after the log tail
     return true;
 }
 
