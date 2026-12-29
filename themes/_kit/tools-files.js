@@ -1,5 +1,6 @@
 import {ask, stream, head, failure, explain, download} from './tools-io.js';
 import {exclusive} from './api.js';
+import {whole} from './tools-messages.js';
 import {remove, upload} from '../../recovery/steadfast-api.v1.js';
 import {el, button, link, field, text, group, note, swap} from './setup-ui.js';
 import {question, status, single} from './tools-ui.js';
@@ -102,8 +103,14 @@ export function filesView(s) {
   // ---- Download, delete, add ----
 
   const fetchFile = f => act(`Downloading ${f.name}…`, async () => {
-    if (f.size > 8 * UPLOAD) news.say(`${bytes(f.size)}. If it takes over two minutes, use a card reader.`, 'warn');
-    const {data} = await stream(raw(f.path), {signal, file: true});
+    const pieces = s.ctx.device.info.caps.includes('download-pieces') && !inFlash(f.path) &&
+      !/^\/(?:iotawatt\/.*\.log$|themes\/)|\.gz$/i.test(f.path);
+    const limit = (pieces ? 16 : 8) * UPLOAD;
+    if (f.size > limit) return news.say(`${bytes(f.size)} is too large. Please use a card reader.`, 'warn');
+    if (pieces) news.say(`Downloading ${f.name}… Allow two minutes. Leaving this page stops the download.`);
+    const data = !pieces && isText(f.name) && !inFlash(f.path)
+      ? await whole(address(f.path), {signal, read: (path, options) => stream(path, {...options, limit})})
+      : (await stream(raw(f.path), {signal, file: true, limit, timeout: pieces ? 130000 : 25000})).data;
     download(f.name, data, 'application/octet-stream');
     news.say(`${f.name} is downloaded, ${bytes(data.length)}.`, 'ok');
   });

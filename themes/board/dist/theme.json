@@ -28,13 +28,13 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "f7c245962fd5bc6e3af68f50fdcbd07c61ede6d459785cd50e9682abc97d404f",
-      "size": 10845
+      "sha256": "67e331bfc171b433e41e73edef5dfcb69a0dfe66342e50d20b6ef08c25e3679f",
+      "size": 10844
     },
     {
       "gz": true,
-      "path": "chunk-76snkbfh.js",
-      "sha256": "cb40f51563f4de218440b6634a612938b791916bf19f84fea234617bff12e377",
+      "path": "chunk-i3kqcyuh.js",
+      "sha256": "9c36ae5f5b35432f409a8fd6dc73c5d4f108bc0d420d44a0255730d0c12cdac3",
       "size": 20505
     },
     {
@@ -51,9 +51,9 @@
     },
     {
       "gz": true,
-      "path": "chunk-nz3fnfam.js",
-      "sha256": "27d48d64fa2c037ea5377a8fdc6b9be8787f496178b6732ac40329f0299a1b16",
-      "size": 5458
+      "path": "chunk-oykdryuy.js",
+      "sha256": "3c554d36e09546b255e9ace4850d6bb00dab777e9df26af709782075b2a59f4d",
+      "size": 5489
     },
     {
       "gz": true,
@@ -87,9 +87,9 @@
     },
     {
       "gz": true,
-      "path": "setup-opp6nusj.js",
-      "sha256": "336e57a69c152400e668e3092b4957973c7638b9d77777eee4064a692a0006b8",
-      "size": 46220
+      "path": "setup-epltvcp5.js",
+      "sha256": "e9befeea6de4d9b51f4ca04fb0cebb54ddf01f1781510f2a2d733a27aa2293c4",
+      "size": 46219
     },
     {
       "gz": true,
@@ -105,15 +105,15 @@
     },
     {
       "gz": true,
-      "path": "tools-io-6qgcvjl6.js",
-      "sha256": "fd34b748fccd24085fa743de6c318934f48640c8140deda40d5668adfe63e2dc",
-      "size": 168
+      "path": "tools-io-q4uo6zc4.js",
+      "sha256": "f64409b80818dcf177e6c1237a2e1a2aaa64fcf6fa4e3c27e0dec749de3c6dfa",
+      "size": 167
     },
     {
       "gz": true,
-      "path": "tools-x4lhdzkb.js",
-      "sha256": "5eb065fddca8249308fe696abcdeaadb67f6d42904d6dd1e5f849dc2c9b0c991",
-      "size": 18601
+      "path": "tools-w2dmj46v.js",
+      "sha256": "e2dfa6bbe0952a855258b798fd5a5864b99fe42313251d03628dfd63a8bad5de",
+      "size": 18738
     }
   ],
   "id": "board",
@@ -150,8 +150,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 146201,
-    "raw": 374990
+    "gz": 146366,
+    "raw": 375427
   },
   "version": "0.2.0"
 }

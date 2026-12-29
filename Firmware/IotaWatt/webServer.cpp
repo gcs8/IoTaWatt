@@ -2413,6 +2413,9 @@ static void handleInfo(){
   out.array(F("caps"));
   out.scalar(F("themes")); out.write(','); out.scalar(F("gz")); out.write(','); out.scalar(F("etag"));
   out.write(','); out.scalar(F("remove"));
+#ifdef CORE_3_0
+  out.write(','); out.scalar(F("download-pieces"));
+#endif
   out.close(']');
   out.field(F("fw"), F(IOTAWATT_VERSION));
   out.field(F("build"), Boot::ledger.build);
