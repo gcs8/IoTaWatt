@@ -58,6 +58,12 @@ Example::
 
     select=[time.local.unix,mains.watts.d0,solar.wh.d1]
 
+For a Watts output with constants, ``.wh`` evaluates the power expression
+on the group averages and multiplies by the logged hours. A 600 W offset
+adds 100 Wh in ten logged minutes. A multiplier stays a multiplier.
+For nonlinear operations such as absolute value, the result can still
+depend on grouping. This does not integrate each sample separately.
+
 ``begin=<time specifier>`` and ``end=<time specifier>``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

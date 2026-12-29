@@ -9,6 +9,7 @@
 
 enum units     // Must match unitstr[] in .cpp
 {           
+  GroupWatts = -1,  // internal only: Wh normalized over the full group
   Watts = 0,
   Volts = 1,
   Amps = 2,

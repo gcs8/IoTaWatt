@@ -155,7 +155,7 @@ bool    Script::encodeScript(const char* script){
   // Allocate storage and encode.
   
   _tokens = new uint8_t[tokenCount + 1];
-  _constants = new float[constantCount];
+  _constants = constantCount ? new float[constantCount] : nullptr;
   if(constantCount > 31){                   // constant index is a 5-bit token field (1..31)
     _tokens[0] = opEq;
     return false;
@@ -408,6 +408,13 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
   if(oldRec){
     double hours = newRec->logHours - oldRec->logHours;
     if(!isfinite(hours) || hours <= 0) return NAN;
+    // Offsets are watts, not Wh per group. Leave literal-free scripts on
+    // the original Wh path, including their rounding and order of operations.
+    if(_units == Watts && _constants && (Units == Wh || Units == kWh)){
+      double wh = runRecursive(&tokens, oldRec, newRec, GroupWatts) * hours;
+      if(!isfinite(wh)) return NAN;
+      return Units == Wh ? wh : wh / 1000.0;
+    }
   }
   double result;
 
@@ -527,6 +534,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         switch (Units)
         {
 
+          case GroupWatts:
           case Watts:
             operand = (newRec->accum1[input] - (oldRec ? oldRec->accum1[input] : 0)) / elapsedHours;
             break;
@@ -610,6 +618,7 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
             operand = simsolar->power(localTime(newRec->UNIXtime));
           }
         }
+        if(Units == GroupWatts) operand /= elapsedHours;
         break;
       }
 
@@ -631,10 +640,11 @@ double  Script::runRecursive(uint8_t** tokens, IotaLogRecord* oldRec, IotaLogRec
         integrator *_integrator = (integrator *)(integration->getParm());
         char method = *(++token);
 
-        // Get integrated value
-
+        // Integrator Watts may cover only part of the group. Divide actual
+        // Wh by the same hours we multiply by after evaluation.
         trace(T_Script, T_ScriptRun);
-        operand = _integrator->run(oldRec, newRec, Units, method);
+        operand = _integrator->run(oldRec, newRec, Units == GroupWatts ? Wh : Units, method);
+        if(Units == GroupWatts) operand /= elapsedHours;
         trace(T_Script, T_ScriptRun);
         break;
       }
