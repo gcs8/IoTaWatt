@@ -430,11 +430,20 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
     result = runRecursive(&tokens, oldRec, newRec, Units);
     break;
 
+  case PF:
   case VA:
   {
+    // A single input retains its measured PF, including noise near unity.
+    if(Units == PF && (*tokens & TOKEN_TYPE_MASK) == tokenInput && tokens[1] == opEq){
+      return runInput(*tokens & ~TOKEN_TYPE_MASK, oldRec, newRec, PF);
+    }
     double var = runRecursive(&tokens, oldRec, newRec, VAR);
     double watts = runRecursive(&tokens, oldRec, newRec, Watts);
     result = sqrt(var * var + watts * watts);
+    if(Units == PF){
+      if(!isfinite(result)) return NAN;
+      result = result == 0 ? 0 : watts / result;
+    }
     break;
           }
           
@@ -449,14 +458,6 @@ double Script::evaluate(uint8_t* tokens, IotaLogRecord* oldRec, IotaLogRecord* n
           case kWh:
             result = runRecursive(&tokens, oldRec, newRec, Wh) / 1000.0; 
             break;
-
-          case PF:
-          {
-            double watts = runRecursive(&tokens, oldRec, newRec, Watts);
-            double va = runRecursive(&tokens, oldRec, newRec, VA);
-            result = va == 0 && isfinite(watts) ? 0 : watts / va;
-            break;
-          }
 
           default:
             result = 0.0;

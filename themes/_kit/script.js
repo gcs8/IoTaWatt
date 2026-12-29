@@ -138,9 +138,13 @@ export function evaluate(tokens, unit, read) {
     return level();
   };
   let result;
-  if (as === 'VA') result = Math.hypot(run('VAR'), run('Watts'));
-  else if (as === 'PF') { const va = run('VA'), w = run('Watts'); result = va === 0 ? 0 * w : w / va; }
-  else if (as === 'kWh') result = run('Watts') / 1000;
+  if (as === 'VA' || as === 'PF') {
+    const w = run('Watts');
+    const measured = as === 'PF' && tokens.length === 1 && tokens[0].type === 'input';
+    const va = measured ? run('VA') : Math.hypot(run('VAR'), w);
+    if (!Number.isFinite(va)) return null;
+    result = as === 'VA' ? va : va === 0 ? 0 * w : w / va;
+  } else if (as === 'kWh') result = run('Watts') / 1000;
   else result = run(as);
   return Number.isFinite(result) ? result : null;
 }

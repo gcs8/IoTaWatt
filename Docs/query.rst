@@ -64,6 +64,13 @@ adds 100 Wh in ten logged minutes. A multiplier stays a multiplier.
 For nonlinear operations such as absolute value, the result can still
 depend on grouping. This does not integrate each sample separately.
 
+Combined outputs use the same estimated VA for ``.va`` and the denominator
+of ``.pf``. For each input, ``.var`` estimates reactive magnitude from the
+group's average VA and signed watts. ``.varh`` uses the corresponding VAh
+and Wh totals. Neither records reactive direction. Import and export can
+cancel in watts but not VA, so even a unity power factor load that reverses
+direction can give a nonzero estimate over the group.
+
 ``begin=<time specifier>`` and ``end=<time specifier>``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
