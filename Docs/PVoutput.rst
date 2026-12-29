@@ -25,7 +25,9 @@ Under **Status Outputs**, add generation, consumption or both:
   If they measure net grid power, add solar production as well. For example,
   ``(main_1 + main_2 + solar) max 0`` keeps the result nonnegative.
 * **voltage** is optional. Select the voltage input, usually channel 0.
-  Donator mode also allows six extra readings, v7 through v12.
+
+Donator mode adds ``extended_1`` through ``extended_6``. PVOutput calls
+these v7 through v12.
 
 For daily generation and consumption see :ref:`running-energy`. The meter
 can send power alone if energy is missing, negative or refused. After a

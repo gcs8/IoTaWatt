@@ -65,10 +65,11 @@ stay in the copy. For a manual reset, see **Stuck** above or
 Creating an integrator
 -----------------------
 
-Open **Setup -> Integrators**. In Board, choose **Add an integrator**.
+Open **Setup -> Integrators** in the built-in pages or in Board.
+In Board, choose **Add an integrator**.
 
-Use the calculator as for :doc:`outputs`. Give each integrator a unique
-name using letters, digits and underscores.
+Use the calculator as for :doc:`outputs`. Start the name with a letter.
+Use up to 16 letters, digits or underscores. Choose a unique name.
 
 Using the data
 --------------
@@ -79,12 +80,11 @@ In an output, select the integrator name followed by:
 * ``.neg`` for the sum of negative intervals, with the minus sign.
 * ``.net`` for their sum over the time they cover.
 
-Compare the start and end dates of the logs in **Status**. If the period
-starts too early, the result can start at the first integration record or
-be missing if the meter cannot read the starting value. The first saved total
-already includes the first interval. Subtracting it leaves that interval out.
-If Current has newer readings, import and export for those readings can be
-missing even when inputs show power. Do not count missing readings as zero.
+Compare the log dates in **Status**. A total can cover only the time between
+two saved readings. If you ask for an earlier start, the meter uses the
+first saved total as its starting point. That leaves out the first five
+seconds. If either reading is unavailable, the total can be missing even
+when inputs show power. Do not count missing readings as zero.
 
 Tracking Grid import/export with solar
 --------------------------------------

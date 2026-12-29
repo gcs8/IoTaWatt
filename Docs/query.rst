@@ -57,7 +57,8 @@ Older firmware can return watts for outputs configured in other units.
 Specify a unit where possible. Select configured kWh and VAh outputs by
 name. There is no ``.kwh`` or ``.vah`` suffix. Board omits these outputs
 from its graph picker.
-Put ``.d0`` through ``.d9`` last. A unit suffix resets the decimal places.
+An explicit unit overrides the default and resets the precision. Put
+``.d<n>`` last to select 0 through 9 decimal places.
 
 Example::
 
@@ -97,8 +98,10 @@ Log) are grouped into rows:
   minute.
 * ``all``. One row for the range. Wh, kWh, VAh and VARh are quantities
   for the interval. Power readings are averages.
-* ``<n>{s|m|h|d|w|M|y}``. Seconds must be multiples of five (``10s`` is
-  valid, ``12s`` returns HTTP 400). ``m`` is minutes and ``M`` is months.
+* ``<n>{s|m|h|d|w|M|y}``. Examples: ``10s``, ``5m``, ``1h``, ``1M``.
+  Seconds must be positive multiples of five. ``group=1s`` through
+  ``group=4s`` and ``group=12s`` return HTTP 400. ``m`` means minutes
+  and ``M`` means months.
   Hour groups align to UTC hours, which can split a local hour in a
   half-hour zone. Days, weeks, months and years start at local midnight
   or the first valid time that day if the clock skips midnight.

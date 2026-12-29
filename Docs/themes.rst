@@ -17,9 +17,10 @@ From the repository root, with Python 3.12::
 
 Open the loopback address it prints. Edit a file and reload. Use ``--scenario
 single`` for discovery with ``/status`` polling. ``mains-72`` also simulates
-future ``live`` and ``meta`` support. ``legacy-fw`` has no v1 API. Try
-``three-wye`` for derived references. The preview serves ``/recovery``
-from the ``recovery`` folder. Its history replies omit ``measuredSeconds``.
+future ``live`` and ``meta`` support. Use ``--scenario legacy-fw`` for a
+meter without the v1 API or ``--scenario three-wye`` for derived references.
+The preview serves ``/recovery`` from the ``recovery`` folder. Its history
+replies omit ``measuredSeconds``.
 
 * ``--fault busy`` returns 503 on every third poll. ``offline`` closes the
   connection and ``restricted`` models a script fault. Outputs are null,
@@ -44,7 +45,8 @@ from the ``recovery`` folder. Its history replies omit ``measuredSeconds``.
 On firmware without a dispatcher a plain copy of the starter can run from an
 SD directory with its own ``index.htm``, JavaScript and CSS. Use a direct
 directory URL with a trailing slash. Current folder permissions still apply.
-The built-in UI is at ``/?ui=classic``. An older firmware release can require
+The built-in UI comes from ``SD/`` in the source tree. Open it at
+``/?ui=classic``. An older firmware release can require
 login even for reads. The preview is the safer place to try configuration changes.
 
 Selection, installation and trust

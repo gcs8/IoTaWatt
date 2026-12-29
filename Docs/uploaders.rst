@@ -15,13 +15,27 @@ Shared uploader behavior
   read :doc:`messageLog` for gaps.
 * **Safe mode.** Uploads pause in Restricted mode and the query trial.
   They resume when the meter reaches the uploader trial.
-* **Unreadable records.** The meter retries and can skip a damaged range
-  once it confirms that the newest records are readable.
+* **Unreadable records.** Retry delays double from 1 to 32 seconds on the
+  first bad reading. The meter can skip the damaged range once it verifies
+  the newest record.
 
 To add, edit, or delete an uploader in the built-in UI, open **Setup -> Data
 uploaders** and choose a service from the dropdown. In the Board theme it is
 **Setup -> Uploads**. Both write the same settings. For ``https://``
 destinations, configure :doc:`HTTPSproxy`.
+
+.. _upload-clock:
+
+When an upload date is in the future
+------------------------------------
+
+Emoncms and both versions of InfluxDB can pause until the meter's clock
+catches up. Check network time. The meter rechecks the upload date on its
+own if it is more than ten minutes ahead of a confirmed clock. No restart
+is needed.
+
+One accepted network time update is enough if there is no clock conflict
+and no log runs ahead of the meter.
 
 .. _upload-offsets:
 

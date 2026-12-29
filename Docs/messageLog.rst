@@ -20,8 +20,8 @@ Log rotation and fallback
 -------------------------
 
 The meter keeps one previous log when ``iotamsgs.txt`` reaches 256 KiB.
-If a power cut interrupts the switch, it can continue in ``iotamsgs.alt``.
-Check that file if the newest messages seem to be missing.
+If power failed during the switch, look for the newest messages in
+``/iotawatt/iotamsgs.alt``.
 
 Example startup log
 -------------------

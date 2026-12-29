@@ -75,7 +75,7 @@ trying to read them before it starts a new log.
   History or insert another card with intact logs in that time, the totals go on.
   Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
   was damaged for an hour. Energy totals start again from zero.`` and starts new
-  logs. See :ref:`set-aside-logs` before removing the damaged copy.
+  logs.
 
 Only time on a working card counts toward the hour. A missing, unresponsive or
 read-only card pauses it. Another card or a restart starts it again. The meter
@@ -105,10 +105,13 @@ the meter keeps the 5-second log as ``.damaged-<time>``, starts a new one and
 continues the totals. A dead sector in the history log stops only that log, until
 the sector can be read again or the card is replaced.
 
-If History cannot read a minute from Current while catching up, it retries
-the first read error in a run for up to 35 minutes. It can then repeat the
-last readable total across the gap. If that starting total in History is
-corrupt, it can resume from Current.
+While catching up, History retries the first unreadable minute in Current
+for up to 35 minutes. It then repeats its last total across the gap. If it
+cannot read that total either, it waits and tries again.
+
+If History ends before Current starts, the meter normally fills a short
+gap with the last History total. If that record is corrupt, the meter
+leaves the gap and resumes from Current.
 
 At a restart, unreadable sectors are gaps in a log, as long as its newest record
 can be read. If they may hide newer records, the meter scans again for 11 minutes.
@@ -132,7 +135,9 @@ Some cards don't answer for a moment after a sector they can't read. The meter w
 up to 1.2 seconds for them. A card that is silent for longer after each of these
 sectors can keep a log from opening. Replace it.
 
-A full five-second log takes 1.6 GB. Logging stops when the card fills.
+A full five-second log takes 1.6 GB. The meter never deletes copies it
+sets aside. Logging stops when the card fills. See :ref:`set-aside-logs`
+for how to save and remove old copies.
 
 .. _log-clock:
 

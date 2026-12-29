@@ -9,24 +9,29 @@ If uploads stop
 ---------------
 
 Check :doc:`status` and :doc:`messageLog`. After a power cut, compare the
-meter's clock with the newest timestamp in InfluxDB. If that point is in
-the future, InfluxDB 2.x uploads wait for the clock to catch up or for
-network time to confirm that the point is too far ahead. Check the network
-connection. You do not need to restart the meter.
+meter's clock with the latest point on the server. Both 1.x and 2.x can
+wait for the clock to catch up. See :ref:`upload-clock`.
 
-Both versions search again up to the present if the point is more than ten
-minutes ahead of a confirmed clock. This needs a network time update, no
-clock conflict and no log ahead of the meter. Correct any wrong timestamp
-on the server.
-If the search finds no usable point:
+If the point is more than ten minutes ahead of a confirmed clock, both
+versions search again for the last point up to now. Correct any wrong
+timestamp on the server. If the second search finds no usable point,
+1.x skips the backlog even if you requested history. A later start date
+still applies. Version 2.x follows the empty series rule below.
 
-* **1.x** skips to the end of the log or a later configured date. This can
-  leave gaps.
-* **2.x** uses the start date you chose. Without one it skips the backlog
-  and starts from the later of the current time and the last log entry.
+Limits and retries
+------------------
 
-If the server repeatedly rejects one output, the meter can keep sending
-the others. It tries the rejected output again after 24 hours.
+* Use up to 16 tags. For each output, the measurement, field key and tags
+  together must fit in 320 bytes after substitution. Count the tag names,
+  commas and equals signs. An empty expansion or invalid revision stops
+  the uploader. Correct the settings and save again.
+* The meter sends up to 768 bytes per POST. It can split one timestamp
+  across requests and skips results that are not finite numbers. Retry
+  delays for failed requests grow to 300 seconds.
+* A general HTTP 400 or 422 keeps the backlog. If the server repeatedly
+  rejects specific points, the meter can set aside up to eight outputs
+  and keep sending the others. It checks those outputs again after 24 hours.
+  HTTP 204 restores the output.
 
 Configure the InfluxDB uploader
 -------------------------------
@@ -42,17 +47,19 @@ Common settings
 * **Bulk send.** Number of intervals combined before sending. Larger values
   reduce HTTP overhead while increasing dashboard lag. Local SD logs are
   unaffected.
-* **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
-  ``https://`` URLs require configuring :doc:`HTTPSproxy`.
-* **upload history from**. Choose the earliest date to send. At startup
-  the meter checks the configured outputs and their tags for the latest
-  point. It normally resumes at the next posting interval in Current.
-  InfluxDB 2.x searches back to the first record in Current or your chosen
-  date, whichever is later. An older series looks like an empty one.
+* **Server URL.** Enter the host and port. For HTTP the meter defaults
+  to 8086 for 1.x and 80 for 2.x. For HTTPS configure :doc:`HTTPSproxy`.
+* **upload history from**. Choose the earliest date to send. For an
+  existing series, the meter normally resumes after the latest point
+  matching the configured outputs and tags, or from your date if later.
+  With several outputs it may resend one interval after an interruption.
+  The point must be later than both your start date and the start of Current.
 
-  With several outputs the meter can resend one interval after an
-  interrupted upload. The last point must be later than both the start
-  of Current and your chosen date.
+  For an empty series, the meter starts from your date. Leave it blank
+  to skip the backlog. Then 1.x starts at the end of Current and 2.x
+  starts there or at the current time, whichever is later. Version 2.x
+  treats a series older than Current or your chosen date as empty. Its
+  first search includes future points before Unix second 4294967295 (2106).
 
 * **measurement**. Use a name or a variable. The default is ``$name``.
 
@@ -89,7 +96,7 @@ protocol::
     <measurement>[,tag1=val1[,tag2=val2...]] <field-key>=<value> <unix-time>
 
 Board offers Watts, Volts, Amps, Hz, PF, VA, Wh, kWh, VAR and VARh.
-Scripts also accept VAh. Unknown units, including kW, default to Watts.
+Scripts also accept VAh. Unknown units, including ``kW``, default to Watts.
 For formulas with offsets see :ref:`upload-offsets`.
 
 Variables

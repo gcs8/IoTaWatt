@@ -138,6 +138,11 @@ replaces or redirects the first two.
 * ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
   theme is missing or its entry page is damaged. Other missing files keep the
   plain 404.
+* After login, the old ``/graph``, ``/graph2`` and ``/graphs`` routes
+  return 404 even if the files still exist on the card.
+* The meter protects the settings files under ``/iotawatt/``. The payload
+  limit is 16 KiB for ``config.a`` and 1 KiB each for ``auth.a`` and
+  ``trust.a``. The same limits apply to their ``.b`` copies.
 
 SD file downloads
 ^^^^^^^^^^^^^^^^^
@@ -164,16 +169,17 @@ Multipart file uploads
 seconds from the first request byte to store the first block (1,536 bytes
 or the rest of the file). Each stored block restarts that timer. The total
 limit is 20 seconds. Both limits reserve 300 ms for the reply and close.
-The meter does not send ``100 Continue``. Waiting for it costs upload time.
+Omit ``Expect: 100-continue``. The meter sends no ``100 Continue`` reply.
 
 Oversized uploads return 413. A timeout after the headers returns 503 if
 the connection still works. A disconnect before publication cancels the
 upload. If the completed file cannot take its name, the meter returns 500
 and leaves ``<name>.part`` on the card.
 
-Flash uploads need no writable card. Reserve ``/~`` for rollback copies
-and ``/.edit-`` for staging. After a power cut the meter restores the old
-copy and checks up to 32 staging names on boot.
+Flash uploads need no writable card. The flash path excludes ``/esp_spiffs``.
+A new name can use 31 bytes. Replacements need room for the rollback name
+``/~/<its name>``. Reserve that folder and ``/.edit-xxxxxxxx`` (eight
+lowercase hexadecimal digits). Startup checks up to 32 ``/.edit-`` names.
 
 Only the transfer build offers ``/xfer/`` for bulk log imports. During a
 transfer it returns 409 for authenticated ``POST /edit``.
@@ -292,6 +298,8 @@ resume. It fills up to 70 minutes of overdue keys, one per dispatch. Longer
 gaps skip to the latest boundary. Do not infer the load profile from these
 records. See :doc:`troubleshooting`.
 
+.. _card-phases:
+
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
 remembers the reduced rate. A failed mount at the data clock can lower
@@ -312,8 +320,7 @@ snapshot. A new card uses the normal startup configuration and log baselines.
 The meter aborts an unfinished metrics stream after 15 seconds.
 
 All families start with ``steadfast_``. HELP and TYPE describe each reading.
-``pressure_degraded`` matches ``stats.pressure_degraded``: 0 means neither
-restart policy has reached its limit, 1 heap, 2 fragmentation, 3 both.
+``pressure_degraded`` uses the same codes as :ref:`status-stats`.
 ``build_info`` reports version, build and clock, and ``time_source`` labels the
 current source. ``min_heap_bytes`` is the boot low watermark. The legacy
 ``stats.stack`` means free heap, not the stack: ``stack_free_bytes`` measures
@@ -323,7 +330,7 @@ mount. Age is NaN before the first write. The JSON key on ``/status`` remains
 ``log_age_s``.
 
 ``steadfast_sd_io_errors_total{operation="sync"}`` counts failed log syncs.
-The meter exports a counter for each operation listed under ``stats`` below,
+The meter exports a counter for each operation in :ref:`status-stats`,
 including zeroes. ``steadfast_sd_last_failed_op`` is a gauge with one sample
 of value 1. Its ``operation`` label names the last failure or ``none``.
 Neither a successful operation nor a scrape clears these diagnostics.
@@ -358,45 +365,12 @@ Streamed in 256-byte chunks. Include one or more query parameters to request
 sections (for example ``/status?inputs=yes&outputs=yes`` or
 ``/status?wifi=yes``):
 
-* ``stats``. Firmware ``version`` (``26_12_00`` for the first release), ``build`` (git
-  commit hash), ``product`` (``Steadfast``),
-  ``starttime``, ``currenttime``, ``runseconds``, ``stack`` (free heap bytes),
-  ``frequency``, ``cyclerate``, ``chanrate``, ``spi_skips``, ``sample_skips``, ``sample_attempts``,
-  ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
-  ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
-  ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
-  ``history_damaged`` (local Unix time of a damaged History copy, checked
-  at log startup and omitted if none is found),
-  ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
-  ``uptime_ms``, ``min_heap``,
-  ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and
-  ``previous_boot`` (when a valid warm-boot snapshot exists). Requesting
-  ``stats``, ``update``, or bare ``/status`` also includes top-level update
-  trust fields (``update_mode``, ``update_release_key``,
-  ``update_persistent_unsigned``, and optional ``update_warning``,
-  ``update_window``, ``update_pin``, ``update_also_release``).
-  ``max_loop_gap_ms`` is the longest interval between loop entries in
-  milliseconds since boot. ``sampling_duty``
-  is the fraction of uptime spent sampling, including unsuccessful attempts.
-  Scraping ``/metrics`` does not reset either status value.
-
-  ``sd_io_errors`` is an object of integer counters for ``open`` (including
-  directory creation and cluster size checks), ``seek``, ``read``, ``write``,
-  ``sync``, ``close`` and ``rename``. ``sd_last_failed_op`` is the most recent
-  of these names, or the string ``none`` before the first failure. Both cover
-  Current, History, integration logs and the Current format receipt, not
-  every file on the card. Counters start at zero on boot and stop at
-  4,294,967,295. Each failed attempt counts, including retries, short reads
-  and short writes. A file shorter than its published extent counts as a
-  read failure. A stale cursor after a write during preformat counts as a
-  write failure, not a seek. A missing optional receipt, a rejected key or
-  an invalid record alone does not count. ``log_write_errors`` still counts failed
-  Current write requests, which can fail during a seek, read or sync too.
+* ``stats``. See :ref:`status-stats` for field names, units and clock states.
 * ``inputs``. Array of active inputs in channel order. Includes ``channel``
   plus voltage fields (``Vrms``, ``Hz``, ``phase``) or power fields (``Watts``
   string, ``Pf``, ``phase``, ``lastphase``, optional ``reversed``). Includes
-  ``sample_fault`` (``2`` to ``6``) only while a fault is active; omitted on
-  healthy channels. For power inputs, ``sample_gap_seconds`` sums the
+  ``inputs[].sample_fault`` only during a fault (see :ref:`input-faults`).
+  For power inputs, ``sample_gap_seconds`` sums the
   excess over one second between power updates, including the wait from
   activation to the first update. Slow sweeps, ADC faults, interrupted
   cycles and no-voltage probing all count if they delay updates. In transfer
@@ -437,6 +411,114 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   mixed status requests omit the section for other callers. The source says
   where the active settings came from, not whether the card is still present.
   No credentials are returned.
+
+.. _status-stats:
+
+``/status?stats``
+^^^^^^^^^^^^^^^^^
+
+Read these fields from the ``stats`` object. Times are Unix seconds unless
+marked otherwise. Counters start at boot. Reading status leaves them intact.
+After the restart limit, low memory can reduce a reply to just
+``pressure_degraded`` and, if applicable, ``flash_unusable``. Treat missing
+fields as unknown.
+
+**Firmware and runtime**
+
+* ``product``: ``Steadfast``.
+* ``version``: firmware version, for example ``26_12_00``.
+* ``build``: first eight hex digits of the commit, plus ``+`` for local changes, or ``unknown``.
+* ``cpu_mhz``: CPU clock in MHz.
+* ``starttime``: estimated boot time, adjusted when the clock changes.
+* ``currenttime``: current UTC time, or 0 before the clock is valid.
+* ``runseconds``: elapsed seconds since startup.
+* ``uptime_ms``: last recorded uptime in milliseconds.
+* ``stack``: free heap in bytes. See ``stack_free_bytes`` in metrics for stack space.
+* ``min_heap``: lowest free heap in bytes.
+* ``min_block``: smallest recorded value of the largest free heap block, in bytes.
+
+**Sampling and network**
+
+* ``frequency``: line frequency in Hz.
+* ``cyclerate``: samples per AC cycle.
+* ``chanrate``: AC cycles sampled per second.
+* ``sample_attempts``: channel visits, including those without voltage.
+* ``spi_skips``: SPI bus refusals and timeouts.
+* ``sample_skips``: confirmed sampling faults, excluding no voltage.
+* ``max_loop_gap_ms``: longest time between loop entries in milliseconds.
+* ``sampling_duty``: fraction of uptime spent sampling, including failed attempts.
+* ``wifi_restarts``: radio restart attempts.
+* ``syslog_sent``: syslog packets sent, without delivery confirmation.
+* ``syslog_dropped``: syslog messages dropped locally.
+
+**Clock**
+
+* ``rtc_ok``: the hardware clock is running.
+* ``rtc_lowbat``: the clock reports a low battery.
+* ``lowbat``: alias for ``rtc_lowbat``.
+* ``time_valid``: the meter has usable time.
+* ``ntp_synced``: the meter has accepted network time since boot.
+* ``time_source``: ``rtc``, ``rtc_low``, ``ntp1``, ``ntp2`` or ``none``.
+* ``time_conflict``: clock sources disagree and the dispute is unresolved.
+* ``time_step``: ``{when, delta, source}`` for 7 days after a step over 15 minutes, else ``null``.
+* ``log_ahead``: Current or History ends more than 60 seconds ahead of UTC.
+
+``rtc_low`` means the hardware clock was set from a single source. ``ntp1``
+means one server and ``ntp2`` means corroborated network time. For a step,
+``when`` is the new UTC time and ``delta`` is the signed change in seconds.
+
+**Card and logs**
+
+* ``flash_unusable``: true if the meter cannot open SPIFFS. Otherwise omitted.
+* ``sd_ok``: the card is mounted. This alone does not establish writability.
+* ``sd_readonly``: the meter can serve verified reads while writes are paused.
+* ``sd_mhz``: requested SPI speed in MHz, or 0 offline.
+* ``sd_recovery``: card recovery phase, 0 to 9 (see :ref:`phase codes <card-phases>`).
+* ``sd_cid_failures_total``: failed card identity checks.
+* ``sd_remounts_total``: runtime remounts completed and put into service.
+* ``sd_quiesced``: true while card users are stopped for recovery. Otherwise omitted.
+* ``sd_io_errors``: failed attempts by operation, including retries.
+* ``sd_last_failed_op``: most recent failed operation, or ``none``.
+* ``storage_state``: 0 waiting, 1 recording, 2 stalled, 3 degraded, 4 offline.
+* ``last_durable_key``: last synced Current timestamp, or 0 if unknown.
+* ``log_stalled``: Current has stopped making expected progress.
+* ``log_write_errors``: failed Current write requests, including seek, read or sync failures.
+* ``log_failed``: the Current logging service has failed.
+* ``log_pending``: a write awaits retry.
+* ``log_age_s``: seconds since the last successful Current write, or ``null`` before the first.
+* ``history_damaged``: local timestamp of a damaged History copy found at log startup, if any.
+
+The operation counters cover Current, History, integrators and the Current
+format receipt. They stop at 4,294,967,295. Keys are ``open`` (including
+folder creation and cluster checks), ``seek``, ``read``, ``write``, ``sync``,
+``close`` and ``rename``. Short transfers count. A file shorter than its
+published size counts as a read failure. A stale cursor after a preformat
+write counts as a write failure. Missing optional receipts, rejected keys
+and invalid records alone do not count.
+
+**Recovery**
+
+* ``safe_mode``: the recovery tier is above zero.
+* ``tier``: 0 normal, 1 restricted, 2 query trial, 3 uploader trial.
+* ``crash_streak``: consecutive crashes without recovery.
+* ``pressure_degraded``: restart limits reached (0 neither, 1 heap, 2 fragmentation, 3 both).
+* ``reset_reason``: numeric reset cause.
+* ``restart_tag``: requested restart reason, or 0 for none.
+* ``prior_trace``: start index in the saved trace.
+* ``previous_boot``: prior uptime, heap minima, reset and trace fields, if saved.
+
+**Update policy**
+
+``/status?stats``, ``/status?update`` and bare ``/status`` return these at the
+**top level**. A locked policy returns only the mode from this list.
+
+* ``update_mode``: ``signed``, ``pinned``, ``unsigned`` or ``locked``.
+* ``update_release_key``: the firmware includes a release key.
+* ``update_persistent_unsigned``: unsigned updates remain enabled after a restart.
+* ``update_warning``: warning text in unsigned mode only.
+* ``update_window``: true during a temporary override. Otherwise omitted.
+* ``update_pin``: fingerprint of the saved pinned key, if configured.
+* ``update_also_release``: whether a saved pinned policy also accepts release signatures.
 
 .. _input-faults:
 
@@ -515,10 +597,11 @@ from the web UI, not these APIs):
   (past 2038 safe), out-of-range points return ``null``, and missing
   ``interval``/``mode`` returns ``400``.
 
-``IE`` and ``OE`` return cumulative kWh. Subtract two readings for an
-interval. See :ref:`running-energy` for limits on ``OE``. In contrast,
-``/query`` returns interval energy for ``.wh`` and treats subminute rows
-with rounded History boundaries as empty. Feed data can show different gaps.
+Energy feeds (type ``E`` in ``IE`` and ``OE``) return cumulative kWh.
+Subtract two readings for an interval. See :ref:`running-energy` for limits
+on ``OE``. ``/query`` returns interval energy for ``.wh``. It treats rows
+under a minute with rounded History boundaries as empty. Feed data can
+show different gaps.
 
 Both feed routes enforce heavy-request memory and per-IP rate admission.
 
@@ -567,6 +650,13 @@ Compatibility
 -------------
 
 Home Assistant (``ha-iotawattpy 0.3.0``) reads ``/status?wifi=yes`` and
-``/status?datalogs=yes``. Host replays for the Main and Double example,
-including the 30-second polling sequence, matched v26.12 byte for byte.
-Other formulas can give different values. See :doc:`homeAssistant`.
+``/status?datalogs=yes`` on connection. Every 30 seconds it requests:
+
+* ``/status?inputs=yes&outputs=yes`` for channels and outputs.
+* ``/query?show=series`` for input names and units in ``series`` array order.
+* ``/query?select=...`` for readings and Wh totals. Daily totals use
+  ``begin=d`` and ``group=all``. Lifetime queries use a log start time.
+
+Keep input order, ``wifi.mac``, ``inputs[].channel``, ``outputs[].name``
+and ``outputs[].units`` stable. The client does not poll ``stats`` or use
+``stats.product`` or ``stats.version`` for identification. See :doc:`homeAssistant`.

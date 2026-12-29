@@ -8,9 +8,9 @@ File systems
 Steadfast uses two file systems:
 
 * **SD card (FAT32).** Holds settings, logs and your files.
-* **Onboard flash.** Holds device settings and a backup configuration.
-  The meter can finish an interrupted cleanup if it recognizes the files.
-  Otherwise it leaves them alone. Check :doc:`messageLog` for warnings.
+* **Onboard flash (SPIFFS).** Look under ``/esp_spiffs`` for device settings
+  and a backup configuration. A failed mount does not format flash. Check
+  :doc:`messageLog` for warnings.
 
 The built-in pages and Recovery run from firmware flash. Board and
 Instrument need the card. See :doc:`devConfig` for the optional SD override.
@@ -58,9 +58,8 @@ Logs set aside
 In Board, open **Tools -> Files**. Look for copies of ``iotalog.log``
 (Current) and ``histlog.log`` (History) in ``/iotawatt`` and of integration
 logs in ``/iotawatt/integrations``. The meter adds ``.damaged-`` and a
-numeric timestamp to each name. It never removes these copies automatically.
-Board lets you delete them. Folders, live logs and ``.ahead-`` copies stay
-protected.
+numeric timestamp to each name. Board lets you delete these copies.
+Folders, live logs and ``.ahead-`` copies stay protected.
 
 Save a copy and check it before deleting anything.
 
@@ -87,9 +86,10 @@ folder before trying again. An unfinished upload can leave a ``.part`` file.
 A complete upload that could not take its name can also remain there until
 the next upload under that name.
 
-To replace a file in ``/esp_spiffs/``, leave space in flash for both
-copies. Keep the path to 29 characters or fewer. See :ref:`edit-deadline`
-for reserved names and transfer limits.
+To replace a file in ``/esp_spiffs/``, leave room for both copies. The
+path after ``/esp_spiffs`` can use 29 bytes (29 ASCII characters). Count
+the slash before the first name. If power fails during replacement, the
+meter tries to restore the old file at startup. See :ref:`edit-deadline`.
 
 Use **Setup** or :doc:`backupRestore` to change ``config.txt``. The file
 manager cannot overwrite the meter's own files in ``/iotawatt`` or delete

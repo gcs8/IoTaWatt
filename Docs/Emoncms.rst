@@ -27,23 +27,22 @@ built-in pages, open **Setup -> Data uploaders** and choose Emoncms.
 
     Plaintext uploads ask the node where to resume. Encrypted uploads read
     the saved position on the card and never send a plaintext query.
-    If the resume time is more than ten minutes ahead of a confirmed clock,
-    Steadfast warns and resumes at the first aligned start at or after the
-    end of the log. A later configured start still applies. Skipping this
-    backlog can leave gaps. Correct any future point on the server.
-
-    If the clock is still unconfirmed, uploads can wait until it catches
-    up. Check network time before restarting the meter.
+    For a future date, see :ref:`upload-clock`. If the date is still more
+    than ten minutes ahead after confirmation, the meter warns and skips
+    to the end of the log or your chosen date, whichever is later. Check
+    the server for gaps and correct any wrong dates.
 
 **server URL**
     Use Emoncms.org or enter your own server address, for example
     ``http://192.168.0.112:80/emoncms``. For ``https://`` see :doc:`HTTPSproxy`.
 
 **api key**
-    Enter the 32-character read-write key from your account.
+    Enter the read-write key from your account (32 hexadecimal characters).
 
 **Emoncms userid**
-    Enter your numeric user ID to enable encrypted uploads.
+    Optional. Enter your numeric user ID to encrypt uploads with
+    AES-128-CBC and authenticate them with HMAC. Leave it blank to send
+    the Emoncms data in plain text.
 
 Save and check the Emoncms service in :doc:`status`.
 
@@ -51,6 +50,8 @@ Customizing input data
 ----------------------
 
 The list starts with the meter's inputs. Use the calculator as for
-:doc:`outputs` to change, remove or add values. Give each entry a unique
-number from 1 to 99. Reusing a number replaces the previous entry. See
-:ref:`upload-offsets` before including a constant in an energy formula.
+:doc:`outputs` to change, remove or add values. The number you enter as
+the name is the Emoncms input key. Give each entry a different number:
+1 to 29 in the built-in pages or 1 to 99 in Board. Reusing an input key
+can replace an entry in the built-in pages. Board rejects duplicates.
+See :ref:`upload-offsets` before adding a constant to an energy formula.

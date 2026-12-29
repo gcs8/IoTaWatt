@@ -29,15 +29,16 @@ recovers. See :ref:`input-faults`.
 Statistics
 ----------
 
-Check the firmware version and uptime after an update. If readings stop,
-check the clock and card status. See :doc:`troubleshooting` for log errors
-and :doc:`api` for the full list of fields.
+After an update, check the version (for example, ``Steadfast 26.12.00``)
+and uptime. If readings stop, check the clock and card status. See
+:doc:`troubleshooting` for log errors and :ref:`status-stats` for fields
+and units.
 
 Uploaders
 ---------
 
-Check the state, last update and messages for each service. If you start
-or stop an uploader, wait for its state to change before clicking again.
+Check the state, last update and messages for each service. After clicking
+**Start** or **Stop**, wait for the state to change before clicking again.
 See :doc:`uploaders` for the status labels and :doc:`PVoutput` for uploads
 awaiting confirmation.
 
