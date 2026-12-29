@@ -26,7 +26,8 @@ struct LogHold {
     if(next == Gap && reason && reason != Gap && renewed - current < ttl) return;
     if(next != Gap) current = renewed;
     if(!since) notice = ended = renewed - hour;
-    if(!reason) since = UTCtime();
+    // A gap check lets Current record. Its start is not when recording stopped.
+    if(!reason || (reason == Gap && next != Gap)) since = UTCtime();
     reason = next;
     detail = value;
     if(renewed - notice < (reason == announced ? 24 * hour : hour)) return;
