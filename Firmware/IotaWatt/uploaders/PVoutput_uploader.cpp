@@ -159,6 +159,8 @@ uint32_t PVoutput_uploader::handle_initialize_s(){
 
 uint32_t PVoutput_uploader::tickGetSystemService(){
     trace(T_PVoutput,20);
+    reqData.flush();                        // starting over: forget a batch still being built
+    _reqEntries = 0;
     reqData.print(F("donations=1"));
     HTTPPost(FPSTR(P_getsystem), checkSystemService);
     return 1;
@@ -953,7 +955,6 @@ bool PVoutput_uploader::config(const char* configObj){
         delete request; request = nullptr;
         delete response; response = nullptr;
         delete _POSTrequest; _POSTrequest = nullptr;
-        reqData.flush();
         _donator = _unconfirmed = _dateRefused = false;
         if(_state != initialize) _state = getSystemService;
     }

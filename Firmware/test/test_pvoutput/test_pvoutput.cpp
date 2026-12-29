@@ -91,6 +91,42 @@ static void test_new_system_while_waiting(){
   }
 }
 
+// Stopped and started again, or told to reload, while a batch is still being built: its rows must not
+// go out in front of the getsystem request.
+static void test_start_over_while_building(){
+  for(bool reload : {false, true}){
+    size_t built = 0;
+    for(int steps = 0; steps < 12; ++steps){
+      setUp();
+      PVoutput = new PVoutput_uploader();
+      TEST_ASSERT_TRUE(PVoutput->config(CFG));
+      auto* sb = hostServices.back();
+      hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
+      hostHttpReplies.push_back({200, "20261123,01:00,100,100"});
+      for(int i = 0; i < 50 && hostHttpLog.size() < 2; ++i) sb->service(sb);
+      for(int i = 0; i < steps; ++i) sb->service(sb);
+      built += hostHttpLog.size() == 2;
+      const size_t before = hostHttpLog.size();
+      if(reload){
+        std::string cfg(CFG);
+        cfg.replace(cfg.find("\"revision\":1"), 12, "\"revision\":2").replace(cfg.find("\"reload\":false"), 14, "\"reload\":true");
+        TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
+      } else {
+        PVoutput->stop();
+        for(int i = 0; i < 3; ++i) sb->service(sb);
+        PVoutput->restart();
+      }
+      for(int i = 0; i < 50; ++i) sb->service(sb);
+      for(size_t i = before; i < hostHttpLog.size(); ++i) if(hostHttpLog[i].url.find("getsystem") != std::string::npos)
+        TEST_ASSERT_EQUAL_STRING("donations=1", hostHttpLog[i].body.c_str());
+      PVoutput->end();
+      TEST_ASSERT_EQUAL(0, sb->service(sb));
+      hostServices.pop_back(); delete sb;
+    }
+    TEST_ASSERT_GREATER_THAN(2, built);
+  }
+}
+
 // B54: end() while running deletes the instance when the state machine stops; the global must not dangle.
 // The server answers getsystem and getstatus, so the service reaches its upload loop.
 static void test_end_running_clears_global(void){
@@ -818,6 +854,7 @@ int main(int, char**){
   RUN_TEST(test_end_running_clears_global);
   RUN_TEST(test_blank_credentials);
   RUN_TEST(test_new_system_while_waiting);
+  RUN_TEST(test_start_over_while_building);
   RUN_TEST(test_end_while_server_unreachable);
   RUN_TEST(test_readd_before_stop_keeps_running);
   RUN_TEST(test_start_after_stopped_at_boot);
