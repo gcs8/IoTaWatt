@@ -49,10 +49,11 @@ series types are supported:
 
 * ``time[.local|.utc][.iso|.unix]``. Start timestamp of each group. Defaults
   are ``.local`` and ``.iso``.
-* ``<voltage input or output>[.volts|.hz][.d<n>]``. Defaults to ``.volts``.
-  ``.d<n>`` overrides decimal places.
+* ``<voltage input or output>[.volts|.hz][.d<n>]``.
 * ``<power input or output>[.watts|.amps|.wh|.va|.var|.varh|.pf][.d<n>]``.
-  Defaults to ``.watts``. ``.d<n>`` overrides decimal places.
+
+Inputs default to volts or watts. Outputs default to their configured unit.
+An explicit unit overrides the default. ``.d<n>`` overrides decimal places.
 
 Example::
 

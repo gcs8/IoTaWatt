@@ -378,9 +378,8 @@ bool CSVquery::parseColumn(char* element, column* col){
         for(Script* script = outputs->first(); script; script = script->next()){
             if(!strcmp(name, script->name())){
                 col->source = 'O';
-                if(script->unit() == Volts) col->unit = Volts;
-                else if(script->unit() == Watts) col->unit = Watts;
-                else col->decimals = script->precision();
+                col->unit = script->unit();
+                if(col->unit != Volts && col->unit != Watts) col->decimals = script->precision();
                 col->script = script;
                 break;
             }
