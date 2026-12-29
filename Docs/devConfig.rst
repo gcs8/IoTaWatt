@@ -34,8 +34,8 @@ offset in hours (-12 to 13, half-hour steps allowed), and enable **Allow
 Daylight Time** if your region uses one of the built-in DST rules (most of
 North America, Europe, Australia, and New Zealand).
 
-All measurements are stored in UTC. The time zone affects only local-time
-display in :doc:`messageLog` and local-time queries.
+The meter stores measurements in UTC. It uses your time zone for local
+dates in :doc:`messageLog`, :doc:`query` and :doc:`PVoutput`.
 
 Time servers and time policy
 ----------------------------
@@ -57,10 +57,8 @@ Time acceptance follows ``Firmware/TIME_POLICY.md`` (Time policy v2.1):
 * Large steps require two distinct agreeing IP addresses. Disputes over 15
   minutes against a trusted RTC raise ``time_conflict`` and require six
   corroborated confirmations spanning at least six hours before stepping.
-* Missing or damaged data logs never affect time acceptance. If logs stay more
-  than 60 seconds ahead of corroborated time and a trusted RTC for seven days,
-  the firmware quarantine-rotates the logs automatically (or an admin can run
-  ``GET /command?rotatelogs=yes``).
+* Missing or damaged logs do not affect time acceptance. For a long gap in
+  History or a log dated in the future, see :ref:`log-clock`.
 
 Wi-Fi access points
 -------------------
@@ -73,8 +71,8 @@ minutes. To switch to a different network, see :doc:`connectWiFi`.
 Web interface from the SD card
 ------------------------------
 
-The web pages are embedded in firmware flash so they stay matched to the
-running build. **Use web UI files from SD card** is off by default. Enable it
+The built-in pages stay matched to the running firmware. **Use web UI
+files from SD card** is off by default. Enable it
 only to test custom UI files on the card. If an SD UI file breaks the page,
 open ``http://<device>/recovery`` and click **Stop using web pages from the SD
 card**.
