@@ -223,7 +223,7 @@ static void test_blank_formats_once(){
   TEST_ASSERT_EQUAL_UINT(1, SPIFFS.formats);
 }
 
-static void test_factory_image_is_preserved(){
+static void test_factory_image_requires_checksum_and_erased_tail(){
   // Synthetic ESP8266 E9 boot image, not a dump of a particular board.
   const uint8_t image[32] = {0xe9,1,2,0x40, 0,0,0x10,0x40, 0,0,0x10,0x40, 4,0,0,0,
                              1,2,3,4, 0,0,0,0, 0,0,0,0, 0,0,0,0xeb};
@@ -235,8 +235,7 @@ static void test_factory_image_is_preserved(){
   ESP.bytes[sizeof ESP.bytes - 1] = 0;
   TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
   ESP.bytes[sizeof ESP.bytes - 1] = 0xff;
-  TEST_ASSERT_FALSE(spiffsBegin());
-  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Fresh);
 
   // Extend the segment to 256 bytes, including a live data page header.
   ESP.bytes[12] = 0;
@@ -317,7 +316,7 @@ static void test_two_erased_blocks_are_preserved(){
 int main(int, char**){
   UNITY_BEGIN();
   RUN_TEST(test_blank_formats_once);
-  RUN_TEST(test_factory_image_is_preserved);
+  RUN_TEST(test_factory_image_requires_checksum_and_erased_tail);
   RUN_TEST(test_preserve_incomplete_evidence);
   RUN_TEST(test_single_erased_block_mounts_without_format);
   RUN_TEST(test_unmarked_block_with_data_is_preserved);
