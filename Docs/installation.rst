@@ -42,7 +42,8 @@ Your existing SD card configuration and data logs are kept. Before flashing:
        esptool --port /dev/ttyUSB0 write-flash --flash-mode dio 0x0 Firmware/.pio/build/core3/firmware.bin
 
 With esptool v4 or earlier, use ``esptool.py read_flash`` and ``write_flash``.
-Subsequent updates use **Tools -> Firmware update** (see :doc:`firmwareUpdate`).
+After flashing, :ref:`update any themes you use <update-themes>`.
+For later firmware updates see :doc:`firmwareUpdate`.
 To revert to earlier firmware, write ``iotawatt-backup.bin`` over USB.
 
 Hardware components

@@ -2,8 +2,8 @@
 HTTP API for integrations
 =========================
 
-This page documents the read-only HTTP endpoints used by Home Assistant,
-Node-RED, Telegraf, and custom scripts.
+This page describes how to read measurements and status. It also covers
+the file operations used by the web pages.
 
 Data plane and control plane
 ----------------------------
@@ -84,7 +84,8 @@ Ask once when a theme starts. This uses the same read permission as
 ``api_min`` and ``api`` are the lowest and highest supported API versions.
 Both are 1. Check ``caps`` before using an optional feature. This firmware
 supports theme selection (``themes``), gzip files (``gz``), cache
-validators (``etag``) and deleting files with POST (``remove``). It does not offer ``live`` or ``meta``. Keep using
+validators (``etag``), POST deletion (``remove``) and paced SD downloads
+(``download-pieces``). It does not offer ``live`` or ``meta``. Use
 ``/status?inputs&outputs`` and ``/query?show=series`` for readings and names.
 On older firmware a 404 means use the old routes. On 503 wait for
 ``Retry-After`` and try again.
@@ -126,7 +127,7 @@ replaces or redirects the first two.
   characters without ``?``. Anything else leads to ``/recovery``.
 * ``/tables.txt`` lists the CT and VT models. The copy on the card is used if
   there is one, because the firmware reads its phase corrections from that
-  copy. The embedded list answers only when the card or the file is missing.
+  copy. The embedded list is a fallback for browsers only. See :doc:`CTconfig`.
 * ``/?ui=classic`` opens the built-in UI. ``/?ui=embedded`` now goes to
   ``/recovery``. Before Recovery existed it opened the built-in UI.
 * ``/`` checks the entry page of the theme before it redirects there. A
@@ -137,6 +138,37 @@ replaces or redirects the first two.
 * ``/themes/<id>/`` returns 404 with links to ``/`` and ``/recovery`` when that
   theme is missing or its entry page is damaged. Other missing files keep the
   plain 404.
+
+SD file downloads
+^^^^^^^^^^^^^^^^^
+
+With ``download-pieces``, use GET with ``?download=true`` and no ``textpos``
+for static SD files over 1,460 bytes. This permits sampling between bursts.
+It provides no byte ranges or resume support. The meter can refuse the
+request under memory pressure or stop after three seconds without progress
+or two minutes total. Check the received length against ``Content-Length``.
+
+Ordinary reads, tails, live logs, message logs, theme assets and gzip files
+keep the ten-second limit and can pause sampling. Board can use the download
+URL even for a text preview or a size check. See :doc:`fileManager` for
+Board's size limit.
+
+.. _edit-deadline:
+
+Multipart file uploads
+^^^^^^^^^^^^^^^^^^^^^^
+
+``POST /edit`` accepts one named file with a multipart boundary of at most
+70 characters. For file sizes see :doc:`fileManager`. The meter allows ten
+seconds from the first request byte to store the first block (1,536 bytes
+or the rest of the file). Each stored block restarts that timer. The total
+limit is 20 seconds. Both limits reserve 300 ms for the reply and close.
+The meter does not send ``100 Continue``. Waiting for it costs upload time.
+
+Oversized uploads return 413. A timeout after the headers returns 503 if
+the connection still works. A disconnect before publication cancels the
+upload. If the completed file cannot take its name, the meter returns 500
+and leaves ``<name>.part`` on the card.
 
 Deleting files
 ^^^^^^^^^^^^^^
@@ -156,12 +188,13 @@ Older firmware answers the POST with 404 and deletes nothing. Use DELETE there.
 * ``400``: no such file, no ``path``, a path the meter doesn't accept, or a body.
   This is also the usual answer for ``config.txt``. The meter keeps its
   settings elsewhere, so there is normally no such file on the card.
-* ``423``: a protected file, such as the logs.
+* ``423``: a protected path such as Current or History. Board imposes
+  additional restrictions (see :doc:`fileManager`).
 * ``428``: the header is missing.
 * ``409``: ``Nothing deleted`` means the meter stopped before deleting anything.
-  The folder has more than 100 entries including subfolders, goes deeper than six
-  levels, or the meter couldn't read the path. ``Unsafe SD delete`` means deletion
-  failed. Some files in a folder may already be gone.
+  The tree contains more than 100 descendants including subfolders, exceeds
+  six folder levels counting the target as level one, or cannot be read.
+  ``Unsafe SD delete`` means deletion failed. Some entries may already be gone.
 
 ``/metrics``
 ^^^^^^^^^^^^
@@ -245,14 +278,11 @@ single entry, harmless empty files can stay until a later mount. Reserve this
 name and the old ``IWxxxxxx.TMP`` names (six uppercase hexadecimal digits) in
 that directory for the meter.
 
-After recovery on the same card and log pair, Current retries the pending
-record and carries measured energy forward once. It fills up to 70 minutes
-of overdue keys, one per dispatch. Intermediate fills do not reconstruct the load profile.
-Longer gaps skip ahead to the latest boundary.
-
-After a read-only episode, the energy for the outage appears in the first
-minute after recovery. This can look like a spike in History. The energy
-total is correct, but the graph cannot show when you used it during the outage.
+On the same card and log pair, Current can carry pending energy across
+repeated remounts and recheck an uncertain History baseline when writes
+resume. It fills up to 70 minutes of overdue keys, one per dispatch. Longer
+gaps skip to the latest boundary. Do not infer the load profile from these
+records. See :doc:`troubleshooting`.
 
 ``stats.sd_mhz`` and ``steadfast_sd_mhz`` report the requested SPI setting
 (25, 8 or 4 MHz, 0 offline), not a measured bus frequency. A warm restart
@@ -364,8 +394,11 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   builds six or more 200 ms probes can add time even at zero load. This
   measures timing, not lost energy. It resets on input reset or reboot.
   Zero is omitted, so absence can also mean older firmware.
-* ``outputs``. Array of ``name``, ``units``, and ``value``. Restricted mode
-  suppresses evaluation (``null``) only after a script fault.
+  The ``Watts`` field shows zero for readings strictly between -2 and +2.
+* ``outputs``. Array of ``name``, ``units``, and ``value``. Scripts use the
+  underlying watts whether or not the request includes ``inputs``. Live energy
+  units assume one hour at the present rate. Restricted mode suppresses
+  evaluation (``null``) only after a script fault.
 * ``wifi``. ``connecttime``, ``SSID``, ``IP``, ``setupIP`` (chosen non-LAN
   hotspot gateway IP), ``channel``, ``RSSI``, and ``mac``.
 * ``datalogs``. Array of ``id`` (``Current``, ``History``, integrators),
@@ -406,7 +439,7 @@ Key limits and protections:
   Compare it with the UTC range. It does not measure individual input uptime.
   Older firmware omits it.
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
-* Minimum ``group`` is 5 seconds (``group=1s`` to ``4s`` return ``400``).
+* Explicit groups in seconds must be multiples of five.
 * An integrator range returns ``null`` if the source sample is newer than
   the integration log. On a read-only card, direct inputs can still report
   from RAM. An unavailable import or export is not zero.
@@ -422,9 +455,11 @@ Key limits and protections:
 Emoncms-compatible feed endpoints kept for external clients (Graph+ was removed
 from the web UI, not these APIs):
 
-* ``/feed/list.json`` streams the feed catalog (``id`` with ``IV``, ``IP``, or
-  ``IE`` prefix, ``tag``, ``name``) and aborts the connection without a final
-  chunk if JSON allocation fails.
+* ``/feed/list.json`` streams ``id``, ``tag`` and ``name``. Input IDs begin
+  with ``IV`` (voltage), ``IP`` (power) or ``IE`` (energy). Outputs use
+  ``OV``, ``OP``, ``OE`` or ``OO`` (other units). Discovery skips output
+  names containing spaces. Allocation failure closes the stream without a
+  final chunk.
 * ``/feed/data.json?id=<id>[,<id>...]&start=<ms>&end=<ms>&interval=<s>`` (or
   ``mode=daily|weekly|monthly|yearly``) validates bare and bracketed ID lists
   before allocating (empty entries, malformed brackets, and invalid prefixes
@@ -433,6 +468,11 @@ from the web UI, not these APIs):
   values (rows times IDs). Larger requests return ``400``. Times are unsigned
   (past 2038 safe), out-of-range points return ``null``, and missing
   ``interval``/``mode`` returns ``400``.
+
+``IE`` and ``OE`` return cumulative kWh. Subtract two readings for an
+interval. See :ref:`running-energy` for limits on ``OE``. In contrast,
+``/query`` returns interval energy for ``.wh`` and treats subminute rows
+with rounded History boundaries as empty. Feed data can show different gaps.
 
 Both feed routes enforce heavy-request memory and per-IP rate admission.
 
@@ -444,10 +484,11 @@ meter keeps sampling while it waits and closes incomplete requests on timeout.
 The limit is 16 KiB on the wire, with 9,216 bytes for the request line and
 headers. Of a ``Cookie`` header only the theme choice counts toward the 9,216
 bytes. The request line may have 4,608 bytes, counted as sent, with percent
-encoding. A body gets 10 seconds plus the time it needs
-at about 1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds.
-Multipart bodies require one positive decimal ``Content-Length``. Query
-arguments and form fields together may total 32.
+encoding. A body normally gets 10 seconds plus the time it needs at about
+1.3 KB/s, up to 10 minutes, and may pause for up to 30 seconds. Multipart
+``POST /edit`` has :ref:`shorter deadlines <edit-deadline>`. Multipart
+bodies require one positive decimal ``Content-Length``. Query arguments
+and form fields together may total 32.
 A comma-separated list of selectors or feed IDs counts as one argument.
 
 * ``400``. Bad request or exceeded query/feed parameter limits.
@@ -465,8 +506,8 @@ A comma-separated list of selectors or feed IDs counts as one argument.
     Requires free heap above the 6,000 B floor and a largest free block of at
     least 2,048 B.
   * **Heavy admission** (``/status?stats``, ``/metrics``, ``/feed/*``, directories,
-    multipart uploads). Requires at least 10,000 B free heap and a 4,096 B
-    largest block.
+    multipart uploads and paced downloads). Requires at least 10,000 B free
+    heap and a 4,096 B largest block.
   * **Recovery hold.** Admission reopens after 3 seconds continuously above the
     active thresholds.
   * **Per-IP rate limit.** Each caller IP may send 10 heavy requests back to
@@ -479,7 +520,7 @@ Older firmware sent ``403`` in place of ``423`` and ``428``.
 Compatibility
 -------------
 
-The data plane preserves existing field names and shapes. Native host tests pin
-Home Assistant's exact requests (``/status?wifi``, ``/status?inputs&outputs``,
-``/query?show=series``, and its ``/query?select=...`` shapes) and verify
-byte-identical response bodies.
+Home Assistant discovery reads ``/status?wifi=yes`` and
+``/status?datalogs=yes``. Host replays for the Main and Double example,
+including the 30-second polling sequence, matched v26.12 byte for byte.
+Other formulas can give different values. See :doc:`homeAssistant`.

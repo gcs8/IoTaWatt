@@ -2,10 +2,8 @@
 Uploading to servers
 ====================
 
-Steadfast logs all measurements locally on its SD card and can also push data to
-one or more external services at the same time. Multiple uploaders can run
-concurrently without affecting local logging or :doc:`api` clients such as
-:doc:`homeAssistant`.
+Steadfast records measurements on its SD card and can send them to
+several services at once.
 
 Shared uploader behavior
 ------------------------
@@ -14,9 +12,11 @@ In this fork, all uploaders share these safeguards:
 
 * **Wait for valid time.** Uploaders do not query resume positions or send
   points until the device clock is valid (see :doc:`devConfig`).
-* **Backlog recovery.** When the network or destination server is unavailable,
-  each uploader remembers its last acknowledged timestamp and catches up from
-  the SD log when service returns.
+* **Backlog recovery.** Only readings still available on the card can be
+  sent. If the last known upload predates Current, InfluxDB and Emoncms can
+  start with the first complete interval aligned to the posting schedule.
+  A future timestamp or a search that finds no point can leave gaps. Check
+  dates on the server and read :doc:`messageLog`.
 * **Safe mode.** In safe mode tier 1 (Restricted) and tier 2 (Query trial),
   uploads pause while stop and remove configuration commands still complete.
   Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
@@ -30,6 +30,15 @@ To add, edit, or delete an uploader in the built-in UI, open **Setup -> Data
 uploaders** and choose a service from the dropdown. In the Board theme it is
 **Setup -> Uploads**. Both write the same settings. For ``https://``
 destinations, configure :doc:`HTTPSproxy`.
+
+.. _upload-offsets:
+
+Adding a fixed load
+-------------------
+
+For InfluxDB or Emoncms, send Watts and let the server calculate energy.
+In a Wh formula, adding 600 adds 600 Wh every interval, however short.
+For PVOutput see :ref:`running-energy`.
 
 What the theme shows
 --------------------

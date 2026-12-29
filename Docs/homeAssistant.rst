@@ -19,43 +19,26 @@ Setting it up
 Both input channels and configured :doc:`outputs` appear as sensors in Home
 Assistant.
 
-Verified compatibility
-----------------------
+After a firmware update
+-----------------------
 
-Home Assistant's built-in integration (``ha-iotawattpy 0.3.0``) reads
-``/status?wifi=yes`` when it connects. Every 30 seconds it polls
-``/status?inputs=yes&outputs=yes``, ``/query?show=series`` and
-``/query?select=...`` (including daily ``begin=d`` Wh totals).
+Keep your existing entity names and IDs. Small loads, power factor for
+combined outputs and energy for formulas with offsets can change. The meter
+can recalculate an earlier period, so a daily or lifetime value can jump.
+The update does not change statistics already stored in Home Assistant.
 
-In this fork:
-
-* Host replays of the integration's ``/status`` and ``/query`` requests match
-  earlier firmware byte for byte (PRs #10, #20, #23, #25). The integration
-  uses the configured host, not the device name. It reads ``wifi.mac``,
-  ``inputs[].channel``, ``outputs[].name`` and ``outputs[].units``. Input names
-  and units come from ``series`` in input order. It does not request ``stats``
-  or parse ``stats.product`` or ``stats.version``.
-* Positional input order, MAC/channel/unit IDs, output names and units, daily
-  local resets, and cumulative Wh totals are preserved.
-* ``inputs[].sample_fault`` is omitted on healthy channels.
-* Streamed ``/status`` (without ``stats``) and ``/query`` run under the lighter
-  2,048 B largest-block admission tier, reducing host replay peak requested
-  heap under overlapping polling and InfluxDB backfill from 15,749 B to
-  4,839 B (and ``/status?inputs=yes&outputs=yes`` from 4,510 B to 65 B).
-
-Note that compatibility has been verified on host replays and CI; hardware
-bench and canary runs are pending (see :doc:`forkChanges`).
+The tested client (``ha-iotawattpy 0.3.0``) polls every 30 seconds. If it
+asks for today's energy at exactly midnight, it keeps yesterday's value
+until the first nonempty reply. See :doc:`api` for the compatibility checks.
 
 If sensors become unavailable
 -----------------------------
 
 * **401 Unauthorized.** Credentials do not match or passwords changed on the
   IoTaWatt. Reconfigure the integration with the ``user`` login.
-* **503 Busy or unavailable.** Returned with ``Retry-After`` when free heap or
-  largest free block is below the admission floor, when a caller exceeds the
-  per-IP rate limit (10 back-to-back requests, then 1 per 400 ms), when the
-  device is in safe mode tier 1, or when a requested log boundary is unreadable
-  (preventing bogus energy totals). Home Assistant retries automatically on
-  subsequent polls.
-* **No response.** Check network reachability (:doc:`dotlocal`) and inspect
-  :doc:`messageLog` and ``/status?stats``.
+* **503 Busy or unavailable.** The meter may be busy, in safe mode or
+  unable to read the log. Home Assistant tries again on subsequent polls.
+* **Only import or export is missing.** A successful reply can still lack
+  a value. Compare the log dates as described in :doc:`integrators`.
+* **No response.** A large download can delay polls. If the problem persists,
+  check :doc:`dotlocal`, :doc:`messageLog` and :doc:`status`.

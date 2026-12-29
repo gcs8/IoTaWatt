@@ -5,13 +5,9 @@ Device status display
 Overview
 --------
 
-Select **Status** to inspect current readings and device diagnostics in
-expandable sections. The page polls every five seconds while the browser tab is
-visible, pauses polling when the tab is hidden, restarts immediately when you
-reopen Status, and honors server ``Retry-After`` delays.
-
-The **Inputs/Outputs** section expands by default. Click any section header to
-expand or collapse it.
+In the built-in pages, select **Status**. Click a section heading to expand
+or collapse it. **Inputs/Outputs Status** opens by default. The page checks
+every five seconds while visible and pauses in a hidden tab.
 
 Inputs and outputs
 ------------------
@@ -20,15 +16,15 @@ This section lists active input channels on the left and configured outputs on
 the right.
 
 * Voltage inputs report ``Vrms``, ``Hz``, and phase angle.
-* Power inputs report damped ``Watts`` and power factor (``Pf``) when power is
-  sufficient.
-* Outputs report values in their configured units (Volts, Watts, Amps, VA, VAR,
-  Hz, PF). Tier 1 (Restricted) keeps reporting output values unless the reset
-  trace indicates a script fault. In that case names and units remain present
-  with ``null`` values until the query trial.
+* Power inputs show watts and power factor. A small load can show zero
+  here and still count in an output.
+* Outputs use their configured units. A live energy reading shows what
+  one hour at the present rate would give. For daily totals see
+  :doc:`dataVisualization`.
 
-If an input has an active sampling fault, ``/status?inputs`` includes
-``sample_fault`` (omitted when healthy):
+A sampling fault can leave a zero in the log. Check the live fault code
+before concluding that a circuit drew no power. ``/status?inputs`` reports
+``sample_fault`` only while the fault is active:
 
 * ``2`` (No voltage). Displays zero without counting an ADC fault.
 * ``3`` (SPI busy or timeout). Latched on the third faulty visit without a good
@@ -86,5 +82,8 @@ Data logs
 
 Displays the first entry, last entry, file size, and interval for the Current
 Log (5-second resolution, wrapping ring up to roughly one year), the History
-Log (60-second resolution), and any configured integration logs. Damaged logs
-are quarantined by rename rather than deleted; see :doc:`troubleshooting`.
+Log (60-second resolution), and any configured integration logs.
+
+In Board, an admin can follow the folder links in **Status** to review
+:ref:`set-aside-logs`. Board shows **size unknown** if there are more than
+60 copies or a size check fails.

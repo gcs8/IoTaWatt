@@ -44,9 +44,6 @@ This fork adds several protections to both InfluxDB v1 and v2 uploaders:
   retried with 1 to 32 second backoff and skipped only when the log tail is
   proven healthy. Non-finite script results are omitted instead of sending
   invalid line protocol.
-* **Multi-output restart replay.** Multi-output configurations replay the
-  newest discovered timestamp on startup so sibling fields are not dropped
-  after an interrupted split POST or isolated probe.
 
 Configure the InfluxDB uploader
 -------------------------------
@@ -64,22 +61,15 @@ Common settings
   unaffected.
 * **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
   ``https://`` URLs require configuring :doc:`HTTPSproxy`.
-* **Upload history from.** Starting date for a new measurement set. On startup,
-  Steadfast queries the server for the last timestamp matching the first
-  tag-set:
+* **upload history from**. At startup the meter checks the configured
+  outputs and their tags for the latest point. The begin date sets a lower
+  bound. Normally the meter rounds the resume time down to a posting
+  boundary and starts with the next interval available in Current. A begin
+  date does not guarantee a row at midnight.
 
-  .. list-table:: Resume behavior
-     :header-rows: 1
-
-     * - Condition
-       - Begin date specified
-       - Begin date not specified
-     * - New measurement set
-       - Begin date 00:00
-       - Current date/time
-     * - Existing measurement set
-       - Greater of last entry or begin date
-       - Last entry date/time
+  With several outputs, the meter can back up one interval to resend fields
+  missed during an interrupted upload. It does this only if the latest
+  eligible point is later than both the start of Current and the begin date.
 
   InfluxDB 1.x can start on a valid hardware clock. If NTP confirms the
   clock later, Steadfast rechecks a future resume time without a restart.
@@ -124,9 +114,8 @@ InfluxDB 2.x settings
 Tag-set and field-key
 ---------------------
 
-* **Tag-set.** Optional ``key=value`` pairs indexed by InfluxDB. The first tag
-  identifies this device's series during resume queries; include a unique
-  device tag if multiple IoTaWatt units write to the same database or bucket.
+* **tag set**. Optional ``key=value`` pairs indexed by InfluxDB. Include a
+  unique device tag if several meters write to the same database or bucket.
 * **Field-key.** Name of the numeric field in each line (defaults to
   ``value``). Supports static text and variables.
 
@@ -138,8 +127,9 @@ protocol::
 
     <measurement>[,tag1=val1[,tag2=val2...]] <field-key>=<value> <unix-time>
 
-Supported units: ``watts`` (default), ``volts``, ``VA``, ``pf``, ``Hz``,
-``kW``, ``Wh``, ``kWh``.
+Board offers Watts, Volts, Amps, Hz, PF, VA, Wh, kWh, VAR and VARh.
+Scripts also accept VAh. Unknown units, including kW, default to Watts.
+For formulas with offsets see :ref:`upload-offsets`.
 
 Variables
 ---------

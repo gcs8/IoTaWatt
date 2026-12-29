@@ -48,34 +48,14 @@ what data to upload.
     one minute: 5, 10, 15, 20, 30, 60, 120, etc.
 
 **bulk send**
-    Number of interval postings to aggregate into a single 
-    posting request. Specifying 1 will send a data packet 
-    to Emoncms at each interval. 
-    If your interval is 5 or 10, it will send a packet 
-    every 5 or 10 seconds. That's fairly inefficient and 
-    can be problematic when there are internet connectivity 
-    issues. By specifying a larger bulk send, Steadfast will
-    aggregate the posting data for that many intervals and 
-    send the data in one packet. 
-    For instance if your interval is 10 seconds, 
-    specifying bulk send = 3 will cause data to be sent 
-    every 30 seconds. Large bulk send values will cause any 
-    real-time dashboards in Emoncms to update less frequently, 
-    so you should strike a balance. Steadfast keeps all of the
-    data in local storage, so there is no risk of losing data 
-    by using this feature. Should there be any failure to deliver, 
-    Steadfast will pick up with the last successful
-    posting when the problem resolves itself.
+    Choose how many intervals to send together. For example, sending three
+    ten-second intervals at once updates the dashboard every 30 seconds.
+    Larger batches reduce network traffic. See :doc:`uploaders` for limits
+    on catching up after an outage.
 
 **upload history from**
-    When starting a new Emoncms node, you can specify a date 
-    from which to upload historical data. 
-    To the extent that the data is available in the local datalog, 
-    Steadfast will bulk upload the historical data to Emoncms.
-    The bulk upload can take anywhere from several minutes 
-    to a day or more depending on the time-frame and the upload speed. 
-    Regardless, the historical upload is done in the background 
-    and will not significantly affect normal operation.
+    For a new node, choose a date to upload available readings in the
+    background. Without a date the meter starts near the end of the log.
 
     Plaintext uploads ask the node where to resume. Encrypted uploads read
     the saved position on the card and never send a plaintext query.
@@ -98,10 +78,8 @@ what data to upload.
     that run a version of the software on a raspberry-pi. 
     When using a local instance of Emoncms, 
     you can use the IP format with optional port number. 
-    An example might be http://192.168.0.112:80/emoncms.
-
-    If you have setup a HTTPSproxy server, you can use the HTTPS://
-    method here for secure uploads.  There is also a 
+    An example is ``http://192.168.0.112:80/emoncms``. For ``https://``
+    see :doc:`HTTPSproxy`.
 
 **api key**
     A 32 character hexadecimal key to authorize posting to an account. 
@@ -115,9 +93,7 @@ what data to upload.
     Your userid is a four or five digit number located 
     in the "My Account" section of the Emoncms.org site.
 
-Now click Save and Steadfast should begin sending data to
-your Emoncms account. You can see the status of the 
-Emoncms service in the `Status Display <status.html#web-servers>`__
+Save and check the Emoncms service in :doc:`status`.
 
 Steadfast uploads the current voltage or power corresponding
 to all of the input channels in each post. 
@@ -129,17 +105,9 @@ documented on the Emoncms.org site.
 Customizing Input data
 ----------------------
 
-You can customize the data that is sent to Emoncms 
-using the Emoncms Inputs list at the bottom of the 
-configuration screen. This list is very similar to the 
-Configure Outputs section, except rather than calculate 
-named values for the Status display,
-you specify how to calculate the individual inputs 
-to Emoncms using the same calculator interface.
-
-Initially, these fields correspond to each of the IoTaWatt inputs. 
-By editing this list, you can change the values that are sent, 
-delete specific values, or add additional computed values to be sent.
+The Emoncms Inputs list starts with the meter's inputs. Use the calculator
+as for :doc:`outputs` to change, remove or add values. Before including a
+constant in an energy formula, see :ref:`upload-offsets`.
 
 One distinctive feature of this list vs the outputs list is that the 
 names must be numeric values between 1 and 99. 

@@ -5,12 +5,16 @@ Message log
 The message log records startup details, Wi-Fi and NTP state changes,
 uploader status, fault summaries, update receipts, and recovery events.
 
-Open **Tools -> Message Log** to view the last 10,000 bytes of the log in the
-browser. To read the full file, download ``/iotawatt/iotamsgs.txt`` through
+In the built-in pages, **Tools -> Message log** shows the last 10,000 bytes.
+To read the full file, download ``/iotawatt/iotamsgs.txt`` through
 :doc:`fileManager`.
 
 In Board, **Tools -> Messages** shows the newest messages first, loads older ones
 on request, searches what is loaded and downloads the file.
+
+**Flash files unavailable** means the meter could not use the settings in
+flash. The rest of the message says whether the configuration supplies the
+burden values or readings may be wrong. See :ref:`check-burdens`.
 
 Log rotation and fallback
 -------------------------

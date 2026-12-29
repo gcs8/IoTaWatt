@@ -53,7 +53,11 @@ series types are supported:
 * ``<power input or output>[.watts|.amps|.wh|.va|.var|.varh|.pf][.d<n>]``.
 
 Inputs default to volts or watts. Outputs default to their configured unit.
-An explicit unit overrides the default. ``.d<n>`` overrides decimal places.
+Older firmware can return watts for outputs configured in other units.
+Specify a unit where possible. Select configured kWh and VAh outputs by
+name. There is no ``.kwh`` or ``.vah`` suffix. Board omits these outputs
+from its graph picker.
+Put ``.d0`` through ``.d9`` last. A unit suffix resets the decimal places.
 
 Example::
 
@@ -63,14 +67,18 @@ For a Watts output with constants, ``.wh`` evaluates the power expression
 on the group averages and multiplies by the logged hours. A 600 W offset
 adds 100 Wh in ten logged minutes. A multiplier stays a multiplier.
 For nonlinear operations such as absolute value, the result can still
-depend on grouping. This does not integrate each sample separately.
+depend on grouping. For explicit Wh formulas see :ref:`upload-offsets`.
+For cumulative energy feeds see :ref:`running-energy`.
 
 Combined outputs use the same estimated VA for ``.va`` and the denominator
 of ``.pf``. For each input, ``.var`` estimates reactive magnitude from the
 group's average VA and signed watts. ``.varh`` uses the corresponding VAh
 and Wh totals. Neither records reactive direction. Import and export can
 cancel in watts but not VA, so even a unity power factor load that reverses
-direction can give a nonzero estimate over the group.
+direction can give a nonzero estimate over the group. A literal enters
+both the watts and reactive calculations. Integrator terms measure real
+energy only: they contribute zero reactive magnitude when available and
+remain missing otherwise.
 
 ``begin=<time specifier>`` and ``end=<time specifier>``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -86,13 +94,13 @@ Log) are grouped into rows:
 * ``auto`` (default). Chooses a fixed interval yielding roughly 360 rows
   (``resolution=low``) or 720 rows (``resolution=high``). If the range
   starts before the Current Log, the interval is at least one minute.
-* ``all``. Treats the whole range as one group (average for instantaneous
-  units, total for ``wh`` and ``varh``).
-* ``<n>{s|m|h|d|w|M|y}``. Explicit interval such as ``10s``, ``5m``, ``1h``,
-  or ``1M`` (``m`` is minutes, ``M`` is months). The smallest valid group is
-  5 seconds; ``group=1s`` through ``group=4s`` return HTTP 400.
-  Day, week, month and year boundaries use local midnight. If a clock
-  change skips midnight, the boundary is the first valid time that day.
+* ``all``. One row for the range. Wh, kWh, VAh and VARh are quantities
+  for the interval. Power readings are averages.
+* ``<n>{s|m|h|d|w|M|y}``. Seconds must be multiples of five (``10s`` is
+  valid, ``12s`` returns HTTP 400). ``m`` is minutes and ``M`` is months.
+  Hour groups align to UTC hours, which can split a local hour in a
+  half-hour zone. Days, weeks, months and years start at local midnight
+  or the first valid time that day if the clock skips midnight.
 
 ``format={json|csv}``
 ^^^^^^^^^^^^^^^^^^^^^
@@ -130,7 +138,10 @@ range.
 Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
 (omits the row). A group shorter than a minute is empty if either endpoint
-had to be rounded down to a minute in the History Log.
+had to be rounded down to a minute in History. This includes a short final
+row of ``group=60s``. A longer group can include a whole rounded minute
+even when ``measuredSeconds`` is ``null``. Use whole-minute boundaries in
+History to make the rows and totals comparable.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and
@@ -189,10 +200,10 @@ Three formats are accepted:
   UTC, rounded to a multiple of 5 seconds.
 * **ISO time.** ``YYYY[-MM[-DD[Thh[:mm[:ss[Z]]]]]]`` (4-digit year required;
   trailing ``Z`` selects UTC instead of local time). Examples: ``2026-01-01``
-  and ``2026-04-15T11:42:15``.
+  and ``2026-04-15T11:42:15``. A local time skipped by a clock change is invalid.
 * **Relative time.** Base plus optional ``{+|-}[n]{y|M|w|d|h|m|s}`` offsets.
-  Date bases start at ``00:00:00`` local time (``y`` Jan 1, ``M`` first of
-  month, ``w`` Sunday of current week, ``d`` current day). Time bases are
+  Date bases start at local midnight or the first valid time that day
+  (``y`` Jan 1, ``M`` first of month, ``w`` Sunday, ``d`` today). Time bases are
   ``h`` (start of hour), ``m`` (start of minute), and ``s`` (current 5-second
   boundary).
 
