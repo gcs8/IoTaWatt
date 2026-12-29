@@ -1,13 +1,10 @@
 #include "liveLogs.h"
 /**********************************************************************************************
  * historyLog is a Service that maintains the 1 minute interval historical data log.
- * Primarily due to constraints in the fat32 file system, the 5 second interval log has a
- * capacity of about 485 days (1.3 years).  So it will wrap around at some point and
- * older data overwritten.
+ * The stock Current log holds 365 days of five-second records before wrapping.
  * 
- * The history log has 60 second resolution and therefore has a capacity of nearly
- * 16 years.  Moreover, because it is built by this process using the iotalog, it has
- * no "holes", so all keyed reads are direct without searching.
+ * The stock History log holds 3652 days of one-minute records. Across gaps
+ * readKey returns the last totals at or before the requested minute.
  * 
  * Queries from graph, and other well behaved users, will request data beginning at a 
  * minute boundary, with an interval that is a multiple of one minute.  So most requests
@@ -21,14 +18,21 @@
  * 
  **********************************************************************************************/
 #include "IotaWatt.h"
-#define GapFill 600           // Fill in gaps of less than this seconds
+#include "monotonic.h"
+
+// One stock Current ring's worth of time, not necessarily of samples.
+static bool longGap(uint32_t key){
+  uint32_t last = History_log.lastKey();
+  return last && key > last && key - last >= 365 * 86400u;
+}
+
 bool synchronized = false;    // Set true when history log is synchronized with the current log
 
 void logtoHistory(IotaLogRecord* logRecord){
   if(synchronized && (logRecord->UNIXtime % History_log.interval() == 0)){
     const int32_t serial = logRecord->serial; // in Current
-    if(History_log.write(logRecord)){
-      // Retry from the last committed minute, including any missed while behind.
+    if(longGap(logRecord->UNIXtime) || History_log.write(logRecord)){
+      // Check large jumps and retry failed writes from the last committed minute.
       synchronized = false;
       NewService(historyLog, T_history);
     }
@@ -143,7 +147,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       }
 
       trace(T_history,3);
-      if(History_log.lastKey() < Current_log.firstKey()){
+      if(History_log.lastKey() < Current_log.firstKey() && !longGap(Current_log.firstKey())){
         fillTarget = Current_log.firstKey();
         state = logFill;
       } else {
@@ -189,10 +193,27 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
         if( ! logRecord){
           logRecord = new IotaLogRecord;
         }
-        logRecord->UNIXtime = History_log.lastKey() + History_log.interval();
+        uint32_t last = History_log.lastKey();
+        uint32_t first = Current_log.firstKey();
+        // readKey relabels a predecessor. Find the next actual sample before
+        // skipping a long gap, so we still copy real minutes in the backlog.
+        if(longGap(Current_log.lastKey()) && first <= last){
+          logRecord->UNIXtime = last;
+          if(Current_log.readKey(logRecord) || Current_log.readNext(logRecord)) return UTCtime() + 5;
+          if(longGap(logRecord->UNIXtime)) first = logRecord->UNIXtime;
+        }
+        if(longGap(first)){
+          static bool warned;
+          if(!warned) log("historyLog: year-long gap. Check clock and NTP; skipping missing minutes after sync or 12h uptime.");
+          warned = true;
+          // An accepted NTP trim can leave the source labelled RTC. Allow
+          // offline service after 12 hours, never a key ahead of corrected UTC.
+          if(Current_log.lastKey() > UTCtime() || (!ntpSynced && monotonicMillis() < 12 * TimePolicy::hour))
+            return UTCtime() + 5;
+        }
+        logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
-        if(logRecord->UNIXtime < Current_log.firstKey()){
-          uint32_t first = Current_log.firstKey();
+        if(logRecord->UNIXtime < first){
           uint32_t step = History_log.interval();
           logRecord->UNIXtime = first + (step - first % step) % step;
           if(logRecord->UNIXtime > Current_log.lastKey()) return UTCtime() + 5;

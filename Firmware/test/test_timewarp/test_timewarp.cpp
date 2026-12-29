@@ -1,5 +1,7 @@
 #include <unity.h>
+#define IOTAWATT_HOST_HISTORY
 #include "timewarp.h"
+#include "historyLog.cpp"
 #include "host_sdfat.h"
 using namespace Warp;
 
@@ -780,8 +782,62 @@ static void test_2036_era_and_march_restart(){
   });
 }
 
+// A reboot can leave the bad date either inside Current or at its start.
+static void historyJump(bool inside){
+  constexpr uint32_t future = base + 730 * 86400;
+  WiFi.connected = false;
+  snapshot(future - 1);
+  TEST_ASSERT_TRUE(checkRTC());
+  advance(1000);
+  snapshot(future);
+  TEST_ASSERT_TRUE(checkRTC() && timeValid && !ntpSynced);
+  TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+  TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+  IotaLogRecord row;
+  row.UNIXtime = base;
+  row.accum1[0] = 100;
+  TEST_ASSERT_EQUAL(0, History_log.write(&row));
+  if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  row.UNIXtime = future - 60;
+  row.accum1[0] = 105;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  row.UNIXtime = future;
+  row.accum1[0] = 165;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+  bingoTime = micros(); // limit catch-up to one write per dispatch
+  for(int i = 0; i < 3; ++i) historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  if(inside){
+    advance(12 * TimePolicy::hour); // no network, even after the grace period
+  } else {
+    WiFi.connected = true;
+    NewService(timeSync);
+    at(1000);
+    reply(1, future);
+    at(6100);
+    reply(2, future + 5);
+    TEST_ASSERT_TRUE(ntpSynced && timeStatus().source == TP::Ntp2);
+  }
+  step(base + 60); // neither release condition licenses future keys
+  historyLog(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
+  step(future);
+  for(int i = 0; !synchronized && i < 6; ++i) historyLog(nullptr);
+  TEST_ASSERT_TRUE(synchronized);
+  TEST_ASSERT_EQUAL(2, History_log.lastSerial());
+  TEST_ASSERT_EQUAL(0, History_log.readSerial(&row, 1));
+  TEST_ASSERT_EQUAL_DOUBLE(105, row.accum1[0]);
+  TEST_ASSERT_EQUAL(0, History_log.readSerial(&row, 2));
+  TEST_ASSERT_EQUAL_DOUBLE(165, row.accum1[0]);
+}
+static void test_history_clock_jump(){
+  isolated([]{ historyJump(false); });
+  isolated([]{ historyJump(true); });
+}
+
 int main(){
   UNITY_BEGIN();
+  RUN_TEST(test_history_clock_jump);
   RUN_TEST(test_utc_wait_and_priority);
   RUN_TEST(test_wrap_and_2038);
   RUN_TEST(test_retry_identity);
