@@ -67,11 +67,12 @@ Power loss, a restart or a card swap can lose unsaved readings.
 
 If Current is missing or empty, History may hold the only copy of the
 totals. ``Current held: History baseline unreadable`` means the meter is
-trying to read them before it starts a new log.
+trying to read them before it starts a new log. The number in parentheses
+is the log result code, also shown as ``log_hold.code`` in ``/status?stats``.
 
-* **Sectors can't be read:** the meter waits without a limit, see below. If this
+* **Sectors can't be read (3):** the meter waits without a limit. If this
   persists, preserve the card and restore the matching logs from backup.
-* **The contents are damaged:** the meter waits for an hour. If you repair
+* **The contents are damaged (4):** the meter waits an hour. If you repair
   History or insert another card with intact logs in that time, the totals go on.
   Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
   was damaged for an hour. Energy totals start again from zero.`` and starts new
@@ -81,7 +82,9 @@ Only time on a working card counts toward the hour. A missing, unresponsive or
 read-only card pauses it. Another card or a restart starts it again. The meter
 doesn't restart itself during the wait, but it does if the card is missing for
 about five minutes or if the file can't be renamed. Removing the file or
-replacing it with an empty one doesn't recover the totals.
+replacing it with an empty one doesn't recover the totals. If ``log_hold``
+reports ``rename``, the meter could not set History aside. Preserve the
+card with a card reader and restore the matching logs on a working card.
 
 When totals start again, Home Assistant first shows the meter as unavailable,
 then its daily energy sensor starts again near zero. Its statistics subtract that
@@ -144,10 +147,11 @@ for how to save and remove old copies.
 Long gaps and logs ahead of the clock
 -------------------------------------
 
-If Messages reports **year-long gap**, check the meter's date and network
-time. For gaps of about 360 days or more, History and integrators wait while
-Current is ahead of UTC. They also need either an accepted network time
-update without a conflict or 24 hours of new Current records after the gap.
+If Messages reports **year-long gap** (``log_hold.reason`` is ``gap``),
+check the meter's date and network time. For gaps of about 360 days or
+more, History and integrators wait while Current is ahead of UTC. They
+also need either an accepted network time update without a conflict or
+24 hours of new Current records after the gap.
 Almost filling a smaller Current log once is enough. Those records survive a
 restart. History resumes at the next available minute and leaves the gap empty.
 
@@ -156,16 +160,28 @@ then catch up from Current and keep their earlier readings. If an uploader
 sent readings during the wait, their import and export stay missing on the
 server.
 
-If a log's newest timestamp is more than 60 seconds ahead of device UTC time,
-``/status?stats`` sets ``log_ahead: true`` and the logger pauses writes until
-time catches up. If ``log_ahead`` persists for seven days while corroborated
-NTP (``ntp2``) and a trusted RTC agree, the firmware automatically
-quarantine-rotates History, configured integration logs, and Current using a
-``.ahead-<utc>`` suffix and restarts.
+Check the meter's date and network time first. ``log_ahead`` means the newest
+Current or History timestamp is over 60 seconds ahead of the meter. It does
+not by itself mean Current stopped. With ``log_hold.reason`` set to ``clock``,
+Current waits for the next interval after ``last``. Live power readings
+continue, but the new energy is only in memory. A restart loses it and does
+not correct a future date in the log.
 
-An authenticated admin can rotate earlier with ``GET /command?rotatelogs=yes``.
-A browser asks you to confirm it.
-No log files are deleted.
+With a trusted RTC and corroborated network time in agreement, the meter can
+rotate the logs automatically after seven days. Without that confirmation
+the wait can last years. Before starting new logs, check that the meter's
+date is right, network time is valid and synced, and there is no clock
+conflict. If the log date is wrong, an admin with a password can start new
+logs while ``log_ahead`` is true and the card is writable. Back up the
+card and check free space first.
+Open ``/command?rotatelogs=yes`` on the meter in a browser and confirm.
+Do not automate this request. It can take effect without a prompt.
+
+Rotation sets aside History, configured integration logs and Current with an
+``.ahead-<utc>`` suffix. They still take up space but no longer appear in
+queries. The meter restarts, loses unsaved readings and starts totals from
+zero. A failed rotation also restarts the meter. If it fails, check the card
+and the saved files before trying again.
 
 Safe mode after recurring resets
 --------------------------------

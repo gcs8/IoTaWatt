@@ -28,8 +28,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "0e356d55573901e21c0ba80bc43b9384800b5ba73f7d94e5c2cfdccd9fc4fb32",
-      "size": 10859
+      "sha256": "359c7016c9bce546467e3be874dc465734a11e8e17715511488b059c6a8e45ab",
+      "size": 11739
     },
     {
       "gz": true,
@@ -100,8 +100,8 @@
     {
       "gz": true,
       "path": "style.css",
-      "sha256": "1785f9a80572897b35d31af7d02c6137bf22b61a99c95d5b131cd11a2df4d2e5",
-      "size": 5198
+      "sha256": "21412e1e3d23227c953dbd18b17a74cf6a7b642a3b9f89b30475198a5ef9d4d6",
+      "size": 5235
     },
     {
       "gz": true,
@@ -150,8 +150,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 146779,
-    "raw": 376384
+    "gz": 147696,
+    "raw": 378831
   },
   "version": "0.2.0"
 }

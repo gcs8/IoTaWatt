@@ -924,12 +924,31 @@ static void test_history_bad_boundary(){
   });
 }
 
+// A wait is reported while somebody renews it. Nothing has to clear it.
+static void test_log_hold_expires(){
+  isolated([]{
+    step(base);
+    logHold.renew(LogHold::Gap);
+    TEST_ASSERT_EQUAL(LogHold::Gap, logHold.active());
+    step(base + 3600);
+    logHold.renew(LogHold::Clock, base + 7200); // recording stops only now
+    logHold.renew(LogHold::Gap);                // and that matters more
+    TEST_ASSERT_EQUAL(LogHold::Clock, logHold.active());
+    TEST_ASSERT_EQUAL_UINT32(base + 3600, logHold.since);
+    advance(LogHold::ttl - 1);
+    TEST_ASSERT_EQUAL(LogHold::Clock, logHold.active());
+    advance(1);
+    TEST_ASSERT_EQUAL(LogHold::None, logHold.active());
+  });
+}
+
 int main(){
   UNITY_BEGIN();
   RUN_TEST(test_history_clock_jump);
   RUN_TEST(test_offline_history);
   RUN_TEST(test_history_wrong_year);
   RUN_TEST(test_history_bad_boundary);
+  RUN_TEST(test_log_hold_expires);
   RUN_TEST(test_utc_wait_and_priority);
   RUN_TEST(test_wrap_and_2038);
   RUN_TEST(test_retry_identity);

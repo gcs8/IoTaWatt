@@ -162,6 +162,7 @@ class IotaLog
     void upstreamUpgrade(){ _upstream = true; }
     static bool quarantine(const char* path, const char* backup);
     static bool saveDamaged(const char* path, bool operatorReset = false);
+    static inline bool baselineRenameFailed;
     static inline uint32_t damagedHistory;  // When the newest one on the card was set aside, or 0
     // Also cover integrations and readers in degraded/recovery states.
     static bool ownsSector(uint32_t sector, const IotaLog* except){
