@@ -124,7 +124,7 @@ reports 3,600 measured seconds. A total spanning both logs requires the
 same logged hours and running totals on both sides of the gap. If they
 differ, both the values and coverage are ``null``, even with ``missing=zero``.
 A total starting before the last History record and ending inside the gap
-is missing with ``null`` coverage.
+returns ``null`` for both the values and coverage.
 
 Compare it with ``range[1] - range[0]`` in UTC, not a fixed day length.
 A restart or forward clock step can leave less logged time. A delayed write
@@ -139,9 +139,13 @@ range.
 Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
 (omits the row). A group shorter than a minute is empty if either endpoint
-had to be rounded down to a minute in the History Log. Except for totals
-as described above, a group is also empty if either endpoint falls strictly
-between the last History record and the first Current record.
+had to be rounded down to a minute in the History Log.
+
+A group wholly within the gap between History and Current is empty. If
+one endpoint is inside the gap and the other extends into logged time,
+the row stays in the result with ``null`` values, even with ``missing=zero``
+or ``missing=skip``. The exception is a ``group=all`` total starting in the
+gap, as described above.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and

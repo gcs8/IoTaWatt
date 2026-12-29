@@ -187,9 +187,9 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
 double CSVquery::rowHours() const {
     uint32_t start = _oldRec->UNIXtime, end = _newRec->UNIXtime;
     if(_gapAfter && start < Current_log.firstKey() && end > _gapAfter){
-        if(end < Current_log.firstKey()) return 0;
+        if(end < Current_log.firstKey()) return start < _gapAfter ? NAN : 0;
         if(start <= _gapAfter && _discontinuous) return NAN;
-        if(start > _gapAfter && !_all) return 0;
+        if(start > _gapAfter && !_all) return end > Current_log.firstKey() ? NAN : 0;
     }
     if(end - start < 60 && (_roundedKey == start || _roundedKey == end)) return 0;
     return _newRec->logHours - _oldRec->logHours;
@@ -698,8 +698,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                             _buffer.print(F(",\"measuredSeconds\":"));
                             column* data = _columns;
                             while(data && data->source == 'T') data = data->next;
-                            bool endsInGap = _gapAfter && _begin < _gapAfter && _end < Current_log.firstKey();
-                            double seconds = _rowValid && !endsInGap ? rowHours() * 3600 : -1;
+                            double seconds = _rowValid ? rowHours() * 3600 : -1;
                             if(data && !_roundedKey && seconds >= 0 && seconds <= UINT32_MAX){
                                 _buffer.print(uint32_t(seconds + 0.5));
                             } else _buffer.print(F("null"));
@@ -817,7 +816,7 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
     if(units == tUnitsSeconds){
         result = time_t(time) + inc;
         if(_missingSkip && _gapAfter && time > _gapAfter && result < Current_log.firstKey() && inc){
-            result += (Current_log.firstKey() - time - 1) / inc * inc;
+            result = Current_log.firstKey() - (Current_log.firstKey() - time) % inc;
         }
     }
     else if(units == tUnitsMinutes){

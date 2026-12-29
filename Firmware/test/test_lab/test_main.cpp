@@ -544,24 +544,33 @@ static void test_query_separate_logs(){
   TEST_ASSERT_EQUAL(0,History_log.begin("/old.log"));
   TEST_ASSERT_EQUAL(0,Current_log.begin("/new.log"));
   IotaLogRecord r;
-  r.UNIXtime = 1767009600; r.logHours = 1; r.accum1[0] = 100;
+  r.UNIXtime = 1767006000;
   TEST_ASSERT_EQUAL(0,History_log.write(&r));
-  r.UNIXtime += 3*86400; r.accum1[0] = 5100; // noon
-  TEST_ASSERT_EQUAL(0,Current_log.write(&r));
-  r.UNIXtime += 3600; r.logHours++; r.accum1[0] += 900;
-  TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  r.UNIXtime += 3600; r.logHours = 1; r.accum1[0] = 100;
+  TEST_ASSERT_EQUAL(0,History_log.write(&r));
+  const uint32_t first = r.UNIXtime + 3*86400 + 5; // five seconds past noon
+  for(unsigned t : {0u,5u,55u,595u,3600u}){
+    r.UNIXtime = first + t; r.logHours = 1 + t/3600.; r.accum1[0] = 5100 + t/4.;
+    TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  }
   hostLocalTime = hostUTC = r.UNIXtime;
-  auto total = [](const char* begin, const char* expected){
+  auto query = [](const char* begin, const char* end, const char* group, const char* missing,
+                  const char* expected, const char* select = "[Main.wh]"){
     server.reset(); webGuard = {}; server._uri = "/query";
-    server.argv = {{"select","[Main.wh]"},{"begin",begin},{"end","s"},{"group","all"},
-                   {"header","yes"},{"coverage","yes"},{"missing","zero"}};
+    server.argv = {{"select",select},{"begin",begin},{"end",end},{"group",group},
+                   {"header","yes"},{"coverage","yes"},{"missing",missing}};
     handleRequest();
     TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
     TEST_ASSERT_TRUE(server.client().finalChunk);
     TEST_ASSERT_TRUE_MESSAGE(server.content.find(expected) != std::string::npos,server.content.c_str());
   };
-  total("d", R"("data":[[900]],"measuredSeconds":3600})");
-  total("1767009600", R"("data":[[null]],"measuredSeconds":null})");
+  query("d","s","all","zero", R"("data":[[900]],"measuredSeconds":3600})");
+  query("1767009600","s","all","zero", R"("data":[[null]],"measuredSeconds":null})");
+  query("1767006000","1767010080","all","zero", R"("data":[[null]],"measuredSeconds":null})");
+  query("d","s","1d","zero", R"("data":[[null]]})");
+  // Only the wholly empty groups can disappear. Keep the two partial rows at their own times.
+  query("1767009000","1767269400","auto","skip", R"("data":[[1767009000,null],[1767268200,null]]})",
+        "[time.utc.unix,Main.wh]");
   Current_log.end(); History_log.end();
   inputChannel = nullptr; maxInputs = 0; power.reset();
 }
