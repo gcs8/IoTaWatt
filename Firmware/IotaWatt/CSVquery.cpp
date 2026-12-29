@@ -156,7 +156,9 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
     uint32_t last = logLastKey();
     if(last && key > last) record->UNIXtime = last;
+    uint32_t requested = record->UNIXtime;
     int rc = logReadKey(record);
+    if(rc == IotaLog::OK && record->UNIXtime != requested) _roundedKey = key;
     if(rc == IotaLog::OUT_OF_RANGE && key < logFirstKey() && !expired()){
         record->UNIXtime = logFirstKey();
         rc = logReadKey(record);
@@ -164,6 +166,14 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     bool valid = rc == IotaLog::OK && record->UNIXtime != 0;
     record->UNIXtime = key;
     return valid;
+}
+
+// A rounded endpoint is a successful read, not a bad sector. Both adjacent
+// subminute rows are empty, even the one that crosses the minute boundary.
+double CSVquery::rowHours() const {
+    uint32_t start = _oldRec->UNIXtime, end = _newRec->UNIXtime;
+    if(end - start < 60 && (_roundedKey == start || _roundedKey == end)) return 0;
+    return _newRec->logHours - _oldRec->logHours;
 }
 
         // S34: with missing=skip, groups before the first record (history or current log) write nothing. For groups
@@ -490,7 +500,7 @@ void CSVquery::buildField(){
         return;
     }
     bool valid = _rowValid;
-    double elapsedHours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+    double elapsedHours = valid ? rowHours() : 0;
     if(col->source == 'T'){
         uint32_t epoch = col->timeLocal ? UTC2Local(_oldRec->UNIXtime) : _oldRec->UNIXtime;
         if(col->timeFormat == unix){
@@ -702,7 +712,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         // If there is data or not skipping missing data, 
                         // Generate a line.             
 
-                    double hours = valid ? _newRec->logHours - _oldRec->logHours : 0;
+                    double hours = valid ? rowHours() : 0;
                     if(_timeOnly || !valid || !_missingSkip || hours != 0){
                         _skipped = 0;
                         trace(T_CSVquery,53);    

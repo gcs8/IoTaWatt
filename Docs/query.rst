@@ -101,7 +101,8 @@ and ``range`` (10-digit Unix timestamps) for JSON.
 
 Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
-(omits the row).
+(omits the row). A group shorter than a minute is empty if either endpoint
+had to be rounded down to a minute in the History Log.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and
