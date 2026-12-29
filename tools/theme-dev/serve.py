@@ -187,6 +187,11 @@ class Device:
         self.firmware = Firmware(args.fault)
         if args.fault == 'files':
             self.files.update(FILES)
+            self.files.update({'/iotawatt/iotalog.log.damaged-1797000000': b'L' * 1048576,
+                               '/iotawatt/histlog.log.damaged-1797000001': b'H' * 262144,
+                               '/iotawatt/integrations/Net.log.damaged-1797000002': b'N' * 262144,
+                               '/iotawatt/integrations/Net.log': b'A' * 512,
+                               '/iotawatt/iotalog.log.damaged-1/notes.txt': b'not a log'})
             self.files.update({f'/many/{i}.txt': b'x' for i in range(101)})
             self.files['/tables.txt'] = (ROOT / 'SD/tables.txt').read_bytes()
         if args.fault == 'corrupt-theme':

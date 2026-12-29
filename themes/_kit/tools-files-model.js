@@ -10,14 +10,21 @@ export const UPLOAD = 1048576;
 const web = /^\/(?:index\.htm|edit\.htm|cnfstyle\.css|iotanav\.js|bootstrap\.min\.(?:css|js)|prism\.min\.js|codearea\.js|favicon\.ico)(?:\.gz)?$/;
 const taken = /^\/(?:recovery|login|steadfast-api\.v1\.js|graphs?|graph2?\.(?:htm|js)|graph2|uplot\.min\.(?:js|css))(?:[./].*)?$/;
 
+// IotaLog::saveDamaged appends the meter's local time as an unsigned decimal.
+export function setAside(path) {
+  const match = /^\/iotawatt\/(?:iotalog|histlog|integrations\/[^\/\\~:*?"<>|\x00-\x1f]+)\.log\.damaged-(0|[1-9]\d{0,9})$/i.exec(path);
+  return !!match && Number(match[1]) <= 0xffffffff;
+}
+
 // {why, to, read, edit, remove}: read, edit and remove say what this page
 // offers. why explains what it doesn't, and to is where that can be done.
-export function rules(path) {
+export function rules(path, type = 'file') {
   const p = path.toLowerCase(), locked = (why, more) => ({read: false, edit: false, remove: false, why, ...more});
   if (/[\\~]|[. ](?:\/|$)|\/\//.test(p)) return locked('The meter can’t reach a name like this. Use the card in a computer.');
   if (/^\/esp_spiffs(?:\/|$)/.test(p)) return locked('In the meter’s own memory: its settings, such as the burden values.', {read: true});
   if (/^\/iotawatt\/iotamsgs\./.test(p)) return locked('The message log.', {to: ['Messages', '#/tools/messages']});
   if (/^\/iotawatt\/(?:auth|config|trust|update)\./.test(p)) return locked('Passwords and settings. The meter gives them to nobody.');
+  if (type === 'file' && setAside(path)) return {read: true, edit: false, remove: true, why: 'Set aside. The meter no longer writes to this log.'};
   if (/^\/iotawatt(?:\/|$)/.test(p)) return locked('The energy logs and settings of the meter.', {read: true});
   if (/^\/config[^/]*$/.test(p)) return locked('The configuration, with the passwords of your uploads.', {to: ['Backup', '#/tools/backup']});
   if (/^\/themes(?:\/|$)/.test(p)) return locked('The files of a theme belong together, and this page may be one of them.', {read: true, to: ['Themes in Recovery', '/recovery#themes']});
