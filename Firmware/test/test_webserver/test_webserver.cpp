@@ -3118,6 +3118,33 @@ static void test_edit_request_budget(){
   TEST_ASSERT_EQUAL_STRING("ok", sdText("/keep.txt").c_str());
 }
 
+// With expensive yields, even a single frame on the fourth visit used to
+// consume the service slot. The logger must get through on a fast connection.
+static void test_download_service_slot(){
+  SD.reset(); webGuard = {}; ESP.maxBlock = ESP.freeHeap = 40000;
+  SD.create("/export.dat")->size = 351000;
+  request({{"download","true"}}); server._uri = "/export.dat";
+  handleRequest();
+  auto saved = frequency;
+  frequency = 60; bingoTime = 0; hostYieldUs = 1800;
+  unsigned services = 0;
+  MeterLoop::NewService([&](serviceBlock*){ ++services; return 1u; },T_datalog,nullptr);
+  for(int i=0;i<12;++i) MeterLoop::loop();
+  MeterLoop::retireLogServices();
+  hostYieldUs = 0; frequency = saved;
+  TEST_ASSERT_EQUAL(3,services);
+  TEST_ASSERT_TRUE(server.content.size() && server.content.size()<351000);
+  webGuard.heavy.shed = true;
+  TEST_ASSERT_TRUE(webPollDownload() && server.client().stopped);
+  TEST_ASSERT_FALSE(webPollDownload());
+  webGuard = {};
+  request({{"download","true"}}); server._uri = "/export.dat"; ESP.freeHeap = 6500;
+  handleRequest();
+  ESP.freeHeap = 40000;
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(webPollDownload());
+}
+
 // A set-aside Current is downloadable over a slow link. While the reply owns
 // the server the real loop must still take samples, including at the cap.
 static void test_download_visits(){
@@ -3138,11 +3165,18 @@ static void test_download_visits(){
   SD.onOpen = []{ SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; }; };
   handleRequest();
   TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  // A failed relative lookup is not evidence that the message chain is absent.
+  request({{"download","true"}}); server._uri = path; SD.failLookup = IOTA_MESSAGE_LOG_PATH;
+  handleRequest();
+  SD.failLookup.clear();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
   auto saved = frequency;
   frequency = 50;
-  for(unsigned ack : {120u,1500u,100u}){
+  for(unsigned ack : {60u,120u,1500u,100u}){
     request({{"download","true"}}); server._uri = path; webGuard = {};
     auto& c = server.client(); c.ackMs = ack;
+    ESP.maxBlock = ack==60 ? 9000 : 40000;
+    if(ack==60) c.stallAt = 2; // one body write returns zero after its 5 ms timeout
     uint32_t start = millis();
     handleRequest();
     TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
@@ -3155,6 +3189,10 @@ static void test_download_visits(){
       auto tick = millis();
       MeterLoop::loop();
       TEST_ASSERT_EQUAL(dispatches,server.dispatches);
+      if(ack==60){
+        c.stall = 0;
+        TEST_ASSERT_TRUE(c.unacked <= 1460 + 256); // never queue a ninth small segment
+      }
       if(ack==100 && !c.stopped && !server.content.empty()){
         SdMedia::advanceGeneration(); // removal and remount between visits
         SD.reset(); SD.create(path)->size = data.size();
@@ -3168,7 +3206,7 @@ static void test_download_visits(){
     }
     TEST_ASSERT_TRUE(MeterLoop::sampleAttempts-attempts > 1);
     TEST_ASSERT_TRUE(samplerHealth.maxLoopGapMs <= 40);
-    if(ack==120) TEST_ASSERT_TRUE(!c.stopped && server.content==data);
+    if(ack==60 || ack==120) TEST_ASSERT_TRUE(!c.stopped && server.content==data);
     else {
       TEST_ASSERT_TRUE(c.stopped && !server.content.empty() && server.content.size()<data.size());
       if(ack==1500) TEST_ASSERT_TRUE(millis()-start >= 120000);
@@ -4301,6 +4339,7 @@ int main(int, char**){
   RUN_TEST(test_remote_boundaries);
   RUN_TEST(test_edit_flash_without_writable_sd);
   RUN_TEST(test_edit_cancel_before_publish); // fences the fixture log generation
+  RUN_TEST(test_download_service_slot);
   RUN_TEST(test_download_visits);
 #ifndef IOTAWATT_XFER
   RUN_TEST(test_release_import_paths);

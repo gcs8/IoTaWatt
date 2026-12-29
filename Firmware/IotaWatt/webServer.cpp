@@ -1242,12 +1242,15 @@ public:
   }
   bool more(){
     auto& client = server.client();
+    const auto& critical = webGuard.critical;
+    if(webGuard.heavy.shed || webGuard.poll.shed || (critical.low && millis()-critical.since >= 10000)) return abort();
     if(!file || !hasSD || credentials != authRevision || !client.connected() ||
        WebConnection::index(client) != STATION_IF+1 || !WiFi.isConnected() ||
        !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP() ||
        IotaLog::ownsSector(file.firstSector(),nullptr) || expiredBody()) return abort();
-    // Leave a regular service slot even with a continuously writable peer.
-    const uint32_t began = micros(), slice = ++turn % 4 ? 17000 : 4000;
+    // A single read can spend the whole service slot at 60 Hz. Leave it untouched.
+    if(++turn % 4 == 0) return true;
+    const uint32_t began = micros(), slice = 17000;
     for(unsigned frames=0; frames<16; ++frames){
       uint32_t tick = micros();
       // Read ahead during the ACK. Keep this buffer across visits if necessary.
@@ -1256,17 +1259,23 @@ public:
         if(file.read(payloadBuf(),used) != int(used) || !file) return abort();
         if(micros()-tick >= 5000) return true;
       }
-      for(int tries=0; client.availableForWrite() < int(used); ++tries){
+      // lwIP also refuses a ninth queued piece. Leave an MSS free even for 256-byte writes.
+      for(int tries=0; client.availableForWrite() < MAX(int(used),1460); ++tries){
         if(tries == (frames ? 9 : 3) || micros()-began >= slice) return true;
         yield();
       }
       if(expiredBody()) return abort();
-      limitDuration(5);
-      if(!flush()) return false;
+      client.setTimeout(5);
+      size_t sent = client.write(payloadBuf(),used);
+      if(!client.connected()) return abort();
+      if(!sent) return true; // transient backpressure: keep this frame until the idle deadline
+      if(sent != used) return abort();
+      used = 0;
+      yield();
       progress = millis();
       if(file.curPosition() == file.fileSize()){ server.endDownload(); return false; }
       uint32_t now = micros();
-      if(!(turn % 4) || now-began + (now-tick) > slice) return true;
+      if(now-began + (now-tick) > slice) return true;
     }
     return true;
   }
@@ -1279,15 +1288,28 @@ static __attribute__((noinline)) bool startDownload(const String& path, const St
      lower == F(IOTA_CURRENT_LOG_PATH) || lower == F(IOTA_HISTORY_LOG_PATH) || lower == F(IOTA_MESSAGE_LOG_PATH) ||
      lower == F("/iotawatt/iotamsgs.alt") || lower == F("/iotawatt/iotamsgs.old") ||
      (lower.startsWith(F(IOTA_INTEGRATIONS_DIR)) && lower.endsWith(F(".log")))) return false;
+  if(webGuardRefuse(webHeavy,false)) return true;
   std::unique_ptr<Download> body(new(std::nothrow) Download);
   uint32_t sector = body && body->file.open(path.c_str(),O_RDONLY) ? body->file.firstSector() : 0;
   if(!sector){ unavailable(); return true; }
   if(sector == MessageFile::checkedSector || IotaLog::ownsSector(sector,nullptr)) return false;
-  for(auto name : {IOTA_MESSAGE_LOG_PATH,"/iotawatt/iotamsgs.alt","/iotawatt/iotamsgs.old"}){
-    SdMedia::Fat other;
-    if(!other.open(name,O_RDONLY)) continue;
-    bool same = other.firstSector() == sector;
-    if(!other.close()){ unavailable(); return true; }
+  // Only a clean lookup in the parent distinguishes a missing log from a read error.
+  SdMedia::Fat root, dir, other;
+  if(!root.open("/",O_RDONLY)){ unavailable(); return true; }
+  bool found = dir.open(&root,"iotawatt",O_RDONLY);
+  if(root.getError() || !root.close() || (found && !dir.isDir())){ unavailable(); return true; }
+  if(found){
+    bool same = false;
+    for(auto name : {"iotamsgs.txt","iotamsgs.alt","iotamsgs.old"}){
+      if(!other.open(&dir,name,O_RDONLY)){
+        if(dir.getError()){ unavailable(); return true; }
+        continue;
+      }
+      same = other.firstSector() == sector;
+      if(!other.close()){ unavailable(); return true; }
+      if(same) break;
+    }
+    if(!dir.close()){ unavailable(); return true; }
     if(same) return false;
   }
   // A failed identity check can invalidate the original handle too. Never advertise a stale size of zero.

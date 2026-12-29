@@ -105,9 +105,7 @@ public:
     const size_t block = allowHeapFrame ? ESP.getMaxFreeBlockSize() : 0;
     constexpr size_t reserve = WEB_GUARD_MIN_HEAP + heapHeadroom;
     const bool largeFile = length != CONTENT_LENGTH_UNKNOWN && length > heapCap;
-    // A parked download can fill both MSS in one SD read and TCP write.
-    const size_t cap = window && block >= reserve + 2*fileCap ? 2*fileCap :
-                       largeFile && block >= reserve + fileCap ? fileCap : heapCap;
+    const size_t cap = largeFile && block >= reserve + fileCap ? fileCap : heapCap;
     if(block >= reserve + cap){
       heapBuf.reset(new (std::nothrow) uint8_t[cap]);
       if(heapBuf){
@@ -117,6 +115,12 @@ public:
     }
     server.client().setNoDelay(true);
     const size_t hLen = header.length();
+    // Fixed-length downloads can retry the header just like a body frame.
+    if(window && hLen <= bufCap){
+      memcpy(buf,header.c_str(),hLen);
+      used = hLen;
+      return true;
+    }
     const size_t overhead = chunked ? (prefixReserve + trailerReserve + 16) : 16;
     if(length == CONTENT_LENGTH_UNKNOWN && heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
       memcpy(buf, header.c_str(), hLen);
