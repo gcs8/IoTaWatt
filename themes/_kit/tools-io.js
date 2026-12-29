@@ -29,7 +29,7 @@ export function join(a, b) {
 // Read a text file as it arrives. The meter can only send from a position to
 // the end, so enough(bytes) closes the connection early, and the meter stops.
 // size is what the meter was going to send. cut is true if it broke off.
-export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusive(async () => {
+export const stream = (path, {enough, signal, file = false, limit, timeout = 20000} = {}) => exclusive(async () => {
   const stop = new AbortController(), abort = () => stop.abort();
   if (signal?.aborted) throw failure('cancelled');
   signal?.addEventListener('abort', abort);
@@ -44,6 +44,22 @@ export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusiv
       throw failure(kinds[status] || 'http', text, status,
         Number(reply.headers.get('Retry-After')) || 0);
     }
+    // Listing sizes may be missing or stale. Check before buffering the reply.
+    const size = reply.headers.get('Content-Length');
+    if (limit && (!/^\d+$/.test(size) || Number(size) > limit)) {
+      stop.abort();
+      throw failure('size', 'Cannot download this file. Please use a card reader');
+    }
+    // Full downloads can take two minutes. Don't recopy the whole file for every packet.
+    if (file) {
+      try {
+        const data = new Uint8Array(await reply.arrayBuffer());
+        if (data.length === Number(size)) return {data};
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+      throw failure('cut', 'Incomplete download. Try again or use a card reader');
+    }
     const body = reply.body.getReader();
     try {
       for (let part; !(part = await body.read()).done;) {
@@ -57,7 +73,7 @@ export const stream = (path, {enough, signal, timeout = 20000} = {}) => exclusiv
       if (!data.length || signal?.aborted) throw error;
       cut = true;
     }
-    return {data, cut, size: Number(reply.headers.get('Content-Length')), headers: reply.headers};
+    return {data, cut, size: Number(size), headers: reply.headers};
   } catch (error) {
     throw error.kind ? error : failure(signal?.aborted ? 'cancelled' : 'offline');
   } finally {
