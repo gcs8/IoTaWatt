@@ -2438,6 +2438,22 @@ static void readOnlyFirst(){
   TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
   TEST_ASSERT_DOUBLE_WITHIN(75,total + monotonicMillis()/1000,row.accum1[0]);
 }
+// A wrapped Current opens before the dead block for reading only. After
+// quarantine, start from the newer History, not the stale preview.
+static void readOnlyCurrent(){
+  static Reader r;
+  static Meter m(r,true);
+  r.fat.badFrom = currentAt + turn/2 - 128; r.fat.badCount = 128;
+  m.boot(); m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected(); m.run(400);
+  TEST_ASSERT_TRUE(Current_log.isOpen() && Boot::progress.logSeeded);
+  TEST_ASSERT_TRUE(Current_log.lastKey() < History_log.lastKey());
+  r.fat.readOnly = false;
+  m.run(3200);
+  TEST_ASSERT_EQUAL(1,m.logged("damaged log saved"));
+  TEST_ASSERT_EQUAL(epoch - 60,Current_log.firstKey());
+  m.good(60);
+}
 // Seed 315. A new Current needs the import receipt only to retire it. If that
 // can't be read, go on without it after 10 minutes.
 static void receipt(){
@@ -3464,6 +3480,7 @@ static void test_bad_sector_unreadable_current(){
   EACH(receipt)
   for(uint32_t c : {4,600}){ clears = c; EACH(justWrapped) }
   EACH(readOnlyFirst)
+  EACH(readOnlyCurrent)
   for(bool s : {false,true}){ staged = s; EACH(bothUnreadable) }
 }
 static void test_bad_sector_integration(){

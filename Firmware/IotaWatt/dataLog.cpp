@@ -177,8 +177,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
         *logRecord = IotaLogRecord();
         if(seedCurrent(logRecord)) return 1000;
         logRecord->UNIXtime += Current_log.interval();
-        // A read-only scan can stop before History's real end.
-        state = Current_log.fileSize() ? logData : preview;
+        // Either read-only log can stop short. Recheck before writing.
+        state = preview;
       }
       if(carry){
         addCarry(); // show it once, but keep the delta for the writable seed
