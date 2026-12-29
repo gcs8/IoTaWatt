@@ -194,11 +194,10 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     if(_lastSent == 0){
         _lastSent = Current_log.lastKey();
     }
-    _lastSent = MAX(_lastSent, Current_log.firstKey());
     _lastSent -= _lastSent % _interval;
     trace(T_influx1,37);
     if( ! _stop){
-        log("%s: Start posting at %s", _id, localDateString(_lastSent + _interval).c_str());
+        log("%s: Start posting at %s", _id, localDateString(firstBoundary()).c_str());
     }
     _state = write_s;
     return 1;

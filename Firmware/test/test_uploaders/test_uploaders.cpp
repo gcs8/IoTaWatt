@@ -600,6 +600,40 @@ static void test_emoncms_input_number_bounded(void){
   }
 }
 
+static void test_resume_before_retention(){
+  uint32_t old = T0 - 3600;
+  {
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config().c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, old)});
+    hostHttpReplies.push_back({204, ""});
+    runUntil(hostServices.back(), 3);
+    TEST_ASSERT_EQUAL(3, hostHttpLog.size());
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("Main value=100.00 " + std::to_string(T0) + "\n", 0) == 0);
+    hostServices.back()->service(hostServices.back());
+  }
+  hostHttpLog.clear();
+  Emoncms_uploader u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+  hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(old) + "}"});
+  hostHttpReplies.push_back({200, "ok"});
+  runUntil(hostServices.back(), 2);
+  TEST_ASSERT_EQUAL(2, hostHttpLog.size());
+  hostServices.back()->service(hostServices.back());
+  TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0 - 10) + "&data=[[10,", 0) == 0);
+}
+
+static void test_saved_before_retention(){
+  struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("42").c_str()));
+  emoncmsSavePosition(T0 - 3600, u.positionTarget());
+  runUntil(hostServices.back(), 1, 30);
+  TEST_ASSERT_EQUAL(1, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING("aes128cbc", hostHttpLog.back().headers.at("content-type").c_str());
+  hostServices.back()->service(hostServices.back());
+  TEST_ASSERT_EQUAL_UINT32(T0, u.firstBoundary());
+}
+
 static void test_emoncms_replacement_log(){
   buildLog(1);
   for(uint32_t begin : {0u, T0 + 1800}){
@@ -1681,6 +1715,8 @@ int main(int, char**){
   RUN_TEST(test_emoncms_cursor_recovers);
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
+  RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);
   RUN_TEST(test_emoncms_checkpoint);
   RUN_TEST(test_emoncms_position_per_target);

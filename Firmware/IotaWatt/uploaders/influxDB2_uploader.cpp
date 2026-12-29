@@ -28,10 +28,10 @@ uint32_t influxDB2_uploader::handle_query_s(){
     if(_rangeBegin >= _rangeStop){
         _lastSent = timenow;
         if(_uploadStartDate){
-            _lastSent = rangeFloor;
+            _lastSent = _uploadStartDate;
         }
         _lastSent -= _lastSent % _interval;
-        log("%s: Start posting %s", _id, localDateString(_lastSent + _interval).c_str());
+        log("%s: Start posting %s", _id, localDateString(firstBoundary()).c_str());
         _state = write_s;
         return 1;
     }

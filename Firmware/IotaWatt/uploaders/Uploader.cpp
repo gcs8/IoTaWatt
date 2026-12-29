@@ -485,7 +485,8 @@ bool Uploader::dataForPost(){
     // An ACK can leave less than one batch before the last Unix key.
     // Don't wrap the baseline itself, or the end of the bulk after it.
     if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
-    return uint64_t(firstBoundary()) + (_interval * _bulkSend) <= Current_log.lastKey();
+    uint32_t key = firstBoundary();
+    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= Current_log.lastKey();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){
