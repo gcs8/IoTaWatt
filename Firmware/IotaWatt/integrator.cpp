@@ -270,10 +270,7 @@ bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
     intRecord next = _intRec;
     next.UNIXtime += _interval;
     if(oldRecord && oldRecord->UNIXtime && newRecord->UNIXtime == next.UNIXtime){
-        double hours = newRecord->logHours - oldRecord->logHours;
-        // Equal hours are normal during datalog catch-up: carry the sums silently.
-        double value = 0;
-        if(hours != 0) value = isfinite(hours) && hours > 0 ? _script->run(oldRecord, newRecord, Wh) : NAN;
+        double value = _script->integrateWh(oldRecord, newRecord);
         if(value >= 0) next.sumPositive += value;
         else next.sumNegative += value;
         next.sumNet += value;
@@ -404,7 +401,12 @@ bool integrator::load(intRecord* slot, uint32_t key){
 
 double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method){
     trace(T_integrator, 0);
-    if(!_synchronized || newRecord->UNIXtime < _log->firstKey()) return NAN;
+    if(!_synchronized){
+        // Live watts come from the stats sample, not the log. WhTotal also
+        // has no old record, but needs a trustworthy integration endpoint.
+        if(oldRecord || Units != Watts || !timeValid || !_script || _state == end_s) return NAN;
+    }
+    else if(newRecord->UNIXtime < _log->firstKey()) return NAN;
 
     if(Units == WhTotal){
         uint32_t key = newRecord->UNIXtime;

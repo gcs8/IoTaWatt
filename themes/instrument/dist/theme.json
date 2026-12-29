@@ -15,8 +15,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "abee19e02e359f6882b3d814dbace03dc663f33e4486d0d0cd2e2c4432b32697",
-      "size": 18024
+      "sha256": "b72b8d9b5e914681c38b84c48edf9b4d1eebfa2d3b6e1a2fc43acd85572d6e74",
+      "size": 18023
     },
     {
       "gz": true,
@@ -38,8 +38,8 @@
     },
     {
       "gz": true,
-      "path": "trends-kkyhh2yn.js",
-      "sha256": "d3753cbe799cd4de2d252c73611a8fa90c2f315fc0e7296177709bbdd698653b",
+      "path": "trends-xvcsdmid.js",
+      "sha256": "5aa47325c5f171cc54eb96a8b75baa89af8875165e3c96582294246daaea7846",
       "size": 11150
     }
   ],
@@ -63,7 +63,7 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 37651,
+    "gz": 37650,
     "raw": 87360
   },
   "version": "0.1.0"
