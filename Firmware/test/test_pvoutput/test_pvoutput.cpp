@@ -336,23 +336,26 @@ static void test_batch_acknowledgement(){
     int n = 0; for(auto& line : hostLog) if(line.find(message) != std::string::npos) ++n;
     return n;
   };
-  const char* last = "20261123,02:40,0,0";
+  const char* last = "20261123,02:45,0,0";
+  // An ordinary restart must resend the inverter's latest slot with our own readings.
   const auto before = hostUTC;
-  post(last, {{200, "service unavailable"}, {200, "<html>OK</html>"}, {200, ""},
-              {200, "20261123,02:45,"}, {200, "20261123,02:50,1"}, {200, "20261123,02:45,10"},
-              {200, "20261123,02:45,1;20261123,02:5"}, accepted});
-  TEST_ASSERT_EQUAL(10, hostHttpLog.size());
-  for(size_t i = 3; i < 9; ++i) TEST_ASSERT_EQUAL_STRING(hostHttpLog[2].body.c_str(), hostHttpLog[i].body.c_str());
+  post(last, {{200, "service unavailable"}, {200, "<html>OK</html>"}, system, {200, last}, accepted});
+  TEST_ASSERT_EQUAL(7, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING("20261123,02:45,1;20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog[2]).c_str());
+  TEST_ASSERT_EQUAL_STRING(hostHttpLog[2].body.c_str(), hostHttpLog[3].body.c_str());
+  TEST_ASSERT_TRUE(hostHttpLog[4].url.find("getsystem") != std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog[5].url.find("getstatus") != std::string::npos);
   TEST_ASSERT_EQUAL_STRING("20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
-  TEST_ASSERT_EQUAL(7 * 15, hostUTC - before);
+  TEST_ASSERT_EQUAL(15 + 1800, hostUTC - before);
   TEST_ASSERT_EQUAL(1, logs("unconfirmed")); TEST_ASSERT_EQUAL(1, logs("resumed"));
 
-  // Restart after the first row made it. The server returns its start label.
-  post(last, {{200, "20261123,02:45,1"}});
-  TEST_ASSERT_EQUAL_STRING("20261123,02:45,1;20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
-  post("20261123,02:45,0,0", {{200, "20261123,02:50,0;20261123,02:55,1\r\n"}});
-  TEST_ASSERT_EQUAL_STRING("20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
-  TEST_ASSERT_EQUAL(1, logs("refused"));
+  // Missing rows are retried. Neither order nor surrounding spaces change a field.
+  post(last, {{200, " 20261123,02:50,0 ;\r\n 20261123 , 02:45 , 1 ;20261123,02:55,1 0"}, accepted});
+  TEST_ASSERT_EQUAL_STRING("20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
+  for(const char* bad : {"", "20261123,02:45,", "20261123,02:50,1", "20261123,02:45,10", "20261124,02:45,1"}){
+    post(last, {{200, bad}, accepted});
+    TEST_ASSERT_EQUAL_STRING(hostHttpLog[2].body.c_str(), hostHttpLog[3].body.c_str());
+  }
 }
 
 // B134: a status reply dated in the future must not stall posting until the clock catches up (the
@@ -401,7 +404,7 @@ static void checkClockChange(uint32_t midnight, const char* date, int hours, boo
   PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
   auto sb = hostServices.back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
-  hostHttpReplies.push_back(reload ? HostHttpReply{200, std::string(date) + ",23:55,0,0"} : HostHttpReply{400, "No status"});
+  hostHttpReplies.push_back({200, std::string(date) + (reload ? ",23:55,0,0" : ",00:00,0,0")});
   for(int i = 0; i < 310; ++i) hostHttpReplies.push_back(accepted);
   for(int m = 0; m <= hours*60 + 5; ++m){
     IotaLogRecord r; hostUTC = r.UNIXtime = midnight + m*60; hostLocalTime = UTC2Local(hostUTC);

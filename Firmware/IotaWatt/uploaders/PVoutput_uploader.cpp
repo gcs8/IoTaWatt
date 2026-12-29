@@ -2,6 +2,7 @@
 #include "IotaWatt.h"
 #endif
 #include "PVoutput_uploader.h"
+#include "civilTime.h"
 #include <new>
 
 /******************************************************************************************************
@@ -52,6 +53,8 @@ void PVoutput_uploader::stop(){
         // restart() - At the first opportunity, restart the state sequence from the beginning (getSystemService)
 
 void PVoutput_uploader::restart(){
+    _unconfirmed = 0;
+    _dateRefused = false;
     if(_state == stopped){
         _restart = true;
     } else {
@@ -75,9 +78,8 @@ void PVoutput_uploader::getStatusJson(JsonObject& status){
     status[F("id")] = _id;
     status[F("status")] = (_started && _state != stopped) ? "running" : "stopped";
     status[F("lastpost")] = local2UTC(_lastPostTime);
-    if(_statusMessage){
-        status[F("message")] = _statusMessage;
-    }
+    if(_statusMessage) status[F("message")] = _statusMessage;
+    else if(_unconfirmed) status[F("message")] = F("Upload unconfirmed, retrying");
 }
 
 //********************************************************************************************************************
@@ -188,8 +190,8 @@ uint32_t PVoutput_uploader::tickCheckSystemService(){
             if(response->parsel(2,0)){
                 _donator = true;
             }
-            if(_donator) log("%s: System %s, interval %d, donator mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
-            else log("%s: System %s, interval %d, freeload mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
+            if(!_unconfirmed && _donator) log("%s: System %s, interval %d, donator mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
+            else if(!_unconfirmed) log("%s: System %s, interval %d, freeload mode  ", _id, response->parseString(0,0).c_str(), _interval/60);
             delete response;
             response = nullptr;
             _state = getStatus;
@@ -212,11 +214,36 @@ uint32_t PVoutput_uploader::tickGetStatus(){
     return 1;
 }
 
-static bool matchesStatus(const char* row, uint32_t at){
-    char format[16];
-    strcpy_P(format, PSTR("YYYYMMDD,hh:mm,"));
-    String label = datef(at, format);
-    return label.length() == 15 && !strncmp(row, label.c_str(), 15);
+// Match complete fields, not substrings. Batch rows may come back in any order.
+static bool matchesStatus(const char*& rows, uint32_t at, bool batch = false){
+    const auto date = Civil::fromDays(at / UNIX_DAY);
+    char label[16];
+    snprintf_P(label, sizeof label, PSTR("%04d%02d%02d,%02u:%02u,"), date.year, date.month, date.day,
+               unsigned(at / 3600 % 24), unsigned(at / 60 % 60));
+    auto trim = [](const char* p){ while(isspace((unsigned char)*p)) ++p; return p; };
+    const char* row = rows;
+    while(row){
+        const char* p = trim(row);
+        auto field = [&](const char* value, size_t n){
+            if(strncmp(p, value, n)) return false;
+            p = trim(p+n);
+            if(*p != ',') return false;
+            p = trim(p+1);
+            return true;
+        };
+        if(field(label, 8) && field(label+9, 5)){
+            if(!batch) return *p != 0;
+            if(*p != '1' && *p != '0') return false;
+            p = trim(p+1);
+            if(*p && *p != ';') return false;
+            if(row == rows) rows = *p ? p+1 : p; // ordered replies take one pass
+            return true;
+        }
+        if(!batch) break;
+        row = strchr(row, ';');
+        if(row) ++row;
+    }
+    return false;
 }
 
 uint32_t PVoutput_uploader::tickGotStatus(){
@@ -253,16 +280,18 @@ uint32_t PVoutput_uploader::tickGotStatus(){
             // posting point ahead of now: the up-to-date check then returns until the clock caught up, so
             // nothing was posted for hours or years.
 
+    const char* last = response->parsePointer(0, 0);
     if(_lastPostTime > localTime()){
         log("%s: status date %s is in the future, starting from now.", _id, datef(_lastPostTime).c_str());
         _lastPostTime = localTime();
         _lastPostTime -= _lastPostTime % _interval;
-    } else if(_lastPostTime && !_reload && matchesStatus(response->parsePointer(0, 0), _lastPostTime)){
+    } else if(_unconfirmed && _lastPostTime && !_reload && matchesStatus(last, _lastPostTime)){
         _lastPostTime += _interval;  // getstatus returns the start of the last interval already taken
     }
 
     trace(T_PVoutput,78);
-    uint32_t lookback = firstAllowedDate();
+    uint32_t lookback = localTime() - UNIX_DAY * (_donator ? PV_DONATOR_STATUS_DAYS : PV_DEFAULT_STATUS_DAYS);   // B119: was (x - y) ? 90 : 14
+    lookback -= lookback % UNIX_DAY;
     if(_lastPostTime < lookback || _reload){
         _lastPostTime = lookback;
     }
@@ -273,11 +302,7 @@ uint32_t PVoutput_uploader::tickGotStatus(){
     }
 
     trace(T_PVoutput,78);
-    if(_reload){
-        log("%s: Reload status beginning %s", _id, datef(_lastPostTime).c_str());
-    } else {
-        log("%s: Start status beginning %s", _id, datef(_lastPostTime).c_str());
-    }
+    if(!_unconfirmed) log("%s: %s status beginning %s", _id, _reload ? "Reload" : "Start", datef(_lastPostTime).c_str());
     
     trace(T_PVoutput,79);
     delete response;
@@ -366,7 +391,7 @@ uint32_t PVoutput_uploader::tickUploadStatus(){
             // Last entry is last entry for a day
             
     if(_reqEntries &&
-      (_single || _lastReqTime == _noEnergyUntil ||    // the refused rows end here
+      (_lastReqTime == _noEnergyUntil ||    // the refused rows end here
        _reqEntries >= (_donator ? PV_DONATOR_STATUS_LIMIT : PV_DEFAULT_STATUS_LIMIT) ||
       (reqData.available() >= PV_REQDATA_LIMIT) ||
       waiting ||
@@ -600,43 +625,27 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
 
         case DATE_TOO_OLD:
         case DATE_IN_FUTURE:
-            log("%s: upload date refused at %s", _id, datef(_lastPostTime).c_str());
+            if(!_dateRefused) log("%s: upload date refused at %s", _id, datef(_lastPostTime).c_str());
+            _dateRefused = true;
             break;
         case OK: {
-            char* p = response->parsePointer(0, 0);
-            size_t n = response->length();
-            while(n && (p[n-1] == '\r' || p[n-1] == '\n')) p[--n] = 0;
-            // A single status code or addstatus reply cannot confirm several rows.
-            bool single = !strcmp_P(p, PSTR("1")) || !strcmp_P(p, PSTR("OK 200: Added Status")) ||
-                          !strcmp_P(p, PSTR("Added Status"));
-            if(single && !_single) log("%s: single status reply, sending one row at a time", _id);
-            if(single) _single = true;
-            if(single && _sentEntries == 1) break;
-
-            bool refused = false;
+            const char* rows = response->parsePointer(0, 0);
             for(int i = 0; i < _sentEntries; ++i){
                 uint32_t at = _lastPostTime + _sentMinutes[i] * 60;
-                if(n < 16 || !matchesStatus(p, at) || (p[15] != '1' && p[15] != '0') ||
-                   (n > 16 && p[16] != ';') || (i+1 == _sentEntries && n > 17)){
-                    if(!_unconfirmed) log("%s: upload unconfirmed at %s, retrying", _id, datef(at).c_str());
-                    _unconfirmed = true;
-                    // Even an unrecognizable reply cannot pin us past the service's lookback.
-                    _lastReqTime = _lastPostTime = MAX(at, firstAllowedDate());
-                    _state = uploadStatus;
-                    return UTCtime() + 15;
-                }
-                if(p[15] == '0' && !refused){
-                    log("%s: status refused or unchanged, first at %.14s", _id, p);
-                    refused = true;
-                }
-                size_t used = n > 16 ? 17 : 16;
-                p += used;
-                n -= used;
+                if(matchesStatus(rows, at, true)) continue;
+                // Retry once, then recheck the interval and server cursor without using up the shared quota.
+                const bool again = _unconfirmed == at;
+                if(!_unconfirmed) log("%s: upload unconfirmed at %s, retrying", _id, datef(at).c_str());
+                _statusMessage = charstar(F("Upload unconfirmed, retrying"));
+                _unconfirmed = _lastReqTime = _lastPostTime = at;
+                _state = again ? getSystemService : uploadStatus;
+                return UTCtime() + (again ? 1800 : 15);
             }
-            _single = false;
+            if(_unconfirmed) log("%s: upload resumed", _id);
+            _unconfirmed = 0;
+            _dateRefused = false;
             break;
         }
-        
         case LOAD_IN_PROGRESS: 
             delete[] _statusMessage;
             _statusMessage = charstar(F("Load in progress?"));
@@ -668,10 +677,6 @@ uint32_t PVoutput_uploader::tickCheckUploadStatus(){
 
     }
     trace(T_PVoutput,91);
-    if(_unconfirmed && _HTTPresponse == OK){
-        log("%s: upload resumed", _id);
-        _unconfirmed = false;
-    }
     _lastPostTime = _lastReqTime;
     _state = uploadStatus;
     return 1;
@@ -857,8 +862,7 @@ uint32_t PVoutput_uploader::handle_HTTPwait_s(){
             _HTTPresponse = LOAD_IN_PROGRESS;
             return UTCtime() + 30;
         }
-        if(response->contains(F("Date is in the future")) || response->contains(F("Invalid future")) ||
-           response->contains(F("Invalid Date"))){
+        if(response->contains(F("Date is in the future"))){
             _HTTPresponse = DATE_IN_FUTURE;
             return 1;
         }
