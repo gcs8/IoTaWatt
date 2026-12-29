@@ -99,6 +99,10 @@ static void test_group_auto(void){
   JsonDocument d; TEST_ASSERT_FALSE(deserializeJson(d, out));
   TEST_ASSERT_EQUAL_INT(288, d.size());                                   // 172800 s / 400 -> 600 s groups
   TEST_ASSERT_EQUAL_UINT32(600, d[1][0].as<uint32_t>() - d[0][0].as<uint32_t>());
+  // Even a window straddling the start of Current needs minute rows.
+  out = query({{"select", "[time.utc.unix]"}, {"begin", U(T0 - 1800)}, {"end", U(T0 + 1800)}, {"group", "auto"}});
+  TEST_ASSERT_FALSE(deserializeJson(d, out));
+  TEST_ASSERT_EQUAL_INT(60, d.size());
 }
 
 static void test_dates_and_relative_times(void){

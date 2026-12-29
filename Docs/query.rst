@@ -84,7 +84,8 @@ Optional. Controls how log records (5-second Current Log, 60-second History
 Log) are grouped into rows:
 
 * ``auto`` (default). Chooses a fixed interval yielding roughly 360 rows
-  (``resolution=low``) or 720 rows (``resolution=high``).
+  (``resolution=low``) or 720 rows (``resolution=high``). If the range
+  starts before the Current Log, the interval is at least one minute.
 * ``all``. Treats the whole range as one group (average for instantaneous
   units, total for ``wh`` and ``varh``).
 * ``<n>{s|m|h|d|w|M|y}``. Explicit interval such as ``10s``, ``5m``, ``1h``,

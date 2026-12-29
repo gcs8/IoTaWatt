@@ -235,6 +235,8 @@ bool    CSVquery::parseGroup(){
                 break;
             }
         }
+        // History only has minute records, even if the range ends in Current.
+        if(_groupMult < 60 && _begin < Current_log.firstKey()) _groupMult = 60;
         _groupUnits = tUnitsSeconds;
     } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
         _groupMult = _end - _begin;
