@@ -639,6 +639,21 @@ static void test_saved_after_correction(){
   }
 }
 
+static void test_resume_skew(){
+  hostUTC = Current_log.lastKey();
+  struct Probe : Emoncms_uploader { using Uploader::clampFuture; } u;
+  TEST_ASSERT_TRUE(u.config(emoncmsConfig("").c_str()));
+  for(uint32_t now : {hostUTC + 9, UINT32_MAX - 5}){
+    hostUTC = now;
+    uint32_t cursor = now + 1;
+    TEST_ASSERT_FALSE(u.clampFuture(cursor));
+  }
+  hostUTC = Current_log.lastKey();
+  uint32_t cursor = hostUTC + 600;
+  TEST_ASSERT_FALSE(u.clampFuture(cursor));
+  TEST_ASSERT_FALSE(logged("Skipping backlog"));
+}
+
 static void test_future_resume(){
   const uint32_t future = T0 + 365 * 86400;
   for(bool emon : {false, true}) for(uint32_t start : {0u, T0 + 86400}){
@@ -1753,6 +1768,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_resume_before_retention);
   RUN_TEST(test_saved_after_correction);
+  RUN_TEST(test_resume_skew);
   RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);
