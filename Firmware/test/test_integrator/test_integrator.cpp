@@ -186,6 +186,44 @@ static void checkCatchup(integrator& in, serviceBlock* sb, int records){
   delete sb; hostServices.clear();
 }
 
+// A clock jump must not turn catch-up into a lap of unchanged totals.
+static void test_gap_carries_once(){
+  seedIntegration(1);
+  IotaLogRecord before, after;
+  TEST_ASSERT_EQUAL(0, Current_log.readSerial(&before, 3));
+  after = before;
+  after.UNIXtime += 360 * 86400;
+  after.logHours += 0.001;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&after));
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  auto saved = hostUTC;
+  hostUTC = after.UNIXtime;
+  bingoTime = micros(); // one append at most
+  for(int i = 0; i < 4; ++i) sb->service(sb);
+  uint32_t held = in.get_log()->lastKey();
+  ntpSynced = true;
+  hostUTC = before.UNIXtime; // corrected back, Current still ahead
+  sb->service(sb);
+  uint32_t corrected = in.get_log()->lastKey();
+  hostUTC = after.UNIXtime;
+  sb->service(sb);
+  uint32_t carried = in.get_log()->lastKey();
+  sb->service(sb);
+  uint32_t done = sb->service(sb);
+  hostUTC = saved; ntpSynced = false; bingoTime = 0x7FFFFFFF;
+  delete sb; hostServices.clear();
+  TEST_ASSERT_EQUAL_UINT32(before.UNIXtime, held);
+  TEST_ASSERT_EQUAL_UINT32(held, corrected);
+  TEST_ASSERT_EQUAL_UINT32(after.UNIXtime - 5, carried);
+  TEST_ASSERT_EQUAL_UINT32(0, done);
+  TEST_ASSERT_EQUAL(5, in.get_log()->lastSerial());
+  IotaLogRecord inside = before; inside.UNIXtime += 86400;
+  TEST_ASSERT_DOUBLE_WITHIN(1e-8, 106, in.run(nullptr, &inside, WhTotal, '+'));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-8, 2, in.run(&before, &after, Wh, '+'));
+}
+
 static void test_integration_rows_do_not_retry_oldest(){
   seedIntegration(100);
   SD.data(netPath)->badSectors = {0};
@@ -595,6 +633,7 @@ int main(int, char**){
   RUN_TEST(test_integral_resumes_after_nonfinite_or_unreadable_sector);
   RUN_TEST(test_integrator_waits_for_anchor);
   RUN_TEST(test_integrate_power_offset);
+  RUN_TEST(test_gap_carries_once);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   RUN_TEST(test_integration_rows_do_not_retry_oldest);

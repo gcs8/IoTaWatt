@@ -83,7 +83,7 @@ class integrator {
         uint32_t ioFailed(bool nonFinite = false, bool alreadyLogged = false);
         bool readBoundary(uint32_t key);
         uint32_t readFailed(uint32_t key);
-        bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord);
+        bool append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord, uint32_t carryTo = 0);
         uint32_t handle_initialize_s();
         uint32_t handle_integrate_s();
         uint32_t handle_end_s();
