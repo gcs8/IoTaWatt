@@ -485,8 +485,15 @@ No credentials are returned.</p></li>
 <p>Returns historical data in JSON or CSV. See <a class="reference internal" href="query.html"><span class="doc">Query API</span></a> for all parameters.
 Key limits and protections:</p>
 <ul class="simple">
+<li><p>With JSON, <code class="docutils literal notranslate"><span class="pre">group=all&amp;header=yes&amp;coverage=yes</span></code> adds <code class="docutils literal notranslate"><span class="pre">measuredSeconds</span></code>
+(logged seconds or <code class="docutils literal notranslate"><span class="pre">null</span></code>) to the response object, not the data row.
+Compare it with the UTC range. It does not measure individual input uptime.
+Older firmware omits it.</p></li>
 <li><p>Maximum 64 columns, 4,096-byte <code class="docutils literal notranslate"><span class="pre">select</span></code> argument, 128 bytes per selector.</p></li>
 <li><p>Minimum <code class="docutils literal notranslate"><span class="pre">group</span></code> is 5 seconds (<code class="docutils literal notranslate"><span class="pre">group=1s</span></code> to <code class="docutils literal notranslate"><span class="pre">4s</span></code> return <code class="docutils literal notranslate"><span class="pre">400</span></code>).</p></li>
+<li><p>An integrator range returns <code class="docutils literal notranslate"><span class="pre">null</span></code> if the source sample is newer than
+the integration log. On a read-only card, direct inputs can still report
+from RAM. An unavailable import or export is not zero.</p></li>
 <li><p>Streamed with a 3-second per-chunk stall timeout and a 10-second total budget.</p></li>
 <li><p>Setup taking 9.8 seconds or more, unreadable endpoints, a missing clock
 or log, and safe mode tier 1 return <code class="docutils literal notranslate"><span class="pre">503</span></code> with <code class="docutils literal notranslate"><span class="pre">Retry-After</span></code>.
