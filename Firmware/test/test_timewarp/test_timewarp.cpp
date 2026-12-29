@@ -872,6 +872,26 @@ static void test_offline_history(){
   isolated([]{ offlineJump(false); });
 }
 
+// A wrong year in the clock is a jump of exactly 365 days. History copies the
+// started minute first, which must not shorten the gap below the limit.
+static void test_history_wrong_year(){
+  isolated([]{
+    const uint32_t wrong = base + 365 * 86400;
+    TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
+    TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
+    IotaLogRecord row;
+    row.UNIXtime = base;
+    TEST_ASSERT_EQUAL(0, History_log.write(&row));
+    for(uint32_t key : {base, base + 5, wrong + 5, wrong + 60, wrong + 120}){
+      row.UNIXtime = key;
+      TEST_ASSERT_EQUAL(0, Current_log.write(&row));
+    }
+    step(wrong + 120);
+    for(int i = 0; i < 6; ++i){ bingoTime = micros(); historyLog(nullptr); }
+    TEST_ASSERT_EQUAL_UINT32(base + 60, History_log.lastKey());
+  });
+}
+
 // Don't let an optional boundary lookup bypass the damaged-minute fallback.
 static void test_history_bad_boundary(){
   isolated([]{
@@ -905,6 +925,7 @@ int main(){
   UNITY_BEGIN();
   RUN_TEST(test_history_clock_jump);
   RUN_TEST(test_offline_history);
+  RUN_TEST(test_history_wrong_year);
   RUN_TEST(test_history_bad_boundary);
   RUN_TEST(test_utc_wait_and_priority);
   RUN_TEST(test_wrap_and_2038);

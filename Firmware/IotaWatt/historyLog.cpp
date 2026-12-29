@@ -19,10 +19,11 @@
  **********************************************************************************************/
 #include "IotaWatt.h"
 
-// One stock Current ring's worth of time, not necessarily of samples.
+// About one stock Current ring's worth of time. Not a whole year: that is what a
+// wrong year in the clock gives, and a minute copied first would hide the gap.
 static bool longGap(uint32_t key){
   uint32_t last = History_log.lastKey();
-  return last && key > last && key - last >= 365 * 86400u;
+  return last && key > last && key - last >= 360 * 86400u;
 }
 
 bool synchronized = false;    // Set true when history log is synchronized with the current log
