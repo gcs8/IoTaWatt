@@ -15,14 +15,14 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "b72b8d9b5e914681c38b84c48edf9b4d1eebfa2d3b6e1a2fc43acd85572d6e74",
-      "size": 18023
+      "sha256": "8598b182bbf952313e6dbdc223d7144ab950fba2b16ca090b16b31e27f0b1504",
+      "size": 18024
     },
     {
       "gz": true,
-      "path": "chunk-j7luylhs.js",
-      "sha256": "b65aed4425a22b0df2595b1acc2147fe3e99476b4ffd81fd2787ba308efcb4a9",
-      "size": 3696
+      "path": "chunk-cq275og2.js",
+      "sha256": "86896098e5b6485a2fd62821ab235955c7c5def9999249aca5936f313ca26d78",
+      "size": 3473
     },
     {
       "gz": true,
@@ -38,9 +38,9 @@
     },
     {
       "gz": true,
-      "path": "trends-xvcsdmid.js",
-      "sha256": "5aa47325c5f171cc54eb96a8b75baa89af8875165e3c96582294246daaea7846",
-      "size": 11150
+      "path": "trends-ekpunshk.js",
+      "sha256": "7a4165b9ba6014bfd6bb2e01f2d96cfa5f4f51cd2a2e68dd69eba7badd23352d",
+      "size": 11113
     }
   ],
   "id": "instrument",
@@ -63,8 +63,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 37650,
-    "raw": 87360
+    "gz": 37391,
+    "raw": 86902
   },
   "version": "0.1.0"
 }

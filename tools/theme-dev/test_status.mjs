@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {conditions, vitals} from '../../themes/_kit/health.js';
 import {docs, since, span, statusReader} from '../../themes/_kit/status.js';
+import {savedLogs} from '../../themes/_kit/status-files.js';
 
 const T = 1.8e12, admin = {admin: true, info: {}}, viewer = {admin: false, info: {}};
 const inputs = [{ch: 3, name: 'Dryer'}, {ch: 4, name: 'Oven'}];
@@ -24,6 +25,47 @@ async function meter(run, answers = {}) {
     await run({status, asked, reply, later: async (seconds, data = {in: [1]}, device = admin) => { now += 1000 * seconds; await status.read(data, device); }});
   } finally { Date.now = real; }
 }
+
+test('set-aside sizes are serial, only on Status, hourly and slower on failure', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T});
+  const asked = [], results = [], root = '/list?dir=%2Fiotawatt';
+  let fail = false, leave;
+  const read = savedLogs(async path => {
+    asked.push(path);
+    if (fail) throw Object.assign(new Error(), {kind: 'busy'});
+    return [{type: 'file', name: 'iotalog.log.damaged-1'}, {type: 'file', name: 'histlog.log.damaged-2'},
+      {type: 'dir', name: 'iotalog.log.damaged-3'}, {type: 'file', name: 'iotalog.log'}];
+  }, async (path, signal) => {
+    asked.push(path);
+    if (leave) { await read(false); assert.ok(signal.aborted); }
+    return {size: 42, headers: new Headers({'Content-Length': '42'})};
+  });
+  const check = () => read(true, result => results.push(result)), hour = 3600000;
+  await read(false);
+  assert.deepEqual(asked, []);
+  await Promise.all([check(), check()]);
+  assert.equal(results[0].total, 84);
+  t.mock.timers.tick(hour - 1);
+  await check();
+  assert.deepEqual(asked, [root, '/iotawatt/iotalog.log.damaged-1?download=true', '/iotawatt/histlog.log.damaged-2?download=true']);
+  t.mock.timers.tick(1);
+  fail = true;
+  await check();
+  t.mock.timers.tick(hour);
+  await check();
+  await read(false);
+  t.mock.timers.tick(hour);
+  await check();
+  await check();
+  assert.equal(asked.length, 5);
+  assert.deepEqual([results.length, results[3]], [4, {count: 0, listed: false}], 'a new visit hears once that nothing is known');
+  fail = false;
+  leave = true;
+  t.mock.timers.tick(hour);
+  await check();
+  assert.equal(asked.length, 7, 'no second size request after leaving');
+  assert.equal(results.length, 4, 'no result after leaving');
+});
 
 test('two requests every five minutes, none in between', () => meter(async ({asked, later}) => {
   await later(0);
