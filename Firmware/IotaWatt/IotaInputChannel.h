@@ -69,10 +69,12 @@ class IotaInputChannel {
     uint8_t      _missedVisits;            // includes interrupted acquisitions
     static uint16_t cappedAges;            // input mask, logged outside acquisition
 
+    static constexpr float defaultBurden = 24;
+
     IotaInputChannel(uint8_t channel)
     :_name(nullptr)
 	  ,_model(nullptr)
-    ,_burden(24)
+    ,_burden(defaultBurden)
     ,_calibration(0)
     ,_phase(0)
     ,_vphase(0)
