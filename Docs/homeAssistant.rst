@@ -2,9 +2,8 @@
 Home Assistant
 ==============
 
-Home Assistant reads IoTaWatt using its built-in **IoTaWatt** integration
-(``ha-iotawattpy``). Nothing needs to be installed on the IoTaWatt. Home
-Assistant polls the device over the local network through its HTTP data plane.
+Use the built-in **IoTaWatt** integration in Home Assistant. It reads the
+meter over your local network. There is nothing to install on the meter.
 
 Setting it up
 -------------
@@ -27,9 +26,8 @@ combined outputs and energy for formulas with offsets can change. The meter
 can recalculate an earlier period, so a daily or lifetime value can jump.
 The update does not change statistics already stored in Home Assistant.
 
-The tested client (``ha-iotawattpy 0.3.0``) polls every 30 seconds. If it
-asks for today's energy at exactly midnight, it keeps yesterday's value
-until the first nonempty reply. See :doc:`api` for the compatibility checks.
+At midnight you may see yesterday's energy until the first reading of the
+new day. Allow another 30 seconds for the next check.
 
 If sensors become unavailable
 -----------------------------

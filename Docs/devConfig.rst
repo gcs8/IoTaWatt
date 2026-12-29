@@ -34,8 +34,8 @@ offset in hours (-12 to 13, half-hour steps allowed), and enable **Allow
 Daylight Time** if your region uses one of the built-in DST rules (most of
 North America, Europe, Australia, and New Zealand).
 
-All measurements are stored in UTC. The time zone affects only local-time
-display in :doc:`messageLog` and local-time queries.
+The meter stores measurements in UTC. It uses your time zone for local
+dates in :doc:`messageLog`, :doc:`query` and :doc:`PVoutput`.
 
 Time servers and time policy
 ----------------------------

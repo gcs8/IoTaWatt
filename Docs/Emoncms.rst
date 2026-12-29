@@ -2,50 +2,18 @@
 Emoncms
 =======
 
-Setup Emoncms
--------------
-
-Emoncms is an open-source system that stores time-series 
-data and has multiple reporting apps developed by the authors 
-as well as apps contributed by users in the open community. 
-
-For a nominal fee you can use the managed
-enterprise version of Emoncms at Emoncms.org or you can 
-install the software on your own machine, including 
-a RPi, and run a local instance for free.
-
-Configuring an IoTaWatt to upload to Emoncms is easy. 
-First, go to Emoncms.org and establish an account, or 
-install the software on your server and setup an account. 
-There is a nominal fee to use Emoncms.org that should amount 
-to a few dollars per month for a typical IoTaWatt user.
-
 Configure Steadfast
 -------------------
 
-After you create an account, open **Setup -> Data uploaders** in Steadfast.
-
-Choose Emoncms.
-
-Here you will specify the URL to use for emoncms, your credentials and
-what data to upload.
+Create an account at Emoncms.org or on your own Emoncms server. In the
+built-in pages, open **Setup -> Data uploaders** and choose Emoncms.
 
 **Node**
-    Grouping that you want to assign to all data upload 
-    from this IoTaWatt to distinguish it from data uploaded 
-    from any other devices that you may have. 
-    It is somewhat arbitrary and defaults to the name of 
-    your IoTaWatt device.
+    Give each meter a different name. The default is the device name.
 
 **post interval**
-    Number of seconds that each data point will represent. 
-    The tradeoff is between higher resolution (small interval) 
-    and minimizing the storage requirement of the data over 
-    time (larger interval). Steadfast accepts any value
-    from 5 seconds to 3600 seconds (1 hour), in 5 second increments. 
-    Because of the way Emoncms reports, it's best to use a number 
-    that is an even factor or multiple of 
-    one minute: 5, 10, 15, 20, 30, 60, 120, etc.
+    Choose 5 to 3600 seconds in steps of five. For reports, use a factor
+    or multiple of a minute, such as 10, 30, 60 or 120 seconds.
 
 **bulk send**
     Choose how many intervals to send together. For example, sending three
@@ -64,56 +32,25 @@ what data to upload.
     end of the log. A later configured start still applies. Skipping this
     backlog can leave gaps. Correct any future point on the server.
 
-    Uploads can start on a valid hardware clock. If NTP confirms the clock
-    later, Steadfast rechecks a future resume time without a restart. One
-    accepted NTP source is enough if there is no time conflict and the log
-    is not ahead of the clock. Without confirmation, a bad future position
-    can delay uploads until the clock catches up.
+    If the clock is still unconfirmed, uploads can wait until it catches
+    up. Check network time before restarting the meter.
 
-**server URL** 
-    URL of the Emoncms server. This field defaults to the Emoncms.org
-    server. The software is open, 
-    so you may maintain your own server (software on GitHub) 
-    or you may get one of the OpenEnergyMonitor.org products 
-    that run a version of the software on a raspberry-pi. 
-    When using a local instance of Emoncms, 
-    you can use the IP format with optional port number. 
-    An example is ``http://192.168.0.112:80/emoncms``. For ``https://``
-    see :doc:`HTTPSproxy`.
+**server URL**
+    Use Emoncms.org or enter your own server address, for example
+    ``http://192.168.0.112:80/emoncms``. For ``https://`` see :doc:`HTTPSproxy`.
 
 **api key**
-    A 32 character hexadecimal key to authorize posting to an account. 
-    Once you establish your account, 
-    locate the read-write api key and copy/paste into this field.
+    Enter the 32-character read-write key from your account.
 
 **Emoncms userid**
-    By specifying this optional value, you instruct Steadfast to use
-    a secure encrypted protocol to send data to Emoncms. 
-    There is no downside to doing this, and it is recommended. 
-    Your userid is a four or five digit number located 
-    in the "My Account" section of the Emoncms.org site.
+    Enter your numeric user ID to enable encrypted uploads.
 
 Save and check the Emoncms service in :doc:`status`.
 
-Steadfast uploads the current voltage or power corresponding
-to all of the input channels in each post. 
-You can configure Emoncms (follow their instructions on the website) 
-to save only what you want to keep in "feeds". 
-Setting up and configuring the Emoncms account is 
-documented on the Emoncms.org site.
-
-Customizing Input data
+Customizing input data
 ----------------------
 
-The Emoncms Inputs list starts with the meter's inputs. Use the calculator
-as for :doc:`outputs` to change, remove or add values. Before including a
-constant in an energy formula, see :ref:`upload-offsets`.
-
-One distinctive feature of this list vs the outputs list is that the 
-names must be numeric values between 1 and 99. 
-The name of an entry corresponds to the Emoncms input "key" value. 
-When editing the various fields, 
-if you add a new entry with the same number as an existing entry, 
-or change an entry to the same number as an existing entry, 
-it will replace the existing entry. Each time you save an entry, 
-the list will be reordered.
+The list starts with the meter's inputs. Use the calculator as for
+:doc:`outputs` to change, remove or add values. Give each entry a unique
+number from 1 to 99. Reusing a number replaces the previous entry. See
+:ref:`upload-offsets` before including a constant in an energy formula.

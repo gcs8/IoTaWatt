@@ -97,10 +97,8 @@ Current behavior
 ----------------
 
 For readings that can change after an update, see :doc:`outputs`,
-:doc:`integrators` and :doc:`homeAssistant`. Board uses the same period
-for all circuits in a total. See :doc:`dataVisualization` for graphs and
-missing time, :doc:`troubleshooting` for log recovery, :doc:`uploaders`
-for gaps after an outage and :doc:`fileManager` for downloads.
+:doc:`integrators` and :doc:`homeAssistant`. For missing time or readings,
+see :doc:`dataVisualization`, :doc:`troubleshooting` and :doc:`uploaders`.
 
 Measured results
 ----------------

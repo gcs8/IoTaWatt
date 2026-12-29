@@ -163,9 +163,9 @@ Check modified inputs
 ~~~~~~~~~~~~~~~~~~~~~
 
 Open ``/?ui=classic`` and choose **Setup -> Burden resistors**. Check each
-value against the resistor fitted. A valid list in flash overrides
-``device.burden`` in the configuration. Inputs beyond the end of the list
-in use revert to 24 ohms, even after a reload or a switch to a backup.
+value against the resistor fitted. A valid list in flash takes precedence
+over the list in your configuration. Inputs beyond the end of the active
+list revert to 24 ohms, even after you restore a backup.
 
 Phase
 ~~~~~

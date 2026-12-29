@@ -19,13 +19,9 @@ burden values or readings may be wrong. See :ref:`check-burdens`.
 Log rotation and fallback
 -------------------------
 
-The firmware rotates ``/iotawatt/iotamsgs.txt`` automatically at 256 KiB,
-keeping one previous generation. Nested log calls generated while flushing go
-only to Serial to prevent re-entrant corruption. If a power cut during rotation
-leaves both names sharing a FAT chain, the firmware leaves both untouched and
-continues logging to a bounded alternate file (``/iotawatt/iotamsgs.alt``). The
-tail viewer prefers the live file and falls back to ``iotamsgs.alt`` if the
-live file is missing or fails the chain check.
+The meter keeps one previous log when ``iotamsgs.txt`` reaches 256 KiB.
+If a power cut interrupts the switch, it can continue in ``iotamsgs.alt``.
+Check that file if the newest messages seem to be missing.
 
 Example startup log
 -------------------

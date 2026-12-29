@@ -529,6 +529,86 @@ static void test_history_download_and_latest(){
   inputChannel = nullptr; maxInputs = 0; voltage.reset(); power.reset();
 }
 
+// Independently restored logs can have increasing hours but unrelated Wh.
+static void test_query_separate_logs(){
+  HostSdCard card;
+  SdMedia::phase = SdMedia::Offline;
+  SDFS.onBegin = [](SDFSConfig){ return true; };
+  TEST_ASSERT_TRUE(hasSD = SdMedia::begin());
+  SDFS.onBegin = nullptr;
+  SdMedia::mounted(0,25);
+  IotaInputChannel power(0);
+  IotaInputChannel* channels[] = {&power};
+  inputChannel = channels; maxInputs = 1;
+  power.active(true); power._type = channelTypePower; power._name = charstar("Main");
+  TEST_ASSERT_EQUAL(0,History_log.begin("/old.log"));
+  TEST_ASSERT_EQUAL(0,Current_log.begin("/new.log"));
+  IotaLogRecord r;
+  r.UNIXtime = 1767006000;
+  TEST_ASSERT_EQUAL(0,History_log.write(&r));
+  r.UNIXtime += 3600; r.logHours = 1; r.accum1[0] = 100;
+  TEST_ASSERT_EQUAL(0,History_log.write(&r));
+  const uint32_t first = r.UNIXtime + 3*86400 + 5; // five seconds past noon
+  for(unsigned t : {0u,5u,55u,595u,3600u}){
+    r.UNIXtime = first + t; r.logHours = 1 + t/3600.; r.accum1[0] = 5100 + t/4.;
+    TEST_ASSERT_EQUAL(0,Current_log.write(&r));
+  }
+  hostLocalTime = hostUTC = r.UNIXtime;
+  auto query = [](const char* begin, const char* end, const char* group, const char* missing,
+                  const char* expected, const char* select = "[Main.wh]"){
+    server.reset(); webGuard = {}; server._uri = "/query";
+    server.argv = {{"select",select},{"begin",begin},{"end",end},{"group",group},
+                   {"header","yes"},{"coverage","yes"},{"missing",missing}};
+    handleRequest();
+    TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+    TEST_ASSERT_TRUE(server.client().finalChunk);
+    TEST_ASSERT_TRUE_MESSAGE(server.content.find(expected) != std::string::npos,server.content.c_str());
+  };
+  query("d","s","all","zero", R"("data":[[900]],"measuredSeconds":3600})");
+  query("1767009600","s","all","zero", R"("data":[[null]],"measuredSeconds":null})");
+  query("1767006000","1767010080","all","zero", R"("data":[[null]],"measuredSeconds":null})");
+  query("d","s","1d","zero", R"("data":[[null]]})");
+  // Only the wholly empty groups can disappear. Keep the two partial rows at their own times.
+  query("1767009000","1767269400","auto","skip", R"("data":[[1767009000,null],[1767268200,null]]})",
+        "[time.utc.unix,Main.wh]");
+
+  // The integration log still has the morning's 900 W. Its delta must
+  // start with Current, not the requested midnight printed after it.
+  IotaLog saved(32,5,366,32);
+  TEST_ASSERT_EQUAL(0,saved.begin(LAB_DIR "/integrations/Grid.log"));
+  IotaLogRecord sum;
+  for(int t : {-43205,-25,0,5,55,3600}){
+    sum.UNIXtime = first + t;
+    sum.logHours = (43205 + t)/4.; // sumPositive in an integration record
+    TEST_ASSERT_EQUAL(0,saved.write(&sum));
+  }
+  TEST_ASSERT_EQUAL(0,saved.end());
+  JsonDocument cfg;
+  deserializeJson(cfg, R"([{"name":"Grid","units":"Wh","script":"@0"}])");
+  ScriptSet grid(cfg.as<JsonArray>());
+  auto* previous = integrations;
+  integrations = &grid;
+  integrator in;
+  grid.first()->setParm(&in);
+  TEST_ASSERT_TRUE(in.config(grid.first()));
+  auto sb = hostServices.back();
+  TEST_ASSERT_EQUAL(1,sb->service(sb));
+  TEST_ASSERT_EQUAL(0,sb->service(sb));
+  delete sb; hostServices.pop_back();
+  deserializeJson(cfg, R"([{"name":"Import","units":"Watts","script":"!+Grid"}])");
+  ScriptSet imports(cfg.as<JsonArray>());
+  auto* priorOutputs = outputs;
+  outputs = &imports;
+  const char* columns = "[Import.wh.d2,Import.watts,time.utc.unix]";
+  query("d","s","all","null", R"("data":[[900,900,1767225600]],"measuredSeconds":3600})", columns);
+  query("1767268780","1767268810","all","zero", R"("data":[[1.25,900,1767268780]],"measuredSeconds":5})", columns);
+  query("1767268740","1767268860","1m","skip", R"("data":[[null,null,1767268800]]})", columns);
+  outputs = priorOutputs;
+  integrations = previous;
+  Current_log.end(); History_log.end();
+  inputChannel = nullptr; maxInputs = 0; power.reset();
+}
+
 int main(){
   setenv("TZ","UTC",1); tzset(); // match device calendar arithmetic
   UNITY_BEGIN();
@@ -540,5 +620,6 @@ int main(){
   RUN_TEST(test_dns_override);
   RUN_TEST(test_lab_replacement);
   RUN_TEST(test_history_download_and_latest);
+  RUN_TEST(test_query_separate_logs);
   return UNITY_END();
 }

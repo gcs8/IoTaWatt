@@ -60,17 +60,14 @@ A power cut while creating ``/iotawatt`` or ``/iotawatt/integrations`` can
 leave an empty file in place of the folder. The meter can replace it with
 the folder if it is a plain file with no space allocated.
 
-When Current is missing or empty, History may hold the
-only copy of the cumulative totals. ``Current held: History baseline
-unreadable`` means the meter left History in place rather than starting those
-totals at zero. It keeps scanning and logs as soon as it finds a readable tail.
+While the meter has power, it can keep unsaved energy as it tries to
+reconnect to the same card. Several minutes of energy can appear in one
+reading when writes resume. Do not use that spike to estimate peak demand.
+Power loss, a restart or a card swap can lose unsaved readings.
 
-While powered, the meter can keep unsaved energy through repeated attempts
-to reconnect to the same card. When writes resume it rechecks an uncertain
-starting total in History. Several minutes of energy can appear in one
-five-second reading or one minute of History. Do not use that spike to
-estimate peak demand. A restart, power loss or card swap can lose unsaved
-readings.
+If Current is missing or empty, History may hold the only copy of the
+totals. ``Current held: History baseline unreadable`` means the meter is
+trying to read them before it starts a new log.
 
 * **Sectors can't be read:** the meter waits without a limit, see below. If this
   persists, preserve the card and restore the matching logs from backup.
@@ -78,8 +75,7 @@ readings.
   History or insert another card with intact logs in that time, the totals go on.
   Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
   was damaged for an hour. Energy totals start again from zero.`` and starts new
-  logs. ``/status?stats`` shows ``history_damaged`` while the copy is on the
-  card. If you delete it, the field goes at the next restart.
+  logs. See :ref:`set-aside-logs` before removing the damaged copy.
 
 Only time on a working card counts toward the hour. A missing, unresponsive or
 read-only card pauses it. Another card or a restart starts it again. The meter
@@ -137,7 +133,6 @@ up to 1.2 seconds for them. A card that is silent for longer after each of these
 sectors can keep a log from opening. Replace it.
 
 A full five-second log takes 1.6 GB. Logging stops when the card fills.
-Check for :ref:`set-aside-logs`.
 
 .. _log-clock:
 
@@ -145,13 +140,11 @@ Long gaps and logs ahead of the clock
 -------------------------------------
 
 If Messages reports **year-long gap**, check the meter's date and network
-time, especially offline. At a gap of 360 days or more, History waits while
+time. For gaps of about 360 days or more, History waits while
 Current is ahead of UTC. It also needs either an accepted network time
 update without a conflict or 24 hours of new Current records after the gap.
 Filling a smaller Current log once is enough. Those records survive a restart.
 History resumes at the next available minute and leaves the gap empty.
-
-A log ahead of the clock (``log_ahead``) has a separate recovery rule.
 
 If a log's newest timestamp is more than 60 seconds ahead of device UTC time,
 ``/status?stats`` sets ``log_ahead: true`` and the logger pauses writes until

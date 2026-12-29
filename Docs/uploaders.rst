@@ -8,23 +8,15 @@ several services at once.
 Shared uploader behavior
 ------------------------
 
-In this fork, all uploaders share these safeguards:
-
-* **Wait for valid time.** Uploaders do not query resume positions or send
-  points until the device clock is valid (see :doc:`devConfig`).
-* **Backlog recovery.** Only readings still available on the card can be
-  sent. If the last known upload predates Current, InfluxDB and Emoncms can
-  start with the first complete interval aligned to the posting schedule.
-  A future timestamp or a search that finds no point can leave gaps. Check
-  dates on the server and read :doc:`messageLog`.
-* **Safe mode.** In safe mode tier 1 (Restricted) and tier 2 (Query trial),
-  uploads pause while stop and remove configuration commands still complete.
-  Uploaders resume automatically in tier 3 (Uploader trial) and tier 0
-  (Normal).
-* **Log read errors.** If an SD log boundary is unreadable, uploaders retry
-  with exponential backoff (1, 2, 4, 8, 16, 32 seconds), flush any complete
-  prefix, and skip a bad range only when the log tail is proven healthy.
-  Values are never fabricated from stale accumulators.
+* **Clock.** Uploads wait for a valid clock (see :doc:`devConfig`).
+* **After an outage.** Only readings still on the card can be sent. If the
+  last upload predates Current, InfluxDB and Emoncms can start at the first
+  complete interval on the posting schedule. Check dates on the server and
+  read :doc:`messageLog` for gaps.
+* **Safe mode.** Uploads pause in Restricted mode and the query trial.
+  They resume when the meter reaches the uploader trial.
+* **Unreadable records.** The meter retries and can skip a damaged range
+  once it confirms that the newest records are readable.
 
 To add, edit, or delete an uploader in the built-in UI, open **Setup -> Data
 uploaders** and choose a service from the dropdown. In the Board theme it is
@@ -66,8 +58,5 @@ Supported services
 
 * :doc:`PVoutput`. Uploads solar generation, energy consumption, voltage, and
   optional extended fields to ``pvoutput.org``.
-* :doc:`influxDB`. Pushes time-series measurements to self-hosted or cloud
-  InfluxDB 1.x and 2.x instances with bounded 768-byte streaming POSTs and
-  per-output error isolation.
-* :doc:`Emoncms`. Pushes input feeds to ``emoncms.org`` or a self-hosted
-  Emoncms server, with optional AES-128-CBC/HMAC encryption.
+* :doc:`influxDB`. Sends readings to InfluxDB 1.x or 2.x.
+* :doc:`Emoncms`. Sends readings to ``emoncms.org`` or your own server.

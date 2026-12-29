@@ -150,8 +150,9 @@ or two minutes total. Check the received length against ``Content-Length``.
 
 Ordinary reads, tails, live logs, message logs, theme assets and gzip files
 keep the ten-second limit and can pause sampling. Board can use the download
-URL even for a text preview or a size check. See :doc:`fileManager` for
-Board's size limit.
+URL even for a text preview or a size check. On older firmware it can
+resume a text download at a line boundary. For the size limit see
+:doc:`fileManager`.
 
 .. _edit-deadline:
 
@@ -169,6 +170,13 @@ Oversized uploads return 413. A timeout after the headers returns 503 if
 the connection still works. A disconnect before publication cancels the
 upload. If the completed file cannot take its name, the meter returns 500
 and leaves ``<name>.part`` on the card.
+
+Flash uploads need no writable card. Reserve ``/~`` for rollback copies
+and ``/.edit-`` for staging. After a power cut the meter restores the old
+copy and checks up to 32 staging names on boot.
+
+Only the transfer build offers ``/xfer/`` for bulk log imports. During a
+transfer it returns 409 for authenticated ``POST /edit``.
 
 Deleting files
 ^^^^^^^^^^^^^^
@@ -357,7 +365,8 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``max_loop_gap_ms``, ``sampling_duty``, ``wifi_restarts``, ``lowbat``, ``rtc_ok``, ``rtc_lowbat``, ``time_valid``,
   ``ntp_synced``, ``time_source``, ``time_conflict``, ``time_step``,
   ``log_ahead``, ``sd_ok``, ``log_failed``, ``log_pending``, ``log_age_s``,
-  ``history_damaged`` (only when a damaged History was set aside),
+  ``history_damaged`` (local Unix time of a damaged History copy, checked
+  at log startup and omitted if none is found),
   ``safe_mode``, ``tier``, ``crash_streak``, ``pressure_degraded``,
   ``uptime_ms``, ``min_heap``,
   ``min_block``, ``reset_reason``, ``restart_tag``, ``prior_trace``, and
@@ -407,12 +416,13 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   ``state`` (``ok``, ``backoff``, ``recovering``, or ``quarantined``),
   consecutive integration log ``failures``, and ``last_error_age_s`` for each
   integrator. The age is in seconds, or ``null`` before the first failure
-  since startup. See :doc:`integrators` for recovery instructions.
+  since startup. See :ref:`reset-integration`.
 * ``uploaders``. Array of ``id``, ``status`` (``running`` or ``stopped``),
   ``lastpost``, and optional ``message``. ``running`` includes an uploader that
   retries, fails or waits for safe mode to end. One with settings the meter
-  refused is missing. ``lastpost`` is the time of the newest value sent, in UTC
-  seconds. Before the first answer of PVOutput it can be in 1970 or 2106.
+  refused is missing. ``lastpost`` gives the upload position in UTC seconds.
+  For PVOutput this can be the first unconfirmed interval, or a date in
+  1970 or 2106 before the first reply. See :doc:`PVoutput`.
 * ``device``. ``name``, ``timediff``, ``allowdst``, and legacy ``update``
   (always ``NONE``).
 * ``passwords``. Boolean flags ``admin``, ``user`` and ``localAccess``
@@ -428,16 +438,52 @@ sections (for example ``/status?inputs=yes&outputs=yes`` or
   where the active settings came from, not whether the card is still present.
   No credentials are returned.
 
+.. _input-faults:
+
+Input fault codes
+^^^^^^^^^^^^^^^^^
+
+Read ``sample_fault`` in ``/status?inputs`` while the fault is active:
+
+* ``2``: no voltage. The meter displays zero without counting an ADC fault.
+* ``3``: SPI busy or timeout.
+* ``4``: implausible bias.
+* ``5``: invalid voltage reference or inferred supply outside 2.8 to 3.6 V.
+* ``6``: no valid cycle in 128 visits without a good sample or known zero.
+
+Codes 3 and 4 appear on the third faulty visit without a good reading.
+
+.. _reset-integration:
+
+Reset an integration log
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``/status?integrations=yes`` to check the state. ``recovering`` means
+catching up or confirming good writes. ``backoff`` means retrying a log
+error. Failed reads of Current do not count toward ``failures``. If one log
+stays in backoff while Current records normally, an admin can reset it.
+**This resets the active totals.** See :doc:`integrators`.
+
+Set an admin password first. On a trusted network, replace ``Net`` with the
+exact integration name and run this command. Curl prompts for the password::
+
+    curl --digest --user admin 'http://iotawatt.local/command?resetintegration=Net'
+
+HTTP 200 means the device saved ``/iotawatt/integrations/Net.log`` as
+``Net.log.damaged-<time>`` in the same directory and scheduled the rebuild.
+``quarantined`` means the original is safe and the replacement has not yet
+caught up. An existing retry timer can delay the start by up to five minutes.
+Wait for ``ok``. HTTP 409 means the device is not ready or the log is already
+rebuilding or rebuilt. Further requests in the same boot are refused until a
+new fault occurs. HTTP 500 means the backup failed. Check the SD card and
+message log rather than repeating the reset.
+
 ``/query``
 ^^^^^^^^^^
 
-Returns historical data in JSON or CSV. See :doc:`query` for all parameters.
-Key limits and protections:
+Returns historical data in JSON or CSV. See :doc:`query` for parameters,
+``measuredSeconds`` and gaps between History and Current.
 
-* With JSON, ``group=all&header=yes&coverage=yes`` adds ``measuredSeconds``
-  (logged seconds or ``null``) to the response object, not the data row.
-  Compare it with the UTC range. It does not measure individual input uptime.
-  Older firmware omits it.
 * Maximum 64 columns, 4,096-byte ``select`` argument, 128 bytes per selector.
 * Explicit groups in seconds must be multiples of five.
 * An integrator range returns ``null`` if the source sample is newer than
@@ -520,7 +566,7 @@ Older firmware sent ``403`` in place of ``423`` and ``428``.
 Compatibility
 -------------
 
-Home Assistant discovery reads ``/status?wifi=yes`` and
+Home Assistant (``ha-iotawattpy 0.3.0``) reads ``/status?wifi=yes`` and
 ``/status?datalogs=yes``. Host replays for the Main and Double example,
 including the 30-second polling sequence, matched v26.12 byte for byte.
 Other formulas can give different values. See :doc:`homeAssistant`.

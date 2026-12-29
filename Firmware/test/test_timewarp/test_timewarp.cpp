@@ -875,8 +875,11 @@ static void test_offline_history(){
 // A wrong year in the clock is a jump of exactly 365 days. History copies the
 // started minute first, which must not shorten the gap below the limit.
 static void test_history_wrong_year(){
-  isolated([]{
-    const uint32_t wrong = base + 365 * 86400;
+  // Also right at the limit of 360 days. The live path compares whole minutes,
+  // so it hands over gaps that are up to 55 seconds shorter.
+  static uint32_t gap;
+  for(uint32_t g : {365 * 86400u, 360 * 86400u, 360 * 86400u - 60}) gap = g, isolated([]{
+    const uint32_t wrong = base + gap;
     TEST_ASSERT_EQUAL(0, History_log.begin(IOTA_HISTORY_LOG_PATH));
     TEST_ASSERT_EQUAL(0, Current_log.begin(IOTA_CURRENT_LOG_PATH));
     IotaLogRecord row;

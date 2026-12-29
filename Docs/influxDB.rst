@@ -2,54 +2,37 @@
 InfluxDB
 ========
 
-Steadfast uploads measurements natively to InfluxDB 1.x and InfluxDB 2.x using
-the InfluxDB HTTP line protocol at intervals from 5 seconds to 1 hour. Local SD
-logging continues regardless of network or server outages, and the uploader
-catches up from the local log once the server returns.
+The meter keeps logging on the SD card during a network outage. See
+:doc:`uploaders` for what it can send when the connection returns.
 
-InfluxDB 1.x and 2.x differences
---------------------------------
+If uploads stop
+---------------
 
-* **Authentication.** InfluxDB 1.x uses optional HTTP Basic username and
-  password. InfluxDB 2.x uses an API token.
-* **Storage target.** InfluxDB 1.x writes to a ``database`` (and optional
-  retention policy). InfluxDB 2.x writes to a ``bucket`` under an
-  ``organization ID``.
-* **Resume query.** InfluxDB 1.x queries last posted time with InfluxQL.
-  InfluxDB 2.x uses Flux.
+Check :doc:`status` and :doc:`messageLog`. After a power cut, compare the
+meter's clock with the newest timestamp in InfluxDB. If that point is in
+the future, InfluxDB 2.x uploads wait for the clock to catch up or for
+network time to confirm that the point is too far ahead. Check the network
+connection. You do not need to restart the meter.
 
-Fork reliability and memory behavior
-------------------------------------
+Both versions search again up to the present if the point is more than ten
+minutes ahead of a confirmed clock. This needs a network time update, no
+clock conflict and no log ahead of the meter. Correct any wrong timestamp
+on the server.
+If the search finds no usable point:
 
-This fork adds several protections to both InfluxDB v1 and v2 uploaders:
+* **1.x** skips to the end of the log or a later configured date. This can
+  leave gaps.
+* **2.x** uses the start date you chose. Without one it skips the backlog
+  and starts from the later of the current time and the last log entry.
 
-* **Valid-time gate.** Uploaders wait until device time is valid before
-  querying resume positions or posting points.
-* **Bounded streaming backlogs.** Backlogs stream as independently acknowledged
-  HTTP POSTs of at most 768 bytes (not HTTP chunked transfer encoding). Wide
-  timestamps split across field boundaries; InfluxDB merges fields sharing the
-  same series and timestamp.
-* **Bounded substitution and filters.** Expanded measurement, tag, and field
-  strings are capped at 320 bytes with up to 16 tags. Long Flux filters are
-  split. Empty expansions fail configuration validation with a diagnostic, and
-  rejected config revisions stop the service rather than running partially
-  applied settings.
-* **Failure backoff and HTTP 400/422 isolation.** Exponential failure delays
-  cap at 300 seconds. Generic HTTP 400 or 422 errors retain the backlog.
-  Point-specific errors shed optional heap telemetry first, isolate failing
-  outputs after repeated mixed rejects, remember up to 8 bad output keys by
-  stable config index, and re-probe each isolated output every 24 hours. A 204
-  response restores the output immediately.
-* **Log read errors and non-finite values.** Unreadable SD log boundaries are
-  retried with 1 to 32 second backoff and skipped only when the log tail is
-  proven healthy. Non-finite script results are omitted instead of sending
-  invalid line protocol.
+If the server repeatedly rejects one output, the meter can keep sending
+the others. It tries the rejected output again after 24 hours.
 
 Configure the InfluxDB uploader
 -------------------------------
 
-Open **Setup -> Data uploaders** and choose **InfluxDB** (v1) or
-**InfluxDB2** (v2).
+In the built-in pages, open **Setup -> Data uploaders**. Choose
+``InfluxDB_v1`` or ``influxDB_v2`` to match your server.
 
 Common settings
 ^^^^^^^^^^^^^^^
@@ -61,39 +44,17 @@ Common settings
   unaffected.
 * **Server URL.** Hostname or IP with optional port (defaults to 8086 for v1).
   ``https://`` URLs require configuring :doc:`HTTPSproxy`.
-* **upload history from**. At startup the meter checks the configured
-  outputs and their tags for the latest point. The begin date sets a lower
-  bound. Normally the meter rounds the resume time down to a posting
-  boundary and starts with the next interval available in Current. A begin
-  date does not guarantee a row at midnight.
+* **upload history from**. Choose the earliest date to send. At startup
+  the meter checks the configured outputs and their tags for the latest
+  point. It normally resumes at the next posting interval in Current.
+  InfluxDB 2.x searches back to the first record in Current or your chosen
+  date, whichever is later. An older series looks like an empty one.
 
-  With several outputs, the meter can back up one interval to resend fields
-  missed during an interrupted upload. It does this only if the latest
-  eligible point is later than both the start of Current and the begin date.
+  With several outputs the meter can resend one interval after an
+  interrupted upload. The last point must be later than both the start
+  of Current and your chosen date.
 
-  InfluxDB 1.x can start on a valid hardware clock. If NTP confirms the
-  clock later, Steadfast rechecks a future resume time without a restart.
-  One accepted NTP source is enough if there is no time conflict and the
-  log is not ahead of the clock. Without confirmation, a bad future point
-  can delay uploads until the clock catches up.
-
-  If the last point is more than ten minutes ahead of a confirmed clock,
-  Steadfast asks InfluxDB 1.x again for the latest point up to now.
-  If none is found or the server ignores the limit, Steadfast warns and
-  resumes at the first aligned start at or after the end of the log.
-  A later configured date still applies. This fallback skips the backlog
-  and can leave gaps. Correct the future point on the server.
-
-  InfluxDB 2.x searches only within the available log and configured
-  date range. If the clock is behind the latest log record at boot,
-  Steadfast waits for it to catch up, up to three minutes from boot, so
-  the search does not miss a recent upload after a power cut.
-  With no point and no begin date, it starts from the current
-  time and logs when it skips the backlog. A series older than the log
-  looks the same as a new one.
-
-* **Measurement.** Static string or variable expression (defaults to
-  ``$name``).
+* **measurement**. Use a name or a variable. The default is ``$name``.
 
 InfluxDB 1.x settings
 ^^^^^^^^^^^^^^^^^^^^^
@@ -116,8 +77,8 @@ Tag-set and field-key
 
 * **tag set**. Optional ``key=value`` pairs indexed by InfluxDB. Include a
   unique device tag if several meters write to the same database or bucket.
-* **Field-key.** Name of the numeric field in each line (defaults to
-  ``value``). Supports static text and variables.
+* **field-key**. Name of the numeric field. The default is ``value``.
+  You can use variables here too.
 
 Measurements
 ------------

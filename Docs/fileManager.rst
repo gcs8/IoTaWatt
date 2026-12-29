@@ -7,12 +7,10 @@ File systems
 
 Steadfast uses two file systems:
 
-* **SD card (FAT32).** Stores configuration slots, auth and update trust slots,
-  data logs, message logs, and user files.
-* **Onboard flash (SPIFFS).** Holds device settings and a configuration
-  mirror under ``/esp_spiffs``. The meter can finish a recognizable
-  interrupted cleanup. If it cannot identify the contents, it leaves them
-  alone. Check :doc:`messageLog` for warnings.
+* **SD card (FAT32).** Holds settings, logs and your files.
+* **Onboard flash.** Holds device settings and a backup configuration.
+  The meter can finish an interrupted cleanup if it recognizes the files.
+  Otherwise it leaves them alone. Check :doc:`messageLog` for warnings.
 
 The built-in pages and Recovery run from firmware flash. Board and
 Instrument need the card. See :doc:`devConfig` for the optional SD override.
@@ -39,21 +37,18 @@ deleted. If deletion starts and then fails, check what remains before retrying.
 Files in the Board theme
 ------------------------
 
-**Tools -> Files** in Board shows the same card. The meter's list has no sizes, so
-Board asks for them one by one, for up to 60 files at a time.
+Board checks the sizes of up to 60 files at a time.
 
-* Text files of up to 32 KB open in the editor. Of a larger one you see the last
-  10,000 bytes, and it can't be edited.
-* Before a save Board reads the file again. If someone else changed or deleted
-  it, Board asks. After a save it reads the file back and compares it.
-* After an upload of more than 128 KB Board looks whether the meter shows a new
-  version of that size. If the meter doesn't show that, for example because
-  there is a ``.gz`` file next to it, Board says that it couldn't check.
+* Edit text files up to 32 KB. Larger files open read-only at the last
+  10,000 bytes.
+* Board warns if a file changed before you saved it. It checks the saved
+  copy against your edits.
+* For uploads over 128 KB, Board checks the size. A matching ``.gz`` file
+  can prevent that check.
 * Board protects ``/esp_spiffs``, ``/themes``, the root configuration files,
   the built-in pages and most of ``/iotawatt``. You can edit ``tables.txt``
   but cannot delete it.
-* A new folder can't have a point in its name or above it. The meter would make
-  a file instead.
+* Avoid dots anywhere in a new folder's path. The meter would create a file.
 
 .. _set-aside-logs:
 
@@ -67,17 +62,17 @@ numeric timestamp to each name. It never removes these copies automatically.
 Board lets you delete them. Folders, live logs and ``.ahead-`` copies stay
 protected.
 
-Download and verify your copy before deleting anything. For large files,
-power off the meter and use a card reader.
+Save a copy and check it before deleting anything.
 
 Downloads
 ---------
 
-Board checks the file length. Its download limit is 8 MiB for all files.
-Stay in Files. Leaving the page stops the download. Allow up to
-two minutes for a large static file. The meter can sample between bursts,
-though other web requests have to wait. Live logs still have a ten-second
-limit. See :doc:`api` for which downloads qualify.
+Board checks the file length and limits every download to 8 MiB. For
+larger files, power off the meter and use a card reader.
+
+Stay in Files until the download finishes. Allow up to two minutes for a
+large file. The meter can keep sampling while sending a saved copy. Other
+web requests wait. Live logs still have a ten-second limit. See :doc:`api`.
 
 Uploading and creating files
 ----------------------------
@@ -90,30 +85,15 @@ Upload one file at a time, up to 1 MiB (16 KiB for configuration). Other
 web requests wait during an upload. If the connection breaks, check the
 folder before trying again. An unfinished upload can leave a ``.part`` file.
 A complete upload that could not take its name can also remain there until
-the next upload under that name. See :ref:`edit-deadline` for time limits.
+the next upload under that name.
 
-Uploads to ``/esp_spiffs/`` do not require a writable SD card. Flash must
-have room for **both the old and new copies** plus filesystem overhead.
-While the new file takes its place, the old one waits as ``/~/<its name>``.
-After a power cut the next boot puts it back. A file can be replaced only if
-its path on flash has at most 29 characters. The boot also checks up to 32
-names starting with ``/.edit-`` on flash and removes staging files named
-``/.edit-xxxxxxxx`` (eight lowercase hexadecimal digits). Both kinds of name
-are reserved.
+To replace a file in ``/esp_spiffs/``, leave space in flash for both
+copies. Keep the path to 29 characters or fewer. See :ref:`edit-deadline`
+for reserved names and transfer limits.
 
-For bulk log imports, use ``/xfer/`` on the
-separate transfer build. It returns 409 for an authenticated ``POST /edit``
-while a transfer is active. Release firmware has no ``/xfer/`` route.
-
-Protected files
----------------
-
-To prevent accidental damage:
-
-* ``config.txt`` is managed through **Setup** and :doc:`backupRestore`.
-* Internal files under ``/iotawatt/`` (data logs, message logs,
-  ``config.a``/``.b``, ``auth.a``/``.b``, ``trust.a``/``.b``) cannot be
-  overwritten from the file manager, and ``/iotawatt`` cannot be deleted.
+Use **Setup** or :doc:`backupRestore` to change ``config.txt``. The file
+manager cannot overwrite the meter's own files in ``/iotawatt`` or delete
+that folder.
 
 Built-in editor
 ---------------

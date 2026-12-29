@@ -93,7 +93,8 @@ Log) are grouped into rows:
 
 * ``auto`` (default). Chooses a fixed interval yielding roughly 360 rows
   (``resolution=low``) or 720 rows (``resolution=high``). If the range
-  starts before the Current Log, the interval is at least one minute.
+  starts before Current, or only History is available, the minimum is one
+  minute.
 * ``all``. One row for the range. Wh, kWh, VAh and VARh are quantities
   for the interval. Power readings are averages.
 * ``<n>{s|m|h|d|w|M|y}``. Seconds must be multiples of five (``10s`` is
@@ -125,12 +126,22 @@ log counts no time before its first record. Zero means the counter did not
 advance. An empty range, time-only selection, rounded History boundary or
 invalid duration gives ``null``. Older firmware omits the field.
 
-Compare it with ``range[1] - range[0]`` in UTC, not a fixed day length.
-A restart or forward clock step can leave less logged time. A delayed write
-can catch up, and a clock setback can leave more. The counter is shared:
-it cannot identify an input fault or tell when a gap occurred. An integrator
-has its own log, which can start later. Do not scale the energy to fill the
-range.
+If History ends before Current starts, a total beginning in that gap
+counts from Current's first record, even if an integrator has earlier
+readings. The time column still shows the requested start. For example,
+if Current starts at noon and the meter logs the next hour, a request
+from midnight to 1 pm reports 3,600 measured seconds.
+
+A total spanning the gap requires matching logged hours and running totals
+at both edges. If they differ, or the total starts before the last History
+record and ends inside the gap, values and coverage are ``null`` even with
+``missing=zero``.
+
+Compare ``measuredSeconds`` with ``range[1] - range[0]`` in UTC. A restart
+or forward clock step can leave less logged time. A delayed write can catch
+up, and a clock setback can leave more. This shared counter cannot locate a
+gap or identify an input fault. An integrator can start later. Do not scale
+energy to fill the range.
 
 ``missing={null|skip|zero}``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -142,6 +153,12 @@ had to be rounded down to a minute in History. This includes a short final
 row of ``group=60s``. A longer group can include a whole rounded minute
 even when ``measuredSeconds`` is ``null``. Use whole-minute boundaries in
 History to make the rows and totals comparable.
+
+A group wholly within the gap between History and Current is empty. If
+one endpoint is inside the gap and the other extends into logged time,
+the row stays in the result with ``null`` values, even with ``missing=zero``
+or ``missing=skip``. The exception is a ``group=all`` total starting in the
+gap, as described above.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and

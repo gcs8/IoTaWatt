@@ -105,7 +105,7 @@ export function filesView(s) {
   const fetchFile = f => act(`Downloading ${f.name}…`, async () => {
     const pieces = s.ctx.device.info.caps.includes('download-pieces') && !inFlash(f.path) &&
       !/^\/(?:iotawatt\/.*\.log$|themes\/)|\.gz$/i.test(f.path);
-    const limit = (pieces ? 16 : 8) * UPLOAD;
+    const limit = 8 * UPLOAD; // 12 MiB can take two minutes, and nobody else gets an answer meanwhile
     if (f.size > limit) return news.say(`${bytes(f.size)} is too large. Please use a card reader.`, 'warn');
     if (pieces) news.say(`Downloading ${f.name}… Allow two minutes. Leaving this page stops the download.`);
     const data = !pieces && isText(f.name) && !inFlash(f.path)
