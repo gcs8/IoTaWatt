@@ -500,8 +500,9 @@ static bool configDevice(const char* JsonStr){
       if(!spiffsRename(tmp.c_str(), burdenFileName)) log("Cannot save flash burden.");
     }
   }
-  for(int i=0; i<maxInputs && (size_t)i<burden.size(); i++){
-    inputChannel[i]->_burden = jFloat(burden[i]);
+  // Reloads and fallback slots reuse the channels. Missing values must not come from the previous attempt.
+  for(int i=0; i<maxInputs; i++){
+    inputChannel[i]->_burden = (size_t)i < burden.size() ? jFloat(burden[i]) : IotaInputChannel::defaultBurden;
   }
 
   delete[] HTTPSproxy;
