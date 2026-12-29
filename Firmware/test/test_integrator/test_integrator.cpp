@@ -191,6 +191,9 @@ static void test_integration_rows_do_not_retry_oldest(){
   SD.data(netPath)->badSectors = {0};
   Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
   checkCatchup(in, hostServices.back(), 100);
+  IotaLogRecord live; live.UNIXtime = in.get_log()->firstKey() - 3600;
+  TEST_ASSERT_EQUAL_DOUBLE(2000, in.run(nullptr, &live, Watts, '+'));
+  TEST_ASSERT_TRUE(isnan(in.run(nullptr, &live, WhTotal, '+')));
   IotaLogRecord a, b;
   a.UNIXtime = Current_log.lastKey() - 5;
   b.UNIXtime = Current_log.lastKey(); b.logHours = 1;
