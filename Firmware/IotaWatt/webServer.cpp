@@ -484,7 +484,12 @@ void handleRequest(){
         R"({"stats":{"pressure_degraded":2}})",
         R"({"stats":{"pressure_degraded":3}})"
       };
-      const char* reply = body[degraded - 1];
+      static const char noFlash[][56] PROGMEM = {
+        R"({"stats":{"pressure_degraded":1,"flash_unusable":true}})",
+        R"({"stats":{"pressure_degraded":2,"flash_unusable":true}})",
+        R"({"stats":{"pressure_degraded":3,"flash_unusable":true}})"
+      };
+      const char* reply = spiffsUnavailable() ? noFlash[degraded - 1] : body[degraded - 1];
       return server.send_P(200, appJson_P, reply, strlen_P(reply));
     }
   }
@@ -2603,6 +2608,7 @@ void handleStatus(){
     } else out.field(F("time_step"), nullptr);
     out.field(F("time_valid"), timeValid);
     out.field(F("ntp_synced"), ntpSynced);
+    if(spiffsUnavailable()) out.field(F("flash_unusable"), true);
     out.field(F("sd_ok"), hasSD);
     out.field(F("sd_readonly"), SdMedia::servingReadOnly());
     out.field(F("sd_mhz"), unsigned(hasSD ? SdMedia::mhz : 0));
@@ -2678,8 +2684,8 @@ void handleStatus(){
         else if(inputChannel[i]->_type == channelTypePower){
           const double gap = inputChannel[i]->sampleGapSeconds();
           if(gap > 0) out.field(F("sample_gap_seconds"), gap);
-          if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
           double watts = off ? 0.0 : statRecord.accum1[i];
+          if(watts > -2 && watts < 2) watts = 0;  // Display only. Outputs use the measured watts.
           if(isfinite(watts)){
             char wbuf[48];
 #ifdef IOTAWATT_HOST_TEST

@@ -229,6 +229,7 @@ static uint32_t dispatch(serviceBlock*){
       if(!Lab::scratch) Xfer::prepareScratch();
 #endif
       authPublishLegacy();
+      if(replacement) reportFlashFallback(validConfig);
       if(replacement && validConfig) publishConfigFallback(upstream);
       if(hasSD) webUpdateBegin();
       resumeSDUsers(replacement);

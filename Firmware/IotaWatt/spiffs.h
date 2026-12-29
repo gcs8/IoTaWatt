@@ -3,6 +3,8 @@
 bool    spiffsRename(const char* from, const char* to);
 bool    spiffsPublishEdit(const char* stage, const char* path);
 bool    spiffsBegin();
+bool    spiffsUnavailable();
+void    reportFlashFallback(bool configured);
 bool    spiffsFileExists(const char* path);
 bool    spiffsRemove(const char* path, bool recursive = true);
 size_t  spiffsWrite(const char* path, const String& contents, bool append = false);

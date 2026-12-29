@@ -351,6 +351,18 @@ bool configSimSolar(const char* JsonStr){
 } 
 //************************************** configDevice() ********************************************
 
+static size_t configuredBurdens;
+
+void reportFlashFallback(bool configured){
+  if(!spiffsUnavailable()) return;
+  bool covered = configured && configuredBurdens;
+  for(size_t i = configuredBurdens; covered && i < maxInputs; ++i){
+    if(inputChannel[i]->isActive()) covered = false;
+  }
+  if(covered) log("Flash files unavailable. Using burden values from the configuration.");
+  else log("Flash files unavailable. Missing burdens default to 24 ohms. Readings may be wrong. Set device.burden in the configuration.");
+}
+
 // False only if there was no memory for configName.
 static bool configDevice(const char* JsonStr){
 
@@ -474,6 +486,7 @@ static bool configDevice(const char* JsonStr){
   strcpy_P(burdenFileName, PSTR("/config/device/burden.txt"));
   JsonDocument burdenDoc;
   JsonArray burden = device[F("burden")];
+  configuredBurdens = burden.size();
   if(spiffsFileExists(burdenFileName)){
     String stored = spiffsRead(burdenFileName);
     if(!deserializeJson(burdenDoc, stored) && burdenDoc.is<JsonArray>()) burden = burdenDoc.as<JsonArray>();
@@ -487,8 +500,9 @@ static bool configDevice(const char* JsonStr){
       if(!spiffsRename(tmp.c_str(), burdenFileName)) log("Cannot save flash burden.");
     }
   }
-  for(int i=0; i<maxInputs && (size_t)i<burden.size(); i++){
-    inputChannel[i]->_burden = jFloat(burden[i]);
+  // Reloads and fallback slots reuse the channels. Missing values must not come from the previous attempt.
+  for(int i=0; i<maxInputs; i++){
+    inputChannel[i]->_burden = (size_t)i < burden.size() ? jFloat(burden[i]) : IotaInputChannel::defaultBurden;
   }
 
   delete[] HTTPSproxy;

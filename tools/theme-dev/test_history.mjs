@@ -178,15 +178,25 @@ test('a day that has just begun is zero, not a failure', () => at(midnight + 3, 
   assert.deepEqual(await energy(['Main', 'Solar'], 'day'), [0, 0]);
 }));
 
+test('a split total needs both endpoints, not a partial reply or an empty nonzero span', async () => {
+  const ids = many.map(name => name + '.wh');
+  for (const reply of [{data: []}, {range: [NOW - DAY, NOW], data: []}, {range: [NOW, NOW], data: [], limit: NOW}]) {
+    globalThis.fetch = async () => new Response(JSON.stringify(reply));
+    await assert.rejects(history('short total').totals(ids, 'd', 's'), {kind: 'invalid'});
+  }
+});
+
 test('totals never add one day to another', () => at(midnight - 10, async () => {
   // Midnight passes while the first part is answered.
   const value = (id, t) => { NOW = midnight + 60; return t < midnight ? 5000 : 7; };
-  meter({value});
+  const asked = meter({value});
   const {since, values} = await history('turn').totals(many.map(name => name + '.wh'), 'd', 's');
+  assert.deepEqual(asked.map(({begin, end}) => [begin, end]), [[midnight - DAY, midnight - 10], [midnight - DAY, midnight - 10]]);
   assert.equal(since, midnight - DAY);
   assert.deepEqual(new Set(values), new Set([5000]));
   NOW = midnight - 10;
-  assert.deepEqual(await energy(many, 'day'), many.map(() => 0.007));
+  assert.deepEqual(await energy(many, 'day'), many.map(() => 5));
+  assert.deepEqual(asked.slice(2).map(({begin, end}) => [begin, end]), [[midnight - DAY, midnight - 10], [midnight - DAY, midnight - 10]]);
 }));
 
 test('yesterday\'s energy does not stay up as today\'s', t => at(midnight - 600, async () => {
