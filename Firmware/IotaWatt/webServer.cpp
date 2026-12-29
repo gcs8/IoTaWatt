@@ -1276,20 +1276,23 @@ static std::unique_ptr<Download> downloadBody;
 // Test the chain we will read, not the spelling of a short name or a torn rename.
 static __attribute__((noinline)) bool startDownload(const String& path, const String& lower, const char* type){
   if(lower.startsWith(F("/themes/")) || lower.endsWith(F(".gz")) ||
-     lower == F(IOTA_CURRENT_LOG_PATH) || lower == F(IOTA_HISTORY_LOG_PATH) ||
+     lower == F(IOTA_CURRENT_LOG_PATH) || lower == F(IOTA_HISTORY_LOG_PATH) || lower == F(IOTA_MESSAGE_LOG_PATH) ||
+     lower == F("/iotawatt/iotamsgs.alt") || lower == F("/iotawatt/iotamsgs.old") ||
      (lower.startsWith(F(IOTA_INTEGRATIONS_DIR)) && lower.endsWith(F(".log")))) return false;
   std::unique_ptr<Download> body(new(std::nothrow) Download);
-  if(!body){ unavailable(); return true; }
-  if(!body->file.open(path.c_str(),O_RDONLY) || body->file.isDir()) return false;
-  uint32_t sector = body->file.firstSector();
-  if(!sector || sector == MessageFile::checkedSector || IotaLog::ownsSector(sector,nullptr)) return false;
+  uint32_t sector = body && body->file.open(path.c_str(),O_RDONLY) ? body->file.firstSector() : 0;
+  if(!sector){ unavailable(); return true; }
+  if(sector == MessageFile::checkedSector || IotaLog::ownsSector(sector,nullptr)) return false;
   for(auto name : {IOTA_MESSAGE_LOG_PATH,"/iotawatt/iotamsgs.alt","/iotawatt/iotamsgs.old"}){
     SdMedia::Fat other;
     if(!other.open(name,O_RDONLY)) continue;
     bool same = other.firstSector() == sector;
-    if(!other.close() || same) return false;
+    if(!other.close()){ unavailable(); return true; }
+    if(same) return false;
   }
-  if(body->header(type)) downloadBody = std::move(body);
+  // A failed identity check can invalidate the original handle too. Never advertise a stale size of zero.
+  if(!body->file || body->file.isDir() || !body->file.fileSize()) unavailable();
+  else if(body->header(type)) downloadBody = std::move(body);
   return true;
 }
 

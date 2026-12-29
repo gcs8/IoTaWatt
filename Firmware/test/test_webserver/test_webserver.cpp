@@ -3128,6 +3128,16 @@ static void test_download_visits(){
   auto f = SD.open(path,FILE_WRITE);
   TEST_ASSERT_EQUAL(data.size(),f.write((const uint8_t*)data.data(),data.size()));
   f.close();
+  // Losing the original handle during admission must not turn into a 200 for zero bytes.
+  request({{"download","true"}}); server._uri = path; webGuard = {};
+  SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; };
+  handleRequest();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  SD.create(IOTA_MESSAGE_LOG_PATH)->size = 12;
+  request({{"download","true"}}); server._uri = path;
+  SD.onOpen = []{ SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; }; };
+  handleRequest();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
   auto saved = frequency;
   frequency = 50;
   for(unsigned ack : {120u,1500u,100u}){
