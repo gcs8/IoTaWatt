@@ -63,6 +63,14 @@ telemetry:
   ``history_damaged`` (only if the card has a History that was set aside as
   damaged: when that was, in local Unix time. Checked at each start of the
   history log. See :doc:`troubleshooting`).
+* **Intentional wait.** ``log_hold`` is normally ``null``. Otherwise it has
+  ``reason`` and ``since`` (when first seen this boot, Unix seconds on the
+  meter's clock). ``clock`` includes ``last``, the newest Current timestamp
+  in Unix seconds. ``history`` means empty Current needs History's totals;
+  ``rename`` means damaged History could not be set aside. These take
+  precedence over ``gap``: History or an integrator is checking a long gap.
+  A wait is logged at its start, at most daily and when it ends. The minimal
+  memory-pressure reply does not include this field.
 * **Network.** ``wifi_restarts`` (radio restart attempts since boot).
 * **Reset recovery.** ``safe_mode``, ``tier`` (0 Normal, 1 Restricted, 2 Query
   trial, 3 Uploader trial), ``crash_streak``, ``pressure_degraded`` (restart

@@ -73,6 +73,7 @@ class integrator {
         int32_t _baseline = -1;
         bool _gap = false;
         bool _starting = false;
+        bool _clockWait = false;
         bool _skipStart = false;
         bool _quarantined = false;       // backup made, replacement not synchronized yet
         bool _rebuilt = false;           // reject late duplicates until a new fault

@@ -15,8 +15,8 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "fd79dcf8dfa11c7cd3fcb0d8514b568fd004235a989b88a8f7266c7861f48663",
-      "size": 18023
+      "sha256": "a27c79702e206a7907c0d98d4337058e495032f1fa2a187f20451ceb14879e3f",
+      "size": 18404
     },
     {
       "gz": true,
@@ -63,8 +63,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 37741,
-    "raw": 87540
+    "gz": 38122,
+    "raw": 88495
   },
   "version": "0.1.0"
 }

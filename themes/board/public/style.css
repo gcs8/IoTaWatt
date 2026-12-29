@@ -74,6 +74,7 @@ header {min-height:4.25rem;padding:.625rem 0}
 #page li[data-level=info] {border-left-color:var(--b)}
 #page li p {margin:.125rem 0;font-size:.875rem;max-width:70ch}
 #page li a {font-size:.8125rem}
+#page li summary {margin:.5rem 0;cursor:pointer;color:var(--b)}
 .status {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));gap:1.25rem 2.5rem}
 .status h3 {font-size:.8125rem;margin:0 0 .375rem}
 .status p {font-size:.75rem;color:var(--muted)}

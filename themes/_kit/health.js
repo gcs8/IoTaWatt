@@ -33,10 +33,26 @@ export function vitals({frame, stats, statsAt, signal, device}) {
 // Network time takes a while after a start.
 const settled = 600;
 
+// These waits explain an old last write. A restart would lose the unsaved energy.
+function logWait({stats, logDate}) {
+  const hold = stats?.log_hold;
+  if (!hold || stats.sd_ok === false || stats.log_failed) return;
+  const date = logDate ?? (t => t > 0 && t < 2 ** 32 ? new Date(t * 1000).toUTCString() : 'unknown');
+  const start = `No new records since ${date(hold.since)}. The meter still measures power. `;
+  if (hold.reason === 'clock') {
+    const rotate = stats.log_ahead && !stats.sd_readonly;
+    return ['Clock behind log', start + `Current ends at ${date(hold.last)}. Check the meter’s date and network time. Logging resumes when the clock catches up.` +
+      (rotate ? ' If the log date is wrong, an admin can start new logs. This resets totals and loses unsaved energy.' : '')];
+  }
+  const card = ' Energy waits in memory. A restart loses it. If this persists, back up the card with a card reader and restore the matching logs or replace the card.';
+  if (hold.reason === 'history') return ['History unreadable', start + 'Current needs the last totals from History.' + card];
+  if (hold.reason === 'rename') return ['History rename failed', start + 'The meter could not set the damaged History file aside.' + card];
+}
+
 // Several clock fields go wrong together. Name the one with the worst effect.
 function clockFault({frame, stats}, up) {
   if (stats?.time_valid === false) return ['bad', 'Clock not set', 'The meter does not know the time and records nothing until it does. Check that it reaches the internet, or a time server in your network.'];
-  if (stats?.log_ahead) return ['bad', 'Log ahead of clock', 'The newest record is later than the meter\'s clock. Logging waits until the time catches up. If that takes long, see "Clock ahead of logs" under Troubleshooting in the documentation.'];
+  if (stats?.log_ahead) return ['bad', 'Log ahead of clock', 'A log ends after the meter’s current date and time. Check the date and network time. See "Clock ahead of logs" under Troubleshooting in the documentation.'];
   if (stats?.time_conflict) return ['warn', 'Clock conflict', 'The clock chip and network time disagree. Times in the log can be wrong. If this stays, restart the meter.'];
   if (stats?.rtc_ok === false) return ['warn', 'Clock chip fault', 'The clock chip is not running. After a power cut the meter cannot log until it gets network time. If this stays after a restart, replace the CR1220 battery.'];
   const synced = frame.h?.ntp ?? stats?.ntp_synced;
@@ -57,13 +73,15 @@ export function conditions(feed) {
   const list = [];
   const add = (id, level, label, detail, ...to) => list.push({id, level, label, detail, to});
   if (feed.stale?.()) add('feed', 'bad', `Stale since ${clocked.format(feed.last)}`, 'The meter has stopped answering, so all readings are older. Check its power and Wi-Fi.');
-  if (stats?.sd_ok === false) add('sd', 'bad', 'SD card fault', 'The meter cannot use its SD card. It needs a working one for its configuration, log and history. Check the card, then restart the meter.', 'recovery');
+  const wait = logWait(feed);
+  if (wait) add('hold', 'warn', ...wait);
+  else if (stats?.sd_ok === false) add('sd', 'bad', 'SD card fault', 'The meter cannot use its SD card. It needs a working one for its configuration, log and history. Check the card, then restart the meter.', 'recovery');
   else if (stats?.sd_readonly) add('sd', 'bad', 'SD read-only', 'The SD card refuses writes, so nothing is being recorded. Restart the meter. If it happens again, replace the card.', 'recovery');
-  const clock = clockFault(feed, up);
+  const clock = !wait && clockFault(feed, up);
   if (clock?.[0] === 'bad') add('clock', ...clock);
-  if (stats?.log_failed || stats?.log_stalled) add('log', 'bad', 'Logging stopped', 'The meter cannot write its log, so history gets a gap. Check the card, then restart the meter.', 'recovery');
+  if (!wait && (stats?.log_failed || stats?.log_stalled)) add('log', 'bad', 'Logging stopped', 'The meter cannot write its log, so history gets a gap. Check the card, then restart the meter.', 'recovery');
   // Without a usable clock the log has to wait. That is one problem, not two.
-  else if (logAge > staleLog && clock?.[0] !== 'bad') add('log', 'bad', 'Logging stopped', `The last record was written ${duration(logAge)} ago. Records are due every 5 seconds. Check the card, then restart the meter.`, 'recovery');
+  else if (!wait && logAge > staleLog && clock?.[0] !== 'bad') add('log', 'bad', 'Logging stopped', `The last record was written ${duration(logAge)} ago. Records are due every 5 seconds. Check the card, then restart the meter.`, 'recovery');
   // Losing the reference voltage faults every channel. That is one flag, not 15.
   const failed = (model?.inputs || []).filter(row => row.fault);
   if (failed.length) {

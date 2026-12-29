@@ -100,7 +100,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     state = initialize;
     openFailed = synchronized = filling = false;
     stuck = 0;
-    if(mount != SdMedia::generation) warned = false;
+    gapWait(warned, false);
     mount = SdMedia::generation;
   }
   trace(T_history,0);
@@ -211,11 +211,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
             start = logRecord->serial;
           }
         }
-        if(longGap(first, allow) && waitForLogClock(start)){
-          if(!warned) log("historyLog: year-long gap. Check UTC and NTP. Offline wait: 24 h of records or one short ring.");
-          warned = true;
-          return UTCtime() + 5;
-        }
+        if(gapWait(warned, longGap(first, allow) && waitForLogClock(start))) return UTCtime() + 5;
         logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
         if(logRecord->UNIXtime < first){
@@ -245,6 +241,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       trace(T_history, 9);
       delete logRecord;
       logRecord = nullptr;
+      gapWait(warned, false);
       synchronized = true;
       return 0; 
     }

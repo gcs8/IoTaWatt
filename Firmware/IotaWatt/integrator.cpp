@@ -55,6 +55,7 @@ uint32_t integrator::dispatch(struct serviceBlock *serviceBlock)
 }
 
 integrator::~integrator(){
+    gapWait(_clockWait, false);
     delete _log;
     delete[] _name;
     delete _oldRec;
@@ -209,7 +210,8 @@ uint32_t integrator::handle_integrate_s(){
         // readNext can cross damaged slots. Only adjacent samples prove a gap.
         const uint32_t gap = _newRec->UNIXtime > _oldRec->UNIXtime ? _newRec->UNIXtime - _oldRec->UNIXtime : 0;
         if(gap >= 86400 && _oldRec->UNIXtime && _newRec->serial - _oldRec->serial == 1){
-            if(gap >= longGapSeconds ? waitForLogClock(_newRec->serial) : _newRec->UNIXtime > UTCtime())
+            if(gap >= longGapSeconds ? gapWait(_clockWait, waitForLogClock(_newRec->serial))
+                                     : _newRec->UNIXtime > UTCtime())
                 return UTCtime() + 5;
             // Keep the first key of a new log. A day otherwise costs 17,280 writes.
             if(_log->lastKey() && _newRec->UNIXtime > _intRec.UNIXtime + _interval)
@@ -334,6 +336,7 @@ integrator::ResetResult integrator::resetLog(){
 
     // Closing invalidates the live writer even on error. Reopen through
     // initialize_s on either outcome, reusing a queued backoff service.
+    gapWait(_clockWait, false);
     bool closed = !_log || _log->closeForRotation();
     delete _log;
     _log = nullptr;
@@ -360,6 +363,7 @@ integrator::ResetResult integrator::resetLog(){
 // Never carry an integration cursor, cached sum or pending append across
 // a remount. Catch up from this card's actual durable integration tail.
 void integrator::remount(){
+    gapWait(_clockWait, false);
     if(_state == end_s) return;
     if(_log) _log->detachMedia(false);
     delete _log;
@@ -376,6 +380,7 @@ void integrator::remount(){
 }
 
 void integrator::end(bool removeLog){
+    gapWait(_clockWait, false);
     // A queued service may outlive this configuration by five minutes.
     // Relinquish the path now, before another integration can reuse it.
     if(_state == end_s) return;

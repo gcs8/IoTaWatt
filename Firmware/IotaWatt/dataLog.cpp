@@ -27,6 +27,7 @@
 #endif
 #include <new>
 #include "statCursor.h"
+#include "logGap.h"
 #include "monotonic.h"
 
 static constexpr uint32_t GapFill = 600;
@@ -56,18 +57,19 @@ static int seedCurrent(IotaLogRecord* record){
   } else {
     bool aside = false, held = heldMedium == SdMedia::medium;
     int rc = History_log.begin(LIVE_HISTORY_F, &aside, held ? IotaLog::RequireTail : IotaLog::PreserveBaseline);
-    if(aside) held = false, heldMedium = 0;
-    if(aside) log("dataLog: History was damaged for an hour. Energy totals start again from zero.");
+    if(aside){
+      held = false, heldMedium = 0;
+      currentHold.set(LogHold::None);
+      log("dataLog: History was damaged for an hour. Energy totals start again from zero.");
+    }
     if(!rc && History_log.fileSize()) rc = History_log.readSerial(record, History_log.lastSerial());
     else if(!rc && held){
       History_log.end(); // re-open on retry, never accept a newly empty file
       rc = IotaLog::CORRUPT;
     }
     if(rc){
-      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())){
-        heldMedium = SdMedia::medium;
-        log("dataLog: Current held: History baseline unreadable (%d), retrying.", rc);
-      }
+      if(!held && (rc == IotaLog::CORRUPT || History_log.hasStoredBytes())) heldMedium = SdMedia::medium;
+      if(!aside && !SdMedia::blocked) currentHold.set(IotaLog::baselineRenameFailed ? LogHold::Rename : LogHold::History);
       return rc;
     }
     // Start a new Current with History's totals, at their time. The first new row
@@ -158,6 +160,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     logRecord->logHours += oldRecord.logHours;
   };
   if(!SdMedia::ready()) return 1000;
+  if(seedMedium != SdMedia::medium) currentHold.set(LogHold::None);
   // The log that has the totals can't be read, but the card works: begin() is
   // counting its scans. Metering continues in RAM. A restart would only lose it.
   if((Current_log.waiting() || (state == seed && Current_log.isOpen() && History_log.waiting())) && SdMedia::healthy()) Boot::progress.watch(monotonicMillis());
@@ -277,7 +280,7 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
       state = seed;
     }
     if(int rc = seedCurrent(logRecord)){
-      if(!retry) log("dataLog: cannot load log baseline (%d)", rc);
+      if(!retry && !currentHold.reason) log("dataLog: cannot load log baseline (%d)", rc);
       if(rc == IotaLog::CORRUPT && !Current_log.isOpen()) return 0;
       retry = retry ? min(60, 2 * retry) : 5;
       return UTCtime() + retry;
@@ -293,11 +296,8 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
 
     uint32_t now = UTCtime();
     uint32_t last = logRecord->UNIXtime;
-    if(last > now && last - now > 2 * Current_log.interval()){       // RTC behind the log: wait for it
-      log("dataLog: clock is %us behind the last log entry, logging resumes at %s", last - now,
-          datef(UTC2Local(last + Current_log.interval())).c_str());
-      clockBehind = true;
-    }
+    if(last > now && last - now > 2 * Current_log.interval()) clockBehind = true;
+    currentHold.set(clockBehind ? LogHold::Clock : LogHold::None, last + Current_log.interval());
     if(now > last && now - last > GapFill){                          // a clock behind isn't a gap
       logRecord->UNIXtime = now - now % Current_log.interval();
     }
@@ -314,17 +314,15 @@ static uint32_t dataLogStep(struct serviceBlock* _serviceBlock){
     if(now < logRecord->UNIXtime){
       uint32_t behind = logRecord->UNIXtime - now;
       if(behind > 2 * Current_log.interval()){
-        if( ! clockBehind){
-          log("dataLog: clock is %us behind the last log entry, logging resumes at %s", behind,
-              datef(UTC2Local(logRecord->UNIXtime)).c_str());
-          clockBehind = true;
-        }
+        currentHold.set(LogHold::Clock, logRecord->UNIXtime);
+        clockBehind = true;
         Boot::progress.watch(monotonicMillis());
         return UTCtime() + Current_log.interval();
       }
       return logRecord->UNIXtime;
     }
     clockBehind = false;
+    currentHold.set(LogHold::None);
 
     // Apply the startup gap limit to live clock steps too. Don't monopolize
     // the high-priority queue writing empty intervals, or relabel a retry.
