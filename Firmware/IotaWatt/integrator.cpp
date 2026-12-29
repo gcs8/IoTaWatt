@@ -5,6 +5,7 @@
 #include "uploaders/PVoutput_uploader.h"
 #endif
 #include "liveLogs.h"
+#include "logGap.h"
 #include "sdDelete.h"
 #include "monotonic.h"
  
@@ -204,7 +205,17 @@ uint32_t integrator::handle_integrate_s(){
         }
 
         _readRetry.success(_id, _newRec->UNIXtime);
-        if(!append(_oldRec, _newRec)) return ioFailed();
+        uint32_t carryTo = 0;
+        // readNext can cross damaged slots. Only adjacent samples prove a gap.
+        const uint32_t gap = _newRec->UNIXtime > _oldRec->UNIXtime ? _newRec->UNIXtime - _oldRec->UNIXtime : 0;
+        if(gap >= 86400 && _oldRec->UNIXtime && _newRec->serial - _oldRec->serial == 1){
+            if(gap >= longGapSeconds ? waitForLogClock(_newRec->serial) : _newRec->UNIXtime > UTCtime())
+                return UTCtime() + 5;
+            // Keep the first key of a new log. A day otherwise costs 17,280 writes.
+            if(_log->lastKey() && _newRec->UNIXtime > _intRec.UNIXtime + _interval)
+                carryTo = _newRec->UNIXtime - _interval;
+        }
+        if(!append(_oldRec, _newRec, carryTo)) return ioFailed();
 
         if(int32_t((micros() + 2500u) - bingoTime) >= 0){
             return 10;
@@ -230,7 +241,8 @@ uint32_t integrator::handle_integrate_s(){
 bool integrator::readBoundary(uint32_t key){
     if(!_newRec->UNIXtime){
         _newRec->UNIXtime = key;
-        if(Current_log.readKey(_newRec)){
+        // The cursor may already be inside a gap. Classify it by the actual samples.
+        if(Current_log.readKey(_newRec, true)){
             _newRec->UNIXtime = 0;
             return false;
         }
@@ -265,9 +277,9 @@ uint32_t integrator::readFailed(uint32_t key){
 
 // The cursor and sums are one transaction. Carry the previous totals
 // through gaps, counting the delta only at the next actual sample.
-bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord){
+bool integrator::append(IotaLogRecord* oldRecord, IotaLogRecord* newRecord, uint32_t carryTo){
     intRecord next = _intRec;
-    next.UNIXtime += _interval;
+    next.UNIXtime = carryTo ? carryTo : next.UNIXtime + _interval;
     if(oldRecord && oldRecord->UNIXtime && newRecord->UNIXtime == next.UNIXtime){
         double value = _script->integrateWh(oldRecord, newRecord);
         if(value >= 0) next.sumPositive += value;
@@ -400,12 +412,11 @@ bool integrator::load(intRecord* slot, uint32_t key){
 
 double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method){
     trace(T_integrator, 0);
-    if(!_synchronized){
-        // Live watts come from the stats sample, not the log. WhTotal also
-        // has no old record, but needs a trustworthy integration endpoint.
-        if(oldRecord || Units != Watts || !timeValid || !_script || _state == end_s) return NAN;
+    // Live watts come from the stats sample even when the log is in the future.
+    if(!oldRecord && Units == Watts){
+        if(!timeValid || !_script || _state == end_s) return NAN;
     }
-    else if(newRecord->UNIXtime < _log->firstKey()) return NAN;
+    else if(!_synchronized || newRecord->UNIXtime < _log->firstKey()) return NAN;
 
     if(Units == WhTotal){
         uint32_t key = newRecord->UNIXtime;

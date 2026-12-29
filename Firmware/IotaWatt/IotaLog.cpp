@@ -940,7 +940,7 @@ int IotaLog::readThrough(IotaLogRecord* rec, int32_t serial, int step){
 	return CORRUPT;
 }
 
-int IotaLog::readKey(IotaLogRecord* callerRecord){
+int IotaLog::readKey(IotaLogRecord* callerRecord, bool keepSampleTime){
 	if(int rc = reconcile()) return rc;
 	if(_lastSerial < 0) return OUT_OF_RANGE;
 	uint32_t key = callerRecord->UNIXtime - callerRecord->UNIXtime % _interval;
@@ -1014,7 +1014,7 @@ int IotaLog::readKey(IotaLogRecord* callerRecord){
 		if(rc) return rc;
 	}
 	if(int rc = publish(callerRecord, rec)) return rc;
-	callerRecord->UNIXtime = key;
+	if(!keepSampleTime) callerRecord->UNIXtime = key;
 	return key > _lastKey || key < _firstKey ? OUT_OF_RANGE : OK;
 }
 
