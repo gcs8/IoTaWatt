@@ -778,7 +778,6 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
                                         (uint32_t)client->remoteIP(), headerLength);
   if(action == webEarlyContinue) return ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE;
   String reply;
-  if(action != webEarlyRefuse && method == F("POST") && !strcmp_P(url.c_str(), rUpdUpload)) uploadEnded();
   if(action == webEarlyBadForm){
     HttpInput::refuse(*client,400);
     return ESP8266WebServer::CLIENT_MUST_STOP;
@@ -3279,7 +3278,6 @@ void handleUpdateUpload(){
     uploadRequest = server.header(F("Authorization"));
     uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
-      uploadEnded();
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)
     }

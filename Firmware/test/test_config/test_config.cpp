@@ -119,6 +119,20 @@ static void test_phase_tables(void){
   TEST_ASSERT_NULL(v->_p50);
 }
 
+static void test_older_tables_name_only_missing_models(void){
+  putFile("/tables.txt", R"({"VT":[{"model":"TDC DA-10-09","p60":[1.14]}],"CT":[{"model":"SCT013-000","p50":[3.1]}]})");
+  putFile("/config.txt", FULL);
+  TEST_ASSERT_TRUE(activate(Legacy, false, false));
+  TEST_ASSERT_NOT_NULL(inputChannel[0]->_p60);
+  TEST_ASSERT_NOT_NULL(inputChannel[1]->_p50);
+  int warnings = 0;
+  for(auto& line : hostLog) if(line.find("tables.txt") != std::string::npos){
+    TEST_ASSERT_EQUAL_STRING("Config: no phase tables in /tables.txt for AcuCT-H040-50.", line.c_str());
+    ++warnings;
+  }
+  TEST_ASSERT_EQUAL_INT(1, warnings);
+}
+
 // getPhase(): pick the phase-correction segment from the table by current (CT) or voltage (VT).
 static void test_phase_lookup_by_current(void){
   putFile("/config.txt", FULL);
@@ -322,7 +336,8 @@ static void test_minimal_and_wrong_types(void){
 static void test_tables_array_longer_than_100_chars(void){
   // configMasterPhaseArray copies each array into a 100-byte buffer (B44).
   std::string c = FULL; c.replace(c.find("\"SCT013-000\""), 12, "\"Long\"");
-  const std::string head = "{\"version\":\"9.9.9\",\"CT\":[{\"model\":\"Long\",\"p60\":[";
+  // Keep both other models present so only a failure reading Long can warn.
+  const std::string head = R"({"VT":[{"model":"TDC DA-10-09","p60":[1.14]}],"CT":[{"model":"AcuCT-H040-50","p60":[1.5]},{"model":"Long","p60":[)";
   const std::string fits = std::string(95, ' ') + "2.75";                      // 99 characters
   auto phase = [&](const std::string& arr, bool badEnd = false){
     setUp();
@@ -1009,6 +1024,7 @@ int main(int, char**){
   RUN_TEST(test_stand_in_find);
   RUN_TEST(test_full_config);
   RUN_TEST(test_phase_tables);
+  RUN_TEST(test_older_tables_name_only_missing_models);
   RUN_TEST(test_phase_lookup_by_current);
   RUN_TEST(test_burden_file_in_spiffs_wins);
   RUN_TEST(test_channel_count_change_restarts);

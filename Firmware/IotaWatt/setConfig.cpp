@@ -811,6 +811,7 @@ static void missingPhaseTables(const modelTable* table, int models){
 #ifdef IOTAWATT_EMBED_WEBUI
   String names;
   for(int t=0; t<models; t++){
+    if(table[t].p50_ptr || table[t].p60_ptr) continue;
     for(auto p = PSTR(WEBUI_PHASE_MODELS); pgm_read_byte(p); p += strlen_P(p)+1){
       if(!strcmp_P(table[t].model, p)){
         if(names.length()) names += F(", ");
@@ -946,6 +947,6 @@ bool configMasterPhaseArray(){
   trace(T_CONFIG, 20, 7);
   tableFile.close();
   if(unread) log("Config: can't read all of " IOTA_TABLE_PATH ", phase corrections are missing.");
-  else if(!totalEntries) missingPhaseTables(table, models);
+  else missingPhaseTables(table, models);
   return true;
 }
