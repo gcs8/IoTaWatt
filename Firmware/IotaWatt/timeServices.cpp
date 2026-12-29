@@ -195,7 +195,8 @@ static void checkLogs(uint64_t now){
     if(!rotateLogs(utc)) log("Clock recovery: automatic log rotation failed");
     Boot::restart(Boot::Admin);
   }
-  if(!wasAhead && p.status.ahead) log("Clock recovery: log ahead of UTC; waiting for clock");
+  if(!wasAhead && p.status.ahead && (!sampling || SdMedia::blocked || current <= utc || current - utc <= 10))
+    log("Clock recovery: log ahead of UTC; waiting for clock");
 }
 
 // lwIP owns DNS requests beyond our deadline. Pass a generation by value,

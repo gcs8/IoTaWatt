@@ -1,7 +1,7 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
 import {fingerprint, readings, wiring} from '../../_kit/power.js';
 import {watch, reads} from '../../_kit/uploads.js';
-import {statusReader} from '../../_kit/status.js';
+import {since, statusReader} from '../../_kit/status.js';
 
 const MINUTE = 60000;
 
@@ -12,7 +12,7 @@ export function createFeed(cadence) {
   const feed = {
     device: null, frame: null, model: null, last: 0, error: null,
     // More fields follow below: what the meter reports besides its readings.
-    turned: status.turned, offset: status.offset,
+    turned: status.turned, offset: status.offset, logDate: t => since(t, status.offset),
     // What the meter sends elsewhere, and what others may fetch. Only an admin
     // can compare it with the settings.
     uploads: () => sends.list(feed.clock(), feed.stats?.tier ?? feed.device?.info.tier), reads: [],

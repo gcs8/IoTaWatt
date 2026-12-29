@@ -31,7 +31,12 @@ export function showFlags(flags) {
 const item = (level, label, detail, [place, at] = []) => {
   const row = el('li', el('b', label), el('p', detail));
   row.dataset.level = level;
-  if (place === 'files') {
+  if (place === 'rotation') {
+    // Show the instructions here. A direct GET can rotate the logs without a prompt.
+    row.append(el('details', el('summary', 'How to start new logs'),
+      'Back up the card and make room for new logs. The meter keeps Current, History and configured integration logs as .ahead files and restarts.',
+      el('div', 'With an admin password, open this address on the meter and confirm:'), el('code', '/command?rotatelogs=yes')));
+  } else if (place === 'files') {
     for (const folder of at) row.append(' ', link(folder, '#/tools/files' + folder));
   } else if (place) row.append(link(...places[place](at)));
   return row;

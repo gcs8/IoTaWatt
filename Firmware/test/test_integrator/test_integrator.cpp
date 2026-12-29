@@ -224,6 +224,45 @@ static void test_gap_carries_once(){
   TEST_ASSERT_DOUBLE_WITHIN(1e-8, 2, in.run(&before, &after, Wh, '+'));
 }
 
+// Replacement Current has no pre-gap neighbour. Its first sample is a
+// baseline, not a delta. A clock correction must still veto the jump.
+static void test_replacement_current_gap(){
+  seedIntegration(1);
+  TEST_ASSERT_EQUAL(0, Current_log.end());
+  TEST_ASSERT_EQUAL(0, Current_log.begin("/replacement.log"));
+  IotaLogRecord r;
+  const uint32_t first = 1700000000 + 360 * 86400;
+  r.UNIXtime = first; r.logHours = 10;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+  r.UNIXtime += 5; r.logHours += 0.001;
+  TEST_ASSERT_EQUAL(0, Current_log.write(&r));
+  Script s("Net", "Wh", "#2000"); integrator in; in.config(&s);
+  auto sb = hostServices.back();
+  auto saved = hostUTC;
+  hostUTC = r.UNIXtime; bingoTime = micros();
+  TEST_ASSERT_EQUAL(1, sb->service(sb));
+  sb->service(sb);
+  auto held = in.get_log()->lastKey();
+  ntpSynced = true; hostUTC = 1700000060;
+  sb->service(sb);
+  auto corrected = in.get_log()->lastKey();
+  hostUTC = r.UNIXtime;
+  sb->service(sb);
+  sb->service(sb);
+  auto done = sb->service(sb);
+  delete sb; hostServices.clear();
+  hostUTC = saved; ntpSynced = false; bingoTime = 0x7FFFFFFF;
+  TEST_ASSERT_EQUAL_UINT32(1700000000, held);
+  TEST_ASSERT_EQUAL_UINT32(held, corrected);
+  TEST_ASSERT_EQUAL(0, done);
+  TEST_ASSERT_EQUAL(2, in.get_log()->lastSerial());
+  TEST_ASSERT_EQUAL(0, in.get_log()->readSerial(&r, 1));
+  TEST_ASSERT_EQUAL_UINT32(first, r.UNIXtime);
+  TEST_ASSERT_EQUAL_DOUBLE(100, r.logHours);
+  TEST_ASSERT_EQUAL(0, in.get_log()->readSerial(&r, 2));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-8, 102, r.logHours);
+}
+
 static void test_integration_rows_do_not_retry_oldest(){
   seedIntegration(100);
   SD.data(netPath)->badSectors = {0};
@@ -640,6 +679,7 @@ int main(int, char**){
   RUN_TEST(test_integrator_waits_for_anchor);
   RUN_TEST(test_integrate_power_offset);
   RUN_TEST(test_gap_carries_once);
+  RUN_TEST(test_replacement_current_gap);
   RUN_TEST(test_retry_integral_without_double_counting);
   RUN_TEST(test_reconfig_no_leak_no_second_service);
   RUN_TEST(test_integration_rows_do_not_retry_oldest);
