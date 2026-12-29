@@ -46,11 +46,12 @@ class Emoncms_uploader : public Uploader
         char *_userID;
         uint8_t *_sha256;
         char *_base64Sha;
-        uint8_t _cryptoKey[16];
+        uint8_t _cryptoKey[16]{};
         int _revision;
         bool _encrypt;
         uint32_t _postBase = 0;                 // base for this bulk's signed offsets
         uint32_t _lastSaved = 0;                // last position saved to the SD card (encrypted mode)
+        uint32_t _cursorTarget = 0;             // positionTarget() that _lastSent belongs to
         bool _encrypted;
         uint8_t _cursorFailures = 0;
         bool resumeAt(uint32_t cursor);

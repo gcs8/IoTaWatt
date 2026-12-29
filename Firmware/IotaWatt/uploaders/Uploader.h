@@ -122,6 +122,7 @@ class Uploader
         uint32_t openRecords();         // zero when primed, otherwise a scheduler delay
         bool nextRecord();              // oldRecord = newRecord, read the following interval into newRecord
         void freeRecords();
+        void discardRequest();          // reconfigured: forget the batch or query of the old settings
         void setHTTPRequest(methods method, const char *endpoint, states completionState, const char *contentType, uint8_t progmemMask);
 
              // Parameters supplied to HTTPost                

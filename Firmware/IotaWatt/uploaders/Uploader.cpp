@@ -127,6 +127,13 @@ void Uploader::stop(){
     _state = stopped_s;
 }
 
+void Uploader::discardRequest(){
+    if(_state == HTTPwait_s) HTTPrelease(_HTTPtoken);
+    delete _request; _request = nullptr;
+    delete _POSTrequest; _POSTrequest = nullptr;
+    reqData.flush(); freeRecords();
+}
+
 uint32_t Uploader::handle_stopped_s(){
     trace(T_uploader,5);
     if(_end){

@@ -66,7 +66,6 @@ class influxBase : public Uploader
         bool _oomLogged = false;
         Rejected* rejected(unsigned field);
         uint32_t probe(Rejected& bad, const char* line, size_t len);
-        void discardRequest();
         uint32_t retryBuild();
         uint32_t backoff(unsigned first = 10);
         uint32_t transportRetry() override;

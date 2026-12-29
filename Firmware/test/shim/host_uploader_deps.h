@@ -74,7 +74,8 @@ struct HostWiFi {
 inline HostWiFi WiFi;
 inline int hostHttpTokens = 0;                       // tokens issued
 inline int hostHttpHeld = 0;                         // issued and not yet released
-inline uint32_t HTTPreserve(uint16_t, bool = false) { ++hostHttpHeld; return ++hostHttpTokens; }
+inline bool hostHttpBusy = false;                     // another service has the only slot
+inline uint32_t HTTPreserve(uint16_t, bool = false) { if(hostHttpBusy) return 0; ++hostHttpHeld; return ++hostHttpTokens; }
 inline void HTTPrelease(uint32_t token) { if (token) --hostHttpHeld; }
 
 #ifndef IOTAWATT_HOST_TIMEWARP
