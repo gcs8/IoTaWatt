@@ -11,6 +11,10 @@ Uploader *influxDB_v1 = nullptr;
 {
 
     trace(T_influx1,20);
+    if(_futurePoint && !resumeClockReady()){
+        _futurePoint = _lastSent = 0;
+        _script = nullptr;
+    }
     if (!_script) {
         _script = _outputs->first();
     }
@@ -35,6 +39,11 @@ Uploader *influxDB_v1 = nullptr;
         query += '=';
         query += iqlString(varStr(tag->value, _script).c_str());
         tag = tag->next;
+    }
+    if(_futurePoint){
+        query += _tagSet ? F(" AND time <= ") : F(" WHERE time <= ");
+        query += String(UTCtime());
+        query += 's';
     }
     reqData.print(F("&q="));
     reqData.print(formEncode(query.c_str()));
@@ -189,7 +198,18 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     trace(T_influx1,37);
 
     _failures = 0;
-    if(!clampFuture(_lastSent)) replayPartial();
+    // Read LAST unbounded first so a slightly fast clock cannot hide a
+    // recent ACK. Only a distant point warrants a second, bounded scan.
+    if(!_futurePoint && futurePoint(_lastSent)){
+        _futurePoint = _lastSent;
+        _lastSent = 0;
+        _state = query_s;
+        return 1;
+    }
+    // No earlier point, or time became disputed while the reply was in flight.
+    if(_futurePoint && (!_lastSent || !resumeClockReady())) _lastSent = _futurePoint;
+    _futurePoint = 0;
+    if(!clampFuture(_lastSent) && _lastSent <= Current_log.lastKey()) replayPartial();
     _lastSent = MAX(_lastSent, _uploadStartDate);
     if(_lastSent == 0){
         _lastSent = Current_log.lastKey();
@@ -246,6 +266,7 @@ void influxDB_uploader::setRequestHeaders(){
 //********************************************************************************************************************
 bool influxDB_uploader::configCB(JsonObject& config){
     trace(T_influx1, 101);
+    _futurePoint = 0;
     delete[] _database;
     _database = charstar(jStr(config[F("database")]));
     delete[] _user;

@@ -43,6 +43,7 @@ class influxDB_uploader : public influxBase
         char *_pwd;
         char *_retention;
         char *_database;
+        uint32_t _futurePoint = 0;
 
         void queryLast();
         uint32_t handle_query_s();

@@ -689,6 +689,26 @@ static void test_resume_without_confirmed_time(){
   }
 }
 
+static void test_influx_future_hides_backlog(){
+  confirmClock();
+  for(bool tagged : {false, true}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    influxDB_uploader u;
+    TEST_ASSERT_TRUE(u.config(influxV1Config(1, tagged ? R"(,"tagset":[{"key":"site","value":"east"}])" : "").c_str()));
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, hostUTC + 86400)});
+    for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, T0 + 3600)});
+    hostHttpReplies.push_back({204, ""});
+    auto sb = hostServices.back();
+    runUntil(sb, 5, 50);
+    TEST_ASSERT_EQUAL(5, hostHttpLog.size());
+    sb->service(sb);
+    std::string bound = std::string(tagged ? "+AND" : "+WHERE") + "+time+%3C%3D+" + std::to_string(hostUTC) + "s";
+    for(int i : {2,3}) TEST_ASSERT_TRUE(hostHttpLog[i].body.find(bound) != std::string::npos);
+    TEST_ASSERT_TRUE(hostHttpLog.back().body.find(std::to_string(T0 + 3600)) != std::string::npos);
+    TEST_ASSERT_FALSE(logged("Skipping backlog"));
+  }
+}
+
 static void test_future_resume(){
   confirmClock();
   const uint32_t future = T0 + 365 * 86400;
@@ -701,8 +721,8 @@ static void test_future_resume(){
     Uploader* u = emon ? static_cast<Uploader*>(&e) : &i;
     TEST_ASSERT_TRUE(u->config(cfg.c_str()));
     if(emon) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(future) + "}"});
-    else for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
-    runUntil(hostServices.back(), 3, 40);
+    else for(auto m : {"Main", "Volts", "Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
+    runUntil(hostServices.back(), 5, 40);
     TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
     JsonDocument status;
     auto o = status.to<JsonObject>(); u->getStatusJson(o);
@@ -1806,6 +1826,7 @@ int main(int, char**){
   RUN_TEST(test_saved_after_correction);
   RUN_TEST(test_resume_skew);
   RUN_TEST(test_resume_without_confirmed_time);
+  RUN_TEST(test_influx_future_hides_backlog);
   RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);

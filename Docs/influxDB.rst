@@ -81,15 +81,21 @@ Common settings
        - Greater of last entry or begin date
        - Last entry date/time
 
-  If InfluxDB 1.x reports a point in a future interval, Steadfast logs a
-  warning and resumes at the first aligned start at or after the end of
-  the local log. A later configured date still applies. This skips the
-  backlog and can leave gaps. Correct the future point on the server
-  before restarting.
+  Steadfast waits up to three minutes from boot for an NTP clock with no
+  time conflict and no log ahead of it. With only a valid hardware clock,
+  InfluxDB 1.x uses the server's last point without a time filter. A bad
+  future point can still delay uploads until the clock catches up.
+
+  If the last point is more than ten minutes ahead of a confirmed clock,
+  Steadfast asks InfluxDB 1.x again for the latest point up to now.
+  If none is found or the server ignores the limit, Steadfast warns and
+  resumes at the first aligned start at or after the end of the log.
+  A later configured date still applies. This fallback skips the backlog
+  and can leave gaps. Correct the future point on the server.
 
   InfluxDB 2.x searches only within the available log and configured
-  date range. If no point is found and no begin date is set, Steadfast
-  logs that it is skipping the backlog. A series older than the log
+  date range. With no point and no begin date, it starts from the current
+  time and logs when it skips the backlog. A series older than the log
   looks the same as a new one.
 
 * **Measurement.** Static string or variable expression (defaults to
