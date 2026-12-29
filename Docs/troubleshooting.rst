@@ -145,11 +145,16 @@ Long gaps and logs ahead of the clock
 -------------------------------------
 
 If Messages reports **year-long gap**, check the meter's date and network
-time. For gaps of about 360 days or more, History waits while
-Current is ahead of UTC. It also needs either an accepted network time
+time. For gaps of about 360 days or more, History and integrators wait while
+Current is ahead of UTC. They also need either an accepted network time
 update without a conflict or 24 hours of new Current records after the gap.
-Filling a smaller Current log once is enough. Those records survive a restart.
-History resumes at the next available minute and leaves the gap empty.
+Almost filling a smaller Current log once is enough. Those records survive a
+restart. History resumes at the next available minute and leaves the gap empty.
+
+Meanwhile live watts are right, but import and export are missing. Integrators
+then catch up from Current and keep their earlier readings. If an uploader
+sent readings during the wait, their import and export stay missing on the
+server.
 
 If a log's newest timestamp is more than 60 seconds ahead of device UTC time,
 ``/status?stats`` sets ``log_ahead: true`` and the logger pauses writes until
