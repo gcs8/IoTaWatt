@@ -227,6 +227,16 @@ same two logged hour counters used for the total, rounded to seconds. A new
 log counts no time before its first record. Zero means the counter did not
 advance. An empty range, time-only selection, rounded History boundary or
 invalid duration gives <code class="docutils literal notranslate"><span class="pre">null</span></code>. Older firmware omits the field.</p>
+<p>If History ends before Current starts, a total beginning in that gap
+counts from Current’s first record, even if an integrator has earlier
+readings. The time column still shows the requested start. For example,
+if Current starts at noon and the meter logs the next hour, a request
+from midnight to 1 pm reports 3,600 measured seconds.</p>
+<p>A total spanning both logs requires the same logged hours and running
+totals on both sides of the gap. If they
+differ, both the values and coverage are <code class="docutils literal notranslate"><span class="pre">null</span></code>, even with <code class="docutils literal notranslate"><span class="pre">missing=zero</span></code>.
+A total starting before the last History record and ending inside the gap
+returns <code class="docutils literal notranslate"><span class="pre">null</span></code> for both the values and coverage.</p>
 <p>Compare it with <code class="docutils literal notranslate"><span class="pre">range[1]</span> <span class="pre">-</span> <span class="pre">range[0]</span></code> in UTC, not a fixed day length.
 A restart or forward clock step can leave less logged time. A delayed write
 can catch up, and a clock setback can leave more. The counter is shared:
@@ -240,6 +250,11 @@ range.</p>
 future ranges) are represented: <code class="docutils literal notranslate"><span class="pre">null</span></code> (default), <code class="docutils literal notranslate"><span class="pre">zero</span></code>, or <code class="docutils literal notranslate"><span class="pre">skip</span></code>
 (omits the row). A group shorter than a minute is empty if either endpoint
 had to be rounded down to a minute in the History Log.</p>
+<p>A group wholly within the gap between History and Current is empty. If
+one endpoint is inside the gap and the other extends into logged time,
+the row stays in the result with <code class="docutils literal notranslate"><span class="pre">null</span></code> values, even with <code class="docutils literal notranslate"><span class="pre">missing=zero</span></code>
+or <code class="docutils literal notranslate"><span class="pre">missing=skip</span></code>. The exception is a <code class="docutils literal notranslate"><span class="pre">group=all</span></code> total starting in the
+gap, as described above.</p>
 <p>Unreadable SD sectors never produce fabricated zeros, even with
 <code class="docutils literal notranslate"><span class="pre">missing=zero</span></code>. A failed log boundary invalidates both adjacent groups and
 emits <code class="docutils literal notranslate"><span class="pre">null</span></code>. Three consecutive bad groups abort the stream without a final

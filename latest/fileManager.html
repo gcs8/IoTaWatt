@@ -194,9 +194,16 @@ its path on flash has at most 29 characters. The boot also checks up to 32
 names starting with <code class="docutils literal notranslate"><span class="pre">/.edit-</span></code> on flash and removes staging files named
 <code class="docutils literal notranslate"><span class="pre">/.edit-xxxxxxxx</span></code> (eight lowercase hexadecimal digits). Both kinds of name
 are reserved.</p>
-<p>SD downloads (including text previews) still pause sampling. They close
-early after a 3-second write stall or 10 seconds total. Check the received
-length before using a download. For bulk log imports, use <code class="docutils literal notranslate"><span class="pre">/xfer/</span></code> on the
+<p>Large static SD downloads (<code class="docutils literal notranslate"><span class="pre">?download=true</span></code>), including logs set aside as
+<code class="docutils literal notranslate"><span class="pre">.damaged-…</span></code>, let the meter sample between bursts. They close after 3 seconds
+without progress or 2 minutes total. Other web requests wait in the meantime.
+Board checks for <code class="docutils literal notranslate"><span class="pre">download-pieces</span></code> in the <code class="docutils literal notranslate"><span class="pre">caps</span></code> of <code class="docutils literal notranslate"><span class="pre">/api/v1/info</span></code>.
+It allows up to 8 MiB. On older firmware
+it can resume text downloads at a line boundary. For larger files use a card
+reader. Leaving Files stops a download.</p>
+<p>Live logs, previews, theme files and gzip files still pause sampling and keep
+the 10-second limit. Check the received length before using a download.
+For bulk log imports, use <code class="docutils literal notranslate"><span class="pre">/xfer/</span></code> on the
 separate transfer build. It returns 409 for an authenticated <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/edit</span></code>
 while a transfer is active. Release firmware has no <code class="docutils literal notranslate"><span class="pre">/xfer/</span></code> route.</p>
 </section>
