@@ -1,7 +1,7 @@
 import {get, discover, reader, poll} from '../../_kit/api.js';
 import {fingerprint, readings, wiring} from '../../_kit/power.js';
 import {fmt, duration} from '../../_kit/format.js';
-import {conditions, vitals} from '../../_kit/health.js';
+import {canRotate, conditions, vitals} from '../../_kit/health.js';
 import {docs, since, statusReader} from '../../_kit/status.js';
 import {savedLogs} from '../../_kit/status-files.js';
 import {$, el, link, list, draw, showLogs, showTurned} from './board.js';
@@ -115,7 +115,7 @@ function health() {
     ['Log age', duration(logAge)], ['Uptime', duration(up)]]));
   const flags = problems();
   const paused = flags.find(f => f.id === 'hold');
-  if (paused && stats.log_hold.reason === 'clock' && stats.log_ahead && !stats.sd_readonly) paused.to = ['rotation'];
+  if (paused && canRotate(stats)) paused.to = ['rotation'];
   // StorageHeld is one cause of log_stalled. The meter does not say which.
   const stopped = stats?.log_stalled && flags.find(f => f.id === 'log');
   if (stopped) stopped.detail = 'The SD card may be full or failing. Free up space or replace the card. A restart loses readings the meter hasn’t saved.';
@@ -131,7 +131,7 @@ function health() {
 }
 // Not faults, and nothing to hurry about. Only Status shows them.
 const notes = () => [
-  status.stats?.log_hold?.reason === 'gap' && ['Checking a long gap',
+  status.stats?.log_hold?.reason === 'gap' && status.stats.sd_ok && !status.stats.sd_readonly && !status.stats.log_failed && ['Checking a long gap',
     `Since ${since(status.stats.log_hold.since, status.offset)}, History or an integrator has been waiting for network time or up to 24 hours of new Current records. Live measurements continue. Check the date and network time if the gap is unexpected.`],
   !device.info.api && device.admin && ['Older firmware', 'It has no Recovery page and no themes of its own. An update adds them.', ['update']],
   frame.legacy && !model.balance && model.inputs.length && device.admin && ['Phases are not known', 'Choose the electrical service under Setup, Device to see phases and their balance.', ['device']],

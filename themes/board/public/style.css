@@ -6,10 +6,12 @@
   --ink:#e6e3dc; --muted:#a2acb8; --line:#303946; --pin:#303c4d; --tint:#30231f; --spark:#e6e3dc;
   --a:#ff8243; --b:#56b4e9; --c:#f0d55b; --pair:#c084fc; --flow:#36d5bd; --warn:#f3c554;
   --mono:ui-monospace,'SF Mono',Consolas,'Liberation Mono',monospace;
+  --bad:#ff9c8a;
   --rail:12.75rem; --space:clamp(.75rem,1.5vw,1.75rem);
 }
 :root[data-theme=light] {
   color-scheme:light;
+  --bad:#9a2414;
   --bg:#e6e4df; --panel:#edeae4; --inset:#e2dfd7; --mask:#d7d3c9; --dots:#c2bdae;
   --ink:#22242a; --muted:#504e48; --line:#b2ada2; --pin:#c4bfb4; --tint:#eedacb; --spark:#22242a;
   --a:#a43b09; --b:#005a92; --c:#785800; --pair:#6e349e; --flow:#006652; --warn:#7d4600;
@@ -70,7 +72,8 @@ header {min-height:4.25rem;padding:.625rem 0}
 .pad.turned b:before {content:'↺ ';color:var(--warn)}
 #page>ul {list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,27rem),1fr));gap:.5rem}
 #page li {padding:.625rem .8125rem;background:var(--inset);border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:3px}
-#page li[data-level=bad] {border-color:var(--warn)}
+#alerts a[data-level=bad] {color:var(--bad)}
+#page li[data-level=bad] {border-color:var(--bad)}
 #page li[data-level=info] {border-left-color:var(--b)}
 #page li p {margin:.125rem 0;font-size:.875rem;max-width:70ch}
 #page li a {font-size:.8125rem}

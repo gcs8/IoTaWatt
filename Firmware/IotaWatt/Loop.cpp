@@ -1,6 +1,7 @@
 #include "IotaWatt.h"
 #include "monotonic.h"
 #include "liveLogs.h"
+#include "logGap.h"
 #include "health.h"
 #ifdef IOTAWATT_LAB
 #include "lab.h"
@@ -42,6 +43,7 @@ void loop()
 #endif
   SdMedia::startVisit();
   Boot::storageEvents();
+  logHold.expire();
   if(Boot::progress.reportStorageHeld){
     Boot::progress.reportStorageHeld = false;
     log("StorageHeld: DataStall restarts paused until a durable Current write.");

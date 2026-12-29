@@ -89,7 +89,7 @@ static uint32_t findDamaged(){
 uint32_t historyLog(struct serviceBlock* _serviceBlock){
   enum states {initialize, logFill, logData};
   static states state = initialize;
-  static bool openFailed = false, warned = false;
+  static bool openFailed = false;
   static uint32_t fillTarget = 0;                                         
   static IotaLogRecord* logRecord = nullptr;
   static uint32_t mount;
@@ -100,7 +100,6 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
     state = initialize;
     openFailed = synchronized = filling = false;
     stuck = 0;
-    gapWait(warned, false);
     mount = SdMedia::generation;
   }
   trace(T_history,0);
@@ -211,7 +210,7 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
             start = logRecord->serial;
           }
         }
-        if(gapWait(warned, longGap(first, allow) && waitForLogClock(start))) return UTCtime() + 5;
+        if(longGap(first, allow) && waitForLogClock(start)) return UTCtime() + 5;
         logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
         if(logRecord->UNIXtime < first){
@@ -241,7 +240,6 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
       trace(T_history, 9);
       delete logRecord;
       logRecord = nullptr;
-      gapWait(warned, false);
       synchronized = true;
       return 0; 
     }

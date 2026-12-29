@@ -2769,14 +2769,15 @@ void handleStatus(){
     out.field(F("storage_state"), uint8_t(health.storage));
     out.field(F("log_failed"), logFailed);
     out.field(F("log_pending"), Boot::progress.logPending);
-    const auto& hold = currentHold.reason ? currentHold : gapHold;
     // Without a card, even legacy non-stats polls get this section. Keep it unchanged.
-    if(hasSD && hold.reason){
+    const auto hold = logHold.active();
+    if(hasSD && !logFailed && hold){
       out.object(F("log_hold"));
-      out.field(F("reason"), hold.reason == LogHold::Clock ? F("clock") : hold.reason == LogHold::History ? F("history") :
-                             hold.reason == LogHold::Rename ? F("rename") : F("gap"));
-      out.field(F("since"), hold.since);
-      if(hold.reason == LogHold::Clock) out.field(F("last"), Current_log.lastKey());
+      out.field(F("reason"), hold == LogHold::Clock ? F("clock") : hold == LogHold::History ? F("history") :
+                             hold == LogHold::Rename ? F("rename") : F("gap"));
+      out.field(F("since"), logHold.since);
+      if(hold == LogHold::Clock) out.field(F("last"), logHold.detail);
+      if(hold == LogHold::History || hold == LogHold::Rename) out.field(F("code"), logHold.detail);
       out.close('}');
     } else if(hasSD) out.field(F("log_hold"), nullptr);
     if(IotaLog::damagedHistory) out.field(F("history_damaged"), IotaLog::damagedHistory);

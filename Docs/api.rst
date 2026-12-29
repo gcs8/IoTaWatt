@@ -490,8 +490,13 @@ means one server and ``ntp2`` means corroborated network time. For a step,
   waits for the clock, with ``last`` giving its last record), ``history``
   (Current needs History's totals), ``rename`` (History could not be set
   aside) or ``gap`` (History or an integrator is checking a long gap).
-  ``since`` is the start of the wait this boot. Both times are Unix seconds
-  by the meter's clock. Omitted without a card or in a minimal reply.
+  For ``history`` and ``rename``, ``code`` is the last log result (3 for a
+  read error, 4 for damage). ``since`` is the start of this wait, even if
+  the reason changed. Both times are Unix seconds by the meter's clock.
+  Current takes precedence. A wait expires three minutes after its last
+  retry. Reminders for the same wait are at most daily. New notices and
+  end messages are each limited to one per hour. The field is omitted
+  without a card or in a minimal reply. See :ref:`log-clock`.
 * ``history_damaged``: local timestamp of a damaged History copy found at log startup, if any.
 
 The operation counters cover Current, History, integrators and the Current

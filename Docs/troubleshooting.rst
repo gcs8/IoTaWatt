@@ -67,11 +67,12 @@ Power loss, a restart or a card swap can lose unsaved readings.
 
 If Current is missing or empty, History may hold the only copy of the
 totals. ``Current held: History baseline unreadable`` means the meter is
-trying to read them before it starts a new log.
+trying to read them before it starts a new log. The number in parentheses
+is the log result code, also shown as ``log_hold.code`` in ``/status?stats``.
 
-* **Sectors can't be read:** the meter waits without a limit, see below. If this
+* **Sectors can't be read (3):** the meter waits without a limit. If this
   persists, preserve the card and restore the matching logs from backup.
-* **The contents are damaged:** the meter waits for an hour. If you repair
+* **The contents are damaged (4):** the meter waits an hour. If you repair
   History or insert another card with intact logs in that time, the totals go on.
   Otherwise it renames the file to ``histlog.log.damaged-<time>``, logs ``History
   was damaged for an hour. Energy totals start again from zero.`` and starts new
@@ -146,10 +147,11 @@ for how to save and remove old copies.
 Long gaps and logs ahead of the clock
 -------------------------------------
 
-If Messages reports **year-long gap**, check the meter's date and network
-time. For gaps of about 360 days or more, History and integrators wait while
-Current is ahead of UTC. They also need either an accepted network time
-update without a conflict or 24 hours of new Current records after the gap.
+If Messages reports **year-long gap** (``log_hold.reason`` is ``gap``),
+check the meter's date and network time. For gaps of about 360 days or
+more, History and integrators wait while Current is ahead of UTC. They
+also need either an accepted network time update without a conflict or
+24 hours of new Current records after the gap.
 Almost filling a smaller Current log once is enough. Those records survive a
 restart. History resumes at the next available minute and leaves the gap empty.
 
@@ -167,9 +169,11 @@ not correct a future date in the log.
 
 With a trusted RTC and corroborated network time in agreement, the meter can
 rotate the logs automatically after seven days. Without that confirmation
-the wait can last years. If the meter's time is right and the log date is
-wrong, an admin with a password can start new logs while ``log_ahead`` is
-true and the card is writable. Back up the card and check free space first.
+the wait can last years. Before starting new logs, check that the meter's
+date is right, network time is valid and synced, and there is no clock
+conflict. If the log date is wrong, an admin with a password can start new
+logs while ``log_ahead`` is true and the card is writable. Back up the
+card and check free space first.
 Open ``/command?rotatelogs=yes`` on the meter in a browser and confirm.
 Do not automate this request. It can take effect without a prompt.
 
