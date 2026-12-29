@@ -475,8 +475,30 @@ async function files(browser, preview, folder, boardPage) {
     await enter('iotawatt');
     await row('iotalog.log').getByText('4.9 KB').waitFor();
     assert.ok(!asked.includes('/iotawatt/auth.a'), 'a file nobody may read');
-    assert.equal(await page.getByRole('button', {name: /^Delete/}).count(), 0);
+    assert.deepEqual(await page.getByRole('button', {name: /^Delete/}).evaluateAll(bs => bs.map(b => b.getAttribute('aria-label'))),
+      ['Delete histlog.log.damaged-1797000001', 'Delete iotalog.log.damaged-1797000000']);
     assert.ok(await button(page, 'New folder…').isDisabled());
+
+    // Only the admin's Status visit reads the saved logs. No other sizes.
+    const lists = [];
+    page.on('request', req => { const url = new URL(req.url()); if (url.pathname === '/list') lists.push(url.searchParams.get('dir')); });
+    await page.goto(origin + '/themes/board/');
+    await page.locator('#state.live').waitFor();
+    assert.deepEqual(lists, []);
+    asked.length = 0;
+    await page.locator('.strip a[href="#/status"]').click();
+    await page.locator('#page li', {hasText: '3 set-aside logs'}).filter({hasText: '1.5 MB'}).waitFor();
+    assert.deepEqual(lists, ['/iotawatt', '/iotawatt/integrations']);
+    assert.deepEqual(asked.sort(), ['/iotawatt/histlog.log.damaged-1797000001', '/iotawatt/integrations/Net.log.damaged-1797000002', '/iotawatt/iotalog.log.damaged-1797000000']);
+    await page.locator('#page a[href="#/tools/files/iotawatt/integrations"]').click();
+    const discard = button(page, 'Delete Net.log.damaged-1797000002');
+    await discard.click();
+    await yes(page, 'Cancel');
+    assert.equal(sent.filter(r => r.path.includes('Net.log')).length, 0);
+    await discard.click();
+    await yes(page, 'Delete');
+    await says(page, 'Net.log.damaged-1797000002 is deleted.');
+    await row('Net.log').getByText('Locked').waitFor();
 
     // Edit: only what was typed changes, also the line ends stay.
     await button(page, 'SD card').click();

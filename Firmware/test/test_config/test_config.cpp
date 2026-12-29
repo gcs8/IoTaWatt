@@ -157,6 +157,17 @@ static void test_burden_file_in_spiffs_wins(void){
   TEST_ASSERT_EQUAL_FLOAT(2000.0f / 24.0f, inputChannel[1]->_calibration);
 }
 
+static void test_short_burden_list_on_reload(void){
+  putFile("/config.txt", FULL);
+  TEST_ASSERT_TRUE(loadConfig());
+  TEST_ASSERT_EQUAL_FLOAT(20, inputChannel[1]->_burden);
+
+  hostSpiffs["/config/device/burden.txt"] = "[0]";
+  TEST_ASSERT_TRUE(updateConfig());
+  TEST_ASSERT_EQUAL_FLOAT(2000.0f / 24, inputChannel[1]->_calibration);
+  TEST_ASSERT_EQUAL_FLOAT(0, inputChannel[0]->_burden);
+}
+
 static void test_channel_count_change_restarts(void){
   putFile("/config.txt", FULL);
   TEST_ASSERT_TRUE(activate(Legacy, false, false));
@@ -1027,6 +1038,7 @@ int main(int, char**){
   RUN_TEST(test_older_tables_name_only_missing_models);
   RUN_TEST(test_phase_lookup_by_current);
   RUN_TEST(test_burden_file_in_spiffs_wins);
+  RUN_TEST(test_short_burden_list_on_reload);
   RUN_TEST(test_channel_count_change_restarts);
   RUN_TEST(test_comments_accepted);
   RUN_TEST(test_unquoted_value_is_rejected_and_kept);
