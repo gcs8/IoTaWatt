@@ -125,7 +125,7 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
 
 void Uploader::stop(){
     checkpoint();
-    log("%s: stopped, Last post %s", _id, localDateString(_lastSent).c_str());
+    log("%s: stopped, Last post %s", _id, _lastSent ? localDateString(_lastSent).c_str() : "unknown");
     freeRecords();
     // delete _request;
     // _request = nullptr;
