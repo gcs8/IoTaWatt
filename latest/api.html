@@ -562,6 +562,17 @@ means one server and <code class="docutils literal notranslate"><span class="pre
 <li><p><code class="docutils literal notranslate"><span class="pre">log_failed</span></code>: the Current logging service has failed.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">log_pending</span></code>: a write awaits retry.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">log_age_s</span></code>: seconds since the last successful Current write, or <code class="docutils literal notranslate"><span class="pre">null</span></code> before the first.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">log_hold</span></code>: normally <code class="docutils literal notranslate"><span class="pre">null</span></code>. Otherwise <code class="docutils literal notranslate"><span class="pre">reason</span></code> is <code class="docutils literal notranslate"><span class="pre">clock</span></code> (Current
+waits for the clock, with <code class="docutils literal notranslate"><span class="pre">last</span></code> giving its last record), <code class="docutils literal notranslate"><span class="pre">history</span></code>
+(Current needs History’s totals), <code class="docutils literal notranslate"><span class="pre">rename</span></code> (History could not be set
+aside) or <code class="docutils literal notranslate"><span class="pre">gap</span></code> (History or an integrator is checking a long gap).
+For <code class="docutils literal notranslate"><span class="pre">history</span></code> and <code class="docutils literal notranslate"><span class="pre">rename</span></code>, <code class="docutils literal notranslate"><span class="pre">code</span></code> is the last log result (3 for a
+read error, 4 for damage). <code class="docutils literal notranslate"><span class="pre">since</span></code> is the start of this wait, even if
+the reason changed. Both times are Unix seconds by the meter’s clock.
+Current takes precedence. A wait expires three minutes after its last
+retry. Reminders for the same wait are at most daily. New notices and
+end messages are each limited to one per hour. The field is omitted
+without a card or in a minimal reply. See <a class="reference internal" href="troubleshooting.html#log-clock"><span class="std std-ref">Long gaps and logs ahead of the clock</span></a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">history_damaged</span></code>: local timestamp of a damaged History copy found at log startup, if any.</p></li>
 </ul>
 <p>The operation counters cover Current, History, integrators and the Current
