@@ -948,8 +948,14 @@ bool PVoutput_uploader::config(const char* configObj){
     _noEnergyUntil = 0;                     // and so does a refused energy
     _integrationsGeneration = integrationsGeneration;
     _reload = jBool(config[F("reload")]);
-    if(_reload && _started){
-        _restart = true;
+    if(_started){                           // forget the batch or query of the old settings, ask this system again
+        releaseHTTP();
+        delete request; request = nullptr;
+        delete response; response = nullptr;
+        delete _POSTrequest; _POSTrequest = nullptr;
+        reqData.flush();
+        _donator = _unconfirmed = _dateRefused = false;
+        if(_state != initialize) _state = getSystemService;
     }
     _stop = jBool(config[F("stop")]);
     trace(T_PVoutput,202);
