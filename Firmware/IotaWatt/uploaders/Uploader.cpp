@@ -474,6 +474,16 @@ bool Uploader::configCB(JsonObject &) { return true; };
 /*****************************************************************************************
  *          Log records for the write states
  * **************************************************************************************/
+bool Uploader::clampFuture(uint32_t& cursor){
+    // Only the interval matters. Check the server before applying a start
+    // date chosen by the owner. A log behind the clock isn't a bad reply.
+    uint32_t last = Current_log.lastKey();
+    if(cursor <= last || cursor - cursor % _interval <= UTCtime()) return false;
+    log("%s: Server time %u in the future. Skipping backlog; gaps possible.", _id, unsigned(cursor));
+    cursor = last - 1; // firstBoundary advances to the first aligned start at or after last
+    return true;
+}
+
 uint32_t Uploader::firstBoundary(){
     uint32_t key = _resume && _lastSent == _resumeAfter ? _resume : _lastSent + _interval;
     uint32_t first = Current_log.firstKey();

@@ -77,6 +77,13 @@ what data to upload.
     Regardless, the historical upload is done in the background 
     and will not significantly affect normal operation.
 
+    If the node reports a point in a future interval, Steadfast logs a
+    warning and resumes at the next aligned start at or after the end of
+    the local log. A later configured date still applies. This skips the
+    backlog and can leave gaps. Correct the future point on the server
+    before restarting. Encrypted uploads use a saved position on the card
+    instead of querying the node.
+
 **server URL** 
     URL of the Emoncms server. This field defaults to the Emoncms.org
     server. The software is open, 

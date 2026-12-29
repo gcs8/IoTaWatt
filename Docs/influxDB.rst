@@ -81,6 +81,12 @@ Common settings
        - Greater of last entry or begin date
        - Last entry date/time
 
+  If InfluxDB 1.x reports a point in a future interval, Steadfast logs a
+  warning and resumes at the first aligned start at or after the end of
+  the local log. A later configured date still applies. This skips the
+  backlog and can leave gaps. Correct the future point on the server
+  before restarting.
+
 * **Measurement.** Static string or variable expression (defaults to
   ``$name``).
 

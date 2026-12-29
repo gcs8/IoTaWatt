@@ -189,7 +189,7 @@ uint32_t influxDB_uploader::handle_checkQuery_s(){
     trace(T_influx1,37);
 
     _failures = 0;
-    replayPartial();
+    if(!clampFuture(_lastSent)) replayPartial();
     _lastSent = MAX(_lastSent, _uploadStartDate);
     if(_lastSent == 0){
         _lastSent = Current_log.lastKey();

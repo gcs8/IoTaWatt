@@ -147,7 +147,9 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
     else {
         trace(T_Emoncms,32);
         if(!_resumeScan.finish()) return invalidCursor();
-        resume = MAX(resume, _resumeScan.latest());
+        uint32_t latest = _resumeScan.latest();
+        clampFuture(latest);
+        resume = MAX(resume, latest);
     }
     if(!resumeAt(resume)) return invalidCursor();
     log("%s: Start posting at %s", _id, localDateString(firstBoundary()).c_str());

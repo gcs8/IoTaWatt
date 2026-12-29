@@ -111,6 +111,7 @@ class Uploader
                 // The two log records a write state steps through (oldRecord, newRecord).
 
         virtual uint32_t transportRetry(){ return 5; }
+        bool clampFuture(uint32_t& cursor);
         uint32_t firstBoundary();
         bool dataForPost();             // enough is logged for the next post (with bulk send)
         LogReadRetry _readRetry;

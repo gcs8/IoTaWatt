@@ -623,6 +623,26 @@ static void test_resume_before_retention(){
   TEST_ASSERT_TRUE(hostHttpLog.back().body.rfind("time=" + std::to_string(T0 - 10) + "&data=[[10,", 0) == 0);
 }
 
+static void test_future_resume(){
+  const uint32_t future = T0 + 365 * 86400;
+  for(bool emon : {false, true}) for(uint32_t start : {0u, T0 + 86400}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    Emoncms_uploader e;
+    influxDB_uploader i;
+    auto cfg = emon ? emoncmsConfig("") : influxV1Config();
+    cfg.insert(1, "\"begdate\":" + std::to_string(start) + ",");
+    Uploader* u = emon ? static_cast<Uploader*>(&e) : &i;
+    TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+    if(emon) hostHttpReplies.push_back({200, "{\"time\":" + std::to_string(future) + "}"});
+    else for(auto m : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(m, future)});
+    runUntil(hostServices.back(), 3, 40);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
+    JsonDocument status;
+    auto o = status.to<JsonObject>(); u->getStatusJson(o);
+    TEST_ASSERT_EQUAL_UINT32(start ? start : Current_log.lastKey() - 10, o["lastpost"].as<uint32_t>());
+  }
+}
+
 static void test_saved_before_retention(){
   struct Probe : Emoncms_uploader { using Uploader::firstBoundary; } u;
   TEST_ASSERT_TRUE(u.config(emoncmsConfig("42").c_str()));
@@ -1716,6 +1736,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_future_resume);
   RUN_TEST(test_saved_before_retention);
   RUN_TEST(test_emoncms_encrypted);
   RUN_TEST(test_emoncms_checkpoint);
