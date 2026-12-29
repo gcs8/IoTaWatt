@@ -70,7 +70,7 @@ telemetry:
   ``rename`` means damaged History could not be set aside. These take
   precedence over ``gap``: History or an integrator is checking a long gap.
   A wait is logged at its start, at most daily and when it ends. The minimal
-  memory-pressure reply does not include this field.
+  memory-pressure reply and replies without a mounted card omit this field.
 * **Network.** ``wifi_restarts`` (radio restart attempts since boot).
 * **Reset recovery.** ``safe_mode``, ``tier`` (0 Normal, 1 Restricted, 2 Query
   trial, 3 Uploader trial), ``crash_streak``, ``pressure_degraded`` (restart

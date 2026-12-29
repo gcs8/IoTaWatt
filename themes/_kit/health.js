@@ -41,7 +41,7 @@ function logWait({stats, logDate}) {
   const start = `No new records since ${date(hold.since)}. The meter still measures power. `;
   if (hold.reason === 'clock') {
     const rotate = stats.log_ahead && !stats.sd_readonly;
-    return ['Clock behind log', start + `Current ends at ${date(hold.last)}. Check the meter’s date and network time. Logging resumes when the clock catches up.` +
+    return ['Clock behind log', start + `Current ends at ${date(hold.last)}. Check the meter’s date and network time. Logging needs the clock to catch up.` +
       (rotate ? ' If the log date is wrong, an admin can start new logs. This resets totals and loses unsaved energy.' : '')];
   }
   const card = ' Energy waits in memory. A restart loses it. If this persists, back up the card with a card reader and restore the matching logs or replace the card.';
@@ -75,8 +75,10 @@ export function conditions(feed) {
   if (feed.stale?.()) add('feed', 'bad', `Stale since ${clocked.format(feed.last)}`, 'The meter has stopped answering, so all readings are older. Check its power and Wi-Fi.');
   const wait = logWait(feed);
   if (wait) add('hold', 'warn', ...wait);
-  else if (stats?.sd_ok === false) add('sd', 'bad', 'SD card fault', 'The meter cannot use its SD card. It needs a working one for its configuration, log and history. Check the card, then restart the meter.', 'recovery');
-  else if (stats?.sd_readonly) add('sd', 'bad', 'SD read-only', 'The SD card refuses writes, so nothing is being recorded. Restart the meter. If it happens again, replace the card.', 'recovery');
+  if (stats?.sd_ok === false) add('sd', 'bad', 'SD card fault', 'The meter cannot use its SD card. It needs a working one for its configuration, log and history. Check the card, then restart the meter.', 'recovery');
+  else if (stats?.sd_readonly) add('sd', 'bad', 'SD read-only', wait
+    ? 'The card also refuses writes. A restart loses unsaved energy. If the card stays read-only, back it up and replace it.'
+    : 'The SD card refuses writes, so nothing is being recorded. Restart the meter. If it happens again, replace the card.', 'recovery');
   const clock = !wait && clockFault(feed, up);
   if (clock?.[0] === 'bad') add('clock', ...clock);
   if (!wait && (stats?.log_failed || stats?.log_stalled)) add('log', 'bad', 'Logging stopped', 'The meter cannot write its log, so history gets a gap. Check the card, then restart the meter.', 'recovery');
