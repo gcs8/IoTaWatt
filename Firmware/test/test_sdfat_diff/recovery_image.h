@@ -3110,12 +3110,36 @@ static void readOnlyTail(){
   TEST_ASSERT_TRUE(History_log.isOpen() && Boot::progress.logSeeded);
   TEST_ASSERT_EQUAL(epoch - 120 * count,History_log.lastKey());
   r.fat.readOnly = false;
-  m.run(4000);
+  m.run(600);
   TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
   r.fat.badCount = 0;
   m.run(800);
   TEST_ASSERT_EQUAL(epoch - 60,Current_log.firstKey());
   m.good(30);
+}
+// A read-only preview must not disable the normal second scan. This
+// fixture's 32-sector tail exceeds the scan budget even without a preview.
+static void permanentHistoryTail(){
+  static Reader r;
+  static Meter m(r,false);
+  r.fat.badFrom = historyAt + 101 - count; r.fat.badCount = count;
+  m.boot(); m.run(120);
+  r.fat.readOnly = true; SdMedia::rejected(); m.run(60);
+  TEST_ASSERT_TRUE(History_log.isOpen() && Boot::progress.logSeeded);
+  r.fat.readOnly = false;
+  m.run(500);
+  TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+  m.run(3600);
+  TEST_ASSERT_EQUAL(0,ESP.restarts);
+  if(count == 32){
+    TEST_ASSERT_TRUE(History_log.waiting());
+    TEST_ASSERT_EQUAL(-1,Current_log.lastSerial());
+    return;
+  }
+  IotaLogRecord row;
+  TEST_ASSERT_EQUAL(0,Current_log.readSerial(&row,Current_log.lastSerial()));
+  TEST_ASSERT_UINT32_WITHIN(5,UTCtime(),row.UNIXtime);
+  TEST_ASSERT_DOUBLE_WITHIN(11,total + monotonicMillis()/1000 - (120 * count - 5),row.accum1[0]);
 }
 // 32 sectors of History can't be read, which opens read-only but not for writing. The card
 // is read-only for a while, and the logger can't seed until the real recovery is through:
@@ -3391,6 +3415,7 @@ static void test_damaged_history(){
   for(bool s : {false,true}){ staged = s; clears = 6; EACH(inTheHour) }
   for(uint32_t c : {0,1,2}) for(int n = 0; n < 6; ++n){ clears = c; cut = n; EACH(zeroRowFails) }
   for(unsigned n : {1,32}){ count = n; EACH(readOnlyTail) }
+  for(unsigned n : {1,8,31,32}){ count = n; EACH(permanentHistoryTail) }
   count = 40;
   for(bool c : {false,true}) for(int t : {200,320,340,400}) for(uint32_t o : {0,1}){ staged = c; badSlot = t; clears = o; EACH(readOnlyWait) }
   staged = false;

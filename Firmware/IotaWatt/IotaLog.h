@@ -82,7 +82,7 @@ class IotaLog
 
 	IotaLog(size_t recordSize = 256, int interval=5, int days = 365, int preformat=IOTALOG_PREFORMAT_RECORDS)
       :_degraded(false), _resync(false), _partial(false), _ackRecovered(false), _verifyAck(false)
-      ,_firstPending(false), _upstream(false), _waiting(false), _ring(false), _unread(false), _preview(false)
+      ,_firstPending(false), _upstream(false), _waiting(false), _ring(false), _unread(false)
       ,_path(0)
       ,_interval(interval)
       ,_recordSize(recordSize)
@@ -151,7 +151,7 @@ class IotaLog
       _serialBase = _capacity = _physicalSize = _lost = 0;
       _lastSerial = _retryFirst = -1;
       if(replacement){
-        _upstream = _ring = _waiting = _preview = false;
+        _upstream = _ring = _waiting = false;
         _openFailures = _damaged = damagedHistory = 0;
         setDays(_interval == 5 ? 365 : 3652);
       }
@@ -222,7 +222,6 @@ class IotaLog
     bool     _waiting : 1;
     bool     _ring : 1;                 // This file has wrapped, as far as this boot knows
     bool     _unread : 1;               // A read failed since the last recover()
-    bool     _preview : 1;              // Tried to seed from read-only History on this card
 
     uint8_t  _cacheWrap = 0;
     uint8_t  _openFailures = 0;             // Failed scans of a file on a working card

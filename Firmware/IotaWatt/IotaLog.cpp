@@ -390,7 +390,6 @@ int IotaLog::importCurrent(int ordinary){
 }
 
 int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
-	if(SdMedia::blocked && policy != Repair) _preview = true; // serveReads may already have opened it
 	if(_degraded) return CORRUPT;
 	if(IotaFile) return _resync ? IO_ERROR : OK;
 	if(_recordSize < sizeof(LogHeader) || _recordSize > sizeof(IotaLogRecord)) return CORRUPT;
@@ -449,8 +448,6 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 	               !strcmp_P(path, reinterpret_cast<PGM_P>(LIVE_CURRENT_F));
 	if(!current) _upstream = false;
 	int rc = current ? openCurrent() : recover();
-	// A read-only preview is not proof that the missing tail was empty.
-	if(!rc && keep && _preview && _lost) rc = IO_ERROR;
 	if(rc){
 		// A rejected upstream divisor may have passed the ordinary scan.
 		_serialBase = _capacity = _firstKey = _lastKey = _firstSerial = _firstGood = 0;
@@ -494,11 +491,7 @@ int IotaLog::begin(const char* path, bool* quarantined, OpenPolicy policy){
 		if(!LogIO::check(LogIO::Open, IotaFile.open(_path, O_RDWR | O_CREAT | O_EXCL))) return IO_ERROR;
 		initCursor();
 	}
-	if(!SdMedia::blocked){ // serving a read-only card proves nothing
-		_preview = false;
-		_openFailures = _damaged = 0;
-		_lastRetryMs = millis();
-	}
+	if(!SdMedia::blocked) _openFailures = _damaged = 0, _lastRetryMs = millis(); // serving a read-only card proves nothing
 	_syncedKey = _lastKey;
 	for(uint32_t i=0; i<_cacheSize; i++){
 		_cacheKey[i] = _firstKey;
