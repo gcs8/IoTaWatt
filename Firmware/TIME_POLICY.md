@@ -49,6 +49,11 @@ Power (W) uses real elapsed logHours (CSVquery), so slewing timestamps does not 
    (quarantine-rename, never delete) and log it. Agreement uses a 5 s tolerance. Missing samples pause authorization
    without resetting the timer; fresh disagreement or the log catching up resets it. An authenticated admin can
    rotate earlier. If an interrupted rename leaves shared chains, refuse deletion and recover the card offline.
+   For gaps of 365 days or more, History waits until Current ends at or before UTC. It also needs either
+   an accepted NTP update without a current conflict or 24 h of post-gap Current records (17,280 five-second
+   slots, or one full lap of a smaller ring). Records survive restarts; a dispute does not. The 24 h window
+   allows time for a late six-hour dispute without letting a lasting conflict stop History indefinitely.
+   History resumes at the next available minute. The date can still be wrong if no source confirms it.
 10. Missing/corrupt logs never affect time.
 11. /status?stats: time_valid, time_source, time_conflict, time_step, log_ahead, rtc_ok, rtc_lowbat.
 

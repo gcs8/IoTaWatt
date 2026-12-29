@@ -841,19 +841,28 @@ static void offlineJump(bool inside){
   TEST_ASSERT_EQUAL(0, History_log.write(&row));
   if(inside) TEST_ASSERT_EQUAL(0, Current_log.write(&row));
   constexpr unsigned hour = 3600 / 5;
-  for(unsigned i = 0; i < 12 * hour - 1; ++i){
+  for(unsigned i = 0; i < 24 * hour - 1; ++i){
     row.UNIXtime = first + 5 * i + (i >= 3 * hour ? 3600 : 0);
     TEST_ASSERT_EQUAL(0, Current_log.write(&row));
   }
   row.UNIXtime += 5;
   step(row.UNIXtime);
+  // A single server 27 minutes off a trusted RTC, or two 5 seconds apart.
+  const int64_t utc = int64_t(row.UNIXtime) * 1000;
+  auto& policy = clocks.policy;
+  if(inside){
+    policy.reply(0, utc, utc, 1, utc + 27 * 60000);
+  } else {
+    // A previous sync must not release a disputed clock early.
+    for(int ms : {0, 60000, 120000})
+      ntpSynced = policy.reply(ms, utc + ms, utc + ms, 1, utc).action != TP::Hold;
+    TEST_ASSERT_TRUE(ntpSynced);
+    policy.reply(120001, utc + 120001, utc + 120001, 2, utc + 5000);
+  }
+  TEST_ASSERT_TRUE(timeStatus().conflict);
   for(int j = 0; j < 3; ++j) historyLog(nullptr);
   TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
   TEST_ASSERT_EQUAL(0, Current_log.write(&row));
-  clocks.policy.status.conflict = true;
-  historyLog(nullptr);
-  TEST_ASSERT_EQUAL_UINT32(base, History_log.lastKey());
-  clocks.policy.status.conflict = false;
   bingoTime = micros();
   historyLog(nullptr);
   TEST_ASSERT_EQUAL_UINT32(first, History_log.lastKey());

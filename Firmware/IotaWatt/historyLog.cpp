@@ -207,14 +207,15 @@ uint32_t historyLog(struct serviceBlock* _serviceBlock){
           }
         }
         if(longGap(first)){
-          if(!warned) log("historyLog: year-long gap. Check clock and NTP; waiting for sync or 12h of records (less on a short ring).");
-          warned = true;
-          // Count post-gap slots across boots, not uptime or time powered off.
-          // A smaller ring (logdays=0) can only offer a full lap.
+          // A conflict can last all boot. Allow 24 h of post-gap records across
+          // restarts for late NTP disputes, or one full lap of a smaller ring.
           uint32_t rows = Current_log.lastSerial() - start + 1u;
-          bool waiting = rows < 12 * 3600 / Current_log.interval() && rows != Current_log.ringCapacity();
-          if(timeStatus().conflict || Current_log.lastKey() > UTCtime() || (!ntpSynced && waiting))
+          bool waiting = rows < 24 * 3600 / Current_log.interval() && rows != Current_log.ringCapacity();
+          if(Current_log.lastKey() > UTCtime() || (waiting && (!ntpSynced || timeStatus().conflict))){
+            if(!warned) log("historyLog: year-long gap. Check UTC and NTP. Offline wait: 24 h of records or one short ring.");
+            warned = true;
             return UTCtime() + 5;
+          }
         }
         logRecord->UNIXtime = last + History_log.interval();
         // Current may have wrapped again while we were filling history.
