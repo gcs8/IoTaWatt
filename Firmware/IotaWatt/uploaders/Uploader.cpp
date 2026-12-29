@@ -79,6 +79,16 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
         stop();                             // configured without outputs (config() returned false): nothing to send
         return 1;
     }
+    // The scan may have crossed a gap after packing good rows. Rebuild
+    // from the last ACK rather than holding those rows until the scan end.
+    if(_state == HTTPpost_s && _POSTrequest->completionState == checkWrite_s && _postEnd > UTCtime()){
+        reqData.flush();
+        uint32_t wait = transportRetry(); // also forget any pending Influx probe
+        delete _POSTrequest;             // Influx cleared it; Emoncms did not
+        _POSTrequest = nullptr;
+        _state = write_s;
+        return UTCtime() + wait;
+    }
     switch (_state) {
         case initialize_s:
             return handle_initialize_s();
@@ -521,7 +531,7 @@ bool Uploader::dataForPost(){
     // Don't wrap the baseline itself, or the end of the bulk after it.
     if(UINT32_MAX - _lastSent < uint32_t(_interval)) return false;
     uint32_t key = firstBoundary();
-    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= Current_log.lastKey();
+    return key >= Current_log.firstKey() && uint64_t(key) + (_interval * _bulkSend) <= postThrough();
 }
 
 uint32_t Uploader::readFailed(uint32_t key){
@@ -569,6 +579,7 @@ bool Uploader::nextRecord(){
     IotaLogRecord *swap = oldRecord;
     oldRecord = newRecord;
     newRecord = swap;
+    _postEnd = newRecord->UNIXtime;
     return true;
 }
 

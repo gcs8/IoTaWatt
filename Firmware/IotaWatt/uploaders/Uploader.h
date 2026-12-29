@@ -115,6 +115,8 @@ class Uploader
         bool futurePoint(uint32_t cursor);
         bool clampFuture(uint32_t& cursor);
         uint32_t firstBoundary();
+        uint32_t postThrough(){ return MIN(Current_log.lastKey(), UTCtime()); }
+        uint32_t _postEnd = 0; // recheck after a clock step while queued for HTTP
         bool dataForPost();             // enough is logged for the next post (with bulk send)
         LogReadRetry _readRetry;
         uint32_t _resume = 0, _resumeAfter = 0;

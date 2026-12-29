@@ -163,6 +163,7 @@ uint32_t influxBase::handle_write_s(){
         heapFree = ESP.getFreeHeap();
         heapTime = UTCtime();
         if(heapDue){
+            _postEnd = heapTime; // this probe has no log row of its own
             size_t n = formatPoint(rowBuf.get(), writeBytes, _outputs->first(), heapFree, heapTime, true);
             if(!n || n > writeBytes) return retryBuild();
             return probe(_heapReject, rowBuf.get(), n);
@@ -175,7 +176,7 @@ uint32_t influxBase::handle_write_s(){
         }
     }
 
-    while(newRecord->UNIXtime + _interval <= Current_log.lastKey()){
+    while(uint64_t(newRecord->UNIXtime) + _interval <= postThrough()){
         if(int32_t(micros() - bingoTime) >= 0) return 10;
         if(!nextRecord()){
             if(uint32_t retry = readFailed(newRecord->UNIXtime + _interval)) return retry;
@@ -236,6 +237,7 @@ uint32_t influxBase::handle_write_s(){
     }
     _sentHeap = heapLen && reqData.available() + heapLen <= writeBytes;
     if(_sentHeap){
+        _postEnd = MAX(_postEnd, heapTime);
         size_t n = formatPoint(rowBuf.get(), writeBytes, _outputs->first(), heapFree, heapTime, true);
         if(n != heapLen || reqData.write((const uint8_t*)rowBuf.get(), n) != n){
             return retryBuild();

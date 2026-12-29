@@ -521,6 +521,15 @@ static void test_influx_heap_line_both_versions(void){
         hostHttpReplies.push_back({200, r});
       }
     }
+    // Even a batch of older rows can carry a new heap timestamp.
+    hostUTC = T0 + 7200;
+    auto service = hostServices.back();
+    runUntil(service, v2 ? 1 : 2);
+    for(int i = 0; i < 8 && u->_state != Uploader::HTTPpost_s; ++i) service->service(service);
+    TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u->_state);
+    hostUTC -= 1200;
+    service->service(service);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
     hostHttpReplies.push_back({v2 ? 422 : 400, "field type conflict: heap"});
     runUntil(hostServices.back(), v2 ? 2 : 3);
     const HostHttpRequest& w = hostHttpLog.back();
@@ -638,6 +647,46 @@ static std::string influx2Config(const char* outputs = HOSTILE_OUT){
 
 static std::string fluxTime(uint32_t key){
   return ",result,table,_time\r\n,_result,0," + std::to_string(key) + "\r\n\r\n";
+}
+
+// Current can contain keys from before a backward clock correction. The
+// wire timestamp is the start, but the reading needs the interval's end.
+static void test_post_through_now(){
+  for(int kind : {1, 2, 3}){
+    hostHttpLog.clear(); hostHttpReplies.clear();
+    hostUTC = T0 + 19;
+    influxDB_uploader v1;
+    influxDB2_uploader v2;
+    Emoncms_uploader emon;
+    Uploader* u = kind == 1 ? static_cast<Uploader*>(&v1) : kind == 2 ? static_cast<Uploader*>(&v2) : &emon;
+    auto cfg = kind == 1 ? influxV1Config() : kind == 2 ? influx2Config() : emoncmsConfig("");
+    TEST_ASSERT_TRUE(u->config(cfg.c_str()));
+    if(kind == 1) for(auto name : {"Main", "Volts"}) hostHttpReplies.push_back({200, influxSeries(name, T0)});
+    else hostHttpReplies.push_back({200, kind == 2 ? fluxTime(T0) : "{\"time\":" + std::to_string(T0) + "}"});
+    auto sb = hostServices.back();
+    auto queries = hostHttpReplies.size();
+    runUntil(sb, queries + 1, 20);
+    TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
+    TEST_ASSERT_EQUAL_UINT32(hostUTC + 1, sb->service(sb));
+    hostUTC = T0 + 3600;
+    TEST_ASSERT_EQUAL(1, sb->service(sb));
+    TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u->_state);
+    hostUTC = T0 + 20; // correction: two frames due when the retry runs
+    auto retry = sb->service(sb);
+    TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
+    TEST_ASSERT_TRUE(retry > hostUTC && retry <= T0 + 30);
+    for(auto end : {T0 + 30, T0 + 50}){
+      hostUTC = end;
+      hostHttpReplies.push_back({kind == 3 ? 200 : 204, kind == 3 ? "ok" : ""});
+      runUntil(sb, ++queries, 5);
+      TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
+      sb->service(sb); sb->service(sb);
+      JsonDocument status;
+      auto o = status.to<JsonObject>(); u->getStatusJson(o);
+      TEST_ASSERT_EQUAL_UINT32(end - 10, o["lastpost"].as<uint32_t>());
+    }
+  }
 }
 
 static void test_influx2_slow_clock(){
@@ -1821,6 +1870,7 @@ static void test_influx_bad_revision_stays_stopped(){
 }
 
 static void test_influx_422_backlog(){
+  hostUTC = Current_log.lastKey(); // the entire backlog is due
   influxDB2_uploader u;
   std::string cfg = std::string(R"({"revision":1,"url":"http://x:8086","bucket":"b","orgid":"0123456789abcdef","authtoken":")") +
       std::string(88,'A') + "\",\"postInterval\":10,\"outputs\":" + OUTPUTS + "}";
@@ -2036,6 +2086,7 @@ int main(int, char**){
   RUN_TEST(test_emoncms_bad_resume_retries);
   RUN_TEST(test_emoncms_plaintext);
   RUN_TEST(test_resume_before_retention);
+  RUN_TEST(test_post_through_now);
   RUN_TEST(test_influx2_slow_clock);
   RUN_TEST(test_influx2_future_hides_backlog);
   RUN_TEST(test_influx2_lone_future_with_start);

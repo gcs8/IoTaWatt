@@ -231,6 +231,7 @@ private:
     int         _errorCode;                 // last HTTP error code
     int         _errorCount;                // Count of repeated HTTP errors
     int         _reqEntries;                // Output or status entries in reqData
+    uint32_t    _postEnd = 0; // UTC, independent of ambiguous local labels
     uint16_t    _sentMinutes[PV_DONATOR_STATUS_LIMIT]; // offsets from _lastPostTime
     uint8_t     _sentEntries = 0;
     bool        _unconfirmed = false;
