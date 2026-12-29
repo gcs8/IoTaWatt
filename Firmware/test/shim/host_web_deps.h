@@ -202,6 +202,8 @@ class HostWebServer {
   void setContentLength(size_t n) { contentLength = n; }
   void sendContent(const String& s) { chunkSent(); content += s.str(); hostMillis += millisPerChunk; }
   void sendContent(const char* s, size_t n) { chunkSent(); content.append(s, n); hostMillis += millisPerChunk; }
+  void endDownload(){ downloadEnded = millis(); }
+  uint32_t downloadEnded = 0;
   void beginEdit(){ _method = HTTP_POST; reqHeaders.clear(); }
   bool editHeader(const String& name, const String& value){ reqHeaders[name.str()] = value.str(); return true; }
   bool allocateUpload(){ _upload = {}; return true; }

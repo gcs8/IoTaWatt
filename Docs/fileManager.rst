@@ -95,9 +95,17 @@ names starting with ``/.edit-`` on flash and removes staging files named
 ``/.edit-xxxxxxxx`` (eight lowercase hexadecimal digits). Both kinds of name
 are reserved.
 
-SD downloads (including text previews) still pause sampling. They close
-early after a 3-second write stall or 10 seconds total. Check the received
-length before using a download. For bulk log imports, use ``/xfer/`` on the
+Large static SD downloads (``?download=true``), including logs set aside as
+``.damaged-…``, let the meter sample between bursts. They close after 3 seconds
+without progress or 2 minutes total. Other web requests wait in the meantime.
+Board checks for ``download-pieces`` in the ``caps`` of ``/api/v1/info``.
+It allows up to 8 MiB. On older firmware
+it can resume text downloads at a line boundary. For larger files use a card
+reader. Leaving Files stops a download.
+
+Live logs, previews, theme files and gzip files still pause sampling and keep
+the 10-second limit. Check the received length before using a download.
+For bulk log imports, use ``/xfer/`` on the
 separate transfer build. It returns 409 for an authenticated ``POST /edit``
 while a transfer is active. Release firmware has no ``/xfer/`` route.
 

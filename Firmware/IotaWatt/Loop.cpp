@@ -100,10 +100,9 @@ void loop()
   trace(T_LOOP,3);
   wifiPortalPoll();
   if(serverAvailable){
-    // A parked POST owns the core client, upload buffer and Digest
-    // decision. Each visit still samples first and dispatches below.
+    // A parked transfer owns the client. Still sample first and dispatch below.
 #ifdef CORE_3_0
-    if(!webPollEdit())
+    if(!webPollDownload() && !webPollEdit())
 #endif
     {
       authRequestReset();

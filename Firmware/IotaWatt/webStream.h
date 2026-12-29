@@ -93,10 +93,15 @@ public:
     return false;
   }
 
-  bool begin(const char* type, bool allowHeapFrame = true, size_t length = CONTENT_LENGTH_UNKNOWN){
+  bool begin(const char* type, bool allowHeapFrame = true, size_t length = CONTENT_LENGTH_UNKNOWN, bool window = false){
     String header;
     chunked = server.streamHeader(header, type, length);
     if(!header.endsWith(F("\r\n\r\n"))) return abort();
+    if(window){
+      char expected[36];
+      snprintf_P(expected,sizeof expected,PSTR("\r\nContent-Length: %u\r\n"),unsigned(length));
+      if(!strstr(header.c_str(),expected)) return abort();
+    }
     const size_t block = allowHeapFrame ? ESP.getMaxFreeBlockSize() : 0;
     constexpr size_t reserve = WEB_GUARD_MIN_HEAP + heapHeadroom;
     const bool largeFile = length != CONTENT_LENGTH_UNKNOWN && length > heapCap;
@@ -110,6 +115,12 @@ public:
     }
     server.client().setNoDelay(true);
     const size_t hLen = header.length();
+    // Fixed-length downloads can retry the header just like a body frame.
+    if(window && hLen <= bufCap){
+      memcpy(buf,header.c_str(),hLen);
+      used = hLen;
+      return true;
+    }
     const size_t overhead = chunked ? (prefixReserve + trailerReserve + 16) : 16;
     if(length == CONTENT_LENGTH_UNKNOWN && heapBuf && hLen <= maxHeaderStage && hLen + overhead <= bufCap){
       memcpy(buf, header.c_str(), hLen);

@@ -28,8 +28,14 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "72bd4291a30133939c27ef23bc1c87d6bc6fadf9c46efaf77076b6b18d7b61c0",
-      "size": 10858
+      "sha256": "0e356d55573901e21c0ba80bc43b9384800b5ba73f7d94e5c2cfdccd9fc4fb32",
+      "size": 10859
+    },
+    {
+      "gz": true,
+      "path": "chunk-6iujchso.js",
+      "sha256": "029550ccd72fe64de9355c0aaf929be6634193b1990632d7122623d0a1194994",
+      "size": 20534
     },
     {
       "gz": true,
@@ -39,21 +45,15 @@
     },
     {
       "gz": true,
-      "path": "chunk-hnkehsff.js",
-      "sha256": "655eb409a483aea412430099e9355e4c9c83502d364890aba040df7dc661b019",
-      "size": 20534
-    },
-    {
-      "gz": true,
       "path": "chunk-iojgsoh5.js",
       "sha256": "9dfc7832709f9e05ff9ada0b0f012be3409de3814aa47538ce7c020e7f98772c",
       "size": 5480
     },
     {
       "gz": true,
-      "path": "chunk-qqntgswx.js",
-      "sha256": "ec13620cbaf0dcb4747c1377bce4265fdaff66f7ee761e6374252bd79d7898bf",
-      "size": 5373
+      "path": "chunk-ivo574xm.js",
+      "sha256": "b67ded3b5ca7060ce328654d9ff347cd32bede2ff1eb60fd20f0e8856bcb861f",
+      "size": 5489
     },
     {
       "gz": true,
@@ -87,8 +87,8 @@
     },
     {
       "gz": true,
-      "path": "setup-rq2hutxo.js",
-      "sha256": "b9ef9b6d13b093995557726c301994634dd55700fbaea132b6929c00b7a8f748",
+      "path": "setup-5q6kngxw.js",
+      "sha256": "0d9bf205277bc68ba5862aea662325353b3e7718f924fa7bd65a49c20f505ba3",
       "size": 46221
     },
     {
@@ -105,15 +105,15 @@
     },
     {
       "gz": true,
-      "path": "tools-5jhgldda.js",
-      "sha256": "2b59d17b0ea8ff148b6110458a852ffd92b69df2b09246fd014e24c4e69fd5cc",
-      "size": 18698
+      "path": "tools-io-hm26iu23.js",
+      "sha256": "54d51a606a18c8810acd20582ea74f69c8595a45b6b4b764f48b6b0eb7f5e3e3",
+      "size": 170
     },
     {
       "gz": true,
-      "path": "tools-io-pe576ht6.js",
-      "sha256": "524cffb1144e2f8c762fc548add4dd233dcfe0bb5cdd05dc82cf2a74bbf012d7",
-      "size": 168
+      "path": "tools-uvn5zqr2.js",
+      "sha256": "7cf8bbad17a0c0df47c01dd4c74ec6d197df9dab6e6390e27ef688f23539e21c",
+      "size": 18738
     }
   ],
   "id": "board",
@@ -150,8 +150,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 146620,
-    "raw": 376122
+    "gz": 146779,
+    "raw": 376384
   },
   "version": "0.2.0"
 }
