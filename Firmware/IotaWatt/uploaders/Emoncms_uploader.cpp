@@ -71,7 +71,6 @@ uint32_t Emoncms_uploader::positionTarget(){
 
 // Both cursor sources need a baseline and a complete bulk after alignment.
 bool Emoncms_uploader::resumeAt(uint32_t cursor){
-    cursor = MAX(cursor, Current_log.firstKey());
     cursor -= cursor % _interval;
     if(UINT32_MAX - cursor < uint32_t(_interval) * (1 + _bulkSend)) return false;
     _lastSent = cursor;
@@ -95,13 +94,14 @@ uint32_t Emoncms_uploader::handle_query_s(){
     trace(T_Emoncms,20);
     if(_encrypt){
         uint32_t saved = emoncmsReadPosition(positionTarget());
+        if(clampFuture(saved)) saved = MAX(saved, _uploadStartDate);
         // Treat an unusable checkpoint like a missing one. Never send a
         // plaintext query or save the rejected cursor on stop/remount.
         if(saved && !resumeAt(saved)) saved = 0;
         if(!saved && !resumeAt(_uploadStartDate ? _uploadStartDate : Current_log.lastKey())) return invalidCursor();
         _lastSaved = _lastSent;
-        if(saved) log("%s: Start posting at %s (saved position)", _id, localDateString(_lastSent + _interval).c_str());
-        else log("%s: Start posting at %s (no saved position)", _id, localDateString(_lastSent + _interval).c_str());
+        if(saved) log("%s: Start posting at %s (saved position)", _id, localDateString(firstBoundary()).c_str());
+        else log("%s: Start posting at %s (no saved position)", _id, localDateString(firstBoundary()).c_str());
         return 1;
     }
     String endpoint(F("/input/get?node="));
@@ -148,10 +148,12 @@ uint32_t Emoncms_uploader::handle_checkQuery_s(){
     else {
         trace(T_Emoncms,32);
         if(!_resumeScan.finish()) return invalidCursor();
-        resume = MAX(resume, _resumeScan.latest());
+        uint32_t latest = _resumeScan.latest();
+        clampFuture(latest);
+        resume = MAX(resume, latest);
     }
     if(!resumeAt(resume)) return invalidCursor();
-    log("%s: Start posting at %s", _id, localDateString(_lastSent + _interval).c_str());
+    log("%s: Start posting at %s", _id, localDateString(firstBoundary()).c_str());
     return 1;
 }
 
@@ -217,7 +219,10 @@ uint32_t Emoncms_uploader::handle_write_s(){
         }
 
         // Bulk frames carry a positive signed offset, not another epoch.
-        int64_t offset = int64_t(oldRecord->UNIXtime) - _lastSent;
+        // The last ACK can predate the whole log. Keep the wire base near
+        // the first frame even when the build spans several dispatches.
+        if(!reqData.available()) _postBase = oldRecord->UNIXtime - _interval;
+        int64_t offset = int64_t(oldRecord->UNIXtime) - _postBase;
         if(offset <= 0 || offset > INT32_MAX){
             freeRecords();
             reqData.flush();
@@ -229,7 +234,7 @@ uint32_t Emoncms_uploader::handle_write_s(){
 
         trace(T_Emoncms,62);
         if(reqData.available() == 0){
-            reqData.printf_P(PSTR("time=%u&data=["), unsigned(_lastSent));
+            reqData.printf_P(PSTR("time=%u&data=["), unsigned(_postBase));
         }
         else {
             reqData.write(',');

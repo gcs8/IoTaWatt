@@ -30,6 +30,8 @@ inline int32_t   uploaderBufferLimit = 3000;
 inline int32_t   uploaderBufferTotal = 6000;
 inline uint32_t  bingoTime = 0x7FFFFFFF;            // hostMicros is 0 on the host: never "time to sample"
 #ifndef IOTAWATT_HOST_TIMEWARP
+inline TimePolicy::Status hostTime;
+inline const TimePolicy::Status& timeStatus(){ return hostTime; }
 inline uint32_t  hostUTC = 1795561084;
 inline uint32_t  UTCtime() { return hostUTC; }
 inline uint32_t  UTCtime(uint32_t local) { return local2UTC(local); }
