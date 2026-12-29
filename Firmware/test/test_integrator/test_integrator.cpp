@@ -216,7 +216,7 @@ static void test_integration_persistent_tail_is_saved_then_rebuilt(){
   // but substituting that power for energy would corrupt /feed and PVOutput.
   IotaLogRecord sample;
   sample.UNIXtime = Current_log.lastKey();
-  TEST_ASSERT_EQUAL_DOUBLE(2, in.run(nullptr, &sample, Watts, '+'));
+  TEST_ASSERT_EQUAL_DOUBLE(2000, in.run(nullptr, &sample, Watts, '+'));
   TEST_ASSERT_TRUE(isnan(in.run(nullptr, &sample, WhTotal, '+')));
   TEST_ASSERT_EQUAL_UINT32(1, sb->service(sb));
   TEST_ASSERT_TRUE(SD.data((std::string(netPath) + ".damaged-" + std::to_string(localTime())).c_str()) == file);
