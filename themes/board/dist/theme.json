@@ -28,7 +28,7 @@
     {
       "gz": true,
       "path": "app.js",
-      "sha256": "3a252bf1d3ffcc4c33bca3fe2234e3e7b8e9175c1e3551f0f0c04ed87b493df0",
+      "sha256": "48031607af0322a9920e6249212d30b3f9facc9c06774fb8f673180d79b6e156",
       "size": 9948
     },
     {
@@ -99,9 +99,9 @@
     },
     {
       "gz": true,
-      "path": "tools-rbvg7hp5.js",
-      "sha256": "ec0884d25c16768eaf657239a6d09eaa128c595818d045959875fcfa227a02cb",
-      "size": 18516
+      "path": "tools-frgpfcdk.js",
+      "sha256": "993f86229c8b88cc4fbdfc7f420b7c4795ef35f476e94e382068d6b2fb1934a7",
+      "size": 18519
     }
   ],
   "id": "board",
@@ -138,8 +138,8 @@
   "schema": 1,
   "screenshots": [],
   "size": {
-    "gz": 143852,
-    "raw": 371819
+    "gz": 143855,
+    "raw": 371802
   },
   "version": "0.2.0"
 }

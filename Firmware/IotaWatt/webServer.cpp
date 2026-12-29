@@ -1396,9 +1396,14 @@ class EditRequest {
   bool haveLength = false, badBoundary = false, sdTarget = false;
   String text, marker;
 
-  // One clock from the first byte, not the last packet. Reserve
-  // the last 300 ms of the whole request for response and TCP close.
-  bool expired() const { return uint32_t(millis()-start) >= 10000-300; }
+  // Keep the original budget until a file makes progress. A slow card or
+  // network can use up to 20 s, including 300 ms for the reply and close.
+  bool yieldService = false;
+  uint32_t progress = start;
+  bool expired() const {
+    uint32_t now = millis();
+    return uint32_t(now-start) >= 20000-300 || uint32_t(now-progress) >= 10000-300;
+  }
 
   // 0: continue. Positive: error to send. Negative: done
   // or already answered (including a Digest challenge or path refusal).
@@ -1506,6 +1511,7 @@ class EditRequest {
     handleFileUpload();
     if(!uploadAccepted) return -1;
     if(uploadFailed) return 500;
+    progress = millis(); // a stored block, not just a byte from a trickling client
     u.totalSize += bytes;
     if(left) memmove(u.buf, u.buf+bytes, keep);
     else phase = Publish; // recheck cancellation *after* the last write
@@ -1573,8 +1579,13 @@ public:
   }
   bool poll(){
     auto& client = server.client();
+    // If a card write took the whole service slice, leave the next one free.
+    if(yieldService){ yieldService = false; return false; }
     int code = step(client);
-    if(!code) return false;
+    if(!code){
+      yieldService = int32_t(bingoTime-micros()) <= 0;
+      return false;
+    }
     if(phase >= Data && uploadStarted){
       server.upload().status = UPLOAD_FILE_ABORTED;
       handleFileUpload();
