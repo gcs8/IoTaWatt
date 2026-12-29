@@ -12,6 +12,7 @@ struct HostServer {
   String arg(const String& k) { return arg(k.c_str()); }
 };
 inline HostServer server;
+inline IotaLog History_log(256, 60, 3650, 0);
 
 inline uint32_t hostUTC = 1795561084;            // "now" for relative times
 inline uint32_t UTCtime() { return hostUTC; }
