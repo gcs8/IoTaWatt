@@ -106,6 +106,8 @@ public:
     _currentUpload.reset(new (std::nothrow) HTTPUpload());
     return bool(_currentUpload);
   }
+  // The core entered HC_WAIT_CLOSE after the header, not the last byte.
+  void endDownload(){ _statusChange = millis(); }
   bool streamHeader(String& header, const char* type, size_t length){
     if(length != CONTENT_LENGTH_UNKNOWN){
       setContentLength(length);
