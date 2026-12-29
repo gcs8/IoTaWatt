@@ -7,7 +7,7 @@ import {question, status, single} from './tools-ui.js';
 import {pick} from './tools-firmware.js';
 import {recall, remember} from './setup-session.js';
 import {catalogue} from './setup-model.js';
-import {LIMIT, TAIL, UPLOAD, rules, isText, isJson, nameProblem, join, address, raw, facts, bytes, equal, decode, encode} from './tools-files-model.js';
+import {LIMIT, TAIL, UPLOAD, rules, setAside, isText, isJson, nameProblem, join, address, raw, facts, bytes, equal, decode, encode} from './tools-files-model.js';
 
 let dir = '/', draft; // draft: a file in the editor. It survives a visit to another page
 export const forget = () => { dir = '/'; draft = undefined; };
@@ -23,6 +23,9 @@ function renew(path, data) {
 const inFlash = path => path.toLowerCase().startsWith('/esp_spiffs'); // it knows no partial reads
 
 export function filesView(s) {
+  // Status links only to the two folders where the meter sets logs aside.
+  const folder = /^#\/tools\/files(\/iotawatt(?:\/integrations)?)$/.exec(location.hash);
+  if (folder) dir = folder[1];
   const {signal} = s, root = el('div', {class: 'to-stack'}), run = single(root), news = status();
   const heading = el('div', {class: 'to-crumbs', role: 'navigation', 'aria-label': 'Folder'}), rows = el('ul', {class: 'su-list to-files'}), more = el('div', {class: 'su-end su-actions'}), form = el('form', {class: 'to-form to-new', hidden: true, noValidate: true});
   const stage = el('div', {});
@@ -51,7 +54,7 @@ export function filesView(s) {
     dir = path;
     visit.abort();
     visit = new AbortController();
-    found = all.filter(f => typeof f?.name === 'string').map(f => ({name: f.name, folder: f.type === 'dir', path: join(path, f.name), size: known.get(f.name)}))
+    found = all.filter(f => typeof f?.name === 'string' && !f.name.includes('/') && ['dir', 'file'].includes(f.type)).map(f => ({name: f.name, folder: f.type === 'dir', path: join(path, f.name), size: known.get(f.name)}))
       .sort((a, b) => b.folder - a.folder || a.name.localeCompare(b.name));
     draw();
     if (focus) heading.querySelector('[aria-current]').focus();
@@ -66,10 +69,10 @@ export function filesView(s) {
     form.hidden = true;
     const {edit} = rules(join(dir, 'x.txt'));
     for (const b of adding) b.disabled = !edit;
-    why.textContent = edit || dir === '/' ? '' : `Nothing can be added here. ${rules(dir).why ?? ''}`;
+    why.textContent = edit || dir === '/' ? '' : `Nothing can be added here. ${rules(dir, 'dir').why ?? ''}`;
   }
   function row(f) {
-    const r = rules(f.path), view = !f.folder && r.read && isText(f.name), size = el('output', {}, bytes(f.size)), name = f.folder || view ? button(f.name, () => f.folder ? enter(f.path) : act('Reading the file…', () => show(f)), {class: 'to-name'}) : el('span', {class: 'to-name'}, f.name);
+    const r = rules(f.path, f.folder ? 'dir' : 'file'), view = !f.folder && r.read && isText(f.name), size = el('output', {}, bytes(f.size)), name = f.folder || view ? button(f.name, () => f.folder ? enter(f.path) : act('Reading the file…', () => show(f)), {class: 'to-name'}) : el('span', {class: 'to-name'}, f.name);
     f.output = size;
     const actions = [
       !f.folder && r.read && button('Download', () => fetchFile(f), {'aria-label': `Download ${f.name}`}),
@@ -113,6 +116,9 @@ export function filesView(s) {
   });
   const kill = f => run(async () => {
     if (!await question(s.root, {title: `Delete ${f.path}?`, go: 'Delete', danger: true, lines: [f.folder ? 'Everything in this folder goes with it.' : false, 'This can’t be undone.', /^\/backup(\/|$)/i.test(f.path) && 'It is a copy of the configuration that you may need to go back.', dirty() && draft.path.toLowerCase().startsWith(f.path.toLowerCase()) && 'It is open in the editor with changes that are not saved.']})) return;
+    // The meter deletes folders recursively. Check the entry is still a file.
+    if (setAside(f.path) && (!await again(false, {quiet: true}) || !found.some(x => !x.folder && x.path === f.path)))
+      return news.say('Nothing deleted. Read the folder again to check the file.', 'warn');
     news.say(`Deleting ${f.name}…`);
     let problem;
     try { await exclusive(() => remove(f.path, {unsafe: true})); } catch (error) { problem = error; }
