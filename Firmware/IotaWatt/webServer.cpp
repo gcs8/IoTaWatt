@@ -697,6 +697,10 @@ void webCloseRefused(WiFiClient& client){
   client.stop();
 }
 
+static void uploadEnded(){
+  log("Updater: firmware upload ended without installation; logging continues.");
+}
+
 static HTTPMethod webMethod(const char* name){
   if(strcmp_P(name, PSTR("POST")) == 0) return HTTP_POST;
   if(strcmp_P(name, PSTR("PUT")) == 0) return HTTP_PUT;
@@ -774,6 +778,7 @@ ESP8266WebServer::ClientFuture webRequestHook(const String& method, const String
                                         (uint32_t)client->remoteIP(), headerLength);
   if(action == webEarlyContinue) return ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE;
   String reply;
+  if(action != webEarlyRefuse && method == F("POST") && !strcmp_P(url.c_str(), rUpdUpload)) uploadEnded();
   if(action == webEarlyBadForm){
     HttpInput::refuse(*client,400);
     return ESP8266WebServer::CLIENT_MUST_STOP;
@@ -3248,7 +3253,7 @@ static void uploadRefuse(int code, PGM_P why){
   uploadAuthorized = false;
   uploadRequest = String();
   String reason(FPSTR(why));
-  log("Updater: upload not stored: %s.", reason.c_str());
+  log("Updater: upload not stored: %s; logging continues.", reason.c_str());
   server.send(code, txtPlain_P, String(F("Upload not stored: ")) + reason + ".");
   auto&& client = server.client();
   webCloseRefused(client);
@@ -3263,6 +3268,7 @@ void handleUpdateUpload(){
     uploadRequest = server.header(F("Authorization"));
     uploadAuthorized = !localUpdateAnswer(localUpdateCheck()) && !webGuardRefuse(webHeavy, false);
     if( ! uploadAuthorized){                        // S37: refused: answered now, and the connection
+      uploadEnded();
       { auto&& refused = server.client(); webCloseRefused(refused); }             // closed so the body isn't read (the library then
       return;                                       // reports the upload aborted; no done handler)
     }
@@ -3307,6 +3313,7 @@ void handleUpdateUpload(){
     if(uploadFile) uploadFile.close();
     sdRemove(F("download/upload.tmp"));
     uploadAuthorized = false;
+    uploadEnded();
   }
 }
 
@@ -3320,7 +3327,10 @@ static void installStaged(const String& path, OTA::Intent::Source source, uint32
     else code = OTA::install(file,source,server.arg(F("older")) == F("yes"),result,error);
   }
   if(file) file.close();
-  if(source != OTA::Intent::SDCard) sdRemove(path);
+  if(source != OTA::Intent::SDCard){
+    sdRemove(path);
+    if(error.length() || code != 200) uploadEnded();
+  }
   if(error.length()) return returnFail(error,400);
   if(code == 409) return returnFail(F("Older build. Allow downgrade to install."),409);
   if(code != 200) return returnFail(F("Image rejected. Check format, signature and policy."),code);
@@ -3335,9 +3345,11 @@ void handleUpdateUploadDone(){
         // library skipped has a different Authorization. Never carried over.
   bool thisRequest = uploadRequest.length() && server.header(F("Authorization")) == uploadRequest;
   bool received = thisRequest && uploadAuthorized && uploadReceived;
+  bool refused = localUpdateAnswer(localUpdateCheck());
+  if(uploadAuthorized && (!received || refused)) uploadEnded();
   uploadAuthorized = uploadReceived = false;
   uploadRequest = "";
-  if(localUpdateAnswer(localUpdateCheck())) return;
+  if(refused) return;
   if( ! received){
     server.send(400, txtPlain_P, F("No release file received."));
     return;
