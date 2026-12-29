@@ -141,8 +141,6 @@ if(deviceMajorVersion < 5){
 
 if(spiffsBegin()){
   log("SPIFFS mounted.");
-} else {
-  log("SPIFFS unavailable; preserving flash, settings degraded.");
 }
 
 //*************************** */ Initialize the uploader registry **********************************
@@ -156,6 +154,7 @@ declare_uploaders();
   else {
     SdMedia::attached = false;
     authNoCard(); // use the flash credentials, including their Digest realm
+    reportFlashFallback(false);
   }
   SdMedia::startVisit();
 
@@ -251,6 +250,7 @@ static void startSDServices(bool upstream){
   authLoadPwds();
   webUpdateBegin();
   validConfig = loadConfig(upstream);
+  reportFlashFallback(validConfig);
 
   if(timezoneRule){
     log("Local time zone: %+d:%02d, using DST/BST when in effect.", (int)localTimeDiff/60, (int)localTimeDiff%60);

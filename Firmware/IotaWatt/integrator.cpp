@@ -401,7 +401,12 @@ bool integrator::load(intRecord* slot, uint32_t key){
 
 double integrator::run(IotaLogRecord *oldRecord, IotaLogRecord *newRecord, units Units, char method){
     trace(T_integrator, 0);
-    if(!_synchronized || newRecord->UNIXtime < _log->firstKey()) return NAN;
+    if(!_synchronized){
+        // Live watts come from the stats sample, not the log. WhTotal also
+        // has no old record, but needs a trustworthy integration endpoint.
+        if(oldRecord || Units != Watts || !timeValid || !_script || _state == end_s) return NAN;
+    }
+    else if(newRecord->UNIXtime < _log->firstKey()) return NAN;
 
     if(Units == WhTotal){
         uint32_t key = newRecord->UNIXtime;

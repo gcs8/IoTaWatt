@@ -352,6 +352,18 @@ bool configSimSolar(const char* JsonStr){
 } 
 //************************************** configDevice() ********************************************
 
+static size_t configuredBurdens;
+
+void reportFlashFallback(bool configured){
+  if(!spiffsUnavailable()) return;
+  bool covered = configured && configuredBurdens;
+  for(size_t i = configuredBurdens; covered && i < maxInputs; ++i){
+    if(inputChannel[i]->isActive()) covered = false;
+  }
+  if(covered) log("Flash files unavailable. Using burden values from the configuration.");
+  else log("Flash files unavailable. Missing burdens default to 24 ohms. Readings may be wrong. Set device.burden in the configuration.");
+}
+
 // False only if there was no memory for configName.
 static bool configDevice(const char* JsonStr){
 
@@ -475,6 +487,7 @@ static bool configDevice(const char* JsonStr){
   strcpy_P(burdenFileName, PSTR("/config/device/burden.txt"));
   JsonDocument burdenDoc;
   JsonArray burden = device[F("burden")];
+  configuredBurdens = burden.size();
   if(spiffsFileExists(burdenFileName)){
     String stored = spiffsRead(burdenFileName);
     if(!deserializeJson(burdenDoc, stored) && burdenDoc.is<JsonArray>()) burden = burdenDoc.as<JsonArray>();
