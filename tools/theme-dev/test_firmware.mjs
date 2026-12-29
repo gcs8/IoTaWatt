@@ -113,6 +113,21 @@ test('a refusal says why, and that nothing happened', () => {
   }
 });
 
+test('only set-aside log files can be deleted under /iotawatt', () => {
+  for (const name of ['iotalog.log.damaged-0', 'HISTLOG.LOG.DAMAGED-4294967295', 'integrations/Net_1.log.damaged-1797000000']) {
+    const path = '/IotaWatt/' + name, r = files.rules(path, 'file');
+    assert.deepEqual([r.read, r.edit, r.remove], [true, false, true], path);
+    assert.equal(files.rules(path, 'dir').remove, false, path);
+  }
+  for (const name of ['auth.log', 'other.log', 'iotalog', 'histlog.log.old', 'integrations/.log', 'integrations/sub/Net.log',
+    'integrations/Bad~1.log', 'integrations/Bad\\Net.log', 'integrations/Bad\0Net.log', 'integrations/Net.txt']) {
+    assert.equal(files.rules(`/iotawatt/${name}.damaged-1797000000`).remove, false, name);
+  }
+  for (const time of ['', '01', '-1', '1.log', '1 ', '1/child', '4294967296', '1e9']) {
+    assert.equal(files.rules('/iotawatt/iotalog.log.damaged-' + time).remove, false, time);
+  }
+});
+
 test('the meter’s own files are locked, whatever the case', () => {
   const {rules} = files, may = path => { const r = rules(path); return [r.read, r.edit, r.remove].map(Number).join(''); };
   for (const path of ['/config.txt', '/CONFIG.TXT', '/config+1.txt', '/iotawatt/auth.a', '/IotaWatt/Config.b', '/iotawatt/trust.a', '/iotawatt/iotamsgs.txt', '/index.htm', '/INDEX.HTM.GZ', '/download/upload.tmp', '/a~1.txt', '/a.', '/x /b', '/a//b']) assert.equal(may(path), '000', path);
