@@ -141,8 +141,6 @@ if(deviceMajorVersion < 5){
 
 if(spiffsBegin()){
   log("SPIFFS mounted.");
-} else {
-  log("SPIFFS unavailable; preserving flash, settings degraded.");
 }
 
 //*************************** */ Initialize the uploader registry **********************************
@@ -157,6 +155,7 @@ declare_uploaders();
     SdMedia::attached = false;
     authNoCard(); // use the flash credentials, including their Digest realm
   }
+  if(spiffsUnavailable()) reportFlashFallback(validConfig);
   SdMedia::startVisit();
 
 #ifdef IOTAWATT_EMBED_WEBUI

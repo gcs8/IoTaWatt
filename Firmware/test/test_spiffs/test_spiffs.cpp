@@ -211,18 +211,19 @@ static void test_mount_failure_preserves_calibration(){
   SPIFFS.damaged = false;
   TEST_ASSERT_EQUAL_STRING("[0,24]", SPIFFS.files["/config/device/burden.txt"].c_str());
   TEST_ASSERT_FALSE(mounted);
+  TEST_ASSERT_TRUE(spiffsUnavailable());
   TEST_ASSERT_EQUAL_UINT(0, wrote);
 }
 
-static void test_blank_formats_once(){
+static void test_blank_is_preserved(){
   memset(ESP.bytes, 0xff, sizeof ESP.bytes);
   SPIFFS.damaged = true;
-  TEST_ASSERT_TRUE(spiffsBegin());
-  TEST_ASSERT_TRUE(spiffsBegin());
-  TEST_ASSERT_EQUAL_UINT(1, SPIFFS.formats);
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
 }
 
-static void test_factory_image_requires_checksum_and_erased_tail(){
+static void test_factory_image_is_preserved(){
   // Synthetic ESP8266 E9 boot image, not a dump of a particular board.
   const uint8_t image[32] = {0xe9,1,2,0x40, 0,0,0x10,0x40, 0,0,0x10,0x40, 4,0,0,0,
                              1,2,3,4, 0,0,0,0, 0,0,0,0, 0,0,0,0xeb};
@@ -234,7 +235,8 @@ static void test_factory_image_requires_checksum_and_erased_tail(){
   ESP.bytes[sizeof ESP.bytes - 1] = 0;
   TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
   ESP.bytes[sizeof ESP.bytes - 1] = 0xff;
-  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Fresh);
+  TEST_ASSERT_FALSE(spiffsBegin());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
 
   // Extend the segment to 256 bytes, including a live data page header.
   ESP.bytes[12] = 0;
@@ -272,6 +274,29 @@ static void test_unmarked_block_with_data_is_preserved(){
   TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
 }
 
+// A GC erase clears the lookup sector first, then the other sector,
+// then writes the count and finally the magic (core 3.1.2).
+static void test_interrupted_gc(){
+  auto block = ESP.bytes + FS_PHYS_BLOCK;
+  memset(block, 0xff, FS_PHYS_BLOCK);
+  block[254] = 7; block[255] = 0;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Existing);
+  auto tail = block + 4096;
+  const uint8_t deleted[] = {1,0,2,0,0x7c}; // deleted data page, object 1, span 2
+  memcpy(tail, deleted, sizeof deleted);
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve); // count written before second erase is impossible
+  block[254] = block[255] = 0xff;
+  tail[4] = 0xfc; // live page
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  tail[4] = 0x7c;
+  block[4095] = 0;
+  TEST_ASSERT_TRUE(inspectSpiffs() == Region::Preserve);
+  block[4095] = 0xff;
+  TEST_ASSERT_TRUE(spiffsBegin());
+  TEST_ASSERT_FALSE(spiffsUnavailable());
+  TEST_ASSERT_EQUAL_UINT(0, SPIFFS.formats);
+}
+
 static void test_two_erased_blocks_are_preserved(){
   memset(ESP.bytes, 0xff, 2 * FS_PHYS_BLOCK);
   TEST_ASSERT_FALSE(spiffsBegin());
@@ -280,11 +305,12 @@ static void test_two_erased_blocks_are_preserved(){
 
 int main(int, char**){
   UNITY_BEGIN();
-  RUN_TEST(test_blank_formats_once);
-  RUN_TEST(test_factory_image_requires_checksum_and_erased_tail);
+  RUN_TEST(test_blank_is_preserved);
+  RUN_TEST(test_factory_image_is_preserved);
   RUN_TEST(test_preserve_incomplete_evidence);
   RUN_TEST(test_single_erased_block_mounts_without_format);
   RUN_TEST(test_unmarked_block_with_data_is_preserved);
+  RUN_TEST(test_interrupted_gc);
   RUN_TEST(test_two_erased_blocks_are_preserved);
   RUN_TEST(test_mount_failure_preserves_calibration);
   RUN_TEST(test_write_read_append);

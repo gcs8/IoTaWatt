@@ -24,7 +24,7 @@ static int8_t mountState = 0;
 // Core 3.1.2 spiffs_nucleus.h: one lookup page per 8 KiB block,
 // 16-bit object IDs, MAGIC enabled without MAGIC_LENGTH. The penultimate
 // ID is (0x20140529 ^ page size); the last is the erase count.
-enum class Region { Existing, Fresh, Preserve };
+enum class Region { Existing, Preserve };
 
 static Region inspectSpiffs(){
     // Only qualify the pinned esp12e eagle.flash.4m1m.ld layout.
@@ -44,50 +44,36 @@ static Region inspectSpiffs(){
         else unmarked = off;
     }
     if(marked == blocks) return Region::Existing;
-    if(marked){
-        // Let SPIFFS finish an interrupted GC erase only when the entire
-        // missing block is blank. Bad magic alone can hide live pages.
-        if(marked != blocks - 1) return Region::Preserve;
-        uint32_t page[64];
-        for(uint32_t off = 0; off < FS_PHYS_BLOCK; off += sizeof page){
-            if(!ESP.flashRead(FS_PHYS_ADDR + unmarked + off, page, sizeof page)) return Region::Preserve;
-            for(auto word : page) if(word != 0xffffffffu) return Region::Preserve;
-            yield();
-        }
-        return Region::Existing;
-    }
+    if(marked != blocks - 1) return Region::Preserve;
 
-    // No magic alone is insufficient. Require erased flash throughout,
-    // or a complete foreign ESP8266 ROM image (single IRAM segment,
-    // entry in segment, zero padding, XOR checksum) and erased tail.
-    uint32_t end = 0;
-    uint8_t checksum = 0xef;
-    for(uint32_t off = 0; off < FS_PHYS_SIZE; off += 256){
-        uint32_t page[64];
-        if(!ESP.flashRead(FS_PHYS_ADDR + off, page, sizeof page)) return Region::Preserve;
-        const auto* bytes = reinterpret_cast<const uint8_t*>(page);
-        if(!off && bytes[0] == 0xe9 && bytes[1] == 1){
-            uint32_t entry = page[1], load = page[2], size = page[3];
-            if(load < 0x40100000 || load >= 0x40108000 || size > 0x40108000 - load ||
-               size % 4 || entry < load || entry >= load + size) return Region::Preserve;
-            end = 16 + size;
+    // spiffs_erase_block erases the lookup sector first, then the other
+    // sector, then writes the count and finally the magic. Only the second
+    // sector can still hold pages, and GC must have deleted them all.
+    bool blankTail = false;
+    uint32_t page[64];
+    for(uint32_t off = 0; off < FS_PHYS_BLOCK; off += sizeof page){
+        if(!ESP.flashRead(FS_PHYS_ADDR + unmarked + off, page, sizeof page)) return Region::Preserve;
+        if(!off){
+            if(uint16_t(page[63]) != 0xffff) return Region::Preserve;
+            blankTail = page[63] != 0xffffffffu; // count already programmed: both sectors erased
+            page[63] = 0xffffffffu;
         }
-        // Even inside a foreign image, veto plausible live SPIFFS pages.
-        // spiffs_page_header: u16 object ID, u16 span, then flags
-        // (USED and FINAL cleared, DELET still set).
-        if(off % FS_PHYS_BLOCK && (bytes[4] & 0x83) == 0x80 &&
-           (page[0] >> 16) < FS_PHYS_SIZE / FS_PHYS_PAGE) return Region::Preserve;
-        for(unsigned i = 0; i < sizeof page; ++i){
-            uint32_t pos = off + i;
-            if(pos < end){
-                if(pos >= 16) checksum ^= bytes[i];
-            } else if(end && pos <= (end | 15u)){
-                if(bytes[i] != (pos == (end | 15u) ? checksum : 0)) return Region::Preserve;
-            } else if(bytes[i] != 0xff) return Region::Preserve;
-        }
-        if(off % FS_PHYS_BLOCK == 0) yield();
+        bool blank = true;
+        for(auto word : page) if(word != 0xffffffffu) blank = false;
+        if(!blank){
+            if(off < 4096 || blankTail) return Region::Preserve;
+            // Finalized, deleted data or index page (IXDELE may also
+            // be clear on a removed file header). 31 usable pages/block.
+            const unsigned id = page[0] & 0x7fff, span = page[0] >> 16;
+            const uint8_t flags = uint8_t(page[1]);
+            if(!id || id > blocks * 31 / 2) return Region::Preserve;
+            if(page[0] & 0x8000){
+                if(span > 31 || (flags != 0x78 && (span || flags != 0x38))) return Region::Preserve;
+            } else if(span >= blocks * 31 || flags != 0x7c) return Region::Preserve;
+        } else if(off >= 4096) blankTail = true;
+        yield();
     }
-    return Region::Fresh;
+    return Region::Existing;
 }
 
 // SPIFFS directories are prefix scans. At boot, bound the work even
@@ -144,16 +130,13 @@ static void settleEdit(){
     }
 }
 
+bool spiffsUnavailable(){ return mountState < 0; }
+
 bool spiffsBegin(){
     if(mountState) return mountState > 0;
     mountState = -1; // latch failures and prevent reentry while yielding
     if(!SPIFFS.setConfig(SPIFFSConfig{false})) return false;
-    Region region = inspectSpiffs();
-    if(region == Region::Preserve) return false;
-    if(region == Region::Fresh){
-        if(!SPIFFS.format()) return false;
-        log("Formatted fresh SPIFFS region.");
-    }
+    if(inspectSpiffs() != Region::Existing) return false;
     if(SPIFFS.begin()) mountState = 1;
     if(mountState > 0) settleEdit();
     return mountState > 0;
