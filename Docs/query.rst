@@ -49,14 +49,28 @@ series types are supported:
 
 * ``time[.local|.utc][.iso|.unix]``. Start timestamp of each group. Defaults
   are ``.local`` and ``.iso``.
-* ``<voltage input or output>[.volts|.hz][.d<n>]``. Defaults to ``.volts``.
-  ``.d<n>`` overrides decimal places.
+* ``<voltage input or output>[.volts|.hz][.d<n>]``.
 * ``<power input or output>[.watts|.amps|.wh|.va|.var|.varh|.pf][.d<n>]``.
-  Defaults to ``.watts``. ``.d<n>`` overrides decimal places.
+
+Inputs default to volts or watts. Outputs default to their configured unit.
+An explicit unit overrides the default. ``.d<n>`` overrides decimal places.
 
 Example::
 
     select=[time.local.unix,mains.watts.d0,solar.wh.d1]
+
+For a Watts output with constants, ``.wh`` evaluates the power expression
+on the group averages and multiplies by the logged hours. A 600 W offset
+adds 100 Wh in ten logged minutes. A multiplier stays a multiplier.
+For nonlinear operations such as absolute value, the result can still
+depend on grouping. This does not integrate each sample separately.
+
+Combined outputs use the same estimated VA for ``.va`` and the denominator
+of ``.pf``. For each input, ``.var`` estimates reactive magnitude from the
+group's average VA and signed watts. ``.varh`` uses the corresponding VAh
+and Wh totals. Neither records reactive direction. Import and export can
+cancel in watts but not VA, so even a unity power factor load that reverses
+direction can give a nonzero estimate over the group.
 
 ``begin=<time specifier>`` and ``end=<time specifier>``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -70,12 +84,15 @@ Optional. Controls how log records (5-second Current Log, 60-second History
 Log) are grouped into rows:
 
 * ``auto`` (default). Chooses a fixed interval yielding roughly 360 rows
-  (``resolution=low``) or 720 rows (``resolution=high``).
+  (``resolution=low``) or 720 rows (``resolution=high``). If the range
+  starts before the Current Log, the interval is at least one minute.
 * ``all``. Treats the whole range as one group (average for instantaneous
   units, total for ``wh`` and ``varh``).
 * ``<n>{s|m|h|d|w|M|y}``. Explicit interval such as ``10s``, ``5m``, ``1h``,
   or ``1M`` (``m`` is minutes, ``M`` is months). The smallest valid group is
   5 seconds; ``group=1s`` through ``group=4s`` return HTTP 400.
+  Day, week, month and year boundaries use local midnight. If a clock
+  change skips midnight, the boundary is the first valid time that day.
 
 ``format={json|csv}``
 ^^^^^^^^^^^^^^^^^^^^^
@@ -95,7 +112,8 @@ and ``range`` (10-digit Unix timestamps) for JSON.
 
 Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
-(omits the row).
+(omits the row). A group shorter than a minute is empty if either endpoint
+had to be rounded down to a minute in the History Log.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and

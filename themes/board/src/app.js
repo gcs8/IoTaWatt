@@ -144,7 +144,7 @@ const version = data => fingerprint([device.name, data.cfg, data.meta.name, data
   data.meta.out, config?.mark, status.logs?.find(log => log.id === 'History')?.firstkey]);
 // Live metadata names each input's phase. Older firmware needs the config.
 function named(data) {
-  data = {...data, version: version(data)};
+  data = {...data, version: version(data), currentFirst: status.logs?.find(log => log.id === 'Current')?.firstkey};
   if (!data.legacy || !config) return data;
   return {...data, meta: {...data.meta, in: data.meta.in.map(i => config.inputs[i.ch]?.name === i.n ? {...i, ph: config.inputs[i.ch].ph, role: config.inputs[i.ch].role} : i)}};
 }

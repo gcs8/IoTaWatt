@@ -91,6 +91,7 @@ class  CSVquery {
         uint16_t    _frameMs = 100;
         bool        _timedOut = false;          // Headerless JSON hit the time budget: no marker possible
         bool        _unavailable = false;       // fail before headers, or abort a bad stream
+        uint32_t    _roundedKey = 0;            // last endpoint rounded down by History
         bool        _newValid = false;
         bool        _prefetched = false;
         uint8_t     _badGroups = 0;
@@ -137,6 +138,7 @@ class  CSVquery {
         int         _input = 0;
         Script*     _output = nullptr;
         void        buildField();
+        double      rowHours() const;
         bool        readEndpoint(IotaLogRecord* record, uint32_t key);
         void        printValue(const double value, const int8_t decimals);
         uint32_t    nextGroup(uint32_t time, tUnits units, uint32_t mult);
