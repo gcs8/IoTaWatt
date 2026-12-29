@@ -4,6 +4,7 @@
 #include "IotaWatt.h"
 #include "uploaders/Uploader_Registry.h"
 #endif
+#include "webui.h"
 #include "configFile.h"
 #include "theme.h"
 
@@ -805,6 +806,23 @@ bool arrayCopy(SdMedia::Stream tableFile, int16_t** entry, int capacity){
 }
 
 
+// The catalogue served to browsers is gzip. Only its model names are plain text.
+static void missingPhaseTables(const modelTable* table, int models){
+#ifdef IOTAWATT_EMBED_WEBUI
+  String names;
+  for(int t=0; t<models; t++){
+    for(auto p = PSTR(WEBUI_PHASE_MODELS); pgm_read_byte(p); p += strlen_P(p)+1){
+      if(!strcmp_P(table[t].model, p)){
+        if(names.length()) names += F(", ");
+        names += table[t].model;
+        break;
+      }
+    }
+  }
+  if(names.length()) log("Config: no phase tables in " IOTA_TABLE_PATH " for %s.", names.c_str());
+#endif
+}
+
 bool configMasterPhaseArray(){
 
   // Allocate a table for unique models
@@ -839,7 +857,10 @@ bool configMasterPhaseArray(){
   trace(T_CONFIG, 20, 2);
   SdMedia::Stream tableFile;
   tableFile = SdMedia::open(F(IOTA_TABLE_PATH), FILE_READ);
-  if(!tableFile) return false;
+  if(!tableFile){
+    missingPhaseTables(table, models);
+    return false;
+  }
   tableFile.setTimeout(0);              // or find() waits a second at the end and at an unreadable sector
 
   trace(T_CONFIG, 20, 3);
@@ -925,5 +946,6 @@ bool configMasterPhaseArray(){
   trace(T_CONFIG, 20, 7);
   tableFile.close();
   if(unread) log("Config: can't read all of " IOTA_TABLE_PATH ", phase corrections are missing.");
+  else if(!totalEntries) missingPhaseTables(table, models);
   return true;
 }
