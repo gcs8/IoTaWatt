@@ -236,7 +236,9 @@ bool    CSVquery::parseGroup(){
             }
         }
         // History only has minute records, even if the range ends in Current.
-        if(_groupMult < 60 && _begin < Current_log.firstKey()) _groupMult = 60;
+        // A read-only card can have History alone.
+        const uint32_t first = Current_log.firstKey();
+        if(_groupMult < 60 && (!first || _begin < first)) _groupMult = 60;
         _groupUnits = tUnitsSeconds;
     } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
         _coverage = server.hasArg(F("coverage")) && !strcmp_P(server.arg(F("coverage")).c_str(), PSTR("yes"));

@@ -118,6 +118,14 @@ static void test_group_auto(void){
   TEST_ASSERT_EQUAL_INT(60, d.size());
 }
 
+// Runs last: a read-only card can have History alone. Current then has no first key.
+static void test_group_auto_without_current(void){
+  Current_log.end();
+  std::string out = query({{"select", "[time.utc.unix]"}, {"begin", U(T0)}, {"end", U(T0 + 1800)}, {"group", "auto"}});
+  JsonDocument d; TEST_ASSERT_FALSE(deserializeJson(d, out));
+  TEST_ASSERT_EQUAL_INT(30, d.size());
+}
+
 static void test_dates_and_relative_times(void){
   struct { const char* begin; const char* end; uint32_t b, e; } c[] = {
     {"2026-11-23", "2026-11-24", T0, T0 + 86400},
@@ -523,5 +531,6 @@ int main(int, char**){
   RUN_TEST(test_fuzz_random_arguments);
   RUN_TEST(test_dst_live_and_calendar);
   RUN_TEST(test_range_rounding_overflow);
+  RUN_TEST(test_group_auto_without_current);
   return UNITY_END();
 }
