@@ -126,6 +126,18 @@ bool CSVquery::setup(uint32_t start){
     _oldRec = new (std::nothrow) IotaLogRecord;
     if(_oldRec) _newRec = new (std::nothrow) IotaLogRecord;
     if(!_newRec){ _unavailable = true; return false; }
+    // Verify both edges by serial. A key read can silently return a predecessor.
+    uint32_t tail = History_log.lastKey(), first = Current_log.firstKey();
+    if(!_timeOnly && tail && tail < first && _begin < first && _end > tail && History_log.isOpen()){
+        if(!Current_log.isOpen() || History_log.hadReadError() || Current_log.hadReadError() ||
+           History_log.readSerial(_oldRec, History_log.lastSerial()) ||
+           Current_log.readSerial(_newRec, Current_log.firstSerial()) || _newRec->UNIXtime != first){
+            _unavailable = true; return false;
+        }
+        _gapAfter = tail;
+        constexpr size_t offset = offsetof(IotaLogRecord, logHours);
+        _discontinuous = memcmp((uint8_t*)_oldRec + offset, (uint8_t*)_newRec + offset, sizeof(IotaLogRecord) - offset);
+    }
     _newValid = readEndpoint(_newRec, _begin);
     if(expired()){ _timedOut = true; return false; }
     // A one-row client (notably Home Assistant) can still get a retryable
@@ -152,7 +164,8 @@ bool CSVquery::setup(uint32_t start){
 // sample, explicitly read the first record rather than trusting OUT_OF_RANGE.
 bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
     record->UNIXtime = key;
-    if(_timeOnly) return true;
+    // For group=all starting in the gap, setup left Current's first record in _newRec.
+    if(_timeOnly || (_gapAfter && key > _gapAfter && key < Current_log.firstKey())) return true;
     // Read the actual newest sample, not an OUT_OF_RANGE result buffer.
     uint32_t last = logLastKey();
     if(last && key > last) record->UNIXtime = last;
@@ -164,6 +177,7 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
         rc = logReadKey(record);
     }
     bool valid = rc == IotaLog::OK && record->UNIXtime != 0;
+    if(_gapAfter && requested == Current_log.lastKey() && record->serial != Current_log.lastSerial()) valid = false;
     record->UNIXtime = key;
     return valid;
 }
@@ -172,6 +186,11 @@ bool CSVquery::readEndpoint(IotaLogRecord* record, uint32_t key){
 // subminute rows are empty, even the one that crosses the minute boundary.
 double CSVquery::rowHours() const {
     uint32_t start = _oldRec->UNIXtime, end = _newRec->UNIXtime;
+    if(_gapAfter && start < Current_log.firstKey() && end > _gapAfter){
+        if(end < Current_log.firstKey()) return start < _gapAfter ? NAN : 0;
+        if(start <= _gapAfter && _discontinuous) return NAN;
+        if(start > _gapAfter && !_all) return end > Current_log.firstKey() ? NAN : 0;
+    }
     if(end - start < 60 && (_roundedKey == start || _roundedKey == end)) return 0;
     return _newRec->logHours - _oldRec->logHours;
 }
@@ -236,9 +255,13 @@ bool    CSVquery::parseGroup(){
             }
         }
         // History only has minute records, even if the range ends in Current.
-        if(_groupMult < 60 && _begin < Current_log.firstKey()) _groupMult = 60;
+        // A read-only card can have History alone.
+        const uint32_t first = Current_log.firstKey();
+        if(_groupMult < 60 && (!first || _begin < first)) _groupMult = 60;
         _groupUnits = tUnitsSeconds;
     } else if(strcmp_P(group.c_str(), PSTR("all")) == 0){
+        _all = true;
+        _coverage = server.hasArg(F("coverage")) && !strcmp_P(server.arg(F("coverage")).c_str(), PSTR("yes"));
         _groupMult = _end - _begin;
         _groupUnits = tUnitsSeconds;
     } else {
@@ -534,9 +557,12 @@ void CSVquery::buildField(){
 
     else {
         trace(T_CSVquery,64);
+        uint32_t start = _oldRec->UNIXtime; // Scripts need the counter's time, not the row label.
+        if(_gapAfter && start > _gapAfter && start < Current_log.firstKey()) _oldRec->UNIXtime = Current_log.firstKey();
         double value = col->source == 'I'
             ? Script::runInput(col->input, _oldRec, _newRec, col->unit)
             : col->script->run(_oldRec, _newRec, col->unit);
+        _oldRec->UNIXtime = start;
         trace(T_CSVquery,65);
         printValue(value, col->decimals);
     }
@@ -671,6 +697,17 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         }
                     }
                     if(_format == formatJson && _header){
+                        if(_coverage){
+                            // group=all prefetched both endpoints before sending the header.
+                            // A rounded History key does not describe the requested span.
+                            _buffer.print(F(",\"measuredSeconds\":"));
+                            column* data = _columns;
+                            while(data && data->source == 'T') data = data->next;
+                            double seconds = _rowValid ? rowHours() * 3600 : -1;
+                            if(data && !_roundedKey && seconds >= 0 && seconds <= UINT32_MAX){
+                                _buffer.print(uint32_t(seconds + 0.5));
+                            } else _buffer.print(F("null"));
+                        }
                         _buffer.print('}');
                     }
                     _lastLine = true;
@@ -696,6 +733,7 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                     // A lost boundary invalidates both adjacent groups. Allow
                     // that pair to recover, but stop on a third bad group.
                     bool valid = oldValid && _newValid;
+                    _rowValid = valid;
                     if(valid) _badGroups = 0;
                     else if(++_badGroups >= 3){
                         _unavailable = true;
@@ -731,7 +769,6 @@ size_t  CSVquery::readResult(uint8_t* buf, int len){
                         }
                         trace(T_CSVquery,54);    
                         _field = _columns;
-                        _rowValid = valid;
                         if(_limit > 0) --_limit;
                         _firstLine = false;
                     }
@@ -783,6 +820,9 @@ uint32_t CSVquery::nextGroup(uint32_t time, tUnits units, uint32_t inc){
 
     if(units == tUnitsSeconds){
         result = time_t(time) + inc;
+        if(_missingSkip && _gapAfter && time > _gapAfter && result < Current_log.firstKey() && inc){
+            result = Current_log.firstKey() - (Current_log.firstKey() - time) % inc;
+        }
     }
     else if(units == tUnitsMinutes){
         result = time_t(time) + (60 * inc) - (time % 60);

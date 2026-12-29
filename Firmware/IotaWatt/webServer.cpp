@@ -1236,6 +1236,104 @@ static void decodePath(String& path){
   path.remove(to);
 }
 
+#ifdef CORE_3_0
+class Download : public WebStream {
+  const uint32_t start = millis(), credentials = authRevision;
+  uint32_t progress = start;
+  uint8_t turn = 0;
+  bool expiredBody() const { return millis()-progress >= budget || millis()-start >= 120000; }
+public:
+  SdMedia::Fat file;
+  ~Download(){ file.close(); }
+  bool header(const char* type){
+    limitDuration(5);
+    return begin(type,true,file.fileSize(),true);
+  }
+  bool more(){
+    auto& client = server.client();
+    const auto& critical = webGuard.critical;
+    if(webGuard.heavy.shed || webGuard.poll.shed || (critical.low && millis()-critical.since >= 10000)) return abort();
+    if(!file || !hasSD || credentials != authRevision || !client.connected() ||
+       WebConnection::index(client) != STATION_IF+1 || !WiFi.isConnected() ||
+       !uint32_t(client.localIP()) || client.localIP()!=WiFi.localIP() ||
+       IotaLog::ownsSector(file.firstSector(),nullptr) || expiredBody()) return abort();
+    // A single read can spend the whole service slot at 60 Hz. Leave it untouched.
+    if(++turn % 4 == 0) return true;
+    const uint32_t began = micros(), slice = 17000;
+    for(unsigned frames=0; frames<16; ++frames){
+      uint32_t tick = micros();
+      // Read ahead during the ACK. Keep this buffer across visits if necessary.
+      if(!used){
+        used = MIN(file.fileSize()-file.curPosition(),payloadCap());
+        if(file.read(payloadBuf(),used) != int(used) || !file) return abort();
+        if(micros()-tick >= 5000) return true;
+      }
+      // lwIP also refuses a ninth queued piece. Leave an MSS free even for 256-byte writes.
+      for(int tries=0; client.availableForWrite() < MAX(int(used),1460); ++tries){
+        if(tries == (frames ? 9 : 3) || micros()-began >= slice) return true;
+        yield();
+      }
+      if(expiredBody()) return abort();
+      client.setTimeout(5);
+      size_t sent = client.write(payloadBuf(),used);
+      if(!client.connected()) return abort();
+      if(!sent) return true; // transient backpressure: keep this frame until the idle deadline
+      if(sent != used) return abort();
+      used = 0;
+      yield();
+      progress = millis();
+      if(file.curPosition() == file.fileSize()){ server.endDownload(); return false; }
+      uint32_t now = micros();
+      if(now-began + (now-tick) > slice) return true;
+    }
+    return true;
+  }
+};
+static std::unique_ptr<Download> downloadBody;
+
+// Test the chain we will read, not the spelling of a short name or a torn rename.
+static __attribute__((noinline)) bool startDownload(const String& path, const String& lower, const char* type){
+  if(lower.startsWith(F("/themes/")) || lower.endsWith(F(".gz")) ||
+     lower == F(IOTA_CURRENT_LOG_PATH) || lower == F(IOTA_HISTORY_LOG_PATH) || lower == F(IOTA_MESSAGE_LOG_PATH) ||
+     lower == F("/iotawatt/iotamsgs.alt") || lower == F("/iotawatt/iotamsgs.old") ||
+     (lower.startsWith(F(IOTA_INTEGRATIONS_DIR)) && lower.endsWith(F(".log")))) return false;
+  if(webGuardRefuse(webHeavy,false)) return true;
+  std::unique_ptr<Download> body(new(std::nothrow) Download);
+  uint32_t sector = body && body->file.open(path.c_str(),O_RDONLY) ? body->file.firstSector() : 0;
+  if(!sector){ unavailable(); return true; }
+  if(sector == MessageFile::checkedSector || IotaLog::ownsSector(sector,nullptr)) return false;
+  // Only a clean lookup in the parent distinguishes a missing log from a read error.
+  SdMedia::Fat root, dir, other;
+  if(!root.open("/",O_RDONLY)){ unavailable(); return true; }
+  bool found = dir.open(&root,"iotawatt",O_RDONLY);
+  if(root.getError() || !root.close() || (found && !dir.isDir())){ unavailable(); return true; }
+  if(found){
+    bool same = false;
+    for(auto name : {"iotamsgs.txt","iotamsgs.alt","iotamsgs.old"}){
+      if(!other.open(&dir,name,O_RDONLY)){
+        if(dir.getError()){ unavailable(); return true; }
+        continue;
+      }
+      same = other.firstSector() == sector;
+      if(!other.close()){ unavailable(); return true; }
+      if(same) break;
+    }
+    if(!dir.close()){ unavailable(); return true; }
+    if(same) return false;
+  }
+  // A failed identity check can invalidate the original handle too. Never advertise a stale size of zero.
+  if(!body->file || body->file.isDir() || !body->file.fileSize()) unavailable();
+  else if(body->header(type)) downloadBody = std::move(body);
+  return true;
+}
+
+bool webPollDownload(){
+  if(!downloadBody) return false;
+  if(!downloadBody->more()) downloadBody.reset();
+  return true;
+}
+#endif
+
 bool loadFromSdCard(String path){
   trace(T_WEB,13);
   decodePath(path);                     // before every check below
@@ -1328,6 +1426,10 @@ bool loadFromSdCard(String path){
   if((server.method() == HTTP_GET || server.method() == HTTP_HEAD) && !source && !download && !tail)
     return serveStaticSd(path, lowerPath, dataFile, dataType, gzipOK, level == authUser);
   if(!dataFile) return false;
+#ifdef CORE_3_0
+  if(download && !tail && server.method() == HTTP_GET && dataFile.size() > 1460 &&
+     startDownload(path, lowerPath, dataType)) return true;
+#endif
   if(tail) sendMsgFile(dataFile, server.arg(F("textpos")).toInt());
   else streamFile(dataFile, dataType);
   dataFile.close();
@@ -2331,6 +2433,9 @@ static void handleInfo(){
   out.array(F("caps"));
   out.scalar(F("themes")); out.write(','); out.scalar(F("gz")); out.write(','); out.scalar(F("etag"));
   out.write(','); out.scalar(F("remove"));
+#ifdef CORE_3_0
+  out.write(','); out.scalar(F("download-pieces"));
+#endif
   out.close(']');
   out.field(F("fw"), F(IOTAWATT_VERSION));
   out.field(F("build"), Boot::ledger.build);

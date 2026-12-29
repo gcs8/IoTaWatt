@@ -15,6 +15,7 @@ extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
 #include "splitstr.cpp"
 #define IOTA_INTEGRATIONS_DIR "/iotawatt/integrations/"
 #include "uploaders/PVoutput_uploader.cpp"
+uint32_t logLastKey(){ return Current_log.lastKey(); }
 #include "integrator.cpp"
 static long hostArrayNews = 0;                 // live new[] allocations (B110: peek() leaked one per call)
 void* operator new[](size_t n){ hostArrayNews++; void* p = malloc(n ? n : 1); if( ! p) throw std::bad_alloc(); return p; }
@@ -32,6 +33,19 @@ static const char* CFG = "{\"type\":\"pvoutput\",\"revision\":1,\"apikey\":\"012
 
 void setUp(void){ hostHttpLog.clear(); hostHttpReplies.clear(); hostServices.clear(); hostLog.clear(); hostUTC = T0 + 2 * 3600; WiFi.connected = true; }
 void tearDown(void){ Boot::ledger.tier = Boot::Normal; }
+
+// The batch endpoint echoes each submitted date and time with its status.
+static const HostHttpReply accepted{200, "", {}, [](const HostHttpRequest& q){
+  std::string ack;
+  for(size_t i = 5; i < q.body.size(); ){
+    if(!ack.empty()) ack += ';';
+    ack += q.body.substr(i, 14) + ",1";
+    auto end = q.body.find(';', i);
+    if(end == std::string::npos) break;
+    i = end + 1;
+  }
+  return ack;
+}};
 
 // B54: end() before the service ever ran deletes the instance at once; the global must not dangle.
 static void test_end_unstarted_clears_global(void){
@@ -90,7 +104,7 @@ static void test_blank_credentials(void){
     hostHttpLog.clear(); hostHttpReplies.clear(); hostUTC = T0 + 2 * 3600;
     hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
     hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
-    for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+    for(int i = 0; i < 40; i++) hostHttpReplies.push_back(accepted);
     PVoutput = new PVoutput_uploader();
     TEST_ASSERT_TRUE(PVoutput->config(CFG));
     return hostServices.back();
@@ -155,7 +169,7 @@ static void test_readd_before_stop_keeps_running(void){
   TEST_ASSERT_TRUE(PVoutput->config(CFG));                   // ... and saved again with it
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
-  for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 20; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 300);
   TEST_ASSERT_EQUAL_PTR(same, PVoutput);                     // still the configured instance
   delete PVoutput;
@@ -176,7 +190,7 @@ static void test_start_after_stopped_at_boot(void){
   TEST_ASSERT_TRUE(PVoutput->config(started.c_str()));        // Start (the web UI saves a new revision)
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, "20261123,02:00,100,100"});
-  for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 20; i++) hostHttpReplies.push_back(accepted);
   uint32_t start = hostUTC;
   runSteps(sb, 300);
   TEST_ASSERT_TRUE_MESSAGE(hostHttpLog.size() >= 2, "Start must reach getsystem/getstatus");
@@ -211,7 +225,7 @@ static void test_garbled_replies(void){
     hostHttpReplies.push_back({200, sys});
     hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
     hostHttpReplies.push_back({200, "20261123"});                       // no time
-    for(int i = 0; i < 10; i++) hostHttpReplies.push_back({200, "1"});
+    for(int i = 0; i < 10; i++) hostHttpReplies.push_back(accepted);
     runSteps(sb, 300);
     PVoutput->end();
     for(int i = 0; i < 400 && PVoutput; i++) runSteps(sb, 1);
@@ -256,7 +270,7 @@ static void test_lookback_limit(void){
   serviceBlock* sb = hostServices.back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({400, "Bad request 400: No status found"});
-  for(int i = 0; i < 5; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 5; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 300);
   time_t limit = hostLocalTime - 90 * 86400;                   // the reply below makes it a donator: 90 days
   char want[9]; strftime(want, sizeof want, "%Y%m%d", gmtime(&limit));
@@ -283,7 +297,7 @@ static void failedBatchIsResent(int code, const char* reply){
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});      // getsystem
   hostHttpReplies.push_back({200, "20261123,02:00,100,100"});                     // getstatus: last posted
   hostHttpReplies.push_back({code, reply});                                       // the first batch is refused
-  for(int i = 0; i < 10; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 10; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 400);
   std::vector<std::string> batches;
   for(auto& q : hostHttpLog){
@@ -305,6 +319,46 @@ static void test_failed_batch_is_resent(void){
   failedBatchIsResent(400, "Bad request 400: Load in progress");                  // LOAD_IN_PROGRESS
 }
 
+// #244: a 200 may not come from PVOutput. Only a complete, matching prefix counts.
+static void test_batch_acknowledgement(){
+  hostLocalTime = hostUTC = T0 + 10800;
+  const HostHttpReply system{200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"};
+  auto post = [&](const char* status, std::vector<HostHttpReply> replies){
+    hostHttpLog.clear(); hostHttpReplies = {system, {200, status}};
+    for(auto& reply : replies) hostHttpReplies.push_back(reply);
+    PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(CFG));
+    auto sb = hostServices.back(); hostServices.pop_back();
+    for(int i = 0; i < 120 && !hostHttpReplies.empty(); ++i) runSteps(sb, 1);
+    runSteps(sb, 2); // read and handle the last answer
+    delete PVoutput; PVoutput = nullptr; delete sb;
+    TEST_ASSERT_TRUE(hostHttpReplies.empty());
+  };
+  auto logs = [](const char* message){
+    int n = 0; for(auto& line : hostLog) if(line.find(message) != std::string::npos) ++n;
+    return n;
+  };
+  const char* last = "20261123,02:45,0,0";
+  // An ordinary restart must resend the inverter's latest slot with our own readings.
+  const auto before = hostUTC;
+  post(last, {{200, "service unavailable"}, {200, "<html>OK</html>"}, system, {200, last}, accepted});
+  TEST_ASSERT_EQUAL(7, hostHttpLog.size());
+  TEST_ASSERT_EQUAL_STRING("20261123,02:45,1;20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog[2]).c_str());
+  TEST_ASSERT_EQUAL_STRING(hostHttpLog[2].body.c_str(), hostHttpLog[3].body.c_str());
+  TEST_ASSERT_TRUE(hostHttpLog[4].url.find("getsystem") != std::string::npos);
+  TEST_ASSERT_TRUE(hostHttpLog[5].url.find("getstatus") != std::string::npos);
+  TEST_ASSERT_EQUAL_STRING("20261123,02:50,1;20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
+  TEST_ASSERT_EQUAL(15 + 1800, hostUTC - before);
+  TEST_ASSERT_EQUAL(1, logs("unconfirmed")); TEST_ASSERT_EQUAL(1, logs("resumed"));
+
+  // Missing rows are retried. Neither order nor surrounding spaces change a field.
+  post(last, {{200, " 20261123,02:50,0 ;\r\n 20261123 , 02:45 , 1 ;20261123,02:55,1 0"}, accepted});
+  TEST_ASSERT_EQUAL_STRING("20261123,02:55,1", accepted.respond(hostHttpLog.back()).c_str());
+  for(const char* bad : {"", "20261123,02:45,", "20261123,02:50,1", "20261123,02:45,10", "20261124,02:45,1"}){
+    post(last, {{200, bad}, accepted});
+    TEST_ASSERT_EQUAL_STRING(hostHttpLog[2].body.c_str(), hostHttpLog[3].body.c_str());
+  }
+}
+
 // B134: a status reply dated in the future must not stall posting until the clock catches up (the
 // up-to-date check compared the log against a point years ahead and returned, second after second).
 static void test_future_status_date_is_clamped(void){
@@ -313,7 +367,7 @@ static void test_future_status_date_is_clamped(void){
   serviceBlock* sb = hostServices.back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, "21000101,00:00,100,100"});         // the server says it is far ahead
-  for(int i = 0; i < 10; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 10; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 400);
   bool posted = false;
   for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) posted = true;
@@ -352,7 +406,7 @@ static void checkClockChange(uint32_t midnight, const char* date, int hours, boo
   auto sb = hostServices.back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, std::string(date) + (reload ? ",23:55,0,0" : ",00:00,0,0")});
-  for(int i = 0; i < 310; ++i) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 310; ++i) hostHttpReplies.push_back(accepted);
   for(int m = 0; m <= hours*60 + 5; ++m){
     IotaLogRecord r; hostUTC = r.UNIXtime = midnight + m*60; hostLocalTime = UTC2Local(hostUTC);
     r.logHours = m/60.0; r.accum1[1] = m*20; // 1200 W
@@ -432,7 +486,7 @@ static void test_directional_day_totals(){
   auto sb = hostServices.back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
   hostHttpReplies.push_back({200, "20261101,16:00,100,100"});
-  for(int i=0; i<30; ++i) hostHttpReplies.push_back({200, "1"});
+  for(int i=0; i<30; ++i) hostHttpReplies.push_back(accepted);
   runSteps(sb, 500);
   TEST_ASSERT_EQUAL(integrator::resetStarted, grid.resetLog());
   advance(r.UNIXtime+300, 1200); runSteps(sb, 40); // still catching up
@@ -483,8 +537,8 @@ struct Days {
     auto sb = hostServices.back(); hostServices.pop_back();
     hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"});
     hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
-    for(int code : codes) hostHttpReplies.push_back({code, code == 200 ? "1" : "Bad request 400: Energy value too low"});
-    for(int i = 0; i < 60; i++) hostHttpReplies.push_back({200, "1"});
+    for(int code : codes) hostHttpReplies.push_back(code == 200 ? accepted : HostHttpReply{code, "Bad request 400: Energy value too low"});
+    for(int i = 0; i < 60; i++) hostHttpReplies.push_back(accepted);
     runSteps(sb, 900);
     if(between){ between(); runSteps(sb, 200); }
     std::string sent;
@@ -552,7 +606,7 @@ static std::string refusedLive(int code, const char* text, std::function<void(Da
   PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(days.config("@1").c_str()));
   auto sb = hostServices.back(); hostServices.pop_back();
   auto ready = [&]{ hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20261123,01:50,100,100"}); };
-  ready(); for(int i = 0; i < 4; i++) hostHttpReplies.push_back({200, "1"});
+  ready(); for(int i = 0; i < 4; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 600);
   hostHttpReplies.clear();
   hostHttpReplies.push_back({code, text});
@@ -564,7 +618,7 @@ static std::string refusedLive(int code, const char* text, std::function<void(Da
   for(uint32_t before = hostUTC; !early && hostUTC < before + 15; ){ before = hostUTC; runSteps(sb, 1); }   // its answer starts a pause
   then(days);
   if(std::string(text).find("Energy") == std::string::npos) ready();   // it asks for the last status again
-  for(int i = 0; i < 40; i++) hostHttpReplies.push_back({200, "1"});
+  for(int i = 0; i < 40; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 300);
   const auto rows = rowsFrom(first);
   PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
@@ -610,8 +664,8 @@ static void test_a_full_batch_is_repeated_as_it_was(){
   PVoutput = new PVoutput_uploader(); TEST_ASSERT_TRUE(PVoutput->config(cfg.c_str()));
   auto sb = hostServices.back(); hostServices.pop_back();
   hostHttpReplies.push_back({200, "PVOutput System,1000,,,,,,,,,,,,,,5;;1"}); hostHttpReplies.push_back({200, "20200101,16:00,100,100"});
-  hostHttpReplies.push_back({200, "1"}); hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
-  for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+  hostHttpReplies.push_back(accepted); hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
+  for(int i = 0; i < 20; i++) hostHttpReplies.push_back(accepted);
   runSteps(sb, 900);
   std::vector<std::string> sent;
   for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
@@ -642,7 +696,7 @@ static void test_a_refused_batch_across_a_clock_change(){
     std::vector<std::string> sent;
     // The first request holds the change.
     hostHttpReplies.push_back({400, "Bad request 400: Energy value too low"});
-    for(int i = 0; i < 20; i++) hostHttpReplies.push_back({200, "1"});
+    for(int i = 0; i < 20; i++) hostHttpReplies.push_back(accepted);
     runSteps(sb, 900);
     for(auto& q : hostHttpLog) if(q.url.find("addbatchstatus") != std::string::npos) sent.push_back(q.body.substr(5));
     PVoutput->end(); for(int i = 0; i < 50 && PVoutput; i++) runSteps(sb, 1);
@@ -732,6 +786,7 @@ int main(int, char**){
   RUN_TEST(test_lookback_limit);
   RUN_TEST(test_failed_batch_is_resent);
   RUN_TEST(test_future_status_date_is_clamped);
+  RUN_TEST(test_batch_acknowledgement);
   RUN_TEST(test_fall_back);
   RUN_TEST(test_spring_forward);
   RUN_TEST(test_unixtime_rejects_month_or_day_zero);

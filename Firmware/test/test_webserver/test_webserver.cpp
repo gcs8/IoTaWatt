@@ -820,6 +820,15 @@ static void test_shared_chain_delete(){
   IotaLogRecord rec; rec.UNIXtime = 1800000000;
   TEST_ASSERT_EQUAL_INT(0,History_log.write(&rec));
   SD.renameAcrossSectors(IOTA_HISTORY_LOG_PATH,"/alias",1);
+  for(int i=0;i<8;++i){ rec.UNIXtime += 60; TEST_ASSERT_EQUAL(0,History_log.write(&rec)); }
+  SD.create(IOTA_MESSAGE_LOG_PATH)->size = 4096;
+  SD.renameAcrossSectors(IOTA_MESSAGE_LOG_PATH,"/also.txt",1);
+  for(auto name : {"/alias","/also.txt"}){
+    request({{"download","true"}});
+    TEST_ASSERT_TRUE(loadFromSdCard(name));
+    TEST_ASSERT_TRUE(server.content.size()>1460 && server.content.size()==server.contentLength);
+    TEST_ASSERT_FALSE(webPollDownload()); // never park a live chain, even under another name
+  }
   request({{"path","/alias"}}); handleDelete();
   TEST_ASSERT_EQUAL_INT(409,server.responses.at(0).code);
   TEST_ASSERT_TRUE(History_log.isOpen() && SD.exists("/alias"));
@@ -3109,6 +3118,108 @@ static void test_edit_request_budget(){
   TEST_ASSERT_EQUAL_STRING("ok", sdText("/keep.txt").c_str());
 }
 
+// With expensive yields, even a single frame on the fourth visit used to
+// consume the service slot. The logger must get through on a fast connection.
+static void test_download_service_slot(){
+  SD.reset(); webGuard = {}; ESP.maxBlock = ESP.freeHeap = 40000;
+  SD.create("/export.dat")->size = 351000;
+  request({{"download","true"}}); server._uri = "/export.dat";
+  handleRequest();
+  auto saved = frequency;
+  frequency = 60; bingoTime = 0; hostYieldUs = 1800;
+  unsigned services = 0;
+  MeterLoop::NewService([&](serviceBlock*){ ++services; return 1u; },T_datalog,nullptr);
+  for(int i=0;i<12;++i) MeterLoop::loop();
+  MeterLoop::retireLogServices();
+  hostYieldUs = 0; frequency = saved;
+  TEST_ASSERT_EQUAL(3,services);
+  TEST_ASSERT_TRUE(server.content.size() && server.content.size()<351000);
+  webGuard.heavy.shed = true;
+  TEST_ASSERT_TRUE(webPollDownload() && server.client().stopped);
+  TEST_ASSERT_FALSE(webPollDownload());
+  webGuard = {};
+  request({{"download","true"}}); server._uri = "/export.dat"; ESP.freeHeap = 6500;
+  handleRequest();
+  ESP.freeHeap = 40000;
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  TEST_ASSERT_FALSE(webPollDownload());
+}
+
+// A set-aside Current is downloadable over a slow link. While the reply owns
+// the server the real loop must still take samples, including at the cap.
+static void test_download_visits(){
+  const char* path = IOTA_CURRENT_LOG_PATH ".damaged-23";
+  std::string data(351000,'\0');
+  for(size_t i=0;i<data.size();++i) data[i]=char(i*23+(i>>10));
+  SD.reset(); ESP.maxBlock = ESP.freeHeap = 40000;
+  auto f = SD.open(path,FILE_WRITE);
+  TEST_ASSERT_EQUAL(data.size(),f.write((const uint8_t*)data.data(),data.size()));
+  f.close();
+  // Losing the original handle during admission must not turn into a 200 for zero bytes.
+  request({{"download","true"}}); server._uri = path; webGuard = {};
+  SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; };
+  handleRequest();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  SD.create(IOTA_MESSAGE_LOG_PATH)->size = 12;
+  request({{"download","true"}}); server._uri = path;
+  SD.onOpen = []{ SD.onOpen = []{ SD.onOpen = SdMedia::advanceGeneration; }; };
+  handleRequest();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  // A failed relative lookup is not evidence that the message chain is absent.
+  request({{"download","true"}}); server._uri = path; SD.failLookup = IOTA_MESSAGE_LOG_PATH;
+  handleRequest();
+  SD.failLookup.clear();
+  TEST_ASSERT_EQUAL(503,server.responses.at(0).code);
+  auto saved = frequency;
+  frequency = 50;
+  for(unsigned ack : {60u,120u,1500u,100u}){
+    request({{"download","true"}}); server._uri = path; webGuard = {};
+    auto& c = server.client(); c.ackMs = ack;
+    ESP.maxBlock = ack==60 ? 9000 : 40000;
+    if(ack==60) c.stallAt = 2; // one body write returns zero after its 5 ms timeout
+    uint32_t start = millis();
+    handleRequest();
+    TEST_ASSERT_EQUAL(200,server.responses.at(0).code);
+    TEST_ASSERT_EQUAL(data.size(),server.contentLength);
+    TEST_ASSERT_TRUE(millis()-start < 10);
+    unsigned dispatches = server.dispatches;
+    auto attempts = MeterLoop::sampleAttempts;
+    samplerHealth = {}; bingoTime = 0;
+    while(!c.stopped && server.content.size()<data.size()){
+      auto tick = millis();
+      MeterLoop::loop();
+      TEST_ASSERT_EQUAL(dispatches,server.dispatches);
+      if(ack==60){
+        c.stall = 0;
+        TEST_ASSERT_TRUE(c.unacked <= 1460 + 256); // never queue a ninth small segment
+      }
+      if(ack==100 && !c.stopped && !server.content.empty()){
+        SdMedia::advanceGeneration(); // removal and remount between visits
+        SD.reset(); SD.create(path)->size = data.size();
+      }
+      // The fake ADC takes 23 ms; a due service consumes any remaining slack.
+      uint32_t work = millis()-tick;
+      hostMicros += work*1000;
+      if(int32_t(bingoTime-micros())>0) hostMicros = bingoTime;
+      hostMillis += 23 + (work<7 ? 7-work : 0);
+      TEST_ASSERT_TRUE(millis()-tick <= 40 && millis()-start < 120100);
+    }
+    TEST_ASSERT_TRUE(MeterLoop::sampleAttempts-attempts > 1);
+    TEST_ASSERT_TRUE(samplerHealth.maxLoopGapMs <= 40);
+    if(ack==60 || ack==120) TEST_ASSERT_TRUE(!c.stopped && server.content==data);
+    else {
+      TEST_ASSERT_TRUE(c.stopped && !server.content.empty() && server.content.size()<data.size());
+      if(ack==1500) TEST_ASSERT_TRUE(millis()-start >= 120000);
+      else TEST_ASSERT_TRUE(millis()-start < 250);
+    }
+    if(!c.stopped) TEST_ASSERT_TRUE(millis()-server.downloadEnded <= 30);
+    TEST_ASSERT_FALSE(webPollDownload());
+    TEST_ASSERT_FALSE(c.getNoDelay());
+    TEST_ASSERT_EQUAL(5000,c.getTimeout());
+  }
+  frequency = saved; hostMicros = 0; bingoTime = 0x7FFFFFFF;
+}
+
 static void test_slow_file_streams(){
   SD.reset(); SD.create("/long.txt")->size = 32768;
   for(bool tail : {true,false}){
@@ -4228,6 +4339,8 @@ int main(int, char**){
   RUN_TEST(test_remote_boundaries);
   RUN_TEST(test_edit_flash_without_writable_sd);
   RUN_TEST(test_edit_cancel_before_publish); // fences the fixture log generation
+  RUN_TEST(test_download_service_slot);
+  RUN_TEST(test_download_visits);
 #ifndef IOTAWATT_XFER
   RUN_TEST(test_release_import_paths);
 #else

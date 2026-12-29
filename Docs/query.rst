@@ -107,6 +107,35 @@ rows; with ``header=yes``, JSON returns an object containing ``range``,
 Optional. Default is ``no``. Adds a column header row for CSV, or ``labels``
 and ``range`` (10-digit Unix timestamps) for JSON.
 
+``coverage=yes``
+^^^^^^^^^^^^^^^^
+
+Optional. Only JSON with ``group=all&header=yes&coverage=yes`` adds
+``measuredSeconds`` alongside ``data``. This is the difference between the
+same two logged hour counters used for the total, rounded to seconds. A new
+log counts no time before its first record. Zero means the counter did not
+advance. An empty range, time-only selection, rounded History boundary or
+invalid duration gives ``null``. Older firmware omits the field.
+
+If History ends before Current starts, a total beginning in that gap
+counts from Current's first record, even if an integrator has earlier
+readings. The time column still shows the requested start. For example,
+if Current starts at noon and the meter logs the next hour, a request
+from midnight to 1 pm reports 3,600 measured seconds.
+
+A total spanning both logs requires the same logged hours and running
+totals on both sides of the gap. If they
+differ, both the values and coverage are ``null``, even with ``missing=zero``.
+A total starting before the last History record and ending inside the gap
+returns ``null`` for both the values and coverage.
+
+Compare it with ``range[1] - range[0]`` in UTC, not a fixed day length.
+A restart or forward clock step can leave less logged time. A delayed write
+can catch up, and a clock setback can leave more. The counter is shared:
+it cannot identify an input fault or tell when a gap occurred. An integrator
+has its own log, which can start later. Do not scale the energy to fill the
+range.
+
 ``missing={null|skip|zero}``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -114,6 +143,12 @@ Optional. Controls how empty groups (periods with no recorded data, including
 future ranges) are represented: ``null`` (default), ``zero``, or ``skip``
 (omits the row). A group shorter than a minute is empty if either endpoint
 had to be rounded down to a minute in the History Log.
+
+A group wholly within the gap between History and Current is empty. If
+one endpoint is inside the gap and the other extends into logged time,
+the row stays in the result with ``null`` values, even with ``missing=zero``
+or ``missing=skip``. The exception is a ``group=all`` total starting in the
+gap, as described above.
 
 Unreadable SD sectors never produce fabricated zeros, even with
 ``missing=zero``. A failed log boundary invalidates both adjacent groups and

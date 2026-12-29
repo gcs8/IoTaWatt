@@ -25,6 +25,7 @@ inline int32_t   localTimeDiff = 0;
 inline tzRule*   timezoneRule = nullptr;
 inline char*     HTTPSproxy = nullptr;
 inline IotaLog   Current_log;
+uint32_t logLastKey();
 inline IotaLog   History_log(256, 60, 3650, 0);
 inline int32_t   uploaderBufferLimit = 3000;
 inline int32_t   uploaderBufferTotal = 6000;
@@ -103,7 +104,10 @@ inline uint8_t* hostFillRandom(uint8_t* buf, size_t len) {
 #ifndef IOTA_REAL_HTTP
 // ---- fake HTTP ----
 struct HostHttpRequest { std::string method, url, body; std::map<std::string, std::string> headers; };
-struct HostHttpReply { int code; std::string text; std::map<std::string, std::string> headers = {}; };
+struct HostHttpReply {
+  int code; std::string text; std::map<std::string, std::string> headers = {};
+  std::string (*respond)(const HostHttpRequest&) = nullptr;
+};
 inline std::vector<HostHttpRequest> hostHttpLog;
 inline std::deque<HostHttpReply> hostHttpReplies;    // code 0: the request is never answered
 inline int hostHttpAborts = 0;
@@ -147,7 +151,11 @@ class asyncHTTPrequest {
     hostHttpLog.push_back(_cur);
     if (hostHttpReplies.empty()) { _code = -4; _text = ""; }     // no reply scripted: like a timeout
     else if (hostHttpReplies.front().code == 0) { hostHttpReplies.pop_front(); _code = 0; _state = 1; return true; }  // never answered
-    else { _code = hostHttpReplies.front().code; _text = hostHttpReplies.front().text; _hdrs = hostHttpReplies.front().headers; hostHttpReplies.pop_front(); }
+    else {
+      const auto& reply = hostHttpReplies.front();
+      _code = reply.code; _text = reply.respond ? reply.respond(_cur) : reply.text; _hdrs = reply.headers;
+      hostHttpReplies.pop_front();
+    }
     _readPos = 0;
     _state = 4; return true;
   }

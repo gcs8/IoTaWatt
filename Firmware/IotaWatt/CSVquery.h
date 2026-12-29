@@ -83,6 +83,9 @@ class  CSVquery {
         struct tm*  _tm;                        // -> external tm struct
         query       _query;                     // Type of query 
         bool        _header;                    // True if header = yes
+        uint32_t    _gapAfter = 0;              // Verified History tail before Current
+        bool        _discontinuous = false, _all = false;
+        bool        _coverage = false;          // Opt-in elapsed seconds for a single total
         bool        _highRes;
         bool        _integrations;              // Period and Group should work with integrations
         bool        _firstLine;                 // True when no lines have been generated

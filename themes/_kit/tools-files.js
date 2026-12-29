@@ -1,6 +1,6 @@
 import {ask, stream, head, failure, explain, download} from './tools-io.js';
-import {whole} from './tools-messages.js';
 import {exclusive} from './api.js';
+import {whole} from './tools-messages.js';
 import {remove, upload} from '../../recovery/steadfast-api.v1.js';
 import {el, button, link, field, text, group, note, swap} from './setup-ui.js';
 import {question, status, single} from './tools-ui.js';
@@ -103,14 +103,14 @@ export function filesView(s) {
   // ---- Download, delete, add ----
 
   const fetchFile = f => act(`Downloading ${f.name}…`, async () => {
-    if (f.size > 8 * UPLOAD) return news.say(`${f.name} has ${bytes(f.size)}. The meter stops after ten seconds, so take such a file from the card with a computer.`, 'warn');
-    let data;
-    if (isText(f.name) && !inFlash(f.path)) data = await whole(address(f.path), {signal, progress: part => news.say(`Downloading ${f.name}… ${Math.round(100 * part)} %`)});
-    else {
-      const reply = await stream(raw(f.path), {signal, timeout: 25000});
-      if (reply.cut || reply.size && reply.data.length !== reply.size) return news.say(`Not downloaded: only ${bytes(reply.data.length)} of ${bytes(reply.size)} arrived. The meter stops after ten seconds. Take the file from the card with a computer.`, 'warn');
-      ({data} = reply);
-    }
+    const pieces = s.ctx.device.info.caps.includes('download-pieces') && !inFlash(f.path) &&
+      !/^\/(?:iotawatt\/.*\.log$|themes\/)|\.gz$/i.test(f.path);
+    const limit = 8 * UPLOAD; // 12 MiB can take two minutes, and nobody else gets an answer meanwhile
+    if (f.size > limit) return news.say(`${bytes(f.size)} is too large. Please use a card reader.`, 'warn');
+    if (pieces) news.say(`Downloading ${f.name}… Allow two minutes. Leaving this page stops the download.`);
+    const data = !pieces && isText(f.name) && !inFlash(f.path)
+      ? await whole(address(f.path), {signal, read: (path, options) => stream(path, {...options, limit})})
+      : (await stream(raw(f.path), {signal, file: true, limit, timeout: pieces ? 130000 : 25000})).data;
     download(f.name, data, 'application/octet-stream');
     news.say(`${f.name} is downloaded, ${bytes(data.length)}.`, 'ok');
   });
