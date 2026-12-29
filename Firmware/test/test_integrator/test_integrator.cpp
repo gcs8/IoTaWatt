@@ -473,8 +473,14 @@ static void test_integration_selected_in_write_window(){
   server.argv = {{"select","[Grid.wh]"}, {"begin","s-30s"}, {"end","s"}, {"group","all"}};
   CSVquery q; TEST_ASSERT_TRUE(q.setup());
   uint8_t buf[64] = {}; q.readResult(buf, sizeof buf - 1);
-  delete integrations; integrations = nullptr;
   TEST_ASSERT_EQUAL_STRING("[[10]]", (char*)buf); // five logged intervals, two Wh each
+  // The same request now reaches a real sample past the integration tail.
+  r.UNIXtime = hostUTC; r.logHours += 0.001;
+  TEST_ASSERT_EQUAL_INT(0, Current_log.write(&r));
+  CSVquery lag; TEST_ASSERT_TRUE(lag.setup());
+  buf[lag.readResult(buf, sizeof buf - 1)] = 0;
+  delete integrations; integrations = nullptr;
+  TEST_ASSERT_EQUAL_STRING("[[null]]", (char*)buf);
 }
 
 static void test_rotate_future_integration(){

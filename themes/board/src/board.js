@@ -225,6 +225,18 @@ function phases() {
 
 const tile = (name, value, detail) => el('div', el('span', name), el('strong', value), ...detail ? [el('small', detail)] : []);
 const paid = kwh => { const amount = cost(kwh, price); return amount === null ? '' : price.money(amount); };
+function energy(name, kwh, digits, gap) {
+  const box = tile(name, fmt(kwh, 'kWh', digits), paid(kwh));
+  if (kwh === null || gap === undefined) return box;
+  // A routine restart should not leave a warning up for the rest of the month.
+  if (gap === null) box.append(el('span', 'Coverage unknown'));
+  else if (Math.abs(gap) >= 300) {
+    const seconds = Math.abs(gap);
+    const duration = seconds < 3570 ? `${Math.round(seconds / 60)} min` : seconds < 172800 ? `${Math.round(seconds / 360) / 10} h` : `${Math.round(seconds / 8640) / 10} days`;
+    box.append(el('span', duration + (gap > 0 ? ' not measured' : ' extra logged')));
+  }
+  return box;
+}
 let trend;
 // Everything that comes from the logs. Called for new log rows and for every
 // live frame, which extends the last cell.
@@ -243,7 +255,8 @@ export function showLogs(next) {
     }
   }
   const day = next?.day ?? null, month = next?.month ?? null;
-  $('#energy .tiles').replaceChildren(tile('Today', fmt(day, 'kWh', 2), paid(day)), tile('This month', fmt(month, 'kWh', Math.abs(month) >= 1000 ? 0 : 1), paid(month)));
+  $('#energy .tiles').replaceChildren(energy('Today', day, 2, next?.dayGap),
+    energy('This month', month, Math.abs(month) >= 1000 ? 0 : 1, next?.monthGap));
   $('#energy p').textContent = [model.scope, note || 'Net, from the meter\'s logs', !note && price && `${price.text} per kWh`].filter(Boolean).join(' · ');
   if (ledger) ledger.textContent = fmt(day, 'kWh', 2);
 
