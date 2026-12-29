@@ -2678,8 +2678,8 @@ void handleStatus(){
         else if(inputChannel[i]->_type == channelTypePower){
           const double gap = inputChannel[i]->sampleGapSeconds();
           if(gap > 0) out.field(F("sample_gap_seconds"), gap);
-          if(statRecord.accum1[i] > -2 && statRecord.accum1[i] < 2) statRecord.accum1[i] = 0;
           double watts = off ? 0.0 : statRecord.accum1[i];
+          if(watts > -2 && watts < 2) watts = 0;  // Display only. Outputs use the measured watts.
           if(isfinite(watts)){
             char wbuf[48];
 #ifdef IOTAWATT_HOST_TEST

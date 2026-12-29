@@ -130,7 +130,9 @@ function meter(wh) {
       return {data: Array.from({length: Math.ceil((end - first) / step)}, (_, i) => row(first + i * step))};
     }
     const given = query.get('begin'), begin = given > 0 ? Number(given) : given === 'M' ? midnight - 10 * 86400 : now < midnight ? midnight - 86400 : midnight;
-    return now - now % 5 > begin ? [row(begin)] : [];
+    const end = query.get('end') === 's' ? now - now % 5 : Number(query.get('end'));
+    const data = end > begin ? [row(begin)] : [];
+    return query.has('header') ? {range: [begin, end], data} : data;
   };
 }
 function open(count, day, inputs = rows(count)) {
@@ -173,7 +175,7 @@ test('channels read on both sides of midnight are not added up', start('2026-01-
     if (path.includes('begin=d') && first) {
       first = false;
       mock.timers.tick(11000);
-      return [[midnight - 86400, midnight - 86400 + zone, ...Array(6).fill(9000)]];
+      return {range: [midnight - 86400, midnight - 5], data: [[midnight - 86400, midnight - 86400 + zone, ...Array(6).fill(9000)]]};
     }
     return meter(5)(path);
   };
