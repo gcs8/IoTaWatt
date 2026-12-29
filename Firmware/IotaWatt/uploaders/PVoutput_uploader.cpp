@@ -721,8 +721,16 @@ void PVoutput_uploader::HTTPPost(const __FlashStringHelper *URI, states completi
 
 uint32_t PVoutput_uploader::handle_HTTPpost_s(){
     trace(T_PVoutput,110);
-    if(_POSTrequest->completionState == checkUploadStatus && _postEnd > UTCtime())
-        return _stop ? tickUploadStatus() : 1000;
+    if(_POSTrequest->completionState == checkUploadStatus && _postEnd > UTCtime()){
+        // A clock correction can leave only a prefix due. Rebuild it before
+        // sending, or let uploadStatus process a stop or reload first.
+        reqData.flush();
+        delete _POSTrequest;
+        _POSTrequest = nullptr;
+        _lastReqTime = _lastPostTime;
+        _state = uploadStatus;
+        return 1;
+    }
     if(!WiFi.isConnected()) return UTCtime() + 1;
 
     _HTTPtoken = HTTPreserve(T_influx);
