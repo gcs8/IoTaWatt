@@ -410,9 +410,8 @@ uint32_t dataLog(serviceBlock* service){
  * potentially slower access because it can have holes neccessitating searching.
  * 
  * History_log:
- * contains all of the data since the beginning of time.
- * large interval (60 seconds).
- * Look ma - no holes!  direct access w/o searching.
+ * longer retention at 60-second intervals. Across gaps, readKey returns
+ * the last totals at or before the requested minute.
  * 
  * This function will decide the most appropriate log to retrieve the requested 
  * record.
