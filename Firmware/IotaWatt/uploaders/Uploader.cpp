@@ -71,14 +71,23 @@ uint32_t Uploader::dispatch(struct serviceBlock *serviceBlock)
     // A missing remote cursor can mean "start at the log's end", even on a late reply.
     const bool starting = _state == initialize_s || _state == query_s || _state == checkQuery_s;
     if(!timeValid || !Boot::ledger.uploads() ||
-       (starting && (!Current_log.isOpen() || !Current_log.lastKey())) ||
-       (_state == HTTPpost_s && _POSTrequest->completionState == checkWrite_s && _postEnd > UTCtime())){
+       (starting && (!Current_log.isOpen() || !Current_log.lastKey()))){
         if(_stop && _state != stopped_s) stop();
         return 1000;
     }
     if( ! _outputs && (_state == initialize_s || _state == query_s || _state == write_s)){
         stop();                             // configured without outputs (config() returned false): nothing to send
         return 1;
+    }
+    // The scan may have crossed a gap after packing good rows. Rebuild
+    // from the last ACK rather than holding those rows until the scan end.
+    if(_state == HTTPpost_s && _POSTrequest->completionState == checkWrite_s && _postEnd > UTCtime()){
+        reqData.flush();
+        uint32_t wait = transportRetry(); // also forget any pending Influx probe
+        delete _POSTrequest;             // Influx cleared it; Emoncms did not
+        _POSTrequest = nullptr;
+        _state = write_s;
+        return UTCtime() + wait;
     }
     switch (_state) {
         case initialize_s:

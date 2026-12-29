@@ -521,6 +521,15 @@ static void test_influx_heap_line_both_versions(void){
         hostHttpReplies.push_back({200, r});
       }
     }
+    // Even a batch of older rows can carry a new heap timestamp.
+    hostUTC = T0 + 7200;
+    auto service = hostServices.back();
+    runUntil(service, v2 ? 1 : 2);
+    for(int i = 0; i < 8 && u->_state != Uploader::HTTPpost_s; ++i) service->service(service);
+    TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u->_state);
+    hostUTC -= 1200;
+    service->service(service);
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
     hostHttpReplies.push_back({v2 ? 422 : 400, "field type conflict: heap"});
     runUntil(hostServices.back(), v2 ? 2 : 3);
     const HostHttpRequest& w = hostHttpLog.back();
@@ -659,20 +668,24 @@ static void test_post_through_now(){
     runUntil(sb, queries + 1, 20);
     TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
     TEST_ASSERT_EQUAL_UINT32(hostUTC + 1, sb->service(sb));
-    hostUTC = T0 + 40;
-    TEST_ASSERT_EQUAL(1, sb->service(sb)); // enough for 3 frames, not the entire log
+    hostUTC = T0 + 3600;
+    TEST_ASSERT_EQUAL(1, sb->service(sb));
     TEST_ASSERT_EQUAL(Uploader::HTTPpost_s, u->_state);
-    --hostUTC; // clock changes between build and send
-    TEST_ASSERT_EQUAL_UINT32(1000, sb->service(sb));
+    hostUTC = T0 + 20; // correction: two frames due when the retry runs
+    auto retry = sb->service(sb);
     TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
-    ++hostUTC;
-    hostHttpReplies.push_back({kind == 3 ? 200 : 204, kind == 3 ? "ok" : ""});
-    runUntil(sb, queries + 1, 5);
-    TEST_ASSERT_EQUAL(queries + 1, hostHttpLog.size());
-    sb->service(sb); sb->service(sb);
-    JsonDocument status;
-    auto o = status.to<JsonObject>(); u->getStatusJson(o);
-    TEST_ASSERT_EQUAL_UINT32(T0 + 30, o["lastpost"].as<uint32_t>());
+    TEST_ASSERT_EQUAL(Uploader::write_s, u->_state);
+    TEST_ASSERT_TRUE(retry > hostUTC && retry <= T0 + 30);
+    for(auto end : {T0 + 30, T0 + 50}){
+      hostUTC = end;
+      hostHttpReplies.push_back({kind == 3 ? 200 : 204, kind == 3 ? "ok" : ""});
+      runUntil(sb, ++queries, 5);
+      TEST_ASSERT_EQUAL(queries, hostHttpLog.size());
+      sb->service(sb); sb->service(sb);
+      JsonDocument status;
+      auto o = status.to<JsonObject>(); u->getStatusJson(o);
+      TEST_ASSERT_EQUAL_UINT32(end - 10, o["lastpost"].as<uint32_t>());
+    }
   }
 }
 
