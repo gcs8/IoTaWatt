@@ -153,25 +153,31 @@ So that 100A:50mA described above would be 100/.050 = 2000 turns.
 Voltage Type CT
 ~~~~~~~~~~~~~~~
 
-Voltage type CTs are typically described with an output in volts (V) and  
-have an internal burden resistor that causes them to produce an output 
-voltage rather than current.  They are connected to a modified IoTaWatt 
-input that has had the internal burden resistor removed and specified as zero 
-in the device configuration burden menu.  Steadfast will ask for a **Cal**
-factor. This is the primary current in amps that corresponds to 1 volt 
-of output from the CT. An example of this is the SCT013-050 from YHDC.  
-It is marked 50A/1V, so the **Cal** is 50.  Simple enough.
+A voltage type CT has its own burden resistor. Use a modified input with
+the onboard resistor removed and set its burden to zero. **Cal** is the
+primary current in amps for 1 volt from the CT. For a 50 A/1 V CT, enter 50.
+
+.. _check-burdens:
+
+Check modified inputs
+~~~~~~~~~~~~~~~~~~~~~
+
+Open ``/?ui=classic`` and choose **Setup -> Burden resistors**. Check each
+value against the resistor fitted. A valid list in flash takes precedence
+over the list in your configuration. Inputs beyond the end of the active
+list revert to 24 ohms, even after you restore a backup.
 
 Phase
 ~~~~~
 
-Both of the generic CT types above will also provide a place to specify 
-**Phase**. Representative samples of the CTs in the model list have been 
-tested to determine a phase correction value to compensate for phase 
-shift of the transformer. If you have a generic CT a rule of thumb 
-would be to use 2.0 for a split core CT (one that snaps onto a wire), 
-and 0.2 for solid core CTs (Basically a solid doughnut that you pass 
-the conductor through).
+For a generic CT, enter **Phase lead** in degrees. Typical starting values are
+2.0 for a split core and 0.2 for a solid core.
+
+If :doc:`messageLog` reports missing phase tables, check ``/tables.txt``
+on the card against a known good copy for your release before relying on
+the readings. Seeing a model in the browser does not mean the meter has
+its corrections. The warning names recognized models missing both the
+50 Hz and 60 Hz curves. Silence does not confirm that both are present.
 
 Enable derived three-phase
 --------------------------
@@ -179,4 +185,3 @@ Enable derived three-phase
 This checkbox enables advanced features used to configure inputs in a 
 three-phase power system. Refer to the 
 section `Three Phase Power <threePhase.html>`_ for more information.
-

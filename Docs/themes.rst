@@ -15,18 +15,20 @@ From the repository root, with Python 3.12::
     # Change the id in themes/workshop/theme.json to workshop.
     python3 tools/theme-dev/serve.py themes/workshop --scenario mains-72
 
-Open the address it prints. The preview binds to loopback. Edit a file and
-reload. Try ``--scenario legacy-fw`` for current routes or ``--scenario
-three-wye`` for derived references. ``/recovery`` is the page the firmware
-embeds, joined from the ``recovery`` folder. The preview serves the chosen
-theme as the built-in example, not as a change to the planned device default.
+Open the loopback address it prints. Edit a file and reload. Use ``--scenario
+single`` for discovery with ``/status`` polling. ``mains-72`` also simulates
+future ``live`` and ``meta`` support. Use ``--scenario legacy-fw`` for a
+meter without the v1 API or ``--scenario three-wye`` for derived references.
+The preview serves ``/recovery`` from the ``recovery`` folder. Its history
+replies omit ``measuredSeconds``.
 
 * ``--fault busy`` returns 503 on every third poll. ``offline`` closes the
   connection and ``restricted`` models a script fault. Outputs are null,
   series discovery works and history queries return 503. Use the direct
   theme URL to inspect a restricted boot after the dispatcher falls back.
   ``corrupt-theme`` and ``broken-sdwebui`` add damaged files for Recovery.
-  ``low-memory`` refuses the larger replies until a restart.
+  ``low-memory`` refuses the larger replies until a restart. ``--fault files``
+  adds logs set aside and a folder with 101 entries.
 * ``--digest USER:PASS`` enables a browser Digest challenge for admin
   requests. Use throwaway values only. Command lines are visible to other
   processes. ``--bucket`` starts with ten requests and replenishes one
@@ -43,7 +45,8 @@ theme as the built-in example, not as a change to the planned device default.
 On firmware without a dispatcher a plain copy of the starter can run from an
 SD directory with its own ``index.htm``, JavaScript and CSS. Use a direct
 directory URL with a trailing slash. Current folder permissions still apply.
-The built-in UI is at ``/?ui=classic``. An older firmware release can require
+The built-in UI comes from ``SD/`` in the source tree. Open it at
+``/?ui=classic``. An older firmware release can require
 login even for reads. The preview is the safer place to try configuration changes.
 
 Selection, installation and trust
@@ -113,10 +116,15 @@ Use these routes. See :doc:`api` and :doc:`query` for current details.
   and addresses to an admin only. Refresh uploaders only while
   visible and at most once every 30 seconds, a little faster for 10 seconds
   after a save. Use ``/tables.txt`` for models.
-* Keep history queries to 300 rows and eight columns. Rows cost the meter
-  time, not the length of the period: use a coarser ``group`` for a longer
-  one, and ``group=all`` for a total. Serialize requests per origin. Stop polling hidden pages. Honor ``Retry-After`` on 503 and
-  back off on other failures. Never retry an uncertain write automatically.
+* Keep history queries to 300 rows and eight columns. For a total split
+  across requests, use JSON with ``group=all``. On the first request add
+  ``header=yes&coverage=yes``. Reuse both UTC endpoints from ``range`` as
+  ``begin`` and ``end`` for every other part. A null ``measuredSeconds``
+  means unknown coverage. An absent field means no coverage report. See
+  :doc:`query`.
+* Serialize requests per origin. Stop polling hidden pages. Honor
+  ``Retry-After`` on 503 and back off on other failures. Never retry an
+  uncertain write automatically.
 * Send ``X-IotaWatt-Request: 1`` on same-origin requests. Theme HTML uses
   ``connect-src 'self'``. Planned cross-origin peer fetches (F6/F7) need
   their own policy. Only ``/api/v1/summary`` is planned for peer reads,
@@ -147,7 +155,8 @@ Warn about affected Home Assistant entities before renaming inputs or
 outputs. Keep shared tariff, cadence and color settings in ``ui``. Limit
 ``ui.t.<id>`` to 256 bytes and ``ui`` to 2 KiB. ``ui.tariff`` holds a flat
 price: ``rate`` and optionally ``export``, both numbers per kWh, and
-``currency``, a code such as ``USD``. Show no cost without a rate. Store browser preferences
+``currency``, a code such as ``USD``. Apply the rate to net kWh before display
+rounding. Show no cost without the applicable rate. Store browser preferences
 under ``sf.<id>.``. Do not put credentials there.
 
 Download a backup first. Re-read before saving. Post one multipart file
@@ -229,9 +238,14 @@ labels and unsupported tags. Ask for an explicit tag when inference fails.
    that range unless the meter reports ``phases``.
 
 An explicit tag wins. Selecting **None (infer)** removes ``phase_tag``.
-The Apply button appears only if the tag suggests a different reference.
-Review the old and new values before confirming. Without a tag, split
-``double`` means AB. For other CTs, start at the selected VT's tag P.
+The starter's **Apply** suggestion can change scale alone. A tag cannot
+establish clamp direction. When correcting scale, preserve a shift within
+12 degrees of a half-turn from the suggested phase. The starter skips
+uncertain changes involving Reverse or a negative scale. Board checks wiring
+separately in ``themes/_kit/setup-phases.js``.
+
+Without a tag, split ``double`` means AB. For other CTs, start at the
+selected VT's tag P.
 Normalize the shift modulo 360 and snap to 30-degree steps within 12
 degrees. A missing VT tag, unsupported scale or unmatched shift means
 ``unknown``. On delta every CT without a tag is ``unknown``. The starter uses an absolute scale tolerance of 0.02 after

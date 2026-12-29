@@ -21,8 +21,8 @@ headless browser checks, and CI. The firmware has not yet run on a real
 IoTaWatt unit. Bench hardware testing and a canary run of at least two weeks
 are pending (tracked in `issue #18 <https://github.com/gcs8/IoTaWatt/issues/18>`__).
 
-Per-PR summary
---------------
+Early pull requests
+-------------------
 
 .. list-table:: Merged pull requests on top of IoTaWatt Reimagined ``57e33067``
    :header-rows: 1
@@ -92,6 +92,13 @@ Per-PR summary
      - ``4f56c100``
      - Web and feed fixes
      - Abort ``/feed/list.json`` streams cleanly on allocation failure, validate ``/feed/data.json`` ID lists before allocating, and restart Status polling cleanly when reopening the view.
+
+Current behavior
+----------------
+
+For readings that can change after an update, see :doc:`outputs`,
+:doc:`integrators` and :doc:`homeAssistant`. For missing time or readings,
+see :doc:`dataVisualization`, :doc:`troubleshooting` and :doc:`uploaders`.
 
 Measured results
 ----------------

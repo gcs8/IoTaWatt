@@ -14,11 +14,12 @@ live configuration.
 What is included
 ----------------
 
-* **Included.** All settings configured under Setup, including uploader API
-  keys, tokens, and passwords. Keep the backup file private.
-* **Not included.** Measurement data logs and Steadfast login passwords. Back up
-  the ``iotawatt/`` folder from the SD card (with the unit powered off) to
-  preserve logs.
+* **Included.** The saved configuration, including uploader keys, tokens
+  and passwords. Keep the backup private.
+* **Not included.** Login passwords, measurement logs and separate burden
+  values in flash. Power off before copying the ``iotawatt/`` folder from
+  the card to save the logs. After restoring,
+  :ref:`check modified inputs <check-burdens>`.
 
 Saving a backup
 ---------------
